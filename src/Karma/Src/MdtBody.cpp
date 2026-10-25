@@ -400,28 +400,25 @@ void MdtConvertVector(MdtBody* From, const FLOAT* V, MdtBody* To, FLOAT* Out)
     Out[2] = W[0] * TM[8] + W[1] * TM[9] + W[2] * TM[10];
 }
 
-namespace
+// 0x00184fd0
+void MdtConvertPoint(MdtBody* From, const FLOAT* V, MdtBody* To, FLOAT* Out)
 {
-    // 0x00184fd0. moves a point between frames, ignoring the centers of mass.
-    void MdtConvertPoint(MdtBody* From, const FLOAT* V, MdtBody* To, FLOAT* Out)
+    FLOAT W[3];
+    if (From)
+        MeMatrix4TMTransform(W, From->TM, V);
+    else
     {
-        FLOAT W[3];
-        if (From)
-            MeMatrix4TMTransform(W, From->TM, V);
-        else
-        {
-            W[0] = V[0];
-            W[1] = V[1];
-            W[2] = V[2];
-        }
-        if (To)
-            MeMatrix4TMInverseTransform(Out, To->TM, W);
-        else
-        {
-            Out[0] = W[0];
-            Out[1] = W[1];
-            Out[2] = W[2];
-        }
+        W[0] = V[0];
+        W[1] = V[1];
+        W[2] = V[2];
+    }
+    if (To)
+        MeMatrix4TMInverseTransform(Out, To->TM, W);
+    else
+    {
+        Out[0] = W[0];
+        Out[1] = W[1];
+        Out[2] = W[2];
     }
 }
 

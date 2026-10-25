@@ -4238,6 +4238,8 @@ public:
     FLOAT KHalfAngle;
     FLOAT KStiffness;
     FLOAT KDamping;
+
+#include "CppText/AKConeLimit.h"
 };
 
 class AKFixedPathJoint : public AKConstraint
@@ -4260,6 +4262,8 @@ public:
     FLOAT KAltDesiredAngle;
     BITFIELD KUseAltDesired : 1;
     FLOAT KCurrentAngle;
+
+#include "CppText/AKHinge.h"
 };
 
 class AKRPROJoint : public AKConstraint
@@ -5401,7 +5405,7 @@ public:
     FPlane FrustumPlanes[6];
     FVector FrustumVertices[8];
     FBox Box;
-    FProjectorRenderInfoPtr RenderInfo;
+    FProjectorRenderInfo* RenderInfo;
     UTexture* GradientTexture;
     FMatrix GradientMatrix;
     FMatrix Matrix;
@@ -5474,6 +5478,8 @@ public:
     BITFIELD bJump : 1;
     BITFIELD bPerch : 1;
     BITFIELD bFly : 1;
+
+#include "CppText/UReachSpec.h"
 };
 
 class URibbonEmitter : public UParticleEmitter
@@ -6640,6 +6646,8 @@ public:
     INT HudArmsShaderIndex[2];
 
     DECLARE_FUNCTION(execPlayOwnedSoundOnQueue)
+
+#include "CppText/AWeapon.h"
 };
 
 class AWeaponAttachment : public AInventoryAttachment

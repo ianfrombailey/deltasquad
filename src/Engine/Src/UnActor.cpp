@@ -73,6 +73,22 @@ void AActor::ClearRenderData()
     }
 }
 
+// 0x000dfe18
+void AActor::execClearRenderData(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    ClearRenderData();
+}
+
+// 0x000dfce2
+void AActor::execSetStaticMesh(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(UStaticMesh, NewStaticMesh);
+    P_FINISH;
+    if (StaticMesh != NewStaticMesh)
+        SetStaticMesh(NewStaticMesh);
+}
+
 void AActor::UpdateRelativeRotation()
 {
     if (!Base || Base->bWorldGeometry || AttachmentBone != NAME_None)
@@ -486,8 +502,18 @@ UBOOL AVolume::ShouldTrace(AActor* SourceActor, DWORD TraceFlags)
 
 UBOOL AVolume::Encompasses(FVector Point)
 {
-    NOT_DECOMPILED(0x0011213e);
-    return 0;
+    if (!Brush)
+        return 0;
+    FCheckResult Hit(1.f);
+    return Brush->PointCheck(Hit, this, Point, FVector(0.f, 0.f, 0.f), 0) == 0;
+}
+
+// 0x000e49d9
+void AVolume::execEncompasses(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(AActor, Other);
+    P_FINISH;
+    *static_cast<UBOOL*>(Result) = Encompasses(Other->Location);
 }
 
 APawn* APawn::GetPlayerPawn() const
@@ -969,6 +995,135 @@ void ALevelInfo::execIsDemoBuild(FFrame& Stack, RESULT_DECL)
     *static_cast<DWORD*>(Result) = 0;
 }
 
+UReachSpec* UReachSpec::GetReturnLink() const
+{
+    for (INT i = 0; i < End->PathList.Num(); i++)
+        if (End->PathList[i]->End == Start)
+            return End->PathList[i];
+    return nullptr;
+}
+
+namespace
+{
+    // 0x000f4958. gives every node a region number in its CCRegions[Index], flooding along links that leave
+    // unblocked nodes and have an unblocked way back. returns the number of regions; the links left out are
+    // collected in Boundaries, and one way links are marked with reachFlags 0x1000.
+    INT GenerateRegions(ANavigationPoint* List, TArray<UReachSpec*>& Boundaries, INT Index)
+    {
+        INT NumRegions = 0;
+        Boundaries.Empty(200);
+        for (ANavigationPoint* Nav = List; Nav; Nav = Nav->nextNavigationPoint)
+        {
+            if (Nav->CCRegions[Index])
+                continue;
+            TArray<ANavigationPoint*> Open;
+            Open.AddItem(Nav);
+            Nav->CCRegions[Index] = static_cast<BYTE>(++NumRegions);
+            while (Open.Num())
+            {
+                ANavigationPoint* Current = Open.Pop();
+                for (INT i = 0; i < Current->PathList.Num(); i++)
+                {
+                    UReachSpec* Spec = Current->PathList[i];
+                    if (Spec->Start->bBlocked)
+                        continue;
+                    UReachSpec* Return = Spec->GetReturnLink();
+                    if (!Return)
+                    {
+                        Spec->reachFlags |= 0x1000;
+                        Boundaries.AddItem(Spec);
+                    }
+                    else if (Return->Start->bBlocked)
+                    {
+                        Boundaries.AddItem(Spec);
+                    }
+                    else if (!Spec->End->CCRegions[Index])
+                    {
+                        Spec->End->CCRegions[Index] = static_cast<BYTE>(NumRegions);
+                        Open.AddItem(Spec->End);
+                    }
+                }
+            }
+        }
+        return NumRegions;
+    }
+
+    // 0x000f40bf. every region that reaches From now also reaches whatever To reaches.
+    void ConnectRegions(UBitArray2D* Matrix, INT From, INT To)
+    {
+        const INT Size = Matrix->NumColumns;
+        for (INT Row = 0; Row < Size; Row++)
+        {
+            if (!Matrix->Get(Row, From))
+                continue;
+            for (INT Column = 0; Column < Size; Column++)
+                if (Matrix->Get(To, Column))
+                    Matrix->Set(Row, Column, 1);
+        }
+    }
+
+    // 0x000f413f. each region reaches itself (region 0 is unused), then the boundary links join regions one at a
+    // time, so a chain is only followed in the order its links come.
+    void BuildRegionMatrix(TArray<UReachSpec*>& Boundaries, UBitArray2D* Matrix, INT Index)
+    {
+        Matrix->Clear();
+        for (INT i = 1; i < Matrix->NumColumns; i++)
+            Matrix->Set(i, i, 1);
+        for (INT i = 0; i < Boundaries.Num(); i++)
+            ConnectRegions(Matrix, Boundaries[i]->Start->CCRegions[Index], Boundaries[i]->End->CCRegions[Index]);
+    }
+}
+
+void ALevelInfo::RegenerateBlockedRegions()
+{
+    if (bDisableBlockedRegionRecompute)
+        return;
+    const DOUBLE StartTime = appSeconds();
+    TArray<UReachSpec*> Boundaries;
+    delete RegionConnection[6];
+    for (ANavigationPoint* Nav = NavigationPointList; Nav; Nav = Nav->nextNavigationPoint)
+        Nav->CCRegions[6] = 0;
+    const INT NumRegions = GenerateRegions(NavigationPointList, Boundaries, 6);
+    RegionConnection[6] = new(GetOuter()) UBitArray2D(NumRegions + 1, NumRegions + 1);
+    BuildRegionMatrix(Boundaries, RegionConnection[6], 6);
+    GLog->Logf(TEXT("ALevelInfo::RegenerateBlockedRegions:  Time = %f ms"), (appSeconds() - StartTime) * 1000.0);
+}
+
+// 0x0002c0e3
+void ALevelInfo::execRegenerateBlockedRegions(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    RegenerateBlockedRegions();
+}
+
+void ANavigationPoint::SetBlocked(UBOOL bNewBlocked)
+{
+    if (bBlocked == bNewBlocked)
+        return;
+    if (bBlocked && !bNewBlocked)
+    {
+        if (UBitArray2D* Matrix = Level->RegionConnection[6])
+        {
+            for (INT i = 0; i < PathList.Num(); i++)
+                ConnectRegions(Matrix, CCRegions[6], PathList[i]->End->CCRegions[6]);
+        }
+        bBlocked = 0;
+    }
+    else
+    {
+        bBlocked = bNewBlocked;
+        Level->RegenerateBlockedRegions();
+    }
+}
+
+// 0x0002c14d
+void ANavigationPoint::execSetBlocked(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_UBOOL(bNewBlocked);
+    P_FINISH;
+    SetBlocked(bNewBlocked);
+}
+
 APhysicsVolume* ALevelInfo::GetDefaultPhysicsVolume()
 {
     if (!CurrentPhysicsVolume)
@@ -1027,6 +1182,46 @@ void AActor::execAllActors(FFrame& Stack, RESULT_DECL)
         POST_ITERATOR;
     }
     END_ITERATOR;
+}
+
+// 0x000e434b. the actors of BaseClass whose collision box centre is within Radius of Loc, which defaults to this
+// actor's location.
+void AActor::execCollidingActors(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(UClass, BaseClass);
+    P_GET_OBJECT_REF(AActor, OutActor);
+    P_GET_FLOAT(Radius);
+    FVector Loc = Location;
+    Stack.Step(Stack.Object, &Loc);
+    P_FINISH;
+
+    if (!BaseClass)
+        BaseClass = AActor::StaticClass();
+    FMemMark Mark(GMem);
+    FCheckResult* Link = XLevel->Hash->ActorRadiusCheck(GMem, Loc, Radius, 0, BaseClass);
+    PRE_ITERATOR;
+    for (;;)
+    {
+        *OutActor = nullptr;
+        while (Link && (!Link->Actor || Link->Actor->bDeleteMe))
+            Link = Link->GetNext();
+        if (!Link)
+        {
+            END_ITERATOR;
+            break;
+        }
+        *OutActor = Link->Actor;
+        Link = Link->GetNext();
+        // POST_ITERATOR without its return, so the mark is popped after a break too
+        BYTE IterToken;
+        while ((IterToken = *Stack.Code) != EX_IteratorPop && IterToken != EX_IteratorNext)
+            Stack.Step(Stack.Object, IterBuffer);
+        if (*Stack.Code++ == EX_IteratorNext)
+            Stack.Code = StartCode;
+        if (IterToken == EX_IteratorPop)
+            break;
+    }
+    Mark.Pop();
 }
 
 // the actors after the static ones whose tag or hidden tag matches
@@ -1660,9 +1855,41 @@ UBOOL APawn::physRootMotion(FLOAT DeltaTime)
     return bMoved;
 }
 
+// without a base the constraint actor follows its karma position; with one the second frame is set again from
+// KPos2 and the axes after PostEditMove.
 void AKConstraint::physKarma(FLOAT DeltaTime)
 {
-    NOT_DECOMPILED(0x00086d0f);
+    MdtConstraint* Constraint = getKConstraint();
+    if (!Constraint)
+        return;
+    FCheckResult Hit(1.f);
+    if (!Base)
+    {
+        FLOAT Position[3];
+        MdtConstraintGetPosition(Constraint, Position);
+        const FVector Delta(Position[0] * K_ME2UScale - Location.X, Position[1] * K_ME2UScale - Location.Y,
+            Position[2] * K_ME2UScale - Location.Z);
+        XLevel->MoveActor(this, Delta, FRotator(0, 0, 0), Hit);
+    }
+    else
+    {
+        PostEditMove();
+        MdtConstraintBodySetAxesRel(Constraint, 1, KPriAxis2.X, KPriAxis2.Y, KPriAxis2.Z, KSecAxis2.X, KSecAxis2.Y, KSecAxis2.Z);
+        MdtConstraintBodySetPositionRel(Constraint, 1, KPos2.X, KPos2.Y, KPos2.Z);
+    }
+    if (IsA(AKFixedPathJoint::StaticClass()))
+    {
+        const FVector Velocity = Base ? Base->Velocity * 0.02f : FVector(0.f, 0.f, 0.f);
+        MdtFixedPathSetVelocity(MdtConstraintDCastFixedPath(Constraint), 1, Velocity.X, Velocity.Y, Velocity.Z);
+    }
+    static FName NAME_KForceExceed(TEXT("KForceExceed"));
+    if (!IsProbing(NAME_KForceExceed))
+        return;
+    FLOAT Force[3];
+    MdtConstraintGetForce(Constraint, 0, Force);
+    const FLOAT ForceMag = appSqrt(Force[0] * Force[0] + Force[1] * Force[1] + Force[2] * Force[2]);
+    if (ForceMag > KForceThreshold)
+        eventKForceExceed(ForceMag);
 }
 
 void AActor::PostEditMove()
@@ -1670,9 +1897,44 @@ void AActor::PostEditMove()
     NOT_DECOMPILED(0x0010b263);
 }
 
+// 0x0007f3d9. stores the constraint's position and axes in each actor's karma frame; with one actor the second
+// frame is the world.
 void AKConstraint::PostEditMove()
 {
-    NOT_DECOMPILED(0x0007f3d9);
+    AActor* Actor1 = KConstraintActor1;
+    AActor* Actor2 = KConstraintActor2;
+    if (!Actor1)
+    {
+        if (!Actor2)
+            return;
+        Actor1 = Actor2;
+        Actor2 = nullptr;
+    }
+    FMatrix TM1, TM2;
+    KU2METransform(&TM1.M[0][0], Actor1->Location, Actor1->Rotation);
+    if (Actor2)
+        KU2METransform(&TM2.M[0][0], Actor2->Location, Actor2->Rotation);
+    else
+        TM2 = FMatrix::Identity;
+
+    const FMatrix R = FRotationTranslationMatrix(Rotation, FVector(0.f, 0.f, 0.f));
+    const FVector PriAxis(R.M[0][0], R.M[0][1], R.M[0][2]);
+    const FVector SecAxis(R.M[1][0], R.M[1][1], R.M[1][2]);
+    const FVector Pos = Location * 0.02f;
+
+    // world to body frame: the rotation rows are the body's axes
+    auto ToBody = [](const FMatrix& TM, const FVector& V)
+    {
+        return FVector(TM.M[0][0] * V.X + TM.M[0][1] * V.Y + TM.M[0][2] * V.Z,
+                       TM.M[1][0] * V.X + TM.M[1][1] * V.Y + TM.M[1][2] * V.Z,
+                       TM.M[2][0] * V.X + TM.M[2][1] * V.Y + TM.M[2][2] * V.Z);
+    };
+    KPos1 = ToBody(TM1, Pos - FVector(TM1.M[3][0], TM1.M[3][1], TM1.M[3][2]));
+    KPriAxis1 = ToBody(TM1, PriAxis);
+    KSecAxis1 = ToBody(TM1, SecAxis);
+    KPos2 = ToBody(TM2, Pos - FVector(TM2.M[3][0], TM2.M[3][1], TM2.M[3][2]));
+    KPriAxis2 = ToBody(TM2, PriAxis);
+    KSecAxis2 = ToBody(TM2, SecAxis);
 }
 
 void KTermActorDynamics(AActor* Actor);
@@ -2267,6 +2529,32 @@ void AActor::execPollSleep(FFrame& Stack, RESULT_DECL)
         GetStateFrame()->LatentAction = 0;
 }
 IMPLEMENT_FUNCTION(AActor, EPOLL_Sleep, execPollSleep)
+
+// 0x000df6c3. physics clears bInterpolating at the end of the path.
+void AActor::execFinishInterpolation(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    GetStateFrame()->LatentAction = EPOLL_FinishInterpolation;
+}
+
+// 0x000df75d
+void AActor::execPollFinishInterpolation(FFrame& Stack, RESULT_DECL)
+{
+    if (!bInterpolating)
+        GetStateFrame()->LatentAction = 0;
+}
+IMPLEMENT_FUNCTION(AActor, EPOLL_FinishInterpolation, execPollFinishInterpolation)
+
+// 0x000e04ef. never active without the audio subsystem.
+void AActor::execIsSoundActive(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(USound, Sound);
+    P_FINISH;
+    UBOOL bActive = 0;
+    if (Sound && GAudioSubsystem)
+        NOT_DECOMPILED(0x00072be0);
+    *static_cast<UBOOL*>(Result) = bActive;
+}
 
 void AActor::execSetTimer(FFrame& Stack, RESULT_DECL)
 {
@@ -2869,4 +3157,216 @@ void AActor::execCopyMaterialsToPrecacheMaterials(FFrame& Stack, RESULT_DECL)
             Level->PrecacheMaterials.AddItem(Material);
         }
     }
+}
+
+void AActor::AddToSquadInterest()
+{
+    NextSquadInterestActor = Level->SquadInterestList;
+    Level->SquadInterestList = this;
+    bOfSquadInterest = 1;
+}
+
+void AActor::RemoveFromSquadInterest()
+{
+    bOfSquadInterest = 0;
+    if (Level->SquadInterestList == this)
+    {
+        Level->SquadInterestList = NextSquadInterestActor;
+        return;
+    }
+    for (AActor* A = Level->SquadInterestList; A; A = A->NextSquadInterestActor)
+    {
+        if (A->NextSquadInterestActor == this)
+        {
+            A->NextSquadInterestActor = NextSquadInterestActor;
+            return;
+        }
+    }
+}
+
+void AActor::AddToTargetList()
+{
+    NextTargetActor = Level->AdditionalTargetsList;
+    Level->AdditionalTargetsList = this;
+    bAdditionalTarget = 1;
+}
+
+void AActor::RemoveFromTargetList()
+{
+    bAdditionalTarget = 0;
+    if (Level->AdditionalTargetsList == this)
+    {
+        Level->AdditionalTargetsList = NextTargetActor;
+        return;
+    }
+    for (AActor* A = Level->AdditionalTargetsList; A; A = A->NextTargetActor)
+    {
+        if (A->NextTargetActor == this)
+        {
+            A->NextTargetActor = NextTargetActor;
+            return;
+        }
+    }
+}
+
+// 0x0002b77e
+void AActor::execAddToSquadInterest(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    AddToSquadInterest();
+}
+
+// 0x0002b7ab
+void AActor::execRemoveFromSquadInterest(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    RemoveFromSquadInterest();
+}
+
+// 0x0002b7d8
+void AActor::execAddToTargetList(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    AddToTargetList();
+}
+
+// 0x0002b805
+void AActor::execRemoveFromTargetList(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    RemoveFromTargetList();
+}
+
+UBOOL AProjector::ExcludeActor(AActor* Actor)
+{
+    for (INT i = 0; i < 4; i++)
+    {
+        if (!ExclusionList[i])
+        {
+            ExclusionList[i] = Actor;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+UBOOL AProjector::IsActorExcluded(AActor* Actor)
+{
+    for (INT i = 0; i < 4; i++)
+        if (ExclusionList[i] == Actor)
+            return 1;
+    return 0;
+}
+
+namespace
+{
+    void ReleaseRenderInfo(FProjectorRenderInfo* Info)
+    {
+        if (--Info->ReferenceCount == 0)
+            delete Info;
+    }
+}
+
+void AProjector::Detach(UBOOL Force)
+{
+    if (!RenderInfo)
+        return;
+    RenderInfo->Projector = nullptr;
+    // a time of 0 would mean never; -1 has already passed
+    RenderInfo->Expires = Level->TimeSeconds != 0.f ? Level->TimeSeconds : -1.f;
+    if (Force)
+        RenderInfo->Unknown8 = 0.0;
+    ReleaseRenderInfo(RenderInfo);
+    RenderInfo = nullptr;
+}
+
+void AProjector::Abandon()
+{
+    if (!RenderInfo)
+        return;
+    RenderInfo->Projector = nullptr;
+    ReleaseRenderInfo(RenderInfo);
+    RenderInfo = nullptr;
+}
+
+// 0x000fdb3f
+void AProjector::execDetachProjector(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_UBOOL_OPTX(Force, 0);
+    P_FINISH;
+    Detach(Force);
+}
+
+// 0x0007676b. a LifeTime keeps the projection for that many seconds.
+void AProjector::execAbandonProjector(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_FLOAT_OPTX(LifeTime, 0.f);
+    P_FINISH;
+    if (RenderInfo && LifeTime != 0.f)
+        RenderInfo->Expires = LifeTime + Level->TimeSeconds;
+    Abandon();
+}
+
+// 0x000767f0
+void AProjector::execExcludeActor(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(AActor, Actor);
+    P_FINISH;
+    *static_cast<UBOOL*>(Result) = ExcludeActor(Actor);
+}
+
+// 0x00076848
+void AProjector::execIsActorExcluded(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(AActor, Actor);
+    P_FINISH;
+    *static_cast<UBOOL*>(Result) = IsActorExcluded(Actor);
+}
+
+void ANavigationPoint::ReleaseNode(APawn* P)
+{
+    ExtraCost -= 200000;
+    // the occupant is only forgotten when it leaves or nobody is left
+    if (--referenceCount == 0 || P == MostRecentOccupant)
+        MostRecentOccupant = nullptr;
+}
+
+// 0x000f679f
+void ANavigationPoint::execReserveNode(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(APawn, P);
+    P_FINISH;
+    ReserveNode(P);
+}
+
+// 0x000f6801
+void ANavigationPoint::execReleaseNode(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(APawn, P);
+    P_FINISH;
+    ReleaseNode(P);
+}
+
+void ASquadMarker::RemoveParticipant(INT Index)
+{
+    APawn* Member = Participants[Index].Member;
+    Member->bDisallowPainAnims = 0;
+    Member->bBlockActors = 1;
+    Member->SquadMarker = nullptr;
+}
+
+UBOOL ASquadMarker::FinishMarker()
+{
+    bMarkerActive = 0;
+    MarkerStage = 0;
+    MarkerGoals = 0;
+    for (INT i = 0; i < TotalParticipants; i++)
+    {
+        if (Participants[i].Member)
+        {
+            RemoveParticipant(i);
+            Participants[i].Member = nullptr;
+        }
+    }
+    return 1;
 }

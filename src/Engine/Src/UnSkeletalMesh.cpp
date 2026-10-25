@@ -1907,9 +1907,45 @@ void UAnimNotify_DestroyEffect::Notify(UMeshInstance* Instance, AActor* Owner)
     NOT_DECOMPILED(0x00046bdf);
 }
 
+// spawns EffectClass at the bone, or at the owner without one, and can attach it
 void UAnimNotify_Effect::Notify(UMeshInstance* Instance, AActor* Owner)
 {
-    NOT_DECOMPILED(0x00049173);
+    if (!EffectClass)
+        return;
+    USkeletalMeshInstance* SkelInst = Cast<USkeletalMeshInstance>(Instance);
+    FVector SpawnLocation;
+    FRotator SpawnRotation;
+    if (Bone == NAME_None || !SkelInst)
+    {
+        SpawnLocation = Owner->Location;
+        SpawnRotation = Owner->Rotation;
+    }
+    else
+    {
+        const FMatrix M = SkelInst->GetBoneCoords(Bone, 0);
+        SpawnRotation = M.Rotator() - OffsetRotation;
+        SpawnLocation = FVector(OffsetLocation.X * M.M[0][0] + OffsetLocation.Y * M.M[1][0] + OffsetLocation.Z * M.M[2][0] + M.M[3][0],
+                                OffsetLocation.X * M.M[0][1] + OffsetLocation.Y * M.M[1][1] + OffsetLocation.Z * M.M[2][1] + M.M[3][1],
+                                OffsetLocation.X * M.M[0][2] + OffsetLocation.Y * M.M[1][2] + OffsetLocation.Z * M.M[2][2] + M.M[3][2]);
+    }
+    AActor* Effect = Owner->XLevel->SpawnActor(EffectClass, NAME_None, SpawnLocation, SpawnRotation, nullptr, 0, 0, Owner);
+    if (!Effect)
+        return;
+    if (Tag != NAME_None)
+        Effect->Tag = Tag;
+    Effect->DrawScale = DrawScale;
+    Effect->DrawScale3D = DrawScale3D;
+    if (!Attach || !SkelInst)
+        return;
+    if (Bone != NAME_None)
+        Owner->AttachToBone(Effect, Bone);
+    else
+        Effect->SetBase(Owner, FVector(0.f, 0.f, 1.f), 1);
+    Effect->RelativeLocation = OffsetLocation;
+    Effect->RelativeRotation = OffsetRotation;
+    // the xbox stores this without checking the effect is an emitter
+    if (AEmitter* Emitter = Cast<AEmitter>(Effect))
+        Emitter->SkeletalMeshActor = Owner;
 }
 
 void UAnimNotify_Footstep::Notify(UMeshInstance* Instance, AActor* Owner)
@@ -1927,9 +1963,15 @@ void UAnimNotify_HolsterAttachment::Notify(UMeshInstance* Instance, AActor* Owne
     NOT_DECOMPILED(0x00044600);
 }
 
+// only a player's weapon loads its attachment
 void UAnimNotify_LoadAttachment::Notify(UMeshInstance* Instance, AActor* Owner)
 {
-    NOT_DECOMPILED(0x000445a0);
+    AWeapon* Weapon = Cast<AWeapon>(Owner);
+    if (!Weapon)
+        return;
+    APawn* P = Cast<APawn>(Weapon->Owner);
+    if (P && Cast<APlayerController>(P->Controller))
+        Weapon->eventLoadAttachment();
 }
 
 void UAnimNotify_MatSubAction::Notify(UMeshInstance* Instance, AActor* Owner)

@@ -69,12 +69,6 @@ void ACTBot::execAdjustAim(FFrame& Stack, RESULT_DECL)
     NOT_DECOMPILED(0x00208276);
 }
 
-// 0x001ffa66
-void ACTMarker::execMakeObsolete(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x001ffa66);
-}
-
 // 0x00202273
 void ACTMarker::execMemberKilled(FFrame& Stack, RESULT_DECL)
 {

@@ -118,3 +118,9 @@
             ProcessEvent(FindFunctionChecked(FName(NAME_ModifyVelocity)), &Parms);
         }
     }
+    // 0x000ebb91
+    void eventChangeAnimation()
+    {
+        static FName NAME_ChangeAnimation(TEXT("ChangeAnimation"), FNAME_Intrinsic);
+        ProcessEvent(FindFunctionChecked(NAME_ChangeAnimation), nullptr);
+    }

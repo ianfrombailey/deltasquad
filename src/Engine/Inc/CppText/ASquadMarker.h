@@ -16,3 +16,7 @@
         ProcessEvent(FindFunctionChecked(NAME_ExecuteMarker), &Parms);
         return Parms.ReturnValue;
     }
+    // 0x000f8266. CT's name. the member's marker is cleared and it blocks actors again.
+    virtual void RemoveParticipant(INT Index);
+    // 0x000f8289. CT's name. deactivates the marker and lets every participant go.
+    virtual UBOOL FinishMarker();

@@ -3,40 +3,10 @@
 
 #include "EngineClasses.h"
 
-// 0x000dfe18
-void AActor::execClearRenderData(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000dfe18);
-}
-
 // 0x000dfde2
 void AActor::execGetAnchor(FFrame& Stack, RESULT_DECL)
 {
     NOT_DECOMPILED(0x000dfde2);
-}
-
-// 0x0002b77e
-void AActor::execAddToSquadInterest(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x0002b77e);
-}
-
-// 0x0002b7ab
-void AActor::execRemoveFromSquadInterest(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x0002b7ab);
-}
-
-// 0x0002b7d8
-void AActor::execAddToTargetList(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x0002b7d8);
-}
-
-// 0x0002b805
-void AActor::execRemoveFromTargetList(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x0002b805);
 }
 
 // 0x000e52d0
@@ -55,12 +25,6 @@ void AActor::execSetCollisionSize(FFrame& Stack, RESULT_DECL)
 void AActor::execResetCollisionSize(FFrame& Stack, RESULT_DECL)
 {
     NOT_DECOMPILED(0x0002b832);
-}
-
-// 0x000dfce2
-void AActor::execSetStaticMesh(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000dfce2);
 }
 
 // 0x00112d22
@@ -169,12 +133,6 @@ void AActor::execDebugClock(FFrame& Stack, RESULT_DECL)
 void AActor::execDebugUnclock(FFrame& Stack, RESULT_DECL)
 {
     NOT_DECOMPILED(0x00240c94);
-}
-
-// 0x000df6c3
-void AActor::execFinishInterpolation(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000df6c3);
 }
 
 // 0x0007e3c5
@@ -501,12 +459,6 @@ void AActor::execIsSoundPaused(FFrame& Stack, RESULT_DECL)
     NOT_DECOMPILED(0x000e055c);
 }
 
-// 0x000e04ef
-void AActor::execIsSoundActive(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e04ef);
-}
-
 // 0x000e094f
 void AActor::execGetSoundDuration(FFrame& Stack, RESULT_DECL)
 {
@@ -637,12 +589,6 @@ void AActor::execVisibleActors(FFrame& Stack, RESULT_DECL)
 void AActor::execVisibleCollidingActors(FFrame& Stack, RESULT_DECL)
 {
     NOT_DECOMPILED(0x000e40bb);
-}
-
-// 0x000e434b
-void AActor::execCollidingActors(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e434b);
 }
 
 // 0x000e4968
@@ -783,24 +729,6 @@ void UInteraction::execScreenToWorld(FFrame& Stack, RESULT_DECL)
     NOT_DECOMPILED(0x000ca943);
 }
 
-// 0x0002c14d
-void ANavigationPoint::execSetBlocked(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x0002c14d);
-}
-
-// 0x000f679f
-void ANavigationPoint::execReserveNode(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000f679f);
-}
-
-// 0x000f6801
-void ANavigationPoint::execReleaseNode(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000f6801);
-}
-
 // 0x000c5658
 void UParticleEmitter::execSpawnParticle(FFrame& Stack, RESULT_DECL)
 {
@@ -817,12 +745,6 @@ void UParticleEmitter::execTrigger(FFrame& Stack, RESULT_DECL)
 void UParticleEmitter::execSetStartLocationRange(FFrame& Stack, RESULT_DECL)
 {
     NOT_DECOMPILED(0x000c56ff);
-}
-
-// 0x000e49d9
-void AVolume::execEncompasses(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e49d9);
 }
 
 // 0x0002ba7d
@@ -1929,12 +1851,6 @@ void ALevelInfo::execDetailChange(FFrame& Stack, RESULT_DECL)
     NOT_DECOMPILED(0x000df414);
 }
 
-// 0x0002c0e3
-void ALevelInfo::execRegenerateBlockedRegions(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x0002c0e3);
-}
-
 // 0x000e9e72
 void ALevelInfo::execGetLocalURL(FFrame& Stack, RESULT_DECL)
 {
@@ -2097,18 +2013,6 @@ void AProjectile::execGetTossVelocity(FFrame& Stack, RESULT_DECL)
     NOT_DECOMPILED(0x000e4b7d);
 }
 
-// 0x000fdb3f
-void AProjector::execDetachProjector(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000fdb3f);
-}
-
-// 0x0007676b
-void AProjector::execAbandonProjector(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x0007676b);
-}
-
 // 0x0007a931
 void AProjector::execAttachActor(FFrame& Stack, RESULT_DECL)
 {
@@ -2119,18 +2023,6 @@ void AProjector::execAttachActor(FFrame& Stack, RESULT_DECL)
 void AProjector::execDetachActor(FFrame& Stack, RESULT_DECL)
 {
     NOT_DECOMPILED(0x0007a062);
-}
-
-// 0x000767f0
-void AProjector::execExcludeActor(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000767f0);
-}
-
-// 0x00076848
-void AProjector::execIsActorExcluded(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x00076848);
 }
 
 // 0x00076705

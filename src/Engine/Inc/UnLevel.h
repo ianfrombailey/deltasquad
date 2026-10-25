@@ -26,8 +26,9 @@ enum ELevelTick
 // the latent actions a state frame can wait in; each is the index of the native that polls it
 enum EPollSlotType
 {
-    EPOLL_Sleep      = 384,
-    EPOLL_FinishAnim = 385,
+    EPOLL_FinishInterpolation = 302,
+    EPOLL_Sleep               = 384,
+    EPOLL_FinishAnim          = 385,
 };
 
 // the net code's callbacks into a level or pending level
@@ -76,7 +77,7 @@ public:
     virtual FCheckResult* ActorLineCheck(FMemStack& Mem, const FVector& End, const FVector& Start, const FVector& Extent, DWORD TraceFlags, DWORD ExtraNodeFlags, AActor* SourceActor) = 0;
     virtual FCheckResult* ActorPointCheck(FMemStack& Mem, const FVector& Location, const FVector& Extent, DWORD TraceFlags,
         DWORD ExtraNodeFlags, UBOOL bSingleResult) = 0;
-    virtual FCheckResult* ActorRadiusCheck() = 0;
+    virtual FCheckResult* ActorRadiusCheck(FMemStack& Mem, const FVector& Location, FLOAT Radius, DWORD ExtraNodeFlags, UClass* Class) = 0;
     virtual FCheckResult* ActorEncroachmentCheck(FMemStack& Mem, AActor* Actor, const FVector& Location, const FRotator& Rotation,
         DWORD TraceFlags, DWORD ExtraNodeFlags) = 0;
     virtual FCheckResult* ActorOverlapCheck() = 0;
@@ -116,6 +117,8 @@ public:
     void Serialize(FArchive& Ar);
     // 0x001d0e6b
     void ActorPointCheck(FCollisionOctree* Octree, const FPlane* Bounds);
+    // 0x001d1137
+    void ActorRadiusCheck(FCollisionOctree* Octree, const FPlane* Bounds, UClass* Class);
     // 0x001d0b64
     void ActorEncroachmentCheck(FCollisionOctree* Octree, const FPlane* Bounds);
     // 0x001d005b. walks the ray through the children in hit order, using each node's entry and exit times per axis.
@@ -149,7 +152,8 @@ public:
     DWORD         ChkTraceFlags;
     DWORD         ChkExtraNodeFlags;
     AActor*       ChkActor;
-    INT           Unknown68;
+    // the radius check's radius squared
+    FLOAT         ChkRadiusSquared;
     FBox          ChkBox;
     INT           Unknown88;
     // the zero extent line check's nearest hit so far
@@ -177,7 +181,8 @@ public:
     // 0x001d161c
     FCheckResult* ActorPointCheck(FMemStack& Mem, const FVector& Location, const FVector& Extent, DWORD TraceFlags,
         DWORD ExtraNodeFlags, UBOOL bSingleResult) override;
-    FCheckResult* ActorRadiusCheck() override;
+    // 0x001d16f4. the actors of Class whose box centre is within Radius of Location.
+    FCheckResult* ActorRadiusCheck(FMemStack& Mem, const FVector& Location, FLOAT Radius, DWORD ExtraNodeFlags, UClass* Class) override;
     // 0x001d17ba. the actors that Actor would overlap at Location and Rotation.
     FCheckResult* ActorEncroachmentCheck(FMemStack& Mem, AActor* Actor, const FVector& Location, const FRotator& Rotation,
         DWORD TraceFlags, DWORD ExtraNodeFlags) override;

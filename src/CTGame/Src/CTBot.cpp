@@ -250,3 +250,36 @@ void ACTBot::execUnForceState(FFrame& Stack, RESULT_DECL)
         NextDecisionTime = 0.f;
     }
 }
+
+void ACTBot::SetMarkerStatePriority(FLOAT Priority, UBOOL bCreate)
+{
+    if (UStateMarker* State = static_cast<UStateMarker*>(GetStateObject(UStateMarker::StaticClass(), bCreate)))
+        State->PriorityNoGoals = Priority;
+}
+
+void ACTBot::ReserveNode(ANavigationPoint* Node)
+{
+    if (ReservedNode == Node)
+        return;
+    if (Pawn && Pawn->CurrentIdleState == 9)
+        SetPawnIdle(2);
+    if (ReservedNode)
+    {
+        ReservedNode->ReleaseNode(Pawn);
+        ReservedNode = nullptr;
+    }
+    if (Node)
+    {
+        ReservedNode = Node;
+        Node->ReserveNode(Pawn);
+    }
+}
+
+void ACTBot::SetPawnIdle(BYTE IdleState)
+{
+    if (Pawn && Pawn->CurrentIdleState != IdleState)
+    {
+        Pawn->CurrentIdleState = IdleState;
+        Pawn->eventChangeAnimation();
+    }
+}

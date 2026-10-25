@@ -818,3 +818,42 @@ void ACTSquadNative::ReceiveStimulus(UStimulus* Stimulus)
         AddVoiceLineWithTimeout(Closest, Cue, nullptr, 4.f, TriggerInterval);
     Stimulus->Responses++;
 }
+
+// ---------------------------------------------------------------------------------------------- markers
+
+void ACTMarker::RemoveParticipant(INT Index)
+{
+    ASquadMarker::RemoveParticipant(Index);
+    ACTBot* Bot = static_cast<ACTBot*>(Participants[Index].Member->Controller);
+    Bot->BestUtility = 0.f;
+    Bot->SetMarkerStatePriority(0.f, 0);
+    Bot->ForceDecision();
+    Bot->ReserveNode(nullptr);
+}
+
+UBOOL ACTMarker::FinishMarker()
+{
+    ACTSquadNative* CTSquad = Cast<ACTSquadNative>(Squad);
+    if (!ASquadMarker::FinishMarker())
+        return 0;
+    if (CTSquad)
+        CTSquad->AssignMovementRoles(0);
+    return 1;
+}
+
+void ACTMarker::MakeObsolete()
+{
+    static FName NAME_Disabled(TEXT("Disabled"), FNAME_Intrinsic);
+    if (bMarkerActive)
+        FinishMarker();
+    GotoState(NAME_Disabled);
+    if (Squad)
+        static_cast<ACTSquadNative*>(Squad)->RemoveAssignmentsByOwnerAll(this);
+}
+
+// 0x001ffa66
+void ACTMarker::execMakeObsolete(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    MakeObsolete();
+}

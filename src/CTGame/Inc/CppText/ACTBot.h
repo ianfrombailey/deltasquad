@@ -8,6 +8,18 @@
     UStateScriptWrapper* GetWrapperStateObject(FName WrappedState, INT bCreate);
     // 0x0020f873
     void SetScriptingPriority(FLOAT Priority);
+    // 0x0020f72c. CT's name.
+    void SetMarkerStatePriority(FLOAT Priority, UBOOL bCreate);
+    // 0x002069f2. CT's name. the bot decides again on its next tick, unless its state was forced.
+    void ForceDecision()
+    {
+        if (!StateWasForced)
+            NextDecisionTime = 0.f;
+    }
+    // 0x00207c18. CT's name. releases the node it held first; a pawn in idle state 9 is set to 2 on any change.
+    void ReserveNode(ANavigationPoint* Node);
+    // 0x00207042. CT's name.
+    void SetPawnIdle(BYTE IdleState);
     // 0x00200fcb. CT's name. also busy while it has a use for its time.
     UBOOL IsAvailable() const override { return AController::IsAvailable() && BestUtility < 1.f; }
     // 0x00206cde. CT's name. whether a path joins the bot's anchor to the pawn's.

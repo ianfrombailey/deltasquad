@@ -415,7 +415,7 @@ UBOOL ULevel::Exec(const TCHAR* Cmd, FOutputDevice& Ar)
         if (appStrcmp(Cmd, TEXT("")))
             Index = appAtoi(Str);
         UBitArray2D* Matrix = GetLevelInfo()->RegionConnection[Index];
-        GLog->Logf(TEXT("Region Connection Matrix %d, Total regions: %d"), Index, Matrix->Unknown34);
+        GLog->Logf(TEXT("Region Connection Matrix %d, Total regions: %d"), Index, Matrix->NumColumns);
         Matrix->DebugPrint();
     }
     else

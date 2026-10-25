@@ -306,6 +306,36 @@ void FOctreeNode::ActorPointCheck(FCollisionOctree* Octree, const FPlane* Bounds
     }
 }
 
+void FOctreeNode::ActorRadiusCheck(FCollisionOctree* Octree, const FPlane* Bounds, UClass* Class)
+{
+    for (INT i = 0; i < Actors.Num(); i++)
+    {
+        AActor* Actor = Actors[i];
+        if (Actor->CollisionTag == static_cast<INT>(Octree->CollisionTag) || (Class && !Actor->IsA(Class)))
+            continue;
+        Actor->CollisionTag = Octree->CollisionTag;
+        // only the box centre has to be in range
+        if ((Actor->OctreeBox.GetCenter() - Octree->ChkStart).SizeSquared() < Octree->ChkRadiusSquared)
+        {
+            FCheckResult* NewResult = new (Octree->ChkMem->PushBytes(sizeof(FCheckResult), 16)) FCheckResult();
+            NewResult->Actor = Actor;
+            NewResult->Next = Octree->ChkResult;
+            Octree->ChkResult = NewResult;
+        }
+    }
+    if (Children)
+    {
+        for (INT Child = 7; Child >= 0; Child--)
+        {
+            if (ChildOverlaps(*Bounds, Octree->ChkBox, Child))
+            {
+                const FPlane Sub = ChildBounds(*Bounds, Child);
+                Children[Child].ActorRadiusCheck(Octree, &Sub, Class);
+            }
+        }
+    }
+}
+
 void FOctreeNode::ActorEncroachmentCheck(FCollisionOctree* Octree, const FPlane* Bounds)
 {
     for (INT i = 0; i < Actors.Num(); i++)
@@ -689,10 +719,19 @@ FCheckResult* FCollisionOctree::ActorPointCheck(FMemStack& Mem, const FVector& L
     return ChkResult;
 }
 
-FCheckResult* FCollisionOctree::ActorRadiusCheck()
+FCheckResult* FCollisionOctree::ActorRadiusCheck(FMemStack& Mem, const FVector& Location, FLOAT Radius, DWORD ExtraNodeFlags, UClass* Class)
 {
-    NOT_DECOMPILED(0x001d16f4);
-    return nullptr;
+    CollisionTag++;
+    ChkResult = nullptr;
+    ChkMem = &Mem;
+    ChkStart = Location;
+    ChkExtraNodeFlags = ExtraNodeFlags;
+    ChkRadiusSquared = Radius * Radius;
+    ChkBox.Min = Location - FVector(Radius, Radius, Radius);
+    ChkBox.Max = Location + FVector(Radius, Radius, Radius);
+    ChkBox.IsValid = 1;
+    RootNode->ActorRadiusCheck(this, &RootNodeBounds, Class);
+    return ChkResult;
 }
 
 FCheckResult* FCollisionOctree::ActorEncroachmentCheck(FMemStack& Mem, AActor* Actor, const FVector& Location, const FRotator& Rotation,

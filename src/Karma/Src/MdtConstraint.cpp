@@ -93,8 +93,8 @@ void MdtConstraintReset(MdtConstraint* Constraint)
     Constraint->UserData = nullptr;
     for (INT i = 0; i < 4; i++)
     {
-        Constraint->Unknown68[i] = 0.f;
-        Constraint->Unknown78[i] = 0.f;
+        Constraint->Force[0][i] = 0.f;
+        Constraint->Force[1][i] = 0.f;
         Constraint->Unknown88[i] = 0.f;
         Constraint->Unknown98[i] = 0.f;
     }
@@ -182,6 +182,20 @@ void MdtConstraintSetBodies(MdtConstraint* Constraint, MdtBody* Body1, MdtBody* 
 MdtBody* MdtConstraintGetBody(MdtConstraint* Constraint, INT Index)
 {
     return Constraint->Body[Index];
+}
+
+// 0x00165a10. body 1's frame position in the world.
+void MdtConstraintGetPosition(MdtConstraint* Constraint, FLOAT* Position)
+{
+    MdtConvertPositionVector(Constraint->Body[1], Constraint->Frame[1].Pos, nullptr, Position);
+}
+
+// 0x00165990
+void MdtConstraintGetForce(MdtConstraint* Constraint, INT Index, FLOAT* Force)
+{
+    Force[0] = Constraint->Force[Index][0];
+    Force[1] = Constraint->Force[Index][1];
+    Force[2] = Constraint->Force[Index][2];
 }
 
 // 0x00165bf0. a position in the body's frame, made relative to its center of mass.
@@ -311,6 +325,12 @@ void MdtSingleLimitSetStop(MdtSingleLimit* Limit, FLOAT Stop)
 void MdtSingleLimitSetStiffness(MdtSingleLimit* Limit, FLOAT Stiffness)
 {
     Limit->Stiffness = Stiffness >= 0.f ? Stiffness : -Stiffness;
+}
+
+// 0x00184c60
+void MdtSingleLimitSetDamping(MdtSingleLimit* Limit, FLOAT Damping)
+{
+    Limit->Damping = Damping >= 0.f ? Damping : -Damping;
 }
 
 // ---------------------------------------------------------------------------------------------- joint types
@@ -477,4 +497,19 @@ void MdtSkeletalSetTwistStiffness(MdtSkeletal* Joint, FLOAT Stiffness)
 void MdtSkeletalSetTwistDamping(MdtSkeletal* Joint, FLOAT Damping)
 {
     Joint->TwistDamping = Damping;
+}
+
+// 0x0018e4d0
+MdtFixedPath* MdtConstraintDCastFixedPath(MdtConstraint* Constraint)
+{
+    return Constraint->Type == 6 ? reinterpret_cast<MdtFixedPath*>(Constraint) : nullptr;
+}
+
+// 0x0018e4f0
+void MdtFixedPathSetVelocity(MdtFixedPath* Joint, INT Index, FLOAT X, FLOAT Y, FLOAT Z)
+{
+    FLOAT* Velocity = Joint->Velocity[Index ? 1 : 0];
+    Velocity[0] = X;
+    Velocity[1] = Y;
+    Velocity[2] = Z;
 }

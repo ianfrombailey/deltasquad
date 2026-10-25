@@ -147,6 +147,7 @@ CPP_MEMBER_TYPES = {('Texture', 'Mips'): 'TArrayNoInit<FMipmap>', ('Sound', 'Dat
                     ('Actor', 'OctreeNodes'): 'TArrayNoInit<FOctreeNode*>',
                     ('Actor', 'Projectors'): 'TArrayNoInit<FProjectorRenderInfo*>',
                     ('Actor', 'StaticMeshProjectors'): 'TArrayNoInit<FStaticMeshProjectorRenderInfo*>',
+                    ('Projector', 'RenderInfo'): 'FProjectorRenderInfo*',
                     ('Actor', 'ActorRenderData'): 'FActorRenderData*', ('Actor', 'LightRenderData'): 'FLightRenderData*',
                     ('TerrainInfo', 'SelectedVertices'): 'TArrayNoInit<FSelectedTerrainVertex>',
                     ('TerrainInfo', 'RenderCombinations'): 'TArrayNoInit<FTerrainRenderCombination>',

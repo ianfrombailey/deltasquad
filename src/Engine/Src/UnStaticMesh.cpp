@@ -182,12 +182,6 @@ FVector UPrimitive::GetEncroachCenter(AActor* Owner)
     return Owner->Location;
 }
 
-UBOOL UStaticMesh::PointCheck(FCheckResult& Result, AActor* Owner, const FVector& Location, const FVector& Extent, DWORD ExtraNodeFlags)
-{
-    NOT_DECOMPILED(0x001960bf);
-    return 1;
-}
-
 void UConvexVolume::Serialize(FArchive& Ar)
 {
     UPrimitive::Serialize(Ar);
@@ -682,6 +676,14 @@ namespace
         NOT_DECOMPILED(0x00194db7);
         return 0;
     }
+
+    // 0x00193328 builds the check, 0x00194a08 walks the collision tree from node 0
+    UBOOL PointCheckCollisionTree(FCheckResult& Result, AActor* Owner, UStaticMesh* Mesh, const FVector& Location,
+        const FVector& Extent)
+    {
+        NOT_DECOMPILED(0x00194a08);
+        return 0;
+    }
 }
 
 UBOOL UStaticMesh::LineCheck(FCheckResult& Result, AActor* Owner, const FVector& End, const FVector& Start, const FVector& Extent, DWORD ExtraNodeFlags, DWORD TraceFlags)
@@ -751,4 +753,20 @@ UBOOL ATerrainInfo::LineCheck(FCheckResult& Result, const FVector& End, const FV
 {
     NOT_DECOMPILED(0x0006832d);
     return 1;
+}
+
+// 0x001960bf. like LineCheck without the 0x100 flag, so simple box collision always wins when there is a model.
+UBOOL UStaticMesh::PointCheck(FCheckResult& Result, AActor* Owner, const FVector& Location, const FVector& Extent, DWORD ExtraNodeFlags)
+{
+    if (Owner->bUseCylinderCollision)
+        return UPrimitive::PointCheck(Result, Owner, Location, Extent, ExtraNodeFlags);
+    if (CollisionModel && UseSimpleBoxCollision)
+        return CollisionModel->PointCheck(Result, Owner, Location, Extent, ExtraNodeFlags);
+    if (!CollisionNodes.Num() || !PointCheckCollisionTree(Result, Owner, this, Location, Extent))
+        return 1;
+    Result.Actor = Owner;
+    Result.Primitive = this;
+    if (Result.Normal.SizeSquared() != 0.f)
+        Result.Normal = Result.Normal * (1.f / Result.Normal.Size());
+    return 0;
 }

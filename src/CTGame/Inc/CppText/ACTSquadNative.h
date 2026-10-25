@@ -57,3 +57,5 @@ protected:
     // 0x002039a5. CT's name. drops the voice lines about a stance.
     void PurgeStanceOrderLines();
 public:
+    // 0x0020432a
+    void RemoveAssignmentsByOwnerAll(UObject* Owner) { RemoveAssignmentsByOwner(Owner, nullptr); }

@@ -361,6 +361,8 @@ public:
 
     DECLARE_FUNCTION(execMakeObsolete)
     DECLARE_FUNCTION(execMemberKilled)
+
+#include "CppText/ACTMarker.h"
 };
 
 class ACTPawn : public APawn

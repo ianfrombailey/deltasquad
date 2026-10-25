@@ -99,6 +99,8 @@
     virtual APlayerController* GetTopPlayerController();
     // 0x000df6f2. the latent half of Sleep: counts LatentFloat down.
     DECLARE_FUNCTION(execPollSleep)
+    // 0x000df75d. waits for bInterpolating to clear.
+    DECLARE_FUNCTION(execPollFinishInterpolation)
     // 0x001327bf. counts TimerCounter up to TimerRate and sends Timer.
     void UpdateTimers(FLOAT DeltaSeconds);
     // 0x001321c8
@@ -121,6 +123,14 @@
     // 0x0010542e. CT's name. nothing is posted by a client or when the game makes the AI deaf; a stimulus nobody kept
     // is deleted.
     UStimulus* PostStimulusToWorld(BYTE Type, const FVector& InLocation);
+    // 0x001054e4. CT's name. pushes this actor on the level's SquadInterestList.
+    void AddToSquadInterest();
+    // 0x00105501. CT's name.
+    void RemoveFromSquadInterest();
+    // 0x00105541. CT's name. pushes this actor on the level's AdditionalTargetsList.
+    void AddToTargetList();
+    // 0x0010555e. CT's name.
+    void RemoveFromTargetList();
     // 0x0010a738. CT's name. the instigator makes it, with its team.
     virtual UStimulus* GenerateStimulus(BYTE Type, const FVector& InLocation);
     // 0x0005ec28. CT's name. does nothing.

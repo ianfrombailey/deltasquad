@@ -1,4 +1,5 @@
 #include <cctype>
+#include <cfloat>
 #include <cstdio>
 #include <cstring>
 #include <new>
@@ -1123,10 +1124,196 @@ void KInitSkeletonKarma(USkeletalMeshInstance* Instance)
         KGMDestroyGeometry(KGData->AssetFactory, Unused[i]);
 }
 
-// 0x000912a5. name invented.
+void KInitActorKarma(AActor* Actor);
+
+namespace
+{
+    // 0x00084150. name invented. the body a constraint at Pos joins on the actor: a ragdoll's part for the bone, or
+    // the part nearest Pos without one; otherwise the actor's own body.
+    void KGetConstraintBody(AActor* Actor, const FVector& Pos, FName BoneName, MdtBody*& Body, McdModel*& Model)
+    {
+        // PHYS_KarmaRagDoll
+        USkeletalMesh* SkelMesh = Actor->Physics == 14 ? Cast<USkeletalMesh>(Actor->Mesh) : nullptr;
+        if (!SkelMesh)
+        {
+            Model = Actor->getKModel();
+            Body = Model ? McdModelGetBody(Model) : nullptr;
+            return;
+        }
+        USkeletalMeshInstance* Inst = Cast<USkeletalMeshInstance>(SkelMesh->MeshGetInstance(Actor));
+        if (BoneName == NAME_None)
+        {
+            FLOAT BestDist = FLT_MAX;
+            Model = nullptr;
+            Body = nullptr;
+            for (INT i = 0; i < Inst->KSkelModels.Num(); i++)
+            {
+                if (!Inst->KSkelModels[i])
+                    continue;
+                MdtBody* PartBody = McdModelGetBody(Inst->KSkelModels[i]);
+                const FVector Delta(Pos.X - PartBody->ComTM[12], Pos.Y - PartBody->ComTM[13], Pos.Z - PartBody->ComTM[14]);
+                const FLOAT Dist = Delta.Size();
+                if (Dist < BestDist)
+                {
+                    Model = Inst->KSkelModels[i];
+                    BestDist = Dist;
+                    Body = PartBody;
+                }
+            }
+            return;
+        }
+        // an unknown bone is not checked for
+        Model = Inst->KSkelModels[Inst->MatchRefBone(BoneName)];
+        Body = Model ? McdModelGetBody(Model) : nullptr;
+    }
+
+    // 0x00088eea. name invented. closes the collision bridge's pair for the two models, if it has one open.
+    void KCloseModelPair(McdModel* Model1, McdModel* Model2, ULevel* Level)
+    {
+        FKModelPair Pair;
+        Pair.A = Model1 < Model2 ? Model2 : Model1;
+        Pair.B = Model1 < Model2 ? Model1 : Model2;
+        if (Level->Unknown1150.Find(Pair))
+            NOT_DECOMPILED(0x00088e37);
+    }
+
+    // 0x0008c548. name invented. turns off collision between the two models.
+    void KDisablePairCollision(McdModel* Model1, McdModel* Model2, ULevel* Level)
+    {
+        FKModelPair Pair;
+        Pair.A = Model1 < Model2 ? Model2 : Model1;
+        Pair.B = Model1 < Model2 ? Model1 : Model2;
+        if (Level->Unknown1160.Find(Pair))
+            return;
+        Level->Unknown1160.Set(Pair, 0);
+        KCloseModelPair(Model1, Model2, Level);
+    }
+}
+
+// 0x000912a5. CT's name (from its log lines). joins the bodies of KConstraintActor1 and KConstraintActor2, or the
+// first to the world, at the constraint's location.
 void KInitConstraintKarma(AKConstraint* Constraint)
 {
-    NOT_DECOMPILED(0x000912a5);
+    if (!KGData || Constraint->bDeleteMe)
+        return;
+    ULevel* Level = Constraint->XLevel;
+    MdtWorld* World = Level->KarmaWorld;
+    MdtBody* Body1 = nullptr;
+    MdtBody* Body2 = nullptr;
+    McdModel* Model1 = nullptr;
+    McdModel* Model2 = nullptr;
+    // PHYS_Karma
+    if (Constraint->Physics != 13)
+        return;
+    AActor* Actor1 = Constraint->KConstraintActor1;
+    AActor* Actor2 = Constraint->KConstraintActor2;
+    if (!Actor1)
+    {
+        if (Actor2)
+            GLog->Logf(TEXT("(Karma): KInitConstraintKarma: If joint is to world, second actor must be NULL."));
+        Constraint->Physics = 0;
+        return;
+    }
+    if (Actor1->bDeleteMe || (Actor2 && Actor2->bDeleteMe))
+    {
+        GLog->Logf(TEXT("(Karma): KInitConstraintKarma: Creating constraint to destroyed actors."));
+        Constraint->Physics = 0;
+        return;
+    }
+    if (Constraint->getKConstraint())
+    {
+        GLog->Logf(TEXT("(Karma): KInitConstraintKarma: Already initiaslised."));
+        return;
+    }
+    if (!Level->KarmaWorld)
+    {
+        GLog->Logf(TEXT("(Karma): KInitConstraintKarma: No MdtWorld."));
+        return;
+    }
+    // the xbox also casts both actors' KParams to UKarmaParams here and ignores the results
+    const FVector Pos = Constraint->Location * 0.02f;
+    KInitActorKarma(Actor1);
+    KGetConstraintBody(Actor1, Pos, Constraint->KConstraintBone1, Body1, Model1);
+    if (Actor2)
+    {
+        KInitActorKarma(Actor2);
+        KGetConstraintBody(Actor2, Pos, Constraint->KConstraintBone2, Body2, Model2);
+    }
+    if (!Body1)
+    {
+        GLog->Logf(TEXT("(Karma): KInitConstraintKarma: KConstraint with no valid bodies."));
+        return;
+    }
+    if (Body1 == Body2)
+    {
+        GLog->Logf(TEXT("(Karma): KInitConstraintKarma: KConstraint with both bodies the same."));
+        return;
+    }
+
+    MdtConstraint* MdtCon = nullptr;
+    if (Constraint->IsA(AKBSJoint::StaticClass()))
+        MdtCon = reinterpret_cast<MdtConstraint*>(MdtBSJointCreate(World));
+    else if (Constraint->IsA(AKHinge::StaticClass()))
+        MdtCon = reinterpret_cast<MdtConstraint*>(MdtHingeCreate(World));
+    else if (Constraint->IsA(AKConeLimit::StaticClass()))
+        NOT_DECOMPILED(0x001853a0);
+    else if (Constraint->IsA(AKRPROJoint::StaticClass()))
+        NOT_DECOMPILED(0x00197d00);
+    else if (Constraint->IsA(AKAngularJoint::StaticClass()))
+        NOT_DECOMPILED(0x0018d850);
+    else if (Constraint->IsA(AKFixedPathJoint::StaticClass()))
+        NOT_DECOMPILED(0x0018e560);
+    if (!MdtCon)
+    {
+        GLog->Logf(TEXT("(Karma): KInitConstraintKarma: Could not create MdtConstraint."));
+        return;
+    }
+    MdtConstraintSetBodies(MdtCon, Body1, Body2);
+
+    // a forced update or a ragdoll end takes the frames from the constraint's location and rotation
+    const UBOOL bRagdoll1 = Actor1->Physics == 14;
+    const UBOOL bRagdoll2 = Actor2 && Actor2->Physics == 14;
+    if (Constraint->bKForceFrameUpdate || bRagdoll1 || bRagdoll2)
+    {
+        const FMatrix R = FRotationTranslationMatrix(Constraint->Rotation, FVector(0.f, 0.f, 0.f));
+        const FLOAT PriAxis[3] = { R.M[0][0], R.M[0][1], R.M[0][2] };
+        const FLOAT SecAxis[3] = { R.M[1][0], R.M[1][1], R.M[1][2] };
+        const FLOAT WorldPos[3] = { Pos.X, Pos.Y, Pos.Z };
+        if (Constraint->bKForceFrameUpdate || bRagdoll1)
+        {
+            MdtConvertPoint(nullptr, WorldPos, Body1, &Constraint->KPos1.X);
+            MdtConvertVector(nullptr, PriAxis, Body1, &Constraint->KPriAxis1.X);
+            MdtConvertVector(nullptr, SecAxis, Body1, &Constraint->KSecAxis1.X);
+        }
+        if (Constraint->bKForceFrameUpdate || bRagdoll2)
+        {
+            MdtConvertPoint(nullptr, WorldPos, Body2, &Constraint->KPos2.X);
+            MdtConvertVector(nullptr, PriAxis, Body2, &Constraint->KPriAxis2.X);
+            MdtConvertVector(nullptr, SecAxis, Body2, &Constraint->KSecAxis2.X);
+        }
+        Constraint->bKForceFrameUpdate = 0;
+    }
+    MdtConstraintBodySetPositionRel(MdtCon, 0, Constraint->KPos1.X, Constraint->KPos1.Y, Constraint->KPos1.Z);
+    MdtConstraintBodySetAxesRel(MdtCon, 0, Constraint->KPriAxis1.X, Constraint->KPriAxis1.Y, Constraint->KPriAxis1.Z,
+        Constraint->KSecAxis1.X, Constraint->KSecAxis1.Y, Constraint->KSecAxis1.Z);
+    MdtConstraintBodySetPositionRel(MdtCon, 1, Constraint->KPos2.X, Constraint->KPos2.Y, Constraint->KPos2.Z);
+    MdtConstraintBodySetAxesRel(MdtCon, 1, Constraint->KPriAxis2.X, Constraint->KPriAxis2.Y, Constraint->KPriAxis2.Z,
+        Constraint->KSecAxis2.X, Constraint->KSecAxis2.Y, Constraint->KSecAxis2.Z);
+    Constraint->KConstraintData = MdtCon;
+    // 0x00165b70
+    MdtCon->UserData = Constraint;
+    Constraint->KUpdateConstraintParams();
+    MdtConstraintEnable(Constraint->getKConstraint());
+
+    if (Constraint->bKDisableCollision)
+    {
+        // a joint to the world stops the body colliding with the level
+        if (!Actor2)
+            Model2 = Level->KarmaLevelModel;
+        if (Model1 && Model2 && Model1 != Model2)
+            KDisablePairCollision(Model1, Model2, Level);
+    }
+    KTagJoinedActors(Actor1, 1);
 }
 
 // 0x00091192. sets up the karma parts of an actor in a level with karma.
@@ -1207,4 +1394,43 @@ void AActor::physKarma(FLOAT DeltaTime)
     }
     if (!MdtBodyIsEnabled(Body) || !KGData->Unknown15024)
         Velocity = FVector(0.f, 0.f, 0.f);
+}
+
+void AKHinge::KUpdateConstraintParams()
+{
+    if (!KConstraintData)
+        return;
+    MdtHinge* Hinge = MdtConstraintDCastHinge(getKConstraint());
+    if (!Hinge)
+        return;
+    MdtLimit* Limit = MdtHingeGetLimit(Hinge);
+    // unreal angle units to radians
+    const FLOAT Angle = (KUseAltDesired ? KAltDesiredAngle : KDesiredAngle) * (3.14159265f / 32768.f);
+    MdtSingleLimitSetStop(MdtLimitGetLowerLimit(Limit), Angle);
+    MdtSingleLimitSetStiffness(MdtLimitGetLowerLimit(Limit), KStiffness);
+    MdtSingleLimitSetDamping(MdtLimitGetLowerLimit(Limit), KDamping);
+    MdtSingleLimitSetStop(MdtLimitGetUpperLimit(Limit), Angle);
+    MdtSingleLimitSetStiffness(MdtLimitGetUpperLimit(Limit), KStiffness);
+    MdtSingleLimitSetDamping(MdtLimitGetUpperLimit(Limit), KDamping);
+    switch (KHingeType)
+    {
+    case 0:
+    case 3:
+        MdtLimitSetLimited(Limit, 0);
+        break;
+    case 1:
+        MdtLimitSetLimited(Limit, 1);
+        break;
+    case 2:
+        MdtLimitSetLimited(Limit, 0);
+        MdtLimitSetLimitedForceMotor(Limit, KDesiredAngVel * (3.14159265f / 32768.f), KMaxTorque);
+        break;
+    }
+}
+
+void AKConeLimit::KUpdateConstraintParams()
+{
+    // sets the cone half angle, stiffness and damping through 0x001852e0, 0x00185300, 0x0018d7e0 and 0x00185330
+    if (!bDeleteMe && KConstraintData)
+        NOT_DECOMPILED(0x0007d752);
 }

@@ -163,14 +163,25 @@ void SerializeStreamData(FArchive& Ar, TArray<T>& Data)
 struct FActorRenderData;
 struct FLightRenderData;
 
-// a projector's render data, shared by everything it projects onto. only the fields serializers touch are known.
+class AProjector;
+
+// a projector's render data, shared by everything it projects onto. only the fields serializers and the projector
+// touch are known; 0x18c bytes or more on the xbox.
 struct FProjectorRenderInfo
 {
-    INT      Unknown0;
+    // cleared when the projector detaches
+    AProjector* Projector;
     // freed when the last receiver lets go of it
-    INT      ReferenceCount;
-    UObject* Unknown18;
-    UObject* Unknown1C;
+    INT         ReferenceCount;
+    // cleared by a detach that asks for it
+    DOUBLE      Unknown8;
+    // the level time the projection ends
+    DOUBLE      Expires;
+    UObject*    Unknown18;
+    UObject*    Unknown1C;
+
+    // 0x00042643
+    ~FProjectorRenderInfo();
 };
 
 // 0x00061e8c

@@ -19,5 +19,8 @@
         } Parms{URL, bItems};
         ProcessEvent(FindFunctionChecked(NAME_ServerTravel), &Parms);
     }
+    // 0x000f6167. CT's name. relabels RegionConnection[6]'s regions with blocked nodes cut out and rebuilds its
+    // matrix, unless bDisableBlockedRegionRecompute.
+    void RegenerateBlockedRegions();
     // 0x001286f0. the level is its own zone.
     void SetZone(UBOOL bTest, UBOOL bForceRefresh) override;

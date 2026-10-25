@@ -997,6 +997,8 @@ void     MdtBodyForAllConstraints(MdtBody* Body, void (*Fn)(struct MdtConstraint
 // world to body frame conversions. a null body is the world frame.
 void MdtConvertVector(MdtBody* From, const FLOAT* V, MdtBody* To, FLOAT* Out);
 void MdtConvertPositionVector(MdtBody* From, const FLOAT* V, MdtBody* To, FLOAT* Out);
+// moves a point between frames, ignoring the centers of mass
+void MdtConvertPoint(MdtBody* From, const FLOAT* V, MdtBody* To, FLOAT* Out);
 
 // what every constraint starts with. the type decides what follows.
 struct MdtConstraint
@@ -1015,8 +1017,8 @@ struct MdtConstraint
     // adds the constraint's rows for the solver
     void        (*AddRows)(void* Unknown1, MdtConstraint* Constraint, void* Unknown2);
     INT         MaxRows;
-    FLOAT       Unknown68[4];
-    FLOAT       Unknown78[4];
+    // the force the solver applied to each body last step
+    FLOAT       Force[2][4];
     FLOAT       Unknown88[4];
     FLOAT       Unknown98[4];
     void        (*SetBodies)(MdtConstraint* Constraint, MdtBody* Body1, MdtBody* Body2);
@@ -1079,6 +1081,7 @@ void            MdtLimitSetLimitedForceMotor(MdtLimit* Limit, FLOAT DesiredVeloc
 void            MdtLimitActivateMotor(MdtLimit* Limit, UBOOL Motorized);
 void            MdtSingleLimitSetStop(MdtSingleLimit* Limit, FLOAT Stop);
 void            MdtSingleLimitSetStiffness(MdtSingleLimit* Limit, FLOAT Stiffness);
+void            MdtSingleLimitSetDamping(MdtSingleLimit* Limit, FLOAT Damping);
 
 struct MdtBSJoint
 {
@@ -1089,6 +1092,15 @@ struct MdtHinge
 {
     MdtConstraint Base;
     MdtLimit      Limit;
+};
+
+// keeps a point on a path that moves; only the velocities are known
+struct MdtFixedPath
+{
+    MdtConstraint Base;
+    FLOAT         Unknown160[6];
+    // each body's path point velocity
+    FLOAT         Velocity[2][3];
 };
 
 // a cone around the primary axis with a limited twist
@@ -1135,6 +1147,10 @@ MdtSkeletal* MdtSkeletalCreate(MdtWorld* World);
 MdtBSJoint*  MdtConstraintDCastBSJoint(MdtConstraint* Constraint);
 MdtHinge*    MdtConstraintDCastHinge(MdtConstraint* Constraint);
 MdtSkeletal* MdtConstraintDCastSkeletal(MdtConstraint* Constraint);
+MdtFixedPath* MdtConstraintDCastFixedPath(MdtConstraint* Constraint);
+void     MdtFixedPathSetVelocity(MdtFixedPath* Joint, INT Index, FLOAT X, FLOAT Y, FLOAT Z);
+void     MdtConstraintGetPosition(MdtConstraint* Constraint, FLOAT* Position);
+void     MdtConstraintGetForce(MdtConstraint* Constraint, INT Index, FLOAT* Force);
 MdtConstraint* MdtConstraintDCastContact(MdtConstraint* Constraint);
 MdtConstraint* MdtConstraintDCastContactGroup(MdtConstraint* Constraint);
 MdtLimit*    MdtHingeGetLimit(MdtHinge* Hinge);

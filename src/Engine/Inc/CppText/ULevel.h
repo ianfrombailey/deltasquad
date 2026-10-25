@@ -160,5 +160,7 @@
     TArray<INT>                 Unknown1140;
     // actors with bBlockKarma that collide, kept by KSetActorListed (0x0008946f)
     TArray<AActor*>             Unknown1148;
-    TMap<INT, INT>              Unknown1150;
-    TMap<INT, INT>              Unknown1160;
+    // the model pairs the collision bridge has open
+    TMap<FKModelPair, struct McdModelPair*> Unknown1150;
+    // the model pairs whose collision is turned off
+    TMap<FKModelPair, INT>      Unknown1160;
