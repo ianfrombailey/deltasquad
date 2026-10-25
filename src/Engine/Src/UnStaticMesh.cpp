@@ -666,10 +666,67 @@ void UStaticMeshInstance::Serialize(FArchive& Ar)
         Ar << Unknown48;
 }
 
+namespace
+{
+    // 0x00192bb7 builds the check, 0x00195518 walks the collision tree from node 0
+    UBOOL LineCheckCollisionTree(FCheckResult& Result, AActor* Owner, UStaticMesh* Mesh, const FVector& Start, const FVector& End)
+    {
+        NOT_DECOMPILED(0x00195518);
+        return 0;
+    }
+
+    // 0x001936a5 builds the check, 0x00194db7 walks the collision tree from node 0
+    UBOOL BoxCheckCollisionTree(FCheckResult& Result, AActor* Owner, UStaticMesh* Mesh, const FVector& Start, const FVector& End,
+        const FVector& Extent)
+    {
+        NOT_DECOMPILED(0x00194db7);
+        return 0;
+    }
+}
+
 UBOOL UStaticMesh::LineCheck(FCheckResult& Result, AActor* Owner, const FVector& End, const FVector& Start, const FVector& Extent, DWORD ExtraNodeFlags, DWORD TraceFlags)
 {
-    NOT_DECOMPILED(0x00195caf);
-    return 1;
+    const UBOOL bZeroExtent = Extent == FVector(0.f, 0.f, 0.f);
+    UBOOL bHit = 0;
+    // 0x100 asks for the triangles even when the mesh has simple collision
+    const UBOOL bSimple = bZeroExtent ? UseSimpleLineCollision : UseSimpleBoxCollision;
+    if (Owner->bUseCylinderCollision)
+    {
+        bHit = UPrimitive::LineCheck(Result, Owner, End, Start, Extent, ExtraNodeFlags, TraceFlags) == 0;
+    }
+    else if (CollisionModel && bSimple && !(TraceFlags & 0x100))
+    {
+        bHit = CollisionModel->LineCheck(Result, Owner, End, Start, Extent, ExtraNodeFlags, TraceFlags) == 0;
+    }
+    else
+    {
+        // simple collision without a collision model never hits
+        if (!CollisionNodes.Num() || (bSimple && !(TraceFlags & 0x100)))
+            return 1;
+        Result.Time = 1.f;
+        if (bZeroExtent)
+            bHit = LineCheckCollisionTree(Result, Owner, this, Start, End);
+        else
+            bHit = BoxCheckCollisionTree(Result, Owner, this, Start, End, Extent);
+        if (!bHit)
+            return 1;
+
+        Result.Actor = Owner;
+        Result.Primitive = this;
+        // pull the hit back along the line by 0.1 units
+        const FLOAT Length = (End - Start).Size();
+        FLOAT PullBack = 0.1f / Length;
+        if (PullBack <= 0.1f)
+            PullBack = 1.f / Length > 0.1f ? 0.1f : 1.f / Length;
+        const FLOAT Time = Result.Time - PullBack;
+        Result.Time = Time < 0.f ? 0.f : (Time < 1.f ? Time : 1.f);
+        Result.Location = Start + (End - Start) * Result.Time;
+        if (Result.Normal.SizeSquared() != 0.f)
+            Result.Normal = Result.Normal * (1.f / Result.Normal.Size());
+    }
+    if (bHit)
+        Result.Material = Materials.Num() > 0 ? Materials[0].Material : nullptr;
+    return !bHit;
 }
 
 UBOOL UFluidSurfacePrimitive::LineCheck(FCheckResult& Result, AActor* Owner, const FVector& End, const FVector& Start, const FVector& Extent, DWORD ExtraNodeFlags, DWORD TraceFlags)

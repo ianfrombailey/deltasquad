@@ -118,6 +118,11 @@ public:
     void ActorPointCheck(FCollisionOctree* Octree, const FPlane* Bounds);
     // 0x001d0b64
     void ActorEncroachmentCheck(FCollisionOctree* Octree, const FPlane* Bounds);
+    // 0x001d005b. walks the ray through the children in hit order, using each node's entry and exit times per axis.
+    void ActorZeroExtentLineCheck(FCollisionOctree* Octree, FLOAT tx0, FLOAT ty0, FLOAT tz0, FLOAT tx1, FLOAT ty1, FLOAT tz1,
+        const FPlane* Bounds);
+    // 0x001d07a4. walks every child the swept box touches.
+    void ActorNonZeroExtentLineCheck(FCollisionOctree* Octree, const FPlane* Bounds);
 
 private:
     // 0x001d2618. a full node splits into children and filters its actors again.
@@ -134,16 +139,26 @@ public:
     // the current check's state; parts only other checks use are not known yet
     FCheckResult* ChkResult;
     FMemStack*    ChkMem;
-    INT           Unknown14[3];
-    FVector       ChkLocation;
-    INT           Unknown2C[9];
+    FVector       ChkEnd;
+    // the line check's start, or the point check's location
+    FVector       ChkStart;
+    INT           Unknown2C[3];
+    FVector       ChkDir;
+    FVector       ChkOneOverDir;
     FVector       ChkExtent;
     DWORD         ChkTraceFlags;
     DWORD         ChkExtraNodeFlags;
     AActor*       ChkActor;
     INT           Unknown68;
     FBox          ChkBox;
-    INT           Unknown88[7];
+    INT           Unknown88;
+    // the zero extent line check's nearest hit so far
+    FCheckResult* ChkFirstResult;
+    // the ray start mirrored so every direction component is positive, the axes the ray is parallel to
+    // and the mirrored axes (4 X, 2 Y, 1 Z)
+    FVector       RayOrigin;
+    INT           ParallelAxes;
+    INT           NodeTransform;
     INT           UnknownA4[27];
 
     // 0x001d1957
@@ -157,6 +172,7 @@ public:
     void AddActor(AActor* Actor) override;
     // 0x001d2042
     void RemoveActor(AActor* Actor) override;
+    // 0x001d1a75
     FCheckResult* ActorLineCheck(FMemStack& Mem, const FVector& End, const FVector& Start, const FVector& Extent, DWORD TraceFlags, DWORD ExtraNodeFlags, AActor* SourceActor) override;
     // 0x001d161c
     FCheckResult* ActorPointCheck(FMemStack& Mem, const FVector& Location, const FVector& Extent, DWORD TraceFlags,

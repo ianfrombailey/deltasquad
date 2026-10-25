@@ -1938,3 +1938,11 @@
 001ffbfb  UGOAL_HealOther::GetSubject
 002026dd  UGOAL_HealOther::UGOAL_HealOther
 002026bd  UGOAL_HealOther::operator_new
+001d1a75  FCollisionOctree::ActorLineCheck
+001d005b  FOctreeNode::ActorZeroExtentLineCheck
+001d07a4  FOctreeNode::ActorNonZeroExtentLineCheck
+001cfb37  SignedInfinity
+001cfb51  LineBoxIntersect
+001cfcf2  FindFirstResult
+00195caf  UStaticMesh::LineCheck
+0016834b  USkeletalMesh::GetCollisionBoundingBox

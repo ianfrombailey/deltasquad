@@ -663,9 +663,13 @@ void USkeletalMesh::Serialize(FArchive& Ar)
 
 FBox USkeletalMesh::GetCollisionBoundingBox(const AActor* Owner) const
 {
-    // a skeletal instance can keep its own box at +0x180 (the flags at +0x178/+0x17a and an array at +0x168 decide)
+    // a skeletal instance can keep its own box
     if (Owner->MeshInstance && Owner->MeshInstance->IsA(USkeletalMeshInstance::StaticClass()))
-        NOT_DECOMPILED(0x00168373);
+    {
+        const USkeletalMeshInstance* Instance = static_cast<const USkeletalMeshInstance*>(Owner->MeshInstance);
+        if (Instance->Unknown17A || (Instance->KSkelModels.Num() && Instance->Unknown178))
+            return Instance->Unknown180;
+    }
     return UPrimitive::GetCollisionBoundingBox(Owner);
 }
 

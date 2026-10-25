@@ -14,8 +14,12 @@
     // the ragdoll's collision model and joint of each bone, from KInitSkeletonKarma (names invented)
     TArray<struct McdModel*>      KSkelModels;
     TArray<struct MdtConstraint*> KSkelJoints;
+    BYTE                 Unknown178;
     // cleared once a pose is built
     BYTE                 Unknown179;
+    BYTE                 Unknown17A;
+    // used as the collision box while Unknown17A is set, or Unknown178 with ragdoll models
+    FBox                 Unknown180;
     // the first and last bones with a model
     INT                  KSkelFirstBone;
     INT                  KSkelLastBone;
