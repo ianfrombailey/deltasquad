@@ -239,6 +239,14 @@
     void UpdateRelativeRotation();
     // 0x000e0d4c
     UBOOL Move(const FVector& Delta);
+    // 0x0010c1bd
+    void SetDrawScale(FLOAT NewScale);
+    // 0x0010c2d2
+    void SetDrawScale3D(const FVector& NewScale3D);
+    // 0x0010cafb
+    UBOOL AttachToBone(AActor* Attachment, FName BoneName);
+    // 0x000e0dbf
+    UBOOL SetLocation(const FVector& NewLocation, UBOOL bNoCheck = 0);
     // 0x000e0e56
     UBOOL SetRotation(const FRotator& NewRotation);
 

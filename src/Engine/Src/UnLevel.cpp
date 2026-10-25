@@ -803,10 +803,53 @@ UBOOL ULevel::MoveActor(AActor* Actor, const FVector& Delta, const FRotator& New
     return Hit.Time > 0.f;
 }
 
+// 0x00129074
 UBOOL ULevel::FarMoveActor(AActor* Actor, const FVector& DestLocation, UBOOL Test, UBOOL bNoCheck, UBOOL bAttachedMove)
 {
-    NOT_DECOMPILED(0x00129074);
-    return 0;
+    if (Actor->bStatic || !Actor->bMovable)
+        return 0;
+    if (Actor->bCollideActors && Hash)
+        Hash->RemoveActor(Actor);
+
+    FVector OldLocation = Actor->Location;
+    FVector NewLocation = DestLocation;
+    UBOOL Result = 1;
+    if (!bNoCheck && (Actor->bCollideWorld || (Actor->bCollideWhenPlacing && GetLevelInfo()->NetMode != 3)))
+        Result = FindSpot(FVector(Actor->CollisionRadius, Actor->CollisionRadius, Actor->CollisionHeight), NewLocation);
+    if (Result && !Test && !bNoCheck)
+        Result = !CheckEncroachment(Actor, NewLocation, Actor->Rotation, 1);
+
+    // when the checks above moved the actor, return without moving it or putting it back in the hash
+    if (Actor->Location != OldLocation && !Test)
+        return Result;
+
+    if (Result)
+    {
+        if (!Test)
+        {
+            Actor->bJustTeleported = 1;
+            if (!bAttachedMove)
+                Actor->SetBase(nullptr, FVector(0.f, 0.f, 1.f), 1);
+            for (INT i = 0; i < Actor->Attached.Num(); i++)
+            {
+                AActor* Other = Actor->Attached[i];
+                if (Other && Other->AttachmentBone == NAME_None)
+                    FarMoveActor(Other, Other->Location + NewLocation - Actor->Location, 0, bNoCheck, 1);
+            }
+        }
+        if (Actor->OctreeNodes.Num() > 0 && Hash)
+            Hash->RemoveActor(Actor);
+        Actor->Location = NewLocation;
+    }
+    if (Actor->bCollideActors && Hash)
+        Hash->AddActor(Actor);
+    if (Result)
+        Actor->SetZone(Test, 0);
+    if (!InTick && Actor->MeshInstance)
+        Actor->MeshInstance->UpdateAttachments();
+    if (!Test)
+        Actor->ClearRenderData();
+    return Result;
 }
 
 INT ULevel::GetActorIndex(AActor* Actor)

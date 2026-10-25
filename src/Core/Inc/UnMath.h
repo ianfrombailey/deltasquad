@@ -240,6 +240,14 @@ struct FCoords
 
     // 0x00134538. the matrix that moves a point into these coordinates.
     FMatrix Matrix() const;
+    // these coordinates expressed in Other (inlined on the xbox)
+    FCoords operator*(const FCoords& Other) const;
+    // these coordinates turned back by a rotation: roll, then pitch, then yaw (inlined on the xbox)
+    FCoords operator/(const FRotator& Rot) const;
+    // the inverse of the axes, with the origin moved to match (inlined on the xbox)
+    FCoords Transpose() const;
+    // 0x001354bc. the rotation of orthogonal axes.
+    FRotator OrthoRotation() const;
 };
 
 inline FBox FBox::TransformBy(const FCoords& Coords) const
@@ -423,3 +431,30 @@ private:
 };
 
 extern FGlobalMath GMath;
+
+inline FCoords FCoords::operator*(const FCoords& Other) const
+{
+    const FVector P = Origin - Other.Origin;
+    return FCoords(FVector(P | Other.XAxis, P | Other.YAxis, P | Other.ZAxis),
+        FVector(XAxis | Other.XAxis, XAxis | Other.YAxis, XAxis | Other.ZAxis),
+        FVector(YAxis | Other.XAxis, YAxis | Other.YAxis, YAxis | Other.ZAxis),
+        FVector(ZAxis | Other.XAxis, ZAxis | Other.YAxis, ZAxis | Other.ZAxis));
+}
+
+inline FCoords FCoords::Transpose() const
+{
+    return FCoords(-FVector(Origin | XAxis, Origin | YAxis, Origin | ZAxis), FVector(XAxis.X, YAxis.X, ZAxis.X),
+        FVector(XAxis.Y, YAxis.Y, ZAxis.Y), FVector(XAxis.Z, YAxis.Z, ZAxis.Z));
+}
+
+inline FCoords FCoords::operator/(const FRotator& Rot) const
+{
+    const FVector Zero(0.f, 0.f, 0.f);
+    FCoords Result = *this * FCoords(Zero, FVector(1.f, 0.f, 0.f), FVector(0.f, GMath.CosTab(Rot.Roll), GMath.SinTab(Rot.Roll)),
+        FVector(0.f, 0.f - GMath.SinTab(Rot.Roll), GMath.CosTab(Rot.Roll)));
+    Result = Result * FCoords(Zero, FVector(GMath.CosTab(Rot.Pitch), 0.f, 0.f - GMath.SinTab(Rot.Pitch)), FVector(0.f, 1.f, 0.f),
+        FVector(GMath.SinTab(Rot.Pitch), 0.f, GMath.CosTab(Rot.Pitch)));
+    Result = Result * FCoords(Zero, FVector(GMath.CosTab(Rot.Yaw), 0.f - GMath.SinTab(Rot.Yaw), 0.f),
+        FVector(GMath.SinTab(Rot.Yaw), GMath.CosTab(Rot.Yaw), 0.f), FVector(0.f, 0.f, 1.f));
+    return Result;
+}

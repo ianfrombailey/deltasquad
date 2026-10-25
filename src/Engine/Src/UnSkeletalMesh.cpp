@@ -417,7 +417,7 @@ void ULodMesh::Serialize(FArchive& Ar)
         Ar << OldFaces;
     }
     Ar << Unknown68;
-    Ar << Unknown70 << Unknown7C << Unknown88;
+    Ar << Scale << Origin << RotOrigin;
     if (LodMeshVersion < 2)
     {
         TArray<_WORD> Skipped;
@@ -638,13 +638,13 @@ void USkeletalMesh::Serialize(FArchive& Ar)
     }
 
     if (LodMeshVersion > 7)
-        Ar << Unknown29C << Unknown2A8;
+        Ar << BoundsMinPad << BoundsMaxPad;
     if (!Ar.IsPersistent())
     {
         Ar << Unknown288;
         for (INT i = 0; i < 4; i++)
             Ar << Unknown1F0[i];
-        Ar << Unknown280;
+        Ar << RefBasesInverse;
     }
     if (Ar.Ver() >= 120)
         Ar << Unknown124;
@@ -1145,9 +1145,375 @@ void USkeletalMeshInstance::GetFrame(AActor* Owner, FLevelSceneNode* SceneNode, 
     ApplyAnimation(Owner, TaskFlag == 3);
 }
 
-void USkeletalMeshInstance::ApplyAnimation(const AActor* Owner, UBOOL bUnknown)
+namespace
 {
-    NOT_DECOMPILED(0x0004adcb);
+    // 0x0045fbdc and 0x0045fbe4: the pose the channels blend into
+    TArray<FQuat>   GAnimQuats;
+    TArray<FVector> GAnimPositions;
+
+    // 0x0004442f. twice the angle between two rotations.
+    FLOAT FQuatError(const FQuat& A, const FQuat& B)
+    {
+        DOUBLE Cosine = A.W * B.W + A.Z * B.Z + A.Y * B.Y + A.X * B.X;
+        if (Cosine < 0.0)
+            Cosine = -Cosine;
+        if (Cosine > 1.0)
+            Cosine = 1.0;
+        return static_cast<FLOAT>(acos(Cosine) * 2.0);
+    }
+
+    // eases a tween in and out (name invented)
+    FLOAT TweenCurve(FLOAT Alpha)
+    {
+        if (static_cast<DOUBLE>(Alpha) > 0.5)
+            return 1.f - (1.f - Alpha) * (1.f - Alpha) * 2.f;
+        return Alpha * Alpha * 2.f;
+    }
+}
+
+// 0x00044105
+void FSkelAnimSeq::GetRotPos(FQuat& Rot, FVector& Pos, INT TrackIndex, FLOAT Time) const
+{
+    const AnalogTrack& Track = Tracks[TrackIndex];
+    const INT NumKeys = Track.KeyTime.Num();
+    if (NumKeys < 2)
+    {
+        Rot = Track.KeyQuat[0].ToQuat();
+        Pos = Track.KeyPos[0].ToVector(Track.PosScale);
+        return;
+    }
+
+    // find the key the time falls after
+    INT Key = 0;
+    FLOAT Remaining = Time;
+    FLOAT KeyLength = 0.f;
+    UBOOL bFound = 0;
+    for (; Key < NumKeys; Key++)
+    {
+        KeyLength = Track.KeyTime[Key];
+        if (Remaining - KeyLength < 0.f)
+        {
+            bFound = 1;
+            break;
+        }
+        Remaining -= KeyLength;
+    }
+    if (!bFound)
+    {
+        // past the last key: wraps to the first
+        Key = 0;
+        KeyLength = Track.KeyTime[0];
+    }
+
+    if (Remaining > 0.f)
+    {
+        INT Next = Key + 1;
+        if (Next >= NumKeys)
+            Next = 0;
+        const FLOAT Alpha = Remaining / KeyLength;
+        if (Track.KeyQuat.Num() == 1)
+            Rot = Track.KeyQuat[0].ToQuat();
+        else
+            Rot = FQuat::Slerp(Track.KeyQuat[Key].ToQuat(), Track.KeyQuat[Next].ToQuat(), Alpha);
+        if (Track.KeyPos.Num() == 1)
+            Pos = Track.KeyPos[0].ToVector(Track.PosScale);
+        else
+        {
+            const FVector A = Track.KeyPos[Key].ToVector(Track.PosScale);
+            const FVector B = Track.KeyPos[Next].ToVector(Track.PosScale);
+            Pos = FVector((B.X - A.X) * Alpha + A.X, (B.Y - A.Y) * Alpha + A.Y, (B.Z - A.Z) * Alpha + A.Z);
+        }
+    }
+    else
+    {
+        Rot = Track.KeyQuat[Track.KeyQuat.Num() == 1 ? 0 : Key].ToQuat();
+        Pos = Track.KeyPos[Track.KeyPos.Num() == 1 ? 0 : Key].ToVector(Track.PosScale);
+    }
+}
+
+// 0x0004366c
+FMeshAnimLinkup* USkeletalMesh::GetLinkupFromSeq(const FSkelAnimSeq* Seq)
+{
+    if (!Seq)
+        return nullptr;
+    for (INT i = 0; i < AnimLinkups.Num(); i++)
+        if (AnimLinkups[i].Anim == Seq->Owner)
+            return &AnimLinkups[i];
+    return nullptr;
+}
+
+// 0x000456f9
+UBOOL USkeletalMeshInstance::ApplyAnimChannel(INT ChannelIndex)
+{
+    USkeletalMesh* SkelMesh = static_cast<USkeletalMesh*>(Mesh);
+    FAnimChannel& Channel = Channels[ChannelIndex];
+    UBOOL Result = 0;
+    const FSkelAnimSeq* Seq = static_cast<const FSkelAnimSeq*>(GetSequence(ChannelIndex));
+    if (Seq && Seq->Tracks.Num())
+    {
+        const FLOAT Blend = ChannelIndex == 0 ? 1.f : Channel.Alpha;
+        const FLOAT Time = Clamp(Channel.Frame, 0.f, 1.f) * static_cast<FLOAT>(Seq->NumFrames);
+        const FLOAT StartTime = Clamp(Channel.StartFrame, 0.f, 1.f) * static_cast<FLOAT>(Seq->NumFrames);
+        // how much of the remaining tween this update covers
+        FLOAT TweenStep;
+        if (Channel.TweenAlpha == 1.f)
+            TweenStep = 1.f;
+        else
+        {
+            const FLOAT Start = TweenCurve(Channel.StartTweenAlpha);
+            TweenStep = (TweenCurve(Channel.TweenAlpha) - Start) / (1.f - Start);
+        }
+        Result = 1;
+        const FMeshAnimLinkup* Linkup = SkelMesh->GetLinkupFromSeq(Seq);
+        for (INT Bone = Channel.StartBone; Bone < Channel.EndBone; Bone++)
+        {
+            const INT Track = Linkup->BoneMap[Bone];
+            if (Track < 0)
+            {
+                GAnimQuats[Bone] = SkelMesh->RefSkeleton[Bone].Orientation;
+                GAnimPositions[Bone] = SkelMesh->RefSkeleton[Bone].Position;
+                continue;
+            }
+            if (Channel.TweenAlpha == 0.f)
+            {
+                GAnimQuats[Bone] = CachedQuats[Bone];
+                GAnimPositions[Bone] = CachedPositions[Bone];
+                continue;
+            }
+            FQuat Rot;
+            FVector Pos;
+            Seq->GetRotPos(Rot, Pos, Track, Time);
+            if (Channel.TweenAlpha < 1.f && SkelMesh->MoveBone < Bone)
+            {
+                // while tweening, move from the last pose towards the new one by at most the step
+                FQuat StartRot;
+                FVector StartPos;
+                Seq->GetRotPos(StartRot, StartPos, Track, StartTime);
+                const FQuat Current = CachedQuats[Bone];
+                const FLOAT Angle = FQuatError(Current, Rot);
+                const FLOAT Allowed = Angle * TweenStep + FQuatError(Rot, StartRot);
+                if (Allowed < Angle)
+                    Rot = FQuat::Slerp(Current, Rot, Allowed / Angle);
+                const FVector CurrentPos = CachedPositions[Bone];
+                const FVector Delta = Pos - CurrentPos;
+                const FLOAT Distance = Delta.Size();
+                const FLOAT AllowedDistance = Distance * TweenStep + (StartPos - Pos).Size();
+                if (AllowedDistance < Distance)
+                    Pos = CurrentPos + Delta * (AllowedDistance / Distance);
+            }
+            if (Blend >= 1.f)
+            {
+                GAnimQuats[Bone] = Rot;
+                GAnimPositions[Bone] = Pos;
+            }
+            else
+            {
+                // the rotation blends by the eased tween times the blend, the position by the blend alone
+                GAnimQuats[Bone] = FQuat::Slerp(GAnimQuats[Bone], Rot, TweenCurve(Channel.TweenAlpha) * Blend);
+                FVector& Out = GAnimPositions[Bone];
+                Out = FVector(Out.X + (Pos.X - Out.X) * Blend, (Pos.Y - Out.Y) * Blend + Out.Y, (Pos.Z - Out.Z) * Blend + Out.Z);
+            }
+        }
+    }
+    Channel.StartFrame = Channel.Frame;
+    Channel.StartTweenAlpha = Channel.TweenAlpha;
+    return Result;
+}
+
+// 0x0004adcb
+void USkeletalMeshInstance::ApplyAnimation(const AActor* Owner, UBOOL bRootOnly)
+{
+    USkeletalMesh* SkelMesh = static_cast<USkeletalMesh*>(Mesh);
+    const INT NumBones = SkelMesh->RefSkeleton.Num();
+    if (CachedQuats.Num() != NumBones || CachedPositions.Num() != NumBones)
+    {
+        Unknown61 = 0;
+        CachedQuats.Set(NumBones);
+        CachedPositions.Set(NumBones);
+    }
+    if (SpaceBases.Num() != NumBones)
+    {
+        Unknown61 = 0;
+        SpaceBases.Set(NumBones);
+    }
+    CachedMeshToWorld = MeshToWorld();
+
+    if (SkelMesh->RefBasesInverse.Num() == 0)
+    {
+        // the reference pose in mesh space, inverted
+        Unknown61 = 0;
+        TArray<FMatrix> RefBases;
+        RefBases.Set(NumBones);
+        SkelMesh->RefBasesInverse.Set(NumBones);
+        for (INT i = 0; i < SkelMesh->RefSkeleton.Num(); i++)
+        {
+            const FMeshBone& Bone = SkelMesh->RefSkeleton[i];
+            RefBases[i] = FQuatRotationTranslationMatrix(Bone.Orientation, Bone.Position);
+            if (i > 0)
+                RefBases[i] = RefBases[i] * RefBases[Bone.ParentIndex];
+            SkelMesh->RefBasesInverse[i] = RefBases[i].Inverse();
+        }
+    }
+    SkelMesh->ActualizeAnimLinkups();
+
+    if (bRootOnly)
+    {
+        CachedQuats[0] = SkelMesh->RefSkeleton[0].Orientation;
+        CachedPositions[0] = SkelMesh->RefSkeleton[0].Position;
+        for (INT i = 0; i < Channels.Num(); i++)
+        {
+            const FAnimChannel& Channel = Channels[i];
+            if (!IsChannelActive(i, -1) || Unknown11C || Channel.StartBone != 0 || Channel.EndBone <= 0)
+                continue;
+            const FSkelAnimSeq* Seq = static_cast<const FSkelAnimSeq*>(GetSequence(i));
+            if (!Seq || !Seq->Tracks.Num())
+                continue;
+            const INT Track = SkelMesh->GetLinkupFromSeq(Seq)->BoneMap[0];
+            if (Track >= 0)
+                Seq->GetRotPos(CachedQuats[0], CachedPositions[0], Track, static_cast<FLOAT>(Seq->NumFrames) * Clamp(Channel.Frame, 0.f, 1.f));
+        }
+        SpaceBases[0] = FQuatRotationTranslationMatrix(CachedQuats[0], CachedPositions[0]);
+        return;
+    }
+    if (Unknown61)
+        return;
+
+    if (GAnimQuats.Num() < NumBones)
+    {
+        GAnimQuats.Set(NumBones);
+        GAnimPositions.Set(NumBones);
+    }
+    UBOOL bAnimated = 0;
+    if (!Unknown11C)
+    {
+        for (INT i = 0; i < Channels.Num(); i++)
+            if (IsChannelActive(i, -1) && ApplyAnimChannel(i))
+                bAnimated = 1;
+    }
+    if (bAnimated)
+    {
+        for (INT i = 0; i < CachedQuats.Num(); i++)
+            CachedQuats[i] = GAnimQuats[i];
+        for (INT i = 0; i < CachedPositions.Num(); i++)
+            CachedPositions[i] = GAnimPositions[i];
+    }
+    else
+    {
+        for (INT i = 0; i < SkelMesh->RefSkeleton.Num(); i++)
+        {
+            CachedQuats[i] = SkelMesh->RefSkeleton[i].Orientation;
+            CachedPositions[i] = SkelMesh->RefSkeleton[i].Position;
+        }
+    }
+
+    // bones to mesh space, and the box around the bones below the root motion bone
+    const INT FirstBoxBone = SkelMesh->MoveBone + 1;
+    for (INT i = 0; i < SkelMesh->RefSkeleton.Num(); i++)
+    {
+        FMatrix& Base = SpaceBases[i];
+        Base = FQuatRotationTranslationMatrix(CachedQuats[i], CachedPositions[i]);
+        const INT Parent = SkelMesh->RefSkeleton[i].ParentIndex;
+        // children of the root motion bone stay where they are
+        if (i > 0 && Parent != SkelMesh->MoveBone)
+            Base = Base * SpaceBases[Parent];
+        if (Directors.Num())
+            NOT_DECOMPILED(0x00045d17); // ApplyDirector on the bone's director when one of its flags at +0x48 is set
+        const FVector Origin(Base.M[3][0], Base.M[3][1], Base.M[3][2]);
+        if (i == FirstBoxBone)
+        {
+            BoundingBox.Max = Origin;
+            BoundingBox.Min = Origin;
+        }
+        else if (i > FirstBoxBone)
+        {
+            if (Origin.X < BoundingBox.Min.X) BoundingBox.Min.X = Origin.X; else if (Origin.X > BoundingBox.Max.X) BoundingBox.Max.X = Origin.X;
+            if (Origin.Y < BoundingBox.Min.Y) BoundingBox.Min.Y = Origin.Y; else if (Origin.Y > BoundingBox.Max.Y) BoundingBox.Max.Y = Origin.Y;
+            if (Origin.Z < BoundingBox.Min.Z) BoundingBox.Min.Z = Origin.Z; else if (Origin.Z > BoundingBox.Max.Z) BoundingBox.Max.Z = Origin.Z;
+        }
+    }
+
+    // 0x003cc720 and 0x004321dc: the box is scaled up and padded
+    const FLOAT BoxScale = 1.2f;
+    const FVector BoxPad(1.f, 1.f, 1.f);
+    BoundingBox.Min = BoundingBox.Min * BoxScale;
+    BoundingBox.Max = BoundingBox.Max * BoxScale;
+    BoundingBox.Min = BoundingBox.Min - (SkelMesh->BoundsMinPad + BoxPad);
+    BoundingBox.Max = SkelMesh->BoundsMaxPad + BoxPad + BoundingBox.Max;
+    const FVector Extent = BoundingBox.Max - BoundingBox.Min;
+    const FVector Center = (BoundingBox.Min + BoundingBox.Max) * 0.5f;
+    BoundingSphere.X = Center.X;
+    BoundingSphere.Y = Center.Y;
+    BoundingSphere.Z = Center.Z;
+    BoundingSphere.W = Extent.Size() * 0.5f;
+
+    if (Owner->ActorRenderData)
+        NOT_DECOMPILED(0x0004bd5b); // the render data's world box and sphere, from the box above
+
+    bTween = 1;
+    Unknown61 = 1;
+    Unknown179 = 0;
+}
+
+// 0x000436a3
+FMatrix USkeletalMeshInstance::GetBoneCoords(INT BoneIndex, INT Space)
+{
+    // pose the bones first when they are stale
+    if (SpaceBases.Num() == 0 || !Unknown61)
+    {
+        if (BoneIndex < 0)
+            return Space == 0 ? MeshToWorld() : FMatrix::Identity;
+        if (Actor)
+            GetFrame(Actor, nullptr, nullptr, 0, BoneIndex, 2);
+    }
+    if (BoneIndex >= 0 && BoneIndex < SpaceBases.Num())
+        return Space == 0 ? SpaceBases[BoneIndex] * MeshToWorld() : SpaceBases[BoneIndex];
+    return Space == 0 ? MeshToWorld() : FMatrix::Identity;
+}
+
+// 0x00047fc8
+FMatrix USkeletalMeshInstance::GetBoneCoords(FName BoneName, INT Space)
+{
+    FMatrix Offset = FMatrix::Identity;
+    const INT BoneIndex = Mesh ? static_cast<USkeletalMesh*>(Mesh)->MatchRefBone(BoneName, &Offset) : -1;
+    return Offset * GetBoneCoords(BoneIndex, Space);
+}
+
+// 0x00048391
+FVector USkeletalMeshInstance::GetBonePosition(FName BoneName, INT Space)
+{
+    const FMatrix Coords = GetBoneCoords(BoneName, Space);
+    return FVector(Coords.M[3][0], Coords.M[3][1], Coords.M[3][2]);
+}
+
+// 0x0003fbee
+FMatrix ULodMeshInstance::MeshToWorld()
+{
+    ULodMesh* LodMesh = static_cast<ULodMesh*>(Mesh);
+    FVector Location = GetActor()->Location;
+    const FVector Scale = LodMesh->Scale * GetActor()->DrawScale3D * GetActor()->DrawScale;
+    FMatrix Result = FScaleMatrix(Scale);
+    if (!bIgnoreMeshOffset)
+    {
+        if (!Unknown74)
+        {
+            const FVector Origin = -LodMesh->Origin;
+            Result.M[3][0] = Origin.X;
+            Result.M[3][1] = Origin.Y;
+            Result.M[3][2] = Origin.Z;
+        }
+        if (!LodMesh->RotOrigin.IsZero())
+            Result = Result * FRotationTranslationMatrix(LodMesh->RotOrigin, FVector(0.f, 0.f, 0.f));
+        if (!GetActor()->bAlignBottom)
+            Location = Location + GetActor()->PrePivot;
+        else
+        {
+            // sits the mesh on the bottom of the collision cylinder
+            const FMatrix Rotation = FRotationTranslationMatrix(GetActor()->Rotation, FVector(0.f, 0.f, 0.f));
+            const FLOAT Height = static_cast<FLOAT>(GetActor()->CollisionHeight + 5.85);
+            Location = Location - FVector(Rotation.M[2][0], Rotation.M[2][1], Rotation.M[2][2]) * Height;
+        }
+    }
+    return Result * FRotationTranslationMatrix(GetActor()->Rotation, Location);
 }
 
 UBOOL UMeshInstance::PointCheck(FCheckResult& Result, AActor* Owner, const FVector& Location, const FVector& Extent, DWORD ExtraNodeFlags)

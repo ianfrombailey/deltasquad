@@ -21,6 +21,19 @@ FGlobalMath::FGlobalMath()
         SqrtFLOAT[i] = appSqrt(i * (1.f / 16384.f));
 }
 
+// 0x001354bc. truncates.
+FRotator FCoords::OrthoRotation() const
+{
+    const double Scale = 32768.0 / 3.141592653589793;
+    FRotator R;
+    R.Pitch = static_cast<INT>(atan2(static_cast<double>(XAxis.Z), static_cast<double>(appSqrt(XAxis.X * XAxis.X + XAxis.Y * XAxis.Y))) * Scale);
+    R.Yaw = static_cast<INT>(atan2(static_cast<double>(XAxis.Y), static_cast<double>(XAxis.X)) * Scale);
+    R.Roll = 0;
+    const FCoords S = GMath.UnitCoords / R;
+    R.Roll = static_cast<INT>(atan2(static_cast<double>(ZAxis | S.YAxis), static_cast<double>(YAxis | S.YAxis)) * Scale);
+    return R;
+}
+
 // 0x00133a41. truncates; roll is always 0.
 FRotator FVector::Rotation() const
 {

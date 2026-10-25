@@ -208,6 +208,7 @@ python3 tools/gen_layouts.py layouts.json generate Core Engine Gameplay CTGame C
 - `Let` writes through None into a scratch buffer. It is 8 bytes on the Xbox and 1024 here. Statement and switch buffers clear `sizeof(FString)` bytes, which is the 8 bytes the Xbox clears.
 - The script debugger hooks (`0x45a764`) are left out. Nothing in the game sets that pointer.
 - The `==` and `!=` natives for ints and objects share one body on the Xbox. They are split here so object pointers compare at full width.
+- Karma's pointer-keyed hash (`HashInt`, 0x189260) takes the key modulo the table size as a signed int. Here the modulo is unsigned, since the low 32 bits of a 64-bit pointer can be negative. Xbox addresses give the same index either way.
 
 ## Platform deviations
 

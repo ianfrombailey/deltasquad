@@ -332,6 +332,8 @@ public:
     DECLARE_FUNCTION(execSetScriptingPriority)
     DECLARE_FUNCTION(execBeginPawnRevive)
     DECLARE_FUNCTION(execAdjustAim)
+
+#include "CppText/ACTBot.h"
 };
 
 class UCTDamageType : public UDamageType
@@ -1009,6 +1011,8 @@ public:
     ACTBot* Bot;
     BITFIELD Enabled : 1;
     UGoalQueue* Goals;
+
+#include "CppText/UStateObject.h"
 };
 
 class UStateAbstractAttack : public UStateObject
@@ -1217,6 +1221,8 @@ class UStateScriptWrapper : public UStateObject
 public:
     FLOAT Priority;
     FName WrappedState;
+
+#include "CppText/UStateScriptWrapper.h"
 };
 
 class UStateSimpleAttack : public UStateAbstractAttack

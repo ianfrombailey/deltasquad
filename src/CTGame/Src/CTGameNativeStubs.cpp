@@ -27,18 +27,6 @@ void ACTBot::execAssignToSquad(FFrame& Stack, RESULT_DECL)
     NOT_DECOMPILED(0x00207632);
 }
 
-// 0x0020f960
-void ACTBot::execGetState(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x0020f960);
-}
-
-// 0x0020f9db
-void ACTBot::execGetWrapperState(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x0020f9db);
-}
-
 // 0x0020f8b9
 void ACTBot::execForceState(FFrame& Stack, RESULT_DECL)
 {
@@ -79,12 +67,6 @@ void ACTBot::execAddScriptedGotoGoal(FFrame& Stack, RESULT_DECL)
 void ACTBot::execAddScriptedShootGoal(FFrame& Stack, RESULT_DECL)
 {
     NOT_DECOMPILED(0x0020d07c);
-}
-
-// 0x001ff737
-void ACTBot::execSetScriptingPriority(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x001ff737);
 }
 
 // 0x00207f92

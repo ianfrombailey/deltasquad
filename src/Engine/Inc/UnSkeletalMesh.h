@@ -486,6 +486,9 @@ public:
     FLOAT               Unknown58;
     TArray<AnalogTrack> Tracks;
     UMeshAnimation*     Owner;
+
+    // 0x00044105. a track's rotation and position at a time in frames, between the keys around it.
+    void GetRotPos(FQuat& Rot, FVector& Pos, INT Track, FLOAT Time) const;
 };
 
 // a request to play a sequence on a channel, as the anim natives build it
