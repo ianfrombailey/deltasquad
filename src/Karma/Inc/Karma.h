@@ -737,6 +737,8 @@ FLOAT MeVector3Normalize(FLOAT* V);
 void MeVector3PlaneSpace(const FLOAT* N, FLOAT* P, FLOAT* Q);
 // the rotation of TM as a quaternion, w first
 void MeQuaternionFromTM(FLOAT* Q, const FLOAT* TM);
+// sets the rotation of TM from a unit quaternion, w first
+void MeQuaternionToTM(FLOAT* TM, const FLOAT* Q);
 
 // ---------------------------------------------------------------------------------------------- dictionaries
 
@@ -982,6 +984,11 @@ void     MdtBodySetCenterOfMassRelativePosition(MdtBody* Body, const FLOAT* Pos)
 void     MdtBodySetLinearVelocityDamping(MdtBody* Body, FLOAT Damping);
 void     MdtBodySetAngularVelocityDamping(MdtBody* Body, FLOAT Damping);
 void     MdtBodySetFastSpinAxis(MdtBody* Body, FLOAT X, FLOAT Y, FLOAT Z);
+void     MdtBodyGetPosition(MdtBody* Body, FLOAT* Pos);
+void     MdtBodySetPosition(MdtBody* Body, FLOAT X, FLOAT Y, FLOAT Z);
+void     MdtBodySetQuaternion(MdtBody* Body, FLOAT W, FLOAT X, FLOAT Y, FLOAT Z);
+void     MdtBodySetLinearVelocity(MdtBody* Body, FLOAT X, FLOAT Y, FLOAT Z);
+void     MdtBodySetAngularVelocity(MdtBody* Body, FLOAT X, FLOAT Y, FLOAT Z);
 void     MdtBodySetFlag4(MdtBody* Body);
 void     MdtBodySetFlag8(MdtBody* Body);
 void     MdtBodyClearFlag8(MdtBody* Body);

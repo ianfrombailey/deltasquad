@@ -7,7 +7,7 @@
     // 0x000eb755
     UBOOL ShouldTrace(AActor* SourceActor, DWORD TraceFlags) override;
     // 0x000ebc36. hurt pawns (health level below 2) limp when health affects gameplay.
-    UBOOL UseWoundedAnims() { return HealthAffectsGameplay && HealthLevel < 2; }
+    UBOOL UseWoundedAnims() const { return HealthAffectsGameplay && HealthLevel < 2; }
     // 0x0011a057
     void physFalling(FLOAT DeltaTime, INT Iterations) override;
     // 0x00112cfd
@@ -37,6 +37,10 @@
     INT GetTeamIndex() const;
     // 0x000ebe1c. CT's name. what the pawn's team thinks of the other team; 0 when either has no team.
     BYTE GetRelationTowards(INT OtherTeam) const;
+    // 0x000ed504. CT's name. made by the instigator, or the pawn itself when it has none.
+    UStimulus* GenerateStimulus(BYTE Type, const FVector& InLocation) override;
+    // 0x000326a8. CT's name. the controller receives it.
+    void ReceiveStimulus(UStimulus* Stimulus) override;
     // 0x000ed765. CT's name. 1 towards nobody.
     BYTE GetRelationTowards(const APawn* Other) const;
     // 0x000ed58c. CT's name. the audio table's sound for the cue, unless one played for the cue under MinInterval
@@ -65,6 +69,44 @@
     void processHitWall(const FVector& HitNormal, AActor* HitActor, BYTE Unknown) override;
     // 0x00117cb4. CT's name.
     void processLanded(const FVector& HitNormal, AActor* HitActor, FLOAT RemainingTime, INT Iterations) override;
+    // 0x00112f2d. CT's name. a spider lines up with its floor and the controller's view.
+    FRotator FindSlopeRotation(const FVector& FloorNormal, const FRotator& NewRotation) override;
+    // 0x00117b87. CT's name. carries on moving for the rest of the tick in the new physics mode.
+    void startNewPhysics(FLOAT DeltaTime, INT Iterations);
+    // 0x000eb6ac. CT's name.
+    UBOOL IsHumanControlled() const;
+    // 0x000eb6ce. CT's name.
+    UBOOL IsLocallyControlled() const;
+    // 0x00110184. CT's name. a karma model without a body follows the pawn.
+    void UpdateSphyll();
+    // 0x001113c2. CT's name.
+    void stepUp(const FVector& GravDir, const FVector& DesiredDir, const FVector& Delta, FCheckResult& Hit) override;
+    // 0x001141bf. CT's name. accelerates towards AccelDir up to MaxSpeed, with friction and braking.
+    void calcVelocity(const FVector& AccelDir, FLOAT DeltaTime, FLOAT MaxSpeed, FLOAT Friction, INT bFluid, INT bBrake,
+        INT bBuoyant);
+    // 0x00111192. CT's name. the speed scale for moving along Dir: crouched, wounded or walking, the weapon's, and
+    // slower backwards and sideways.
+    FLOAT SpeedFactor(const FVector& Dir) const;
+    // 0x00110874. CT's name. the weapon's speed for human players, else 1.
+    FLOAT GetWeaponSpeedModifier() const;
+    // 0x00113bf7. CT's name. the move with ledges the pawn should not walk off taken out.
+    FVector CheckForLedges(const FVector& AccelDir, const FVector& Delta, const FVector& GravDir, INT& bCheckedFall,
+        INT& bMustJump);
+    // 0x000fd7c5
+    void eventSetWalking(UBOOL bNewIsWalking)
+    {
+        static FName NAME_SetWalking(TEXT("SetWalking"), FNAME_Intrinsic);
+        struct { UBOOL bNewIsWalking; } Parms{bNewIsWalking};
+        ProcessEvent(FindFunctionChecked(NAME_SetWalking), &Parms);
+    }
+    // 0x00116bb8. CT's name.
+    void physWalking(FLOAT DeltaTime, INT Iterations);
+    // 0x00118446. CT's name.
+    void physSwimming(FLOAT DeltaTime, INT Iterations);
+    // 0x00115895. CT's name.
+    void physFlying(FLOAT DeltaTime, INT Iterations);
+    // 0x0011943e. CT's name.
+    void physSpider(FLOAT DeltaTime, INT Iterations);
     // 0x00118f43. CT's name.
     void startSwimming(FVector OldLocation, FVector OldVelocity, FLOAT TimeTick, FLOAT RemainingTime, INT Iterations);
     // 0x00113708

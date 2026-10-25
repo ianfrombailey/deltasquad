@@ -370,6 +370,8 @@ public:
     UClass* IdleInfoClass;
     FStringNoInit IdleInfoClassName;
     UClass* FootstepInfoClass;
+
+#include "CppText/ACTPawn.h"
 };
 
 class ACTPlayer : public APlayerController

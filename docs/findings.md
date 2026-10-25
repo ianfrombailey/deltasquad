@@ -238,6 +238,9 @@ python3 tools/gen_layouts.py layouts.json generate Core Engine Gameplay CTGame C
 - Karma collision data before version 113 reads the sphere array twice. The second read replaces the first.
 - The game's aligned allocator for Karma rounds the size up to the alignment but returns an unaligned block.
 - The game's Karma message handler sends info, warning and debug messages to the info output, and checks them all against the info level.
+- `AController::CanHear` treats a noise past its full-volume range as `(distance - range) * loudness / (max range - range)`, which grows with distance up to the max range.
+- `AController::CanHear` tests adjacent zones with a 32-bit `1 << zone` sign-extended to 64 bits. Zones 32 to 63 test the bits of zones 0 to 31, and zone 31 sets all of the upper half.
+- `PlaySound` uses only the sound, `Attenuate` and the sound's `Looping` flag. `Slot`, `Volume`, `bNoOverride`, `Radius` and `Pitch` are read and ignored. `PlayOwnedSound` ignores `Slot`, `Volume` and `Attenuate`, and sets flag `0x2000` from `bNoOverride`.
 - `UdpLink.BindPort` sets the socket to 0 when binding fails. Later calls then see a socket and fail with "already bound".
 - `UVisionMode`'s V size returns the U size of its shader's first texture. Both vtable slots point at the same function.
 - `LoadMap`'s timer keeps a second double next to the time that is never set, so the second value of each lap is garbage. The logs only print the first, and the port leaves the second out.

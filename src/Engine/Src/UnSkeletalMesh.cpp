@@ -1957,9 +1957,11 @@ void UAnimNotify_Scripted::Notify(UMeshInstance* Instance, AActor* Owner)
     NOT_DECOMPILED(0x00046d03);
 }
 
+// played by the audio subsystem, so a server without one hears nothing
 void UAnimNotify_Sound::Notify(UMeshInstance* Instance, AActor* Owner)
 {
-    NOT_DECOMPILED(0x00046c61);
+    if (Sound && Owner && Owner->XLevel->Engine->Audio)
+        NOT_DECOMPILED(0x00072a93);
 }
 
 void UAnimNotify_SoundCue::Notify(UMeshInstance* Instance, AActor* Owner)

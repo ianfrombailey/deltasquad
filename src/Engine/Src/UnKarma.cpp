@@ -788,28 +788,31 @@ namespace
                 KTagJoinedActors(Actor1, 0);
         }
     }
+}
 
-    // 0x00086ca0. name invented. destroys the constraint's MdtConstraint and retags what its first actor is joined to.
-    void KTermConstraintKarma(AKConstraint* Constraint)
-    {
-        if (!KGData)
-            return;
-        MdtConstraint* MdtCon = Constraint->getKConstraint();
-        if (!MdtCon)
-            return;
-        // PHYS_Karma
-        if (Constraint->Physics == 13)
-            Constraint->Physics = 0;
-        else
-            GLog->Logf(TEXT("(Karma:) KConstraint with Physics != Karma but an MdtConstraint."));
-        AActor* Actor1 = Constraint->KConstraintActor1;
-        MdtConstraintDisable(MdtCon);
-        MdtConstraintDestroy(MdtCon);
-        Constraint->KConstraintData = nullptr;
-        if (Actor1 && !Actor1->bDeleteMe)
-            KTagJoinedActors(Actor1, 1);
-    }
+// 0x00086ca0. name invented. destroys the constraint's MdtConstraint and retags what its first actor is joined to.
+void KTermConstraintKarma(AKConstraint* Constraint)
+{
+    if (!KGData)
+        return;
+    MdtConstraint* MdtCon = Constraint->getKConstraint();
+    if (!MdtCon)
+        return;
+    // PHYS_Karma
+    if (Constraint->Physics == 13)
+        Constraint->Physics = 0;
+    else
+        GLog->Logf(TEXT("(Karma:) KConstraint with Physics != Karma but an MdtConstraint."));
+    AActor* Actor1 = Constraint->KConstraintActor1;
+    MdtConstraintDisable(MdtCon);
+    MdtConstraintDestroy(MdtCon);
+    Constraint->KConstraintData = nullptr;
+    if (Actor1 && !Actor1->bDeleteMe)
+        KTagJoinedActors(Actor1, 1);
+}
 
+namespace
+{
     // 0x000874d3. name invented. terminates every KConstraint actor's constraint on the body.
     void KTermBodyConstraints(MdtBody* Body)
     {
@@ -1120,6 +1123,12 @@ void KInitSkeletonKarma(USkeletalMeshInstance* Instance)
         KGMDestroyGeometry(KGData->AssetFactory, Unused[i]);
 }
 
+// 0x000912a5. name invented.
+void KInitConstraintKarma(AKConstraint* Constraint)
+{
+    NOT_DECOMPILED(0x000912a5);
+}
+
 // 0x00091192. sets up the karma parts of an actor in a level with karma.
 void KInitActorKarma(AActor* Actor)
 {
@@ -1137,11 +1146,65 @@ void KInitActorKarma(AActor* Actor)
         if (!Constraint->KConstraintActor1 && !Constraint->KConstraintActor2)
             Constraint->Physics = 0;
         else if (Constraint->Physics == 13)
-            NOT_DECOMPILED(0x000912a5);
+            KInitConstraintKarma(Constraint);
         return;
     }
     if (Actor->bBlockKarma)
         NOT_DECOMPILED(0x0008c235);
     if (Actor->Physics == 13)
         NOT_DECOMPILED(0x00090c0f);
+}
+
+// 0x000871bc. the simulation moves the body; this applies a state the script hands over in KUpdateState, easing the
+// body towards a close position. the velocity stays only while the body is awake and karma runs.
+void AActor::physKarma(FLOAT DeltaTime)
+{
+    if (!XLevel->KarmaWorld)
+    {
+        GLog->Logf(TEXT("(Karma:) AActor::physKarma: No Karma MdtWorld found."));
+        return;
+    }
+    McdModel* Model = getKModel();
+    if (!Model)
+        return;
+    MdtBody* Body = McdModelGetBody(Model);
+    if (!Body)
+        return;
+
+    FKRigidBodyState NewState;
+    if (eventKUpdateState(NewState))
+    {
+        const FQuat& Q = NewState.Quaternion;
+        const FLOAT QuatSize = Q.W * Q.W + Q.X * Q.X + Q.Y * Q.Y + Q.Z * Q.Z;
+        if (0.001f > Abs(QuatSize))
+        {
+            GLog->Logf(TEXT("Invalid zero quaternion set for body. (%s)"), GetName());
+            return;
+        }
+        if (!(Abs(QuatSize - 1.f) < 0.001f))
+        {
+            GLog->Logf(TEXT("Quaternion (%f %f %f %f) with non-unit magnitude detected. (%s)"), Q.W, Q.X, Q.Y, Q.Z, GetName());
+            return;
+        }
+        if (!MdtBodyIsEnabled(Body))
+            MdtBodyEnable(Body);
+
+        FVector BodyPos;
+        MdtBodyGetPosition(Body, &BodyPos.X);
+        const FVector NewPos(NewState.Position.X * 0.02f, NewState.Position.Y * 0.02f, NewState.Position.Z * 0.02f);
+        FVector SetPos = NewPos;
+        FVector Correction(0.f, 0.f, 0.f);
+        if ((NewPos - BodyPos).SizeSquared() < 0.35f)
+        {
+            SetPos = BodyPos * 0.8f + NewPos * 0.2f;
+            Correction = NewPos - SetPos;
+        }
+        MdtBodySetPosition(Body, SetPos.X, SetPos.Y, SetPos.Z);
+        MdtBodySetQuaternion(Body, Q.W, Q.X, Q.Y, Q.Z);
+        MdtBodySetLinearVelocity(Body, NewState.LinVel.X * 0.02f + Correction.X, NewState.LinVel.Y * 0.02f + Correction.Y,
+            NewState.LinVel.Z * 0.02f + Correction.Z);
+        MdtBodySetAngularVelocity(Body, NewState.AngVel.X, NewState.AngVel.Y, NewState.AngVel.Z);
+    }
+    if (!MdtBodyIsEnabled(Body) || !KGData->Unknown15024)
+        Velocity = FVector(0.f, 0.f, 0.f);
 }

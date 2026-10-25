@@ -63,12 +63,6 @@ void AActor::execSetStaticMesh(FFrame& Stack, RESULT_DECL)
     NOT_DECOMPILED(0x000dfce2);
 }
 
-// 0x000dfd3b
-void AActor::execSetDrawType(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000dfd3b);
-}
-
 // 0x00112d22
 void AActor::execMoveSmooth(FFrame& Stack, RESULT_DECL)
 {
@@ -79,12 +73,6 @@ void AActor::execMoveSmooth(FFrame& Stack, RESULT_DECL)
 void AActor::execAutonomousPhysics(FFrame& Stack, RESULT_DECL)
 {
     NOT_DECOMPILED(0x00110912);
-}
-
-// 0x000dfbf6
-void AActor::execSetBase(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000dfbf6);
 }
 
 // 0x000e9f2c
@@ -187,12 +175,6 @@ void AActor::execDebugUnclock(FFrame& Stack, RESULT_DECL)
 void AActor::execFinishInterpolation(FFrame& Stack, RESULT_DECL)
 {
     NOT_DECOMPILED(0x000df6c3);
-}
-
-// 0x0011089a
-void AActor::execSetPhysics(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x0011089a);
 }
 
 // 0x0007e3c5
@@ -507,12 +489,6 @@ void AActor::execFastTrace(FFrame& Stack, RESULT_DECL)
     NOT_DECOMPILED(0x000e10bc);
 }
 
-// 0x000e066c
-void AActor::execPlaySound(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e066c);
-}
-
 // 0x000e05d8
 void AActor::execPauseSound(FFrame& Stack, RESULT_DECL)
 {
@@ -529,12 +505,6 @@ void AActor::execIsSoundPaused(FFrame& Stack, RESULT_DECL)
 void AActor::execIsSoundActive(FFrame& Stack, RESULT_DECL)
 {
     NOT_DECOMPILED(0x000e04ef);
-}
-
-// 0x000e085e
-void AActor::execPlayOwnedSound(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e085e);
 }
 
 // 0x000e094f
@@ -559,12 +529,6 @@ void AActor::execStopFeedbackEffect(FFrame& Stack, RESULT_DECL)
 void AActor::execForceFeedbackSupported(FFrame& Stack, RESULT_DECL)
 {
     NOT_DECOMPILED(0x000e9c66);
-}
-
-// 0x0010a5e0
-void AActor::execPostStimulusToWorld(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x0010a5e0);
 }
 
 // 0x0010a63c
@@ -2061,12 +2025,6 @@ void APawn::execForceCrouch(FFrame& Stack, RESULT_DECL)
     NOT_DECOMPILED(0x000f061d);
 }
 
-// 0x000ed988
-void APawn::execPlayOwnedCue(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000ed988);
-}
-
 // 0x000eda0d
 void APawn::execGetSoundFromCue(FFrame& Stack, RESULT_DECL)
 {
@@ -2305,12 +2263,6 @@ void ASquadMarker::execGetMarkerSpotLocation(FFrame& Stack, RESULT_DECL)
 void ASquadMarker::execUnderwayCallback(FFrame& Stack, RESULT_DECL)
 {
     NOT_DECOMPILED(0x000f8542);
-}
-
-// 0x000c5027
-void UStimulus::execGroup(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000c5027);
 }
 
 // 0x000e13ae

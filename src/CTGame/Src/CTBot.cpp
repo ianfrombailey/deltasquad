@@ -153,3 +153,100 @@ UBOOL ACTBot::CanPathTo(APawn* Other)
     NOT_DECOMPILED(0x000a6842);
     return 0;
 }
+
+void ACTBot::ReceiveStimulus(UStimulus* Stimulus)
+{
+    if (bDeleteMe || !Pawn || Pawn->eventIsDeadOrIncapacitated())
+        return;
+    TimeOfLastStimulus = Level->TimeSeconds;
+    switch (Stimulus->Group())
+    {
+    // SG_WeaponFire, SG_WeaponHit, SG_Explosion, SG_GrenadeBounce, SG_Died, SG_Damaged
+    case 0:
+    case 1:
+    case 4:
+    case 5:
+    case 6:
+    case 10:
+        TimeOfLastBattleStimulus = Level->TimeSeconds;
+        break;
+    }
+    if (Stimulus->Group() == 6)
+        ClearStimuliFromInstigator(Stimulus->Instigator);
+    // SF_PassToSquad
+    if ((Stimulus->Flags() & 2) && Pawn && Pawn->Squad)
+        Pawn->Squad->ReceiveStimulus(Stimulus);
+    // SF_ProcessImmediately
+    if ((Stimulus->Flags() & 1) && ProcessStimulus(Stimulus))
+        return;
+    UnprocessedStimuli.AddItem(Stimulus);
+    Stimulus->RefCount++;
+}
+
+void ACTBot::ClearStimuliFromInstigator(APawn* StimInstigator)
+{
+    for (INT i = 0; i < UnprocessedStimuli.Num(); i++)
+    {
+        UStimulus* Stimulus = UnprocessedStimuli[i];
+        if (Stimulus->Instigator == StimInstigator && Stimulus->Group() != 6)
+            Stimulus->StimType = 0;
+    }
+}
+
+UBOOL ACTBot::ProcessStimulus(UStimulus* Stimulus)
+{
+    NOT_DECOMPILED(0x0020ecb9);
+    return 0;
+}
+
+void ACTBot::ForceState(UClass* StateClass, UBOOL bCreateIfNotFound, FLOAT TimeLength)
+{
+    StateWasForced = 1;
+    NextDecisionTime = TimeLength;
+    UStateObject* Found = nullptr;
+    for (INT i = 0; i < States.Num(); i++)
+    {
+        if (States[i]->GetClass() == StateClass)
+        {
+            Found = States[i];
+            break;
+        }
+    }
+    if (Found)
+        NextState = Found;
+    else if (bCreateIfNotFound)
+        NextState = AddStateObject(StateClass);
+    if (!CurrentState)
+    {
+        CurrentState = NextState;
+        // SP_Activate
+        Phase = 1;
+    }
+    else
+    {
+        // SP_Shutdown
+        Phase = 3;
+    }
+}
+
+// 0x0020f8b9
+void ACTBot::execForceState(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(UClass, StateToForce);
+    P_GET_UBOOL(bCreateIfNotFound);
+    P_GET_FLOAT_OPTX(TimeLength, 1e10f);
+    P_FINISH;
+    if (!bDeleteMe)
+        ForceState(StateToForce, bCreateIfNotFound, TimeLength);
+}
+
+// 0x002076a6
+void ACTBot::execUnForceState(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    if (!bDeleteMe)
+    {
+        StateWasForced = 0;
+        NextDecisionTime = 0.f;
+    }
+}

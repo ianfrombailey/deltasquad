@@ -20,13 +20,22 @@ UBOOL AController::InCombat() const
 USound* APawn::PlayOwnedCue(BYTE Cue, FLOAT MinInterval)
 {
     USound* Sound = GetSoundFromCue(Cue, MinInterval, 1);
-    const INT Slot = Controller && Controller->InCombat() ? 0x200 : 0;
+    const INT Flags = Controller && Controller->InCombat() ? 0x200 : 0;
     if (Sound)
     {
         MostRecentCue = Cue;
-        PlayOwnedSound(Sound, Slot);
+        PlayOwnedSound(Sound, Flags);
     }
     return Sound;
+}
+
+// 0x000ed988
+void APawn::execPlayOwnedCue(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_BYTE(Cue);
+    P_GET_FLOAT_OPTX(MinTriggerInterval, -1.f);
+    P_FINISH;
+    *static_cast<USound**>(Result) = PlayOwnedCue(Cue, MinTriggerInterval);
 }
 
 USquadStance* ASquad::GetStanceParams() const

@@ -787,3 +787,34 @@ void ACTSquadNative::PurgeStanceOrderLines()
         }
     }
 }
+
+void ACTSquadNative::ReceiveStimulus(UStimulus* Stimulus)
+{
+    if (Stimulus->Responses)
+        return;
+    APawn* Closest = GetClosestSquadMemberTo(Stimulus->Location, nullptr, 0, 1, 1e10f);
+    BYTE Cue;
+    FLOAT TriggerInterval = 2.f;
+    switch (Stimulus->StimType)
+    {
+    // ST_DemolitionExplode
+    case 14:
+        Cue = 0xaa;
+        TriggerInterval = 0.f;
+        break;
+    // ST_ProxMineExplode
+    case 15:
+        Cue = 0x7a;
+        break;
+    // ST_JetpackExplosion
+    case 17:
+        Cue = 0x34;
+        TriggerInterval = 60.f;
+        break;
+    default:
+        return;
+    }
+    if (Closest)
+        AddVoiceLineWithTimeout(Closest, Cue, nullptr, 4.f, TriggerInterval);
+    Stimulus->Responses++;
+}

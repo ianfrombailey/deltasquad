@@ -8,6 +8,8 @@
     virtual void AssignMovementRoles(UBOOL bForce);
     // 0x00204338. CT's name. bCommanded is a direct order; some stance types stand for the last commanded stance.
     void ChangeStance(UClass* NewStance, UBOOL bCommanded, AActor* Argument);
+    // 0x00202597. CT's name. the member nearest an explosion calls it out, once per stimulus.
+    void ReceiveStimulus(UStimulus* Stimulus) override;
 protected:
     // 0x00202d73. CT's name. true when every member is dead. a leader left incapacitated with nobody able to reach
     // them bleeds out.

@@ -1,4 +1,5 @@
 #include <cfloat>
+#include <cmath>
 
 #include "Core.h"
 #include "Karma.h"
@@ -283,6 +284,56 @@ void MdtBodySetLinearVelocityDamping(MdtBody* Body, FLOAT Damping)
 void MdtBodySetAngularVelocityDamping(MdtBody* Body, FLOAT Damping)
 {
     Body->AngularDamping = Damping;
+}
+
+// 0x00188350
+void MdtBodyGetPosition(MdtBody* Body, FLOAT* Pos)
+{
+    Pos[0] = Body->TM[12];
+    Pos[1] = Body->TM[13];
+    Pos[2] = Body->TM[14];
+}
+
+// 0x00185c90
+void MdtBodySetPosition(MdtBody* Body, FLOAT X, FLOAT Y, FLOAT Z)
+{
+    Body->TM[12] = X;
+    Body->TM[13] = Y;
+    Body->TM[14] = Z;
+    MdtBodyUpdateComTM(Body);
+}
+
+// 0x00185cc0. a quaternion that is not nearly zero or already unit length is normalized first.
+void MdtBodySetQuaternion(MdtBody* Body, FLOAT W, FLOAT X, FLOAT Y, FLOAT Z)
+{
+    FLOAT Q[4] = { W, X, Y, Z };
+    const FLOAT Mag = W * W + X * X + Y * Y + Z * Z;
+    if (!(fabsf(Mag) < 0.001f) && !(fabsf(Mag - 1.f) < 0.001f))
+    {
+        const FLOAT Scale = static_cast<FLOAT>(1.0 / sqrt(Mag));
+        Q[0] = W * Scale;
+        Q[1] = X * Scale;
+        Q[2] = Y * Scale;
+        Q[3] = Z * Scale;
+    }
+    MeQuaternionToTM(Body->TM, Q);
+    MdtBodyUpdateComTM(Body);
+}
+
+// 0x00185d90
+void MdtBodySetLinearVelocity(MdtBody* Body, FLOAT X, FLOAT Y, FLOAT Z)
+{
+    Body->LinearVelocity[0] = X;
+    Body->LinearVelocity[1] = Y;
+    Body->LinearVelocity[2] = Z;
+}
+
+// 0x00185dc0
+void MdtBodySetAngularVelocity(MdtBody* Body, FLOAT X, FLOAT Y, FLOAT Z)
+{
+    Body->AngularVelocity[0] = X;
+    Body->AngularVelocity[1] = Y;
+    Body->AngularVelocity[2] = Z;
 }
 
 // 0x00185e30

@@ -27,18 +27,6 @@ void ACTBot::execAssignToSquad(FFrame& Stack, RESULT_DECL)
     NOT_DECOMPILED(0x00207632);
 }
 
-// 0x0020f8b9
-void ACTBot::execForceState(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x0020f8b9);
-}
-
-// 0x002076a6
-void ACTBot::execUnForceState(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x002076a6);
-}
-
 // 0x001ff65d
 void ACTBot::execEnableState(FFrame& Stack, RESULT_DECL)
 {

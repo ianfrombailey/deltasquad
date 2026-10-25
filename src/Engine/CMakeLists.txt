@@ -16,6 +16,7 @@ add_library(Engine STATIC
     Src/UnSkeletalMesh.cpp
     Src/UnSquad.cpp
     Src/UnStaticMesh.cpp
+    Src/UnStimulus.cpp
     Src/UnTerrain.cpp
     Src/UnTex.cpp
 )

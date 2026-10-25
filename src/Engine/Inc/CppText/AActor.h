@@ -25,10 +25,51 @@
     virtual void processLanded(const FVector& HitNormal, AActor* HitActor, FLOAT RemainingTime, INT Iterations);
     // 0x00114ea1
     virtual void physFalling(FLOAT DeltaTime, INT Iterations);
+    // 0x001138ae. CT's name. karma is set up or torn down around the change, and the actor finds a new base.
+    virtual void setPhysics(BYTE NewPhysics, AActor* NewFloor = nullptr, const FVector& NewFloorV = FVector(0.f, 0.f, 1.f));
+    // 0x00112d7d. CT's name. the rotation that lies the actor flat on the floor, keeping its yaw.
+    virtual FRotator FindSlopeRotation(const FVector& FloorNormal, const FRotator& NewRotation);
+    // 0x0010b263. CT's name.
+    virtual void PostEditMove();
+    // 0x00011074. CT's name. does nothing.
+    virtual void PlayOwnedFootstepSound(BYTE SurfaceType, BYTE FootstepType, USound* DefaultSound) {}
+    // 0x001118cf. CT's name. moves up a step, or along the wall, after Delta was blocked.
+    virtual void stepUp(const FVector& GravDir, const FVector& DesiredDir, const FVector& Delta, FCheckResult& Hit);
+    // 0x00113338
+    void eventFalling()
+    {
+        if (IsProbing(FName(NAME_Falling)))
+            ProcessEvent(FindFunctionChecked(FName(NAME_Falling)), nullptr);
+    }
+    // 0x001133a2
+    void eventLanded(FVector HitNormal)
+    {
+        if (IsProbing(FName(NAME_Landed)))
+        {
+            struct { FVector HitNormal; } Parms{HitNormal};
+            ProcessEvent(FindFunctionChecked(FName(NAME_Landed)), &Parms);
+        }
+    }
+    // 0x001107f7
+    void eventFellOutOfWorld(BYTE KillType)
+    {
+        static FName NAME_FellOutOfWorld(TEXT("FellOutOfWorld"), FNAME_Intrinsic);
+        struct { BYTE KillType; } Parms{KillType};
+        ProcessEvent(FindFunctionChecked(NAME_FellOutOfWorld), &Parms);
+    }
     // 0x00112c63. follows the mesh's root bone; 0 when there is no root motion.
     virtual UBOOL physRootMotion(FLOAT DeltaTime);
     // 0x000871bc
     virtual void physKarma(FLOAT DeltaTime);
+    // 0x000861d1
+    UBOOL eventKUpdateState(FKRigidBodyState& NewState)
+    {
+        static FName NAME_KUpdateState(TEXT("KUpdateState"), FNAME_Intrinsic);
+        struct { FKRigidBodyState NewState; UBOOL ReturnValue; } Parms{NewState, 0};
+        ProcessEvent(FindFunctionChecked(NAME_KUpdateState), &Parms);
+        NewState = Parms.NewState;
+        return Parms.ReturnValue;
+    }
     // 0x00116259
     void physProjectile(FLOAT DeltaTime, INT Iterations);
     // 0x001129d0
@@ -77,6 +118,13 @@
     }
     // 0x00052bf0. CT's name; called by DestroyActor after the Destroyed event.
     virtual void PostScriptDestroyed() {}
+    // 0x0010542e. CT's name. nothing is posted by a client or when the game makes the AI deaf; a stimulus nobody kept
+    // is deleted.
+    UStimulus* PostStimulusToWorld(BYTE Type, const FVector& InLocation);
+    // 0x0010a738. CT's name. the instigator makes it, with its team.
+    virtual UStimulus* GenerateStimulus(BYTE Type, const FVector& InLocation);
+    // 0x0005ec28. CT's name. does nothing.
+    virtual void ReceiveStimulus(UStimulus* Stimulus) {}
     // 0x0012962d
     void eventDestroyed()
     {
@@ -245,12 +293,12 @@
     UBOOL Move(const FVector& Delta);
     // 0x0010c1bd
     void SetDrawScale(FLOAT NewScale);
+    // 0x0010c27c. CT's name.
+    void SetDrawType(BYTE NewDrawType);
     // 0x0010c2d2
     void SetDrawScale3D(const FVector& NewScale3D);
     // 0x001101ce. CT's name.
     static void TwoWallAdjust(const FVector& DesiredDir, FVector& Delta, const FVector& HitNormal, const FVector& OldHitNormal, FLOAT HitTime);
-    // 0x00110184. name invented.
-    void KUpdateModelTransform();
     // 0x0010c21a. CT's name. karma and the collision hash are set up again around the change.
     void SetStaticMesh(UStaticMesh* NewStaticMesh);
     // 0x000fd652. CT's name.
@@ -258,7 +306,7 @@
     // 0x00070cad. CT's name. the navigation point the actor is at or moving from.
     virtual ANavigationPoint* GetAnchor() { return nullptr; }
     // 0x0010b128. CT's name. a sound that every player but the one owning the actor hears.
-    virtual void PlayOwnedSound(USound* Sound, INT Slot);
+    virtual void PlayOwnedSound(USound* Sound, INT Flags);
     // 0x000f869c
     void eventTriggerEvent(FName EventName, AActor* Other, APawn* EventInstigator)
     {

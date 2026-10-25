@@ -6015,6 +6015,8 @@ public:
     FLOAT Time;
 
     DECLARE_FUNCTION(execGroup)
+
+#include "CppText/UStimulus.h"
 };
 
 class AStimulusVis : public AActor

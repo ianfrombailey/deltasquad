@@ -37,6 +37,7 @@ enum EFunctionFlags : DWORD
     FUNC_Defined  = 0x00000002, // a probe function only enables its probe when set
     FUNC_Singular = 0x00000020, // may not run again on an object while it is running on it
     FUNC_Net      = 0x00000040, // replicated, has a RepOffset
+    FUNC_Simulated = 0x00000100, // runs on simulated proxies
     FUNC_Exec     = 0x00000200, // can be typed at the console
     FUNC_Native   = 0x00000400, // implemented in c++
     FUNC_Operator = 0x00001000, // not traced by UTrace

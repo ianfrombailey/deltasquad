@@ -12,3 +12,12 @@
     UBOOL IsAvailable() const override { return AController::IsAvailable() && BestUtility < 1.f; }
     // 0x00206cde. CT's name. whether a path joins the bot's anchor to the pawn's.
     UBOOL CanPathTo(APawn* Other);
+    // 0x0020f76d. CT's name. the bot switches to the state, made when bCreateIfNotFound, and keeps it for TimeLength
+    // seconds.
+    void ForceState(UClass* StateClass, UBOOL bCreateIfNotFound, FLOAT TimeLength);
+    // 0x0020fa56. CT's name. kept for later unless it is handled at once.
+    void ReceiveStimulus(UStimulus* Stimulus) override;
+    // 0x002076e4. CT's name. the instigator's stimuli other than its death become ST_Invalid.
+    void ClearStimuliFromInstigator(APawn* StimInstigator);
+    // 0x0020ecb9. CT's name. true when the stimulus was handled.
+    UBOOL ProcessStimulus(UStimulus* Stimulus);
