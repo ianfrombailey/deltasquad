@@ -142,3 +142,14 @@ void UStateScriptWrapper::OnSetup()
 {
     Goals = Bot->ScriptedGoals;
 }
+
+// 0x00206cde
+UBOOL ACTBot::CanPathTo(APawn* Other)
+{
+    ANavigationPoint* Start = Pawn->GetAnchor();
+    ANavigationPoint* End = Other->GetAnchor();
+    if (!Start || !End)
+        return 0;
+    NOT_DECOMPILED(0x000a6842);
+    return 0;
+}

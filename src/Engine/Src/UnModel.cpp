@@ -60,9 +60,9 @@ FArchive& operator<<(FArchive& Ar, FBspSurf& S)
         _WORD Unused2 = 0;
         Ar << Unused1 << Unused2;
     }
-    Ar << S.Unknown1C;
+    Ar << S.Actor;
     if (Ar.Ver() > 86)
-        Ar << S.Unknown28;
+        Ar << S.Plane;
     if (Ar.Ver() >= 106)
         Ar << S.Unknown38;
     else if (Ar.IsLoading())
@@ -252,7 +252,7 @@ void UModel::Serialize(FArchive& Ar)
         TArray<FModelUnknown30> Skipped2;
         Ar << Skipped1 << Skipped2;
     }
-    Ar << Unknown94 << LeafHulls << UnknownA4 << UnknownAC << UnknownD4 << UnknownD8;
+    Ar << Unknown94 << LeafHulls << UnknownA4 << UnknownAC << RootOutside << UnknownD8;
 
     if (Ar.Ver() >= 92)
     {
@@ -438,9 +438,26 @@ namespace
         return FPlane(Normal, Base | Normal);
     }
 
-    // 0x0017bb20 and 0x0017bbab. a box check against a model: separating axes between the box and each
-    // leaf's convex hull (names invented).
-    struct FPointCheckInfo
+    // the surface type of a hit on the actor with the material: the actor's own, its static mesh's, the material's,
+    // its zone's, then its level's (inlined on the xbox; name invented)
+    BYTE HitTypeOfMaterial(AActor* Actor, UMaterial* Material)
+    {
+        if (!Actor)
+            return Material ? Material->TypeOfMaterial : 0;
+        if (Actor->TypeOfMaterial)
+            return Actor->TypeOfMaterial;
+        if (Actor->StaticMesh && Actor->StaticMesh->TypeOfMaterial)
+            return Actor->StaticMesh->TypeOfMaterial;
+        if (Material && Material->TypeOfMaterial)
+            return Material->TypeOfMaterial;
+        if (Actor->Region.Zone && Actor->Region.Zone->ZoneDefaultMaterial)
+            return Actor->Region.Zone->ZoneDefaultMaterial;
+        return Actor->Level ? Actor->Level->ZoneDefaultMaterial : 0;
+    }
+
+    // 0x0017bb20. what box checks and box line checks against a model share: the owner's transform and the hull of
+    // the leaf being tested (names invented)
+    struct FPointCheckInfoBase
     {
         FCheckResult* Hit;
         UModel*       Model;
@@ -455,14 +472,12 @@ namespace
         // which side of zero each component of a hull plane's normal is: bits 0-1 X, 2-3 Y, 4-5 Z
         DWORD         HullFlags[64];
         const INT*    HullNodes;
-        FVector       Location;
-        FLOAT         BestDist;
 
-        FPointCheckInfo(FCheckResult& InHit, UModel* InModel, AActor* InOwner, const FVector& InLocation, const FVector& InExtent, FLOAT InFlags)
+        FPointCheckInfoBase(FCheckResult& InHit, UModel* InModel, AActor* InOwner, const FVector& InExtent, FLOAT InFlags)
             : Hit(&InHit), Model(InModel), Owner(InOwner), ToWorld(InOwner ? InOwner->LocalToWorld() : FMatrix::Identity), Extent(InExtent),
               // the xbox passes the flags through a float
               ExtraNodeFlags(static_cast<DWORD>(static_cast<INT>(InFlags))), NumHullPlanes(0), HullBox(), ToWorldTA(ToWorld.TransposeAdjoint()),
-              HullNodes(nullptr), Location(InLocation), BestDist(100000.f)
+              HullNodes(nullptr)
         {
         }
 
@@ -490,6 +505,74 @@ namespace
             HullBox.Max = FVector(Bounds[3], Bounds[4], Bounds[5]);
         }
 
+        // the faces of the hull's box, moved to the owner. the 0.1 offsets are doubles on the xbox.
+        void GetHullFaces(FPlane* Faces) const
+        {
+            Faces[0] = FPlane(0.f, 0.f, -1.f, static_cast<FLOAT>(0.1 - HullBox.Min.Z));
+            Faces[1] = FPlane(0.f, 0.f, 1.f, static_cast<FLOAT>(HullBox.Max.Z + 0.1));
+            Faces[2] = FPlane(-1.f, 0.f, 0.f, static_cast<FLOAT>(0.1 - HullBox.Min.X));
+            Faces[3] = FPlane(1.f, 0.f, 0.f, static_cast<FLOAT>(HullBox.Max.X - 0.1));
+            Faces[4] = FPlane(0.f, -1.f, 0.f, static_cast<FLOAT>(0.1 - HullBox.Min.Y));
+            Faces[5] = FPlane(0.f, 1.f, 0.f, static_cast<FLOAT>(HullBox.Max.Y - 0.1));
+            if (Owner)
+                for (INT i = 0; i < 6; i++)
+                    Faces[i] = TransformPlane(ToWorld, ToWorldTA, Faces[i]);
+        }
+
+        // a separating axis made from a world axis and the edge where two hull planes meet
+        static FPlane EdgePlane(const FPlane& A, const FPlane& B, const FVector& Axis)
+        {
+            const FVector Edge = A ^ B;
+            const FLOAT EdgeSizeSquared = Edge.SizeSquared();
+            FVector Point(0.f, 0.f, 0.f);
+            FVector Dir(0.f, 0.f, 0.f);
+            if (EdgeSizeSquared >= 1.0000001e-6f)
+            {
+                // a point on both planes
+                Point = ((B ^ Edge) * A.W + (Edge ^ A) * B.W) * (1.f / EdgeSizeSquared);
+                Dir = Edge.SafeNormal();
+            }
+            FVector Normal = Axis ^ Dir;
+            Normal = Normal * appInvSqrt(Normal.SizeSquared());
+            if ((Normal | A) < 0.f)
+                Normal = Normal * -1.f;
+            return FPlane(Normal, Normal | Point);
+        }
+
+        // the edges between pairs of hull planes whose normals face opposite ways on an axis, each tested until one
+        // separates
+        template<typename TTest>
+        UBOOL TestHullEdges(TTest Test) const
+        {
+            for (INT i = 0; i < NumHullPlanes; i++)
+                for (INT j = 0; j < i; j++)
+                {
+                    const DWORD Flags = HullFlags[j] | HullFlags[i];
+                    const FPlane& A = HullPlanes[i];
+                    const FPlane& B = HullPlanes[j];
+                    if ((Flags & 3) == 3 && (A.Y * B.Y + A.Z * B.Z) > 0.001f && !Test(EdgePlane(A, B, FVector(1.f, 0.f, 0.f))))
+                        return 0;
+                    if ((Flags & 0xc) == 0xc && (A.X * B.X + A.Z * B.Z) > 0.001f && !Test(EdgePlane(A, B, FVector(0.f, 1.f, 0.f))))
+                        return 0;
+                    if ((Flags & 0x30) == 0x30 && (A.X * B.X + A.Y * B.Y) > 0.001f && !Test(EdgePlane(A, B, FVector(0.f, 0.f, 1.f))))
+                        return 0;
+                }
+            return 1;
+        }
+    };
+
+    // 0x0017bbab. a box check against a model: separating axes between the box and each leaf's convex hull
+    // (names invented).
+    struct FPointCheckInfo : FPointCheckInfoBase
+    {
+        FVector       Location;
+        FLOAT         BestDist;
+
+        FPointCheckInfo(FCheckResult& InHit, UModel* InModel, AActor* InOwner, const FVector& InLocation, const FVector& InExtent, FLOAT InFlags)
+            : FPointCheckInfoBase(InHit, InModel, InOwner, InExtent, InFlags), Location(InLocation), BestDist(100000.f)
+        {
+        }
+
         // 0x0017acca. false when the plane separates the box from the hull; the nearest touching plane is the hit.
         UBOOL TestPlane(const FPlane& Plane, INT Item)
         {
@@ -510,26 +593,6 @@ namespace
             return PushOut > Dist;
         }
 
-        // a separating axis made from a world axis and the edge where two hull planes meet
-        UBOOL TestEdge(const FPlane& A, const FPlane& B, const FVector& Axis)
-        {
-            const FVector Edge = A ^ B;
-            const FLOAT EdgeSizeSquared = Edge.SizeSquared();
-            FVector Point(0.f, 0.f, 0.f);
-            FVector Dir(0.f, 0.f, 0.f);
-            if (EdgeSizeSquared >= 1.0000001e-6f)
-            {
-                // a point on both planes
-                Point = ((B ^ Edge) * A.W + (Edge ^ A) * B.W) * (1.f / EdgeSizeSquared);
-                Dir = Edge.SafeNormal();
-            }
-            FVector Normal = Axis ^ Dir;
-            Normal = Normal * appInvSqrt(Normal.SizeSquared());
-            if ((Normal | A) < 0.f)
-                Normal = Normal * -1.f;
-            return TestPlane(FPlane(Normal, Normal | Point), INDEX_NONE);
-        }
-
         // 0x0017bbf4. false when the box touches solid space below iNode.
         UBOOL BoxCheck(INT iParent, INT iNode, UBOOL Outside)
         {
@@ -547,34 +610,13 @@ namespace
                     for (INT i = 0; i < NumHullPlanes; i++)
                         if (!TestPlane(HullPlanes[i], HullNodes[i] & ~0x40000000))
                             return Result;
-
-                    // the hull's box faces
-                    const FPlane Faces[6] = {
-                        FPlane(0.f, 0.f, -1.f, static_cast<FLOAT>(0.1 - HullBox.Min.Z)),
-                        FPlane(0.f, 0.f, 1.f, static_cast<FLOAT>(HullBox.Max.Z + 0.1)),
-                        FPlane(-1.f, 0.f, 0.f, static_cast<FLOAT>(0.1 - HullBox.Min.X)),
-                        FPlane(1.f, 0.f, 0.f, static_cast<FLOAT>(HullBox.Max.X - 0.1)),
-                        FPlane(0.f, -1.f, 0.f, static_cast<FLOAT>(0.1 - HullBox.Min.Y)),
-                        FPlane(0.f, 1.f, 0.f, static_cast<FLOAT>(HullBox.Max.Y - 0.1)),
-                    };
+                    FPlane Faces[6];
+                    GetHullFaces(Faces);
                     for (INT i = 0; i < 6; i++)
-                        if (!TestPlane(Owner ? TransformPlane(ToWorld, ToWorldTA, Faces[i]) : Faces[i], INDEX_NONE))
+                        if (!TestPlane(Faces[i], INDEX_NONE))
                             return Result;
-
-                    // the edges between pairs of hull planes whose normals face opposite ways on an axis
-                    for (INT i = 0; i < NumHullPlanes; i++)
-                        for (INT j = 0; j < i; j++)
-                        {
-                            const DWORD Flags = HullFlags[j] | HullFlags[i];
-                            const FPlane& A = HullPlanes[i];
-                            const FPlane& B = HullPlanes[j];
-                            if ((Flags & 3) == 3 && (A.Y * B.Y + A.Z * B.Z) > 0.001f && !TestEdge(A, B, FVector(1.f, 0.f, 0.f)))
-                                return Result;
-                            if ((Flags & 0xc) == 0xc && (A.X * B.X + A.Z * B.Z) > 0.001f && !TestEdge(A, B, FVector(0.f, 1.f, 0.f)))
-                                return Result;
-                            if ((Flags & 0x30) == 0x30 && (A.X * B.X + A.Y * B.Y) > 0.001f && !TestEdge(A, B, FVector(0.f, 0.f, 1.f)))
-                                return Result;
-                        }
+                    if (!TestHullEdges([this](const FPlane& Plane) { return TestPlane(Plane, INDEX_NONE); }))
+                        return Result;
                     return 0;
                 }
 
@@ -592,6 +634,208 @@ namespace
             }
         }
     };
+
+    // 0x0017e8eb. a box moving along a line against a model: the same separating axes, each clipping the part of the
+    // line the box can travel (names invented).
+    struct FLineCheckInfo : FPointCheckInfoBase
+    {
+        // the time the box enters and leaves the hull, and the plane it enters through
+        FVector       HitNormal;
+        FLOAT         T0;
+        FLOAT         T1;
+        FVector       End;
+        FVector       Start;
+        FVector       Dir;
+        FLOAT         Length;
+        UBOOL         bHit;
+
+        FLineCheckInfo(FCheckResult& InHit, UModel* InModel, AActor* InOwner, const FVector& InEnd, const FVector& InStart, const FVector& InExtent, DWORD InFlags)
+            : FPointCheckInfoBase(InHit, InModel, InOwner, InExtent, static_cast<FLOAT>(InFlags)), HitNormal(0.f, 0.f, 0.f), T0(0.f), T1(0.f),
+              End(InEnd), Start(InStart), Dir(InEnd - InStart), Length(Dir.Size()), bHit(0)
+        {
+        }
+
+        // 0x0017b60b. narrows the times the box is behind the plane; false once none are left.
+        UBOOL ClipPlane(const FPlane& Plane)
+        {
+            const FLOAT PushOut = Abs(Extent.Z * Plane.Z) + Abs(Extent.Y * Plane.Y) + Abs(Plane.X * Extent.X);
+            const FLOAT DistStart = (Start | Plane) - Plane.W;
+            const FLOAT DistEnd = (End | Plane) - Plane.W;
+            FLOAT Dist = DistStart - PushOut;
+            // starting just inside, moving in
+            if (DistEnd < DistStart && 0.f - PushOut <= Dist && Dist < 0.f)
+                Dist = 0.f;
+            const FLOAT Denom = DistStart - DistEnd;
+            const FLOAT T = Dist / Denom;
+            if (Denom >= -1e-5f)
+            {
+                if (Denom > 1e-5f)
+                {
+                    if (T > T0)
+                    {
+                        T0 = T;
+                        HitNormal = Plane;
+                    }
+                }
+                else if (PushOut < DistStart && PushOut < DistEnd)
+                {
+                    // parallel and outside
+                    return 0;
+                }
+            }
+            else if (T < T1)
+            {
+                T1 = T;
+            }
+            return T0 < T1;
+        }
+
+        // 0x0017e9f5. walks the nodes the swept box touches, nearer side first, and clips against each solid leaf's hull.
+        void BoxLineCheck(INT iParent, INT iNode, UBOOL Outside)
+        {
+            while (iNode != INDEX_NONE)
+            {
+                const FBspNode& Node = Model->Nodes[iNode];
+                const FPlane Plane = Owner ? TransformPlane(ToWorld, ToWorldTA, Node.Plane) : Node.Plane;
+                const FLOAT DistStart = (Start | Plane) - Plane.W;
+                const FLOAT DistEnd = (End | Plane) - Plane.W;
+                const FLOAT PushOut = Abs(Extent.X * 1.1f * Plane.X) + Abs(Extent.Y * 1.1f * Plane.Y) + Abs(Extent.Z * 1.1f * Plane.Z);
+                const UBOOL bTouches[2] = { DistStart <= PushOut || DistEnd <= PushOut, 0.f - PushOut <= DistStart || 0.f - PushOut <= DistEnd };
+                const INT Near = DistEnd <= DistStart;
+                if (bTouches[Near])
+                    BoxLineCheck(iNode, Node.iChild[Near], Node.ChildOutside(Near, Outside));
+                if (!bTouches[1 - Near])
+                    return;
+                Outside = Node.ChildOutside(1 - Near, Outside);
+                iParent = iNode;
+                iNode = Node.iChild[1 - Near];
+            }
+
+            const FBspNode& Leaf = Model->Nodes[iParent];
+            if (Outside || Leaf.iCollisionBound == INDEX_NONE)
+                return;
+            GatherHull(Leaf);
+            T0 = -1.f;
+            T1 = Hit->Time;
+            HitNormal = FVector(0.f, 0.f, 0.f);
+            for (INT i = 0; i < NumHullPlanes; i++)
+                if (!ClipPlane(HullPlanes[i]))
+                    return;
+            FPlane Faces[6];
+            GetHullFaces(Faces);
+            for (INT i = 0; i < 6; i++)
+                if (!ClipPlane(Faces[i]))
+                    return;
+            if (!TestHullEdges([this](const FPlane& Plane) { return ClipPlane(Plane); }))
+                return;
+            if (T0 <= -1.f || T1 <= T0 || T1 <= 0.f)
+                return;
+            Hit->Time = T0;
+            Hit->Normal = HitNormal;
+            Hit->Actor = Owner;
+            Hit->Primitive = Model;
+            Hit->Material = Model->Surfs[Leaf.iSurf].Material;
+            Hit->TypeOfMaterial = HitTypeOfMaterial(Hit->Actor, Hit->Material);
+            bHit = 1;
+        }
+    };
+
+    // 0x004ab46c. set once a line check has crossed solid space (name invented).
+    UBOOL GLineCheckHitSolid = 0;
+
+    // 0x0017afbf. a line against the model's planes, moved to the owner when it has matrices: splits the line at each
+    // plane it crosses and stops at the first solid leaf. iParent is the last plane crossed (name invented).
+    UBOOL LineCheckPoint(FCheckResult& Result, UModel* Model, const FMatrix* ToWorld, const FMatrix* ToWorldTA, INT iParent, INT iNode,
+        const FVector& End, const FVector& Start, UBOOL Outside, DWORD ExtraNodeFlags)
+    {
+        FVector Mid = Start;
+        while (iNode != INDEX_NONE)
+        {
+            const FBspNode& Node = Model->Nodes[iNode];
+            FLOAT DistStart;
+            FLOAT DistEnd;
+            if (!ToWorld || !ToWorldTA)
+            {
+                DistStart = (Mid | Node.Plane) - Node.Plane.W;
+                DistEnd = (End | Node.Plane) - Node.Plane.W;
+            }
+            else
+            {
+                const FPlane Plane = TransformPlane(*ToWorld, *ToWorldTA, Node.Plane);
+                DistStart = (Mid | Plane) - Plane.W;
+                DistEnd = (End | Plane) - Plane.W;
+            }
+            if (DistStart > -0.001f && DistEnd > -0.001f)
+            {
+                Outside = Outside || Node.IsCsg(ExtraNodeFlags & ~0x10);
+                iNode = Node.iChild[1];
+            }
+            else if (DistStart < 0.001f && DistEnd < 0.001f)
+            {
+                Outside = Outside && !Node.IsCsg(ExtraNodeFlags & ~0x10);
+                iNode = Node.iChild[0];
+            }
+            else
+            {
+                const FVector Middle = Mid + (Mid - End) * (DistStart / (DistEnd - DistStart));
+                const INT IsFront = DistStart > 0.f;
+                if (!LineCheckPoint(Result, Model, ToWorld, ToWorldTA, iParent, Node.iChild[IsFront], Middle, Mid,
+                        Node.ChildOutside(IsFront, Outside, ExtraNodeFlags), ExtraNodeFlags))
+                    return 0;
+                Outside = Node.ChildOutside(1 - IsFront, Outside, ExtraNodeFlags);
+                Mid = Middle;
+                iParent = iNode;
+                iNode = Node.iChild[1 - IsFront];
+            }
+        }
+        if (Outside)
+        {
+            GLineCheckHitSolid = 1;
+            return Outside;
+        }
+        if (!GLineCheckHitSolid && (ExtraNodeFlags & 0x10))
+            return 1;
+        Result.Location = Mid;
+        Result.Primitive = Model;
+        Result.Item = iParent;
+        // port: the xbox reads the node before this check
+        if (iParent == INDEX_NONE)
+            return 0;
+        const FBspNode& Node = Model->Nodes[iParent];
+        Result.Normal = Node.Plane;
+        const FBspSurf& Surf = Model->Surfs[Node.iSurf];
+        Result.Material = Surf.Material;
+        Result.TypeOfMaterial = HitTypeOfMaterial(Surf.Actor, Surf.Material);
+        return 0;
+    }
+
+    // 0x0017b754. the node, from iNode along its coplanar list, whose polygon holds the point (name invented).
+    INT FindNodeAt(UModel* Model, INT iNode, const FVector& Point)
+    {
+        for (; iNode != INDEX_NONE; iNode = Model->Nodes[iNode].iPlane)
+        {
+            const FBspNode& Node = Model->Nodes[iNode];
+            if (!Node.NumVertices)
+                continue;
+            const FVector Normal = Model->Surfs[Node.iSurf].Plane;
+            FVector Prev = Model->Points[Model->Verts[Node.iVertPool + Node.NumVertices - 1].pVertex];
+            FLOAT PrevSide = 0.f;
+            INT i = 0;
+            for (; i < Node.NumVertices; i++)
+            {
+                const FVector& Vertex = Model->Points[Model->Verts[Node.iVertPool + i].pVertex];
+                const FVector SideNormal = Normal ^ (Vertex - Prev);
+                const FLOAT Side = (Point | SideNormal) - (SideNormal | Vertex);
+                if ((Side < 0.f && PrevSide > 0.f) || (Side > 0.f && PrevSide < 0.f))
+                    break;
+                Prev = Vertex;
+                PrevSide = Side;
+            }
+            if (i >= Node.NumVertices)
+                return iNode;
+        }
+        return INDEX_NONE;
+    }
 }
 
 // returns 0 when the point or box is inside the model's solid space
@@ -602,7 +846,7 @@ UBOOL UModel::PointCheck(FCheckResult& Result, AActor* Owner, const FVector& Loc
     Result.Primitive = this;
     Result.Actor = Owner;
     Result.Time = 0.f;
-    UBOOL Outside = UnknownD4;
+    UBOOL Outside = RootOutside;
     if (Nodes.Num() == 0)
         return Outside;
 
@@ -633,6 +877,70 @@ UBOOL UModel::PointCheck(FCheckResult& Result, AActor* Owner, const FVector& Loc
     } while (iNode != INDEX_NONE);
     Result.Item = IsFront + iPrevNode * 2;
     return Outside;
+}
+
+// returns 0 when the line or swept box hits the model's solid space
+UBOOL UModel::LineCheck(FCheckResult& Result, AActor* Owner, const FVector& End, const FVector& Start, const FVector& Extent, DWORD ExtraNodeFlags, DWORD TraceFlags)
+{
+    if (!Nodes.Num())
+        return RootOutside;
+
+    if (!Extent.IsZero())
+    {
+        Result.Time = 2.f;
+        FLineCheckInfo Info(Result, this, Owner, End, Start, Extent, ExtraNodeFlags);
+        Info.BoxLineCheck(0, 0, RootOutside);
+        if (Info.bHit)
+        {
+            // back off 0.1 units, or up to 4 on short moves
+            const FLOAT Inverse = 1.f / Info.Length;
+            FLOAT BackOff = Inverse * 0.1f;
+            if (BackOff <= 0.1f)
+                BackOff = Min(Inverse * 4.f, 0.1f);
+            Result.Time = Clamp(Result.Time - BackOff, 0.f, 1.f);
+            Result.Location = Start + (End - Start) * Result.Time;
+            if (Result.Time != 1.f)
+                return 0;
+        }
+        return 1;
+    }
+
+    GLineCheckHitSolid = 0;
+    FMatrix ToWorld;
+    FMatrix ToWorldTA;
+    if (Owner)
+    {
+        ToWorld = Owner->LocalToWorld();
+        ToWorldTA = ToWorld.TransposeAdjoint();
+    }
+    if (const UBOOL Clear = LineCheckPoint(Result, this, Owner ? &ToWorld : nullptr, Owner ? &ToWorldTA : nullptr, 0, 0, End, Start, RootOutside, ExtraNodeFlags))
+        return Clear;
+
+    // back off half a unit
+    const FVector Dir = End - Start;
+    const FLOAT DirSizeSquared = Dir.SizeSquared();
+    Result.Time = ((Result.Location - Start) | Dir) / DirSizeSquared;
+    Result.Time = Clamp(Result.Time - 0.5f / Dir.Size(), 0.f, 1.f);
+    Result.Location = Start + Dir * Result.Time;
+    Result.Actor = Owner;
+    // TRACE_Material
+    if (TraceFlags & 0x1000)
+    {
+        Result.Material = nullptr;
+        Result.Item = FindNodeAt(this, Result.Item, Result.Location);
+        if (Result.Item != INDEX_NONE)
+            Result.Material = Surfs[Nodes[Result.Item].iSurf].Material;
+        Result.TypeOfMaterial = HitTypeOfMaterial(Owner, Result.Material);
+    }
+    if (Owner)
+    {
+        Result.Normal = ToWorldTA.TransformNormal(Result.Normal);
+        if (Owner->DrawScale != 1.f || Owner->DrawScale3D != FVector(1.f, 1.f, 1.f))
+            Result.Normal = Result.Normal.SafeNormal();
+    }
+    if ((Result.Normal | (FVector(0.f, 0.f, 0.f) - Dir)) < 0.f)
+        Result.Normal = FVector(0.f, 0.f, 0.f) - Result.Normal;
+    return 0;
 }
 
 // ---------------------------------------------------------------------------------------------- polys

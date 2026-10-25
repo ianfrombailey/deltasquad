@@ -416,7 +416,7 @@ void ULodMesh::Serialize(FArchive& Ar)
         TArray<FLodMeshLegacyFace> OldFaces;
         Ar << OldFaces;
     }
-    Ar << Unknown68;
+    Ar << Materials;
     Ar << Scale << Origin << RotOrigin;
     if (LodMeshVersion < 2)
     {
@@ -427,7 +427,7 @@ void ULodMesh::Serialize(FArchive& Ar)
     Ar << Faces;
     Ar << UnknownA4;
     Ar << Wedges;
-    Ar << Materials;
+    Ar << MeshMaterials;
     Ar << UnknownBC << UnknownD0 << UnknownC0 << UnknownC4 << UnknownC8 << UnknownCC;
     if (LodMeshVersion > 2)
         Ar << UnknownE4 << UnknownE8;
@@ -675,9 +675,22 @@ UBOOL USkeletalMesh::PointCheck(FCheckResult& Result, AActor* Owner, const FVect
     return 1;
 }
 
+// 0x00048cfe. moves each actor attached to a bone to the bone, offset by its relative location and rotation. only
+// critical attachments move while the owner has not been rendered for half a second.
 void USkeletalMeshInstance::UpdateAttachments()
 {
-    NOT_DECOMPILED(0x00048cfe);
+    AActor* Owner = Actor;
+    for (INT i = 0; i < Owner->Attached.Num(); i++)
+    {
+        AActor* Other = Owner->Attached[i];
+        if (!Other || Other->AttachmentBone == NAME_None)
+            continue;
+        if (!Other->bCriticalAttachment && !(Owner->Level->TimeSeconds - Owner->LastRenderTime < 0.5f))
+            continue;
+        const FMatrix World = FRotationTranslationMatrix(Other->RelativeRotation, Other->RelativeLocation) * GetBoneCoords(Other->AttachmentBone, 0);
+        Other->XLevel->FarMoveActor(Other, FVector(World.M[3][0], World.M[3][1], World.M[3][2]), 0, 1, 1);
+        Other->SetRotation(World.Rotator());
+    }
 }
 
 // ---------------------------------------------------------------------------------------------- mesh instances
@@ -1518,8 +1531,12 @@ FMatrix ULodMeshInstance::MeshToWorld()
 
 UBOOL UMeshInstance::PointCheck(FCheckResult& Result, AActor* Owner, const FVector& Location, const FVector& Extent, DWORD ExtraNodeFlags)
 {
-    NOT_DECOMPILED(0x0003831d);
-    return 1;
+    return Mesh->PointCheck(Result, Owner, Location, Extent, ExtraNodeFlags);
+}
+
+UBOOL UMeshInstance::LineCheck(FCheckResult& Result, AActor* Owner, const FVector& End, const FVector& Start, const FVector& Extent, DWORD ExtraNodeFlags, DWORD TraceFlags)
+{
+    return Mesh->LineCheck(Result, Owner, End, Start, Extent, ExtraNodeFlags, TraceFlags);
 }
 
 FBox UMeshInstance::GetCollisionBoundingBox(const AActor* Owner) const
@@ -1959,4 +1976,15 @@ void UAnimNotify_ToggleFlashlight::Notify(UMeshInstance* Instance, AActor* Owner
 void UAnimNotify_TurretFire::Notify(UMeshInstance* Instance, AActor* Owner)
 {
     NOT_DECOMPILED(0x00044660);
+}
+
+UBOOL USkeletalMesh::LineCheck(FCheckResult& Result, AActor* Owner, const FVector& End, const FVector& Start, const FVector& Extent, DWORD ExtraNodeFlags, DWORD TraceFlags)
+{
+    USkeletalMeshInstance* Instance = Cast<USkeletalMeshInstance>(MeshGetInstance(Owner));
+    if (!Instance)
+        return 1;
+    if (Extent != FVector(0.f, 0.f, 0.f) || !Instance->KSkelModels.Num())
+        return UPrimitive::LineCheck(Result, Owner, End, Start, Extent, ExtraNodeFlags, TraceFlags);
+    NOT_DECOMPILED(0x0016813e);
+    return 1;
 }

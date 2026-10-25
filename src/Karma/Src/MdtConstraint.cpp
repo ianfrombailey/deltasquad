@@ -90,7 +90,7 @@ void MdtConstraintReset(MdtConstraint* Constraint)
     Constraint->UnknownB8 = -1;
     Constraint->UnknownB4 = -1;
     Constraint->Flags = 0;
-    Constraint->Unknown50 = 0;
+    Constraint->UserData = nullptr;
     for (INT i = 0; i < 4; i++)
     {
         Constraint->Unknown68[i] = 0.f;
@@ -405,6 +405,18 @@ MdtHinge* MdtConstraintDCastHinge(MdtConstraint* Constraint)
 MdtSkeletal* MdtConstraintDCastSkeletal(MdtConstraint* Constraint)
 {
     return Constraint->Type == 9 ? reinterpret_cast<MdtSkeletal*>(Constraint) : nullptr;
+}
+
+// 0x00188330. name guessed: the constraint if it is a contact (type 4).
+MdtConstraint* MdtConstraintDCastContact(MdtConstraint* Constraint)
+{
+    return Constraint->Type == 4 ? Constraint : nullptr;
+}
+
+// 0x00184610. name guessed: the constraint if it is a contact group (type 5).
+MdtConstraint* MdtConstraintDCastContactGroup(MdtConstraint* Constraint)
+{
+    return Constraint->Type == 5 ? Constraint : nullptr;
 }
 
 // 0x00184b90

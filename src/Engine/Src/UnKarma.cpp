@@ -756,6 +756,130 @@ void KSetActorListed(AActor* Actor, UBOOL bListed)
 
 namespace
 {
+    // 0x004723b4. bumped for each new group of joined actors.
+    INT KJoinedTagCount = 0;
+
+    // 0x00085a73. name invented. gives the actor and everything joined to it by non-contact constraints the same
+    // JoinedTag, starting a new tag when bNewTag is set.
+    void KTagJoinedActors(AActor* Actor, UBOOL bNewTag)
+    {
+        if (bNewTag)
+            KJoinedTagCount++;
+        if (Actor->JoinedTag == KJoinedTagCount)
+            return;
+        Actor->JoinedTag = KJoinedTagCount;
+        McdModel* Model = Actor->getKModel();
+        if (!Model)
+            return;
+        MdtBody* Body = McdModelGetBody(Model);
+        if (!Body)
+            return;
+        for (MeDictNode* Node = MeDictFirst(&Body->Constraints); Node;)
+        {
+            MdtConstraint* Constraint = static_cast<MdtConstraint*>(Node->Data);
+            Node = MeDictNext(&Body->Constraints, Node);
+            if (MdtConstraintDCastContact(Constraint) || MdtConstraintDCastContactGroup(Constraint))
+                continue;
+            AActor* Actor0 = KBodyGetActor(MdtConstraintGetBody(Constraint, 0));
+            AActor* Actor1 = KBodyGetActor(MdtConstraintGetBody(Constraint, 1));
+            if (Actor0 && Actor0 != Actor && !Actor0->bDeleteMe)
+                KTagJoinedActors(Actor0, 0);
+            else if (Actor1 && Actor1 != Actor && !Actor1->bDeleteMe)
+                KTagJoinedActors(Actor1, 0);
+        }
+    }
+
+    // 0x00086ca0. name invented. destroys the constraint's MdtConstraint and retags what its first actor is joined to.
+    void KTermConstraintKarma(AKConstraint* Constraint)
+    {
+        if (!KGData)
+            return;
+        MdtConstraint* MdtCon = Constraint->getKConstraint();
+        if (!MdtCon)
+            return;
+        // PHYS_Karma
+        if (Constraint->Physics == 13)
+            Constraint->Physics = 0;
+        else
+            GLog->Logf(TEXT("(Karma:) KConstraint with Physics != Karma but an MdtConstraint."));
+        AActor* Actor1 = Constraint->KConstraintActor1;
+        MdtConstraintDisable(MdtCon);
+        MdtConstraintDestroy(MdtCon);
+        Constraint->KConstraintData = nullptr;
+        if (Actor1 && !Actor1->bDeleteMe)
+            KTagJoinedActors(Actor1, 1);
+    }
+
+    // 0x000874d3. name invented. terminates every KConstraint actor's constraint on the body.
+    void KTermBodyConstraints(MdtBody* Body)
+    {
+        for (MeDictNode* Node = MeDictFirst(&Body->Constraints); Node;)
+        {
+            MdtConstraint* Constraint = static_cast<MdtConstraint*>(Node->Data);
+            Node = MeDictNext(&Body->Constraints, Node);
+            if (AKConstraint* Actor = Cast<AKConstraint>(static_cast<UObject*>(Constraint->UserData)))
+                KTermConstraintKarma(Actor);
+        }
+    }
+}
+
+// 0x00089546. the actor keeps its collision model, which takes a copy of the body's transform, and loses its body and
+// stay-upright constraint.
+void KTermActorDynamics(AActor* Actor)
+{
+    if (!KGData)
+        return;
+    ULevel* Level = Actor->XLevel;
+    McdModel* Model = Actor->getKModel();
+    if (!Model || !Level)
+        return;
+    MdtBody* Body = McdModelGetBody(Model);
+    if (!Body)
+        return;
+    UKarmaParams* KParams = Cast<UKarmaParams>(Actor->KParams);
+    if (KParams && KParams->KAng3)
+    {
+        // 0x00184560 is the identity cast to the Angular3 constraint
+        MdtConstraintDisable(KParams->KAng3);
+        MdtConstraintDestroy(KParams->KAng3);
+        KParams->KAng3 = nullptr;
+        KParams->bKStayUpright = 0;
+    }
+    KTermBodyConstraints(Body);
+    FLOAT* TM = static_cast<FLOAT*>(MeMemory.CreateAligned(0x40, 0x10));
+    MdtBodyGetTransform(Body, TM);
+    MdtBodyDisable(Body);
+    McdModelSetBody(Model, nullptr);
+    McdModelSetTransformPtr(Model, TM);
+    MdtBodyDestroy(Body);
+    if (static_cast<BYTE>(McdModelGetGeometry(Model)->TypeId))
+        McdModelUpdate(Model);
+    Level->Unknown1148.RemoveItem(Actor);
+}
+
+// 0x000907b2. name invented. undoes KInitActorKarma.
+void KTermActorKarma(AActor* Actor)
+{
+    if (!KGData)
+        return;
+    if (McdModel* Model = Actor->getKModel())
+    {
+        if (McdModelGetBody(Model))
+            KTermActorDynamics(Actor);
+        NOT_DECOMPILED(0x0008964d);
+    }
+    if (Actor->MeshInstance && Actor->MeshInstance->IsA(USkeletalMeshInstance::StaticClass()))
+    {
+        NOT_DECOMPILED(0x00090393);
+        return;
+    }
+    if (AKConstraint* Constraint = Cast<AKConstraint>(Actor))
+        if (Constraint->getKConstraint())
+            KTermConstraintKarma(Constraint);
+}
+
+namespace
+{
     // 0x0007e6a0. a copy made with karma's allocator.
     char* KStrdup(const char* Str)
     {

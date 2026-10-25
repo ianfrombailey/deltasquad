@@ -78,7 +78,9 @@
         DWORD ExtraNodeFlags, ALevelInfo* Level, UBOOL bActors, UBOOL Unknown1, UBOOL Unknown2);
     // 0x0012d353
     virtual FCheckResult* MultiLineCheck(FMemStack& Mem, const FVector& End, const FVector& Start,
-        const FVector& Size, ALevelInfo* LevelInfo, DWORD ExtraNodeFlags, AActor* SourceActor);
+        const FVector& Size, ALevelInfo* LevelInfo, DWORD TraceFlags, AActor* SourceActor);
+    // 0x000844aa. name invented.
+    AActor* GetZoneActor(INT iZone);
     // 0x000a6331
     virtual void DetailChange(BYTE NewDetail);
     // 0x00131a24

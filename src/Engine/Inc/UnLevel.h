@@ -55,11 +55,12 @@ struct FCheckResult
     FLOAT         Time;
     INT           Item;
     UMaterial*    Material;
-    BYTE          Unknown30;
+    // the surface type that was hit: the actor's, its static mesh's, the material's or the zone's
+    BYTE          TypeOfMaterial;
 
     explicit FCheckResult(FLOAT InTime = 1.f)
         : Next(nullptr), Actor(nullptr), Location(0.f, 0.f, 0.f), Normal(0.f, 0.f, 0.f), Primitive(nullptr), Time(InTime),
-          Item(INDEX_NONE), Material(nullptr), Unknown30(0) {}
+          Item(INDEX_NONE), Material(nullptr), TypeOfMaterial(0) {}
 
     FCheckResult* GetNext() const { return Next; }
 };
@@ -72,7 +73,7 @@ public:
     virtual void Tick() = 0;
     virtual void AddActor(AActor* Actor) = 0;
     virtual void RemoveActor(AActor* Actor) = 0;
-    virtual FCheckResult* ActorLineCheck() = 0;
+    virtual FCheckResult* ActorLineCheck(FMemStack& Mem, const FVector& End, const FVector& Start, const FVector& Extent, DWORD TraceFlags, DWORD ExtraNodeFlags, AActor* SourceActor) = 0;
     virtual FCheckResult* ActorPointCheck(FMemStack& Mem, const FVector& Location, const FVector& Extent, DWORD TraceFlags,
         DWORD ExtraNodeFlags, UBOOL bSingleResult) = 0;
     virtual FCheckResult* ActorRadiusCheck() = 0;
@@ -156,7 +157,7 @@ public:
     void AddActor(AActor* Actor) override;
     // 0x001d2042
     void RemoveActor(AActor* Actor) override;
-    FCheckResult* ActorLineCheck() override;
+    FCheckResult* ActorLineCheck(FMemStack& Mem, const FVector& End, const FVector& Start, const FVector& Extent, DWORD TraceFlags, DWORD ExtraNodeFlags, AActor* SourceActor) override;
     // 0x001d161c
     FCheckResult* ActorPointCheck(FMemStack& Mem, const FVector& Location, const FVector& Extent, DWORD TraceFlags,
         DWORD ExtraNodeFlags, UBOOL bSingleResult) override;

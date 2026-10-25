@@ -19,6 +19,10 @@
     virtual UBOOL PlayerControlled() { return 0; }
     // 0x00116acc
     virtual void performPhysics(FLOAT DeltaSeconds);
+    // 0x001147f4. CT's name.
+    virtual void processHitWall(const FVector& HitNormal, AActor* HitActor, BYTE Unknown);
+    // 0x00114cf8. CT's name.
+    virtual void processLanded(const FVector& HitNormal, AActor* HitActor, FLOAT RemainingTime, INT Iterations);
     // 0x00114ea1
     virtual void physFalling(FLOAT DeltaTime, INT Iterations);
     // 0x00112c63. follows the mesh's root bone; 0 when there is no root motion.
@@ -243,8 +247,29 @@
     void SetDrawScale(FLOAT NewScale);
     // 0x0010c2d2
     void SetDrawScale3D(const FVector& NewScale3D);
+    // 0x001101ce. CT's name.
+    static void TwoWallAdjust(const FVector& DesiredDir, FVector& Delta, const FVector& HitNormal, const FVector& OldHitNormal, FLOAT HitTime);
+    // 0x00110184. name invented.
+    void KUpdateModelTransform();
+    // 0x0010c21a. CT's name. karma and the collision hash are set up again around the change.
+    void SetStaticMesh(UStaticMesh* NewStaticMesh);
+    // 0x000fd652. CT's name.
+    UBOOL IsValidEnemy() const { return bValidEnemy && !bDeleteMe; }
+    // 0x00070cad. CT's name. the navigation point the actor is at or moving from.
+    virtual ANavigationPoint* GetAnchor() { return nullptr; }
+    // 0x0010b128. CT's name. a sound that every player but the one owning the actor hears.
+    virtual void PlayOwnedSound(USound* Sound, INT Slot);
+    // 0x000f869c
+    void eventTriggerEvent(FName EventName, AActor* Other, APawn* EventInstigator)
+    {
+        static FName NAME_TriggerEvent(TEXT("TriggerEvent"), FNAME_Intrinsic);
+        struct { FName EventName; AActor* Other; APawn* EventInstigator; } Parms{EventName, Other, EventInstigator};
+        ProcessEvent(FindFunctionChecked(NAME_TriggerEvent), &Parms);
+    }
     // 0x0010cafb
     UBOOL AttachToBone(AActor* Attachment, FName BoneName);
+    // 0x001090be. null past the end of Skins.
+    virtual UMaterial* GetSkin(INT Index);
     // 0x000e0dbf
     UBOOL SetLocation(const FVector& NewLocation, UBOOL bNoCheck = 0);
     // 0x000e0e56

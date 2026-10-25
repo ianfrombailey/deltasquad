@@ -3,6 +3,7 @@
 #include "Core.h"
 
 struct McdModel;
+struct MdtConstraint;
 
 // karma works in metres; one is 50 unreal units
 const FLOAT K_ME2UScale = 50.f;

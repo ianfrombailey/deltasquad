@@ -971,6 +971,7 @@ void     MdtBodyEnable(MdtBody* Body);
 void     MdtBodyDisable(MdtBody* Body);
 UBOOL    MdtBodyIsEnabled(MdtBody* Body);
 void     MdtBodySetTransform(MdtBody* Body, const FLOAT* TM);
+void     MdtBodyGetTransform(MdtBody* Body, FLOAT* TM);
 FLOAT*   MdtBodyGetTransformPtr(MdtBody* Body);
 FLOAT*   MdtBodyGetLinearVelocityPtr(MdtBody* Body);
 FLOAT*   MdtBodyGetAngularVelocityPtr(MdtBody* Body);
@@ -999,7 +1000,8 @@ struct MdtConstraint
     MeDictNode  WorldNode;
     // in each body's constraint dictionary while enabled
     MeDictNode  BodyNode[2];
-    INT         Unknown50;
+    // the KConstraint actor that made it, if any
+    void*       UserData;
     MdtBody*    Body[2];
     // 1 while enabled
     DWORD       Flags;
@@ -1126,6 +1128,8 @@ MdtSkeletal* MdtSkeletalCreate(MdtWorld* World);
 MdtBSJoint*  MdtConstraintDCastBSJoint(MdtConstraint* Constraint);
 MdtHinge*    MdtConstraintDCastHinge(MdtConstraint* Constraint);
 MdtSkeletal* MdtConstraintDCastSkeletal(MdtConstraint* Constraint);
+MdtConstraint* MdtConstraintDCastContact(MdtConstraint* Constraint);
+MdtConstraint* MdtConstraintDCastContactGroup(MdtConstraint* Constraint);
 MdtLimit*    MdtHingeGetLimit(MdtHinge* Hinge);
 void MdtSkeletalSetConeType(MdtSkeletal* Joint, INT Type);
 void MdtSkeletalSetTwistType(MdtSkeletal* Joint, INT Type);

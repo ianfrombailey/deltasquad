@@ -111,18 +111,6 @@ void ACTSquadNative::execCompleteWaitFor(FFrame& Stack, RESULT_DECL)
     NOT_DECOMPILED(0x00205471);
 }
 
-// 0x00205a59
-void ACTSquadNative::execUpdate(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x00205a59);
-}
-
-// 0x001ff7bc
-void ACTSquadNative::execUpdateVoice(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x001ff7bc);
-}
-
 // 0x001ff80e
 void ACTSquadNative::execReviveOrder(FFrame& Stack, RESULT_DECL)
 {

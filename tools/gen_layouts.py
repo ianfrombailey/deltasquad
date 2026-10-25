@@ -152,7 +152,8 @@ CPP_MEMBER_TYPES = {('Texture', 'Mips'): 'TArrayNoInit<FMipmap>', ('Sound', 'Dat
                     ('TerrainInfo', 'RenderCombinations'): 'TArrayNoInit<FTerrainRenderCombination>',
                     ('TerrainInfo', 'VertexStreams'): 'TArrayNoInit<FTerrainVertexStream>',
                     ('TerrainInfo', 'OldHeightmap'): 'TArrayNoInit<_WORD>',
-                    ('KarmaParamsCollision', 'KarmaData'): 'McdModel*'}
+                    ('KarmaParamsCollision', 'KarmaData'): 'McdModel*', ('KarmaParams', 'KAng3'): 'MdtConstraint*',
+                    ('KConstraint', 'KConstraintData'): 'MdtConstraint*'}
 
 # hand-written headers with the C++ types those members use, by package
 CPP_TYPE_HEADERS = {'Engine': ['UnTex.h', 'UnFont.h', 'UnStaticMesh.h', 'UnSkeletalMesh.h', 'UnModel.h', 'UnKarma.h', 'UnURL.h',

@@ -5,6 +5,7 @@ FMemStack           GEngineMem;
 FMemCache           GCache;
 UEngine*            GEngine;
 UCubemapManager*    GCubemapManager;
+UAudioSubsystem*    GAudioSubsystem;
 FStatGraph*         GStatGraph;
 FRenderUnknown      GRenderUnknown;
 FTempLineBatcher*   GTempLineBatcher;

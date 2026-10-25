@@ -431,6 +431,8 @@ public:
     DECLARE_FUNCTION(execRecall)
     DECLARE_FUNCTION(execToggleCautious)
     DECLARE_FUNCTION(execSetCommandedEnemy)
+
+#include "CppText/ACTSquadNative.h"
 };
 
 class ACTTeamInfo : public ATeamInfo
@@ -439,6 +441,8 @@ class ACTTeamInfo : public ATeamInfo
 public:
     alignas(4) BYTE RelationTowards[10];
     INT KillsBy[10];
+
+#include "CppText/ACTTeamInfo.h"
 };
 
 class AFactory : public AActor
@@ -490,6 +494,8 @@ public:
 
     DECLARE_FUNCTION(execClear)
     DECLARE_FUNCTION(execAddGoal)
+
+#include "CppText/UGoalQueue.h"
 };
 
 class UGoalObject : public UGoalQueue
@@ -502,6 +508,8 @@ public:
     BITFIELD : 0;
     BITFIELD TopLevel : 1;
     FLOAT Utility;
+
+#include "CppText/UGoalObject.h"
 };
 
 class UGOAL_ChangeAimTurn : public UGoalObject
@@ -683,6 +691,8 @@ public:
     APawn* Other;
     INT Stage;
     BITFIELD bChangedCommandedEnemy : 1;
+
+#include "CppText/UGOAL_HealOther.h"
 };
 
 class UGOAL_JumpTo : public UGoalObject

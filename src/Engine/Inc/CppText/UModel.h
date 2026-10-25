@@ -14,7 +14,8 @@
     TArray<FLightMap>            LightMaps;
     // never serialized
     TArray<INT>                  UnknownCC;
-    INT                          UnknownD4;
+    // whether the space outside the root node is solid
+    INT                          RootOutside;
     INT                          UnknownD8;
     INT                          UnknownDC;
     INT                          UnknownE0;
@@ -31,6 +32,8 @@
     FBox GetCollisionBoundingBox(const AActor* Owner) const override;
     // 0x0017e441
     UBOOL PointCheck(FCheckResult& Result, AActor* Owner, const FVector& Location, const FVector& Extent, DWORD ExtraNodeFlags) override;
+    // 0x00181389
+    UBOOL LineCheck(FCheckResult& Result, AActor* Owner, const FVector& End, const FVector& Start, const FVector& Extent, DWORD ExtraNodeFlags, DWORD TraceFlags) override;
     // 0x0017b8d8. the leaf and zone holding the location; Zone when the zone has no actor.
     FPointRegion PointRegion(AZoneInfo* Zone, const FVector& Location) const;
     // 0x000955c3. half the collision box.

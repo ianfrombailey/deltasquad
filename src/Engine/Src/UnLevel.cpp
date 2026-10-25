@@ -1,3 +1,5 @@
+#include <cstdlib>
+
 #include "EngineClasses.h"
 #include "UnEngineGlobals.h"
 #include "Karma.h"
@@ -1228,11 +1230,26 @@ UBOOL ULevel::EncroachingWorldGeometry(FCheckResult& Hit, const FVector& Locatio
     return 0;
 }
 
+// the first hit, skipping hits on level surfaces with poly flag 0x80 when TraceFlags has 0x100; true for none
 UBOOL ULevel::SingleLineCheck(FCheckResult& Hit, AActor* SourceActor, const FVector& End, const FVector& Start,
     DWORD TraceFlags, const FVector& Extent)
 {
-    NOT_DECOMPILED(0x00129313);
-    return 0;
+    FMemMark Mark(GMem);
+    // 0x400 asks for one result
+    FCheckResult* First = MultiLineCheck(GMem, End, Start, Extent, (TraceFlags & 4) ? GetLevelInfo() : nullptr, TraceFlags | 0x400, SourceActor);
+    while (First && First->Actor == Actors[0] && (TraceFlags & 0x100) && (Model->Surfs[Model->Nodes[First->Item].iSurf].PolyFlags & 0x80))
+        First = First->GetNext();
+    if (First)
+    {
+        Hit = *First;
+    }
+    else
+    {
+        Hit.Actor = nullptr;
+        Hit.Time = 1.f;
+    }
+    Mark.Pop();
+    return First == nullptr;
 }
 
 FCheckResult* ULevel::MultiPointCheck(FMemStack& Mem, const FVector& Location, const FVector& Extent,
@@ -1242,11 +1259,93 @@ FCheckResult* ULevel::MultiPointCheck(FMemStack& Mem, const FVector& Location, c
     return nullptr;
 }
 
-FCheckResult* ULevel::MultiLineCheck(FMemStack& Mem, const FVector& End, const FVector& Start, const FVector& Size,
-    ALevelInfo* LevelInfo, DWORD ExtraNodeFlags, AActor* SourceActor)
+namespace
 {
-    NOT_DECOMPILED(0x0012d353);
-    return nullptr;
+    // 0x001283c7
+    int CompareHits(const void* A, const void* B)
+    {
+        const FLOAT TimeA = static_cast<const FCheckResult*>(A)->Time;
+        const FLOAT TimeB = static_cast<const FCheckResult*>(B)->Time;
+        return TimeA < TimeB ? -1 : TimeA > TimeB ? 1 : 0;
+    }
+}
+
+// 0x000844aa. name invented. the zone's actor, or the level info for none.
+AActor* ULevel::GetZoneActor(INT iZone)
+{
+    return Model->Zones[iZone].ZoneActor ? static_cast<AActor*>(Model->Zones[iZone].ZoneActor) : Actors[0];
+}
+
+// hits on the level's bsp, its terrain and its actors, sorted by time. each hit shortens the rest of the trace.
+FCheckResult* ULevel::MultiLineCheck(FMemStack& Mem, const FVector& End, const FVector& Start, const FVector& Size,
+    ALevelInfo* LevelInfo, DWORD TraceFlags, AActor* SourceActor)
+{
+    FCheckResult Hits[64];
+    INT NumHits = 0;
+    FVector TraceEnd = End;
+    FLOAT Dilation = 1.f;
+    // TRACE_Level
+    if ((TraceFlags & 4) && LevelInfo && !LevelInfo->XLevel->Model->LineCheck(Hits[0], nullptr, TraceEnd, Start, Size, 0, TraceFlags))
+    {
+        Hits[0].Actor = LevelInfo;
+        const FLOAT Dist = (Hits[0].Location - Start).Size();
+        Dilation = Min(1.f, ((Dist + 5.f) * Hits[0].Time) / (Dist + 0.0001f));
+        TraceEnd = Start + (End - Start) * Dilation;
+        NumHits = 1;
+    }
+    // 0x200 stops at the first hit
+    if (!(NumHits && (TraceFlags & 0x200)))
+    {
+        if (TraceFlags & 4)
+        {
+            for (INT iZone = 0; iZone < 64; iZone++)
+            {
+                AZoneInfo* Zone = static_cast<AZoneInfo*>(GetZoneActor(iZone));
+                if (!Zone || !Zone->bTerrainZone)
+                    continue;
+                for (INT i = 0; i < Zone->Terrains.Num(); i++)
+                {
+                    FCheckResult& Hit = Hits[NumHits];
+                    if (Zone->Terrains[i]->LineCheck(Hit, TraceEnd, Start, Size, TraceFlags, 0) || Model->PointRegion(GetLevelInfo(), Hit.Location).Zone != Zone)
+                        continue;
+                    ATerrainInfo* Terrain = Zone->Terrains[i];
+                    Hit.Actor = Terrain;
+                    Hit.Time *= Dilation;
+                    NOT_DECOMPILED(0x0012d460); // the terrain hit's material and surface type
+                    const FLOAT Dist = (Hit.Location - Start).Size();
+                    Dilation = Min(1.f, ((Dist + 20.f) * Hit.Time) / (Dist + 0.0001f));
+                    TraceEnd = Start + (End - Start) * Dilation;
+                    NumHits++;
+                }
+            }
+        }
+        // the actor traces: 0x1 pawns, 0x2 movers, 0x8 volumes, 0x10 world geometry, 0x80 others
+        if ((!NumHits || !(TraceFlags & 0x200)) && (TraceFlags & 0x9b) && Hash)
+        {
+            for (FCheckResult* Hit = Hash->ActorLineCheck(Mem, TraceEnd, Start, Size, TraceFlags, 0, SourceActor); Hit && NumHits < 64; Hit = Hit->GetNext())
+            {
+                Hit->Time *= Dilation;
+                Hits[NumHits++] = *Hit;
+            }
+        }
+    }
+
+    FCheckResult* Result = nullptr;
+    if (NumHits)
+    {
+        if (NumHits > 1)
+            qsort(Hits, NumHits, sizeof(FCheckResult), CompareHits);
+        Result = reinterpret_cast<FCheckResult*>(Mem.PushBytes(NumHits * static_cast<INT>(sizeof(FCheckResult)), 16));
+        for (INT i = 0; i < NumHits; i++)
+        {
+            new(&Result[i]) FCheckResult(Hits[i]);
+            Result[i].Next = i + 1 < NumHits ? &Result[i + 1] : nullptr;
+        }
+    }
+    // debug lines
+    if ((Unknown111C && Size.IsZero() && GTempLineBatcher) || (Unknown1120 && !Size.IsZero() && GTempLineBatcher))
+        NOT_DECOMPILED(0x0012d5f9);
+    return Result;
 }
 
 void ULevel::DetailChange(BYTE NewDetail)

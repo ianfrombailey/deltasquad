@@ -200,6 +200,12 @@ void MdtBodySetTransform(MdtBody* Body, const FLOAT* TM)
     MdtBodyUpdateComTM(Body);
 }
 
+// 0x001859e0. the copy is 0x0018d050.
+void MdtBodyGetTransform(MdtBody* Body, FLOAT* TM)
+{
+    memcpy(TM, Body->TM, sizeof(Body->TM));
+}
+
 // 0x001859d0
 FLOAT* MdtBodyGetTransformPtr(MdtBody* Body)
 {

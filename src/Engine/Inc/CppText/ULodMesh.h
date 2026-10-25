@@ -2,7 +2,7 @@
     INT                  LodMeshVersion;
     INT                  Unknown5C;
     TArray<INT>          Unknown60;
-    TArray<UObject*>     Unknown68;
+    TArray<UMaterial*>   Materials;
     FVector              Scale;
     // the mesh's origin and rotation in the coordinates it was imported in
     FVector              Origin;
@@ -11,7 +11,7 @@
     TArray<FMeshFace>    Faces;
     TArray<_WORD>        UnknownA4;
     TArray<FMeshWedge>   Wedges;
-    TArray<FMeshMaterial> Materials;
+    TArray<FMeshMaterial> MeshMaterials;
     INT                  UnknownBC;
     INT                  UnknownC0;
     INT                  UnknownC4;

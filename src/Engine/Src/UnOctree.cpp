@@ -332,7 +332,7 @@ void FCollisionOctree::RemoveActor(AActor* Actor)
     Actor->OctreeNodes.Empty();
 }
 
-FCheckResult* FCollisionOctree::ActorLineCheck()
+FCheckResult* FCollisionOctree::ActorLineCheck(FMemStack& Mem, const FVector& End, const FVector& Start, const FVector& Extent, DWORD TraceFlags, DWORD ExtraNodeFlags, AActor* SourceActor)
 {
     NOT_DECOMPILED(0x001d1a75);
     return nullptr;

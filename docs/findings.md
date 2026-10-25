@@ -257,3 +257,6 @@ python3 tools/gen_layouts.py layouts.json generate Core Engine Gameplay CTGame C
 - `ALevelInfo::IsSplitScreen` returns 0 when there is no client. The Xbox reads the client's viewports without a null check.
 - `AProjector::Attach` first checks a render global at `0x460af0`. The port has no render device, so it treats the global as null.
 - `MdtPartitionOutputCreateInChunk` puts the body and constraint pointer arrays before the integer arrays so they stay aligned with 8 byte pointers. The Xbox order is body starts, body sizes, bodies, constraint starts, constraint sizes, partition info, constraints.
+- `ASquad::AddVoiceLine` with a sound leaves the line's `TriggerInterval` unset on the Xbox. The port sets it to 0.
+- The BSP line trace reads the crossed node's plane before checking that a node was crossed. The port checks first.
+- `KAng3` (stay-upright constraint) and `KConstraintData` are script ints that hold pointers on the Xbox. The port types them as `MdtConstraint*`, like `KarmaData`.

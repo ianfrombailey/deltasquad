@@ -3,18 +3,6 @@
 
 #include "EngineClasses.h"
 
-// 0x0010bfb9
-void AActor::execCopyMaterialsToSkins(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x0010bfb9);
-}
-
-// 0x0010bacb
-void AActor::execCopyMaterialsToPrecacheMaterials(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x0010bacb);
-}
-
 // 0x000dfe18
 void AActor::execClearRenderData(FFrame& Stack, RESULT_DECL)
 {

@@ -5,6 +5,8 @@
     FBox GetCollisionBoundingBox(const AActor* Owner) const override;
     // 0x0003831d
     UBOOL PointCheck(FCheckResult& Result, AActor* Owner, const FVector& Location, const FVector& Extent, DWORD ExtraNodeFlags) override;
+    // 0x00038329. the mesh answers.
+    UBOOL LineCheck(FCheckResult& Result, AActor* Owner, const FVector& End, const FVector& Start, const FVector& Extent, DWORD ExtraNodeFlags, DWORD TraceFlags) override;
     // 0x00070cad
     virtual AActor* GetActor() { return nullptr; }
     // 0x0005ec28 (empty)

@@ -45,3 +45,5 @@
     UBOOL UseCylinderCollision(const AActor* Owner) override { return Owner->Physics != 14; }
     // 0x00168308
     UBOOL PointCheck(FCheckResult& Result, AActor* Owner, const FVector& Location, const FVector& Extent, DWORD ExtraNodeFlags) override;
+    // 0x001680e8. a ragdoll answers with its karma parts.
+    UBOOL LineCheck(FCheckResult& Result, AActor* Owner, const FVector& End, const FVector& Start, const FVector& Extent, DWORD ExtraNodeFlags, DWORD TraceFlags) override;

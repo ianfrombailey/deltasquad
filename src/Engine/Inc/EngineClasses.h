@@ -2011,6 +2011,8 @@ public:
     DECLARE_FUNCTION(execSetBlocked)
     DECLARE_FUNCTION(execReserveNode)
     DECLARE_FUNCTION(execReleaseNode)
+
+#include "CppText/ANavigationPoint.h"
 };
 
 class ADoor : public ANavigationPoint
@@ -4192,7 +4194,7 @@ class AKConstraint : public AKActor
 {
     DECLARE_CLASS(AKConstraint, AKActor, 0x0, UObject)
 public:
-    INT KConstraintData;
+    MdtConstraint* KConstraintData;
     AActor* KConstraintActor1;
     AActor* KConstraintActor2;
     FName KConstraintBone1;
@@ -4283,7 +4285,7 @@ class UKarmaParams : public UKarmaParamsCollision
 {
     DECLARE_CLASS(UKarmaParams, UKarmaParamsCollision, 0x0, UObject)
 public:
-    INT KAng3;
+    MdtConstraint* KAng3;
     INT KTriList;
     FLOAT KLastVel;
     FLOAT KMass;
@@ -5867,6 +5869,8 @@ public:
     DECLARE_FUNCTION(execPlayerShootingGhosts)
     DECLARE_FUNCTION(execCountAliveMembers)
     DECLARE_FUNCTION(execGetClosestMemberWithViewOf)
+
+#include "CppText/ASquad.h"
 };
 
 class ASquadMarker : public AMarkerIconActor
@@ -6099,6 +6103,8 @@ public:
     UClass* DefaultPlayerClass;
     FStringNoInit ColorNames[2];
     UMaterial* TeamIcon;
+
+#include "CppText/ATeamInfo.h"
 };
 
 class ATeleporter : public ANavigationPoint
