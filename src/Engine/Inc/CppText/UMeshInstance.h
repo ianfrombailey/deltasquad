@@ -39,5 +39,7 @@
     virtual UBOOL GetMoveCoords(FMatrix* Out, UBOOL bWorld) { return 0; }
     // 0x00052bf0 (empty). moves the actors attached to the owner's bones.
     virtual void UpdateAttachments() {}
+    // 0x00038383
+    virtual FMatrix MeshToWorld() { return FMatrix::Identity; }
     // 0x00070cb0
     virtual FAnimChannel* GetChannel(const FPlayAnim& Anim) { return nullptr; }

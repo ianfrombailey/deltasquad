@@ -16,12 +16,14 @@
     TArray<FSkeletalMeshUnknown1E0> Unknown1E0;
     TArray<FMeshAnimLinkup>         AnimLinkups;
     FSkeletalMeshUnknown1F0         Unknown1F0[4];
-    TArray<FMatrix>                 Unknown280;
+    // the inverse of each bone's reference pose in mesh space, built by ApplyAnimation (name invented)
+    TArray<FMatrix>                 RefBasesInverse;
     TArray<FSkeletalMeshUnknown288> Unknown288;
     TArray<FAttachAlias>            AttachAliases;
     UObject*                        Unknown298;
-    FVector                         Unknown29C;
-    FVector                         Unknown2A8;
+    // how far the pose's bounding box is grown below and above (names invented)
+    FVector                         BoundsMinPad;
+    FVector                         BoundsMaxPad;
 
     void Serialize(FArchive& Ar) override;
     void AddSkelAnim(UMeshAnimation* Anim, INT Flag);
@@ -33,6 +35,8 @@
     INT MatchRefBone(FName Name, FMatrix* AliasOffset = nullptr);
     // 0x0004aa60
     void ActualizeAnimLinkups();
+    // 0x0004366c. the linkup of the animation the sequence belongs to.
+    FMeshAnimLinkup* GetLinkupFromSeq(const FSkelAnimSeq* Seq);
     // 0x000455a6
     const FMeshAnimSeq* GetAnimNamed(FName Name, UBOOL bRandom) override;
     // 0x0016834b

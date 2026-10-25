@@ -39,6 +39,8 @@
     UBOOL AnimStopLooping(INT Channel) override;
     // 0x0004105a
     FPlayAnim GetActiveAnim(FName Bone) override;
+    // 0x0003fbee
+    FMatrix MeshToWorld() override;
     // 0x00038d1e
     virtual void IgnoreMeshOffset(UBOOL bIgnore)
     {

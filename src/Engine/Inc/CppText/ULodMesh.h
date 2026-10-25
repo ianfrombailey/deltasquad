@@ -3,9 +3,10 @@
     INT                  Unknown5C;
     TArray<INT>          Unknown60;
     TArray<UObject*>     Unknown68;
-    FVector              Unknown70;
-    FVector              Unknown7C;
-    FVector              Unknown88;
+    FVector              Scale;
+    // the mesh's origin and rotation in the coordinates it was imported in
+    FVector              Origin;
+    FRotator             RotOrigin;
     TArray<_WORD>        Unknown94;
     TArray<FMeshFace>    Faces;
     TArray<_WORD>        UnknownA4;

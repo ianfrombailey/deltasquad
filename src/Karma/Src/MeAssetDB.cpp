@@ -116,10 +116,11 @@ namespace
         return strcmp(static_cast<const char*>(A), static_cast<const char*>(B));
     }
 
-    // 0x00189260
+    // 0x00189260. the xbox divides signed; unsigned gives the same result for xbox addresses
+    // and keeps the index positive for 64-bit pointers.
     DWORD HashInt(const void* Key, DWORD Size)
     {
-        return static_cast<DWORD>(static_cast<INT>(reinterpret_cast<UPTRINT>(Key)) % static_cast<INT>(Size));
+        return static_cast<DWORD>(reinterpret_cast<UPTRINT>(Key)) % Size;
     }
 
     // 0x001892c0

@@ -99,10 +99,18 @@ namespace
         NOT_DECOMPILED(0x00187ee0);
     }
 
-    // 0x00189900
-    void McdAggregateDestroy(void*)
+    void McdGeometryDestroyDefault(void* Ptr);
+
+    // 0x00189900. stops at the first empty slot.
+    void McdAggregateDestroy(void* Ptr)
     {
-        NOT_DECOMPILED(0x00189900);
+        McdAggregate* Aggregate = static_cast<McdAggregate*>(Ptr);
+        if (!Aggregate)
+            return;
+        for (INT i = 0; i < Aggregate->ElementCount && Aggregate->Elements[i].Geometry; i++)
+            McdGeometryDecrementReferenceCount(Aggregate->Elements[i].Geometry);
+        MeMemory.Destroy(Aggregate->Elements);
+        McdGeometryDestroyDefault(Aggregate);
     }
 
     // 0x00189950
@@ -512,9 +520,16 @@ namespace
     }
 
     // 0x001890e0. unlinks a geometry from its owner and frees it.
-    void McdGeometryDestroyDefault(void* Geometry)
+    void McdGeometryDestroyDefault(void* Ptr)
     {
-        NOT_DECOMPILED(0x001890e0);
+        McdGeometry* Geometry = static_cast<McdGeometry*>(Ptr);
+        McdFramework* Framework = Geometry->Framework;
+        if (Framework->Geometries == Geometry)
+            Framework->Geometries = Geometry->Next == Geometry ? nullptr : Geometry->Prev;
+        Geometry->Prev->Next = Geometry->Next;
+        Geometry->Next->Prev = Geometry->Prev;
+        MeMemory.DestroyAligned(Geometry);
+        Framework->GeometryCount--;
     }
 
     // 0x00189ad0

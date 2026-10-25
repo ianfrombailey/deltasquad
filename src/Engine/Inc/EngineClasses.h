@@ -1558,6 +1558,8 @@ public:
     TArrayNoInit<FString> ActivatePromptButtonFuncs;
 
     DECLARE_FUNCTION(execDurationMultiplier)
+
+#include "CppText/AActivateItem.h"
 };
 
 class APickup : public AActor

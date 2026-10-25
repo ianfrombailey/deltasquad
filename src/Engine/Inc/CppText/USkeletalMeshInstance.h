@@ -1,12 +1,21 @@
     // the bone matrices of the last pose (name invented)
     TArray<FMatrix>      SpaceBases;
+    // MeshToWorld when the pose was built (name invented)
+    FMatrix              CachedMeshToWorld;
     // per-bone overrides set by script, 0x70 bytes each on the xbox; not decompiled yet
     TArray<BYTE>         Directors;
+    // each bone's rotation and position relative to its parent in the last pose (names invented)
+    TArray<FQuat>        CachedQuats;
+    TArray<FVector>      CachedPositions;
+    // nonzero skips the animation channels and poses the reference skeleton
+    INT                  Unknown11C;
     // where the actor's root motion started, from PostInitAnim (name invented)
     FMatrix              MoveStart;
     // the ragdoll's collision model and joint of each bone, from KInitSkeletonKarma (names invented)
     TArray<struct McdModel*>      KSkelModels;
     TArray<struct MdtConstraint*> KSkelJoints;
+    // cleared once a pose is built
+    BYTE                 Unknown179;
     // the first and last bones with a model
     INT                  KSkelFirstBone;
     INT                  KSkelLastBone;
@@ -29,7 +38,20 @@
     void PostInitAnim(FAnimChannel& Channel) override;
     // 0x00043af1. whether the channel shows on Bone (any bone when negative): no later channel fully covers it.
     UBOOL IsChannelActive(INT Channel, INT Bone);
+    // 0x00047f59
+    INT MatchRefBone(FName Name, FMatrix* AliasOffset = nullptr)
+    {
+        return Mesh ? static_cast<USkeletalMesh*>(Mesh)->MatchRefBone(Name, AliasOffset) : -1;
+    }
+    // 0x000436a3. a bone's matrix in world space (SPACE_Global, 0) or mesh space; a missing bone gives the mesh's.
+    FMatrix GetBoneCoords(INT BoneIndex, INT Space);
+    // 0x00047fc8
+    FMatrix GetBoneCoords(FName BoneName, INT Space);
+    // 0x00048391
+    FVector GetBonePosition(FName BoneName, INT Space);
     // 0x0004c082
     void GetFrame(AActor* Owner, FLevelSceneNode* SceneNode, FVector* Verts, INT Size, INT& LODRequest, DWORD TaskFlag);
-    // 0x0004adcb. poses the bones into SpaceBases.
-    void ApplyAnimation(const AActor* Owner, UBOOL bUnknown);
+    // 0x0004adcb. poses the bones into SpaceBases; bRootOnly poses only the root bone.
+    void ApplyAnimation(const AActor* Owner, UBOOL bRootOnly);
+    // 0x000456f9. blends a channel's pose into the shared pose; false when it has no tracks.
+    UBOOL ApplyAnimChannel(INT Channel);

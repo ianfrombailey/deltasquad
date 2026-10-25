@@ -1637,3 +1637,179 @@ void APlayerController::execConsoleCommand(FFrame& Stack, RESULT_DECL)
         XLevel->Engine->Exec(*Command, StrOut);
     *static_cast<FString*>(Result) = *StrOut;
 }
+
+// 0x00105694
+FLOAT AActivateItem::DurationMultiplier()
+{
+    switch (Difficulty)
+    {
+    case 1: return 2.f;
+    case 2: return 3.f;
+    case 3: return 6.f;
+    default: return 1.f;
+    }
+}
+
+// 0x0002b9c8
+void AActivateItem::execDurationMultiplier(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    *static_cast<FLOAT*>(Result) = DurationMultiplier();
+}
+
+// 0x000e0dbf
+UBOOL AActor::SetLocation(const FVector& NewLocation, UBOOL bNoCheck)
+{
+    return XLevel->FarMoveActor(this, NewLocation, 0, bNoCheck, 0);
+}
+
+// 0x000e0ddf
+void AActor::execSetLocation(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STRUCT(FVector, NewLocation);
+    P_GET_UBOOL_OPTX(bNoCheck, 0);
+    P_FINISH;
+    *static_cast<DWORD*>(Result) = SetLocation(NewLocation, bNoCheck);
+}
+
+// 0x000e57ee. leaves the result alone when the mesh is not skeletal.
+void AActor::execGetBoneLocation(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_NAME(BoneName);
+    P_GET_INT_OPTX(Space, 0);
+    P_FINISH;
+    if (Mesh && Mesh->IsA(USkeletalMesh::StaticClass()))
+    {
+        Mesh->MeshGetInstance(this);
+        *static_cast<FVector*>(Result) = static_cast<USkeletalMeshInstance*>(MeshInstance)->GetBonePosition(BoneName, Space);
+    }
+}
+
+// 0x000e58a1. leaves the result alone when the mesh is not skeletal.
+void AActor::execGetBoneRotation(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_NAME(BoneName);
+    P_GET_INT_OPTX(Space, 0);
+    P_FINISH;
+    if (Mesh && Mesh->IsA(USkeletalMesh::StaticClass()))
+    {
+        Mesh->MeshGetInstance(this);
+        *static_cast<FRotator*>(Result) = static_cast<USkeletalMeshInstance*>(MeshInstance)->GetBoneCoords(BoneName, Space).Rotator();
+    }
+}
+
+// 0x0010c1bd
+void AActor::SetDrawScale(FLOAT NewScale)
+{
+    if (bCollideActors && XLevel->Hash)
+        XLevel->Hash->RemoveActor(this);
+    DrawScale = NewScale;
+    if (bCollideActors && XLevel->Hash)
+        XLevel->Hash->AddActor(this);
+    bNetDirty = 1;
+    ClearRenderData();
+}
+
+// 0x0010c2d2
+void AActor::SetDrawScale3D(const FVector& NewScale3D)
+{
+    if (bCollideActors && XLevel->Hash)
+        XLevel->Hash->RemoveActor(this);
+    DrawScale3D = NewScale3D;
+    if (bCollideActors && XLevel->Hash)
+        XLevel->Hash->AddActor(this);
+    bNetDirty = 1;
+    ClearRenderData();
+}
+
+// 0x000dfc87
+void AActor::execSetDrawScale(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_FLOAT(NewScale);
+    P_FINISH;
+    SetDrawScale(NewScale);
+}
+
+// 0x000dfd90
+void AActor::execSetDrawScale3D(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STRUCT(FVector, NewScale3D);
+    P_FINISH;
+    SetDrawScale3D(NewScale3D);
+}
+
+// 0x0010cafb. the attachment takes on this actor's scale and is based on it at the bone.
+UBOOL AActor::AttachToBone(AActor* Attachment, FName BoneName)
+{
+    if (!Mesh || !Mesh->IsA(USkeletalMesh::StaticClass()))
+        return 0;
+    USkeletalMeshInstance* Instance = static_cast<USkeletalMeshInstance*>(Mesh->MeshGetInstance(this));
+    if (Instance->MatchRefBone(BoneName) > -1)
+    {
+        if (Attachment && UObject::IsValid(Attachment))
+        {
+            Attachment->SetDrawScale(Attachment->DrawScale * DrawScale);
+            Attachment->SetDrawScale3D(DrawScale3D * Attachment->DrawScale3D);
+            Attachment->AttachmentBone = BoneName;
+            Attachment->SetBase(this, FVector(0.f, 0.f, 1.f), 1);
+            return 1;
+        }
+    }
+    else if (Attachment && UObject::IsValid(Attachment))
+    {
+        GLog->Logf(TEXT("AttachToBone: no bone or socket named [%s] found in actor [%s]'s skeleton."), *BoneName, GetName());
+        return 0;
+    }
+    GLog->Logf(TEXT("AttachToBone: Invalid attachment for bone [%s] in actor [%s]'s skeleton."), *BoneName, GetName());
+    return 0;
+}
+
+// 0x000e7e9a
+void AActor::execAttachToBone(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(AActor, Attachment);
+    P_GET_NAME(BoneName);
+    P_FINISH;
+    *static_cast<DWORD*>(Result) = AttachToBone(Attachment, BoneName);
+}
+
+// 0x000e601b. relative to the base's rotation; with a bone it only stores the offset.
+void AActor::execSetRelativeLocation(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STRUCT(FVector, NewLocation);
+    P_FINISH;
+    if (AttachmentBone != NAME_None)
+    {
+        RelativeLocation = NewLocation;
+        *static_cast<DWORD*>(Result) = 1;
+    }
+    else if (Base)
+    {
+        const FCoords Coords = GMath.UnitCoords / Base->Rotation;
+        NewLocation = Base->Location + Coords.XAxis * NewLocation.X + Coords.YAxis * NewLocation.Y + Coords.ZAxis * NewLocation.Z;
+        *static_cast<DWORD*>(Result) = XLevel->FarMoveActor(this, NewLocation, 0, 0, 1);
+        if (Base)
+            RelativeLocation = Location - Base->Location;
+    }
+}
+
+// 0x000e69ee. relative to the base's rotation; with a bone it only stores the offset.
+void AActor::execSetRelativeRotation(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STRUCT(FRotator, NewRotation);
+    P_FINISH;
+    if (AttachmentBone != NAME_None)
+    {
+        RelativeRotation = NewRotation;
+        *static_cast<DWORD*>(Result) = 1;
+        return;
+    }
+    if (Base)
+    {
+        const FCoords BaseCoords = GMath.UnitCoords / Base->Rotation;
+        const FCoords Coords = (GMath.UnitCoords / NewRotation) * BaseCoords.Transpose();
+        NewRotation = Coords.OrthoRotation();
+    }
+    FCheckResult Hit(1.f);
+    *static_cast<DWORD*>(Result) = XLevel->MoveActor(this, FVector(0.f, 0.f, 0.f), NewRotation, Hit);
+}

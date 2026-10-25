@@ -69,18 +69,6 @@ void AActor::execResetCollisionSize(FFrame& Stack, RESULT_DECL)
     NOT_DECOMPILED(0x0002b832);
 }
 
-// 0x000dfc87
-void AActor::execSetDrawScale(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000dfc87);
-}
-
-// 0x000dfd90
-void AActor::execSetDrawScale3D(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000dfd90);
-}
-
 // 0x000dfce2
 void AActor::execSetStaticMesh(FFrame& Stack, RESULT_DECL)
 {
@@ -91,24 +79,6 @@ void AActor::execSetStaticMesh(FFrame& Stack, RESULT_DECL)
 void AActor::execSetDrawType(FFrame& Stack, RESULT_DECL)
 {
     NOT_DECOMPILED(0x000dfd3b);
-}
-
-// 0x000e0ddf
-void AActor::execSetLocation(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e0ddf);
-}
-
-// 0x000e69ee
-void AActor::execSetRelativeRotation(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e69ee);
-}
-
-// 0x000e601b
-void AActor::execSetRelativeLocation(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e601b);
 }
 
 // 0x00112d22
@@ -147,18 +117,6 @@ void AActor::execBoneRefresh(FFrame& Stack, RESULT_DECL)
     NOT_DECOMPILED(0x000e8b75);
 }
 
-// 0x000e57ee
-void AActor::execGetBoneLocation(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e57ee);
-}
-
-// 0x000e58a1
-void AActor::execGetBoneRotation(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e58a1);
-}
-
 // 0x000e8bf8
 void AActor::execSetBoneLocation(FFrame& Stack, RESULT_DECL)
 {
@@ -187,12 +145,6 @@ void AActor::execGetAnimParams(FFrame& Stack, RESULT_DECL)
 void AActor::execAnimIsInGroup(FFrame& Stack, RESULT_DECL)
 {
     NOT_DECOMPILED(0x000e5b62);
-}
-
-// 0x000e7e9a
-void AActor::execAttachToBone(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e7e9a);
 }
 
 // 0x000e0eed
@@ -877,12 +829,6 @@ void UInteraction::execWorldToScreen(FFrame& Stack, RESULT_DECL)
 void UInteraction::execScreenToWorld(FFrame& Stack, RESULT_DECL)
 {
     NOT_DECOMPILED(0x000ca943);
-}
-
-// 0x0002b9c8
-void AActivateItem::execDurationMultiplier(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x0002b9c8);
 }
 
 // 0x0002c14d

@@ -5,7 +5,8 @@
     TTransArray<FVector>         Points;
     TTransArray<FBspSurf>        Surfs;
     TArray<FBox>                 Unknown94;
-    TArray<INT>                  Unknown9C;
+    // per collision bound: the hull's node indices (bit 30 flips the plane), INDEX_NONE, then its box as 6 floats
+    TArray<INT>                  LeafHulls;
     TArray<FModelUnknownA4>      UnknownA4;
     TArray<UObject*>             UnknownAC;
     TArray<FBspSection>          Sections;

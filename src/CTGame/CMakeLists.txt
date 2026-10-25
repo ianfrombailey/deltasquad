@@ -1,4 +1,5 @@
 add_library(CTGame STATIC
+    Src/CTBot.cpp
     Src/CTGameClasses.cpp
     Src/CTGameNativeStubs.cpp
 )
