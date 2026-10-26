@@ -38,6 +38,7 @@
     // 0x000ebe1c. CT's name. what the pawn's team thinks of the other team; 0 when either has no team.
     BYTE GetRelationTowards(INT OtherTeam) const;
     // 0x000ed504. CT's name. made by the instigator, or the pawn itself when it has none.
+    using AActor::GenerateStimulus;
     UStimulus* GenerateStimulus(BYTE Type, const FVector& InLocation) override;
     // 0x000326a8. CT's name. the controller receives it.
     void ReceiveStimulus(UStimulus* Stimulus) override;
@@ -81,6 +82,8 @@
     void UpdateSphyll();
     // 0x001113c2. CT's name.
     void stepUp(const FVector& GravDir, const FVector& DesiredDir, const FVector& Delta, FCheckResult& Hit) override;
+    // 0x00113799. the controller hears of the wall first.
+    void SmoothHitWall(FVector HitNormal, AActor* HitActor, BYTE MaterialHit) override;
     // 0x001141bf. CT's name. accelerates towards AccelDir up to MaxSpeed, with friction and braking.
     void calcVelocity(const FVector& AccelDir, FLOAT DeltaTime, FLOAT MaxSpeed, FLOAT Friction, INT bFluid, INT bBrake,
         INT bBuoyant);

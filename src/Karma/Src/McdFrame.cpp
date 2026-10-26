@@ -34,7 +34,7 @@ McdFramework* McdInit(INT GeometryTypeMaxCount, INT ModelCount, INT Unknown3, FL
     Framework->Interactions = static_cast<McdInteraction*>(MeMemory.Create(InteractionCount * sizeof(McdInteraction)));
     memset(Framework->Interactions, 0, InteractionCount * sizeof(McdInteraction));
     Framework->PairHello = nullptr;
-    Framework->Unknown24 = 0;
+    Framework->Unknown24.PoolType = 0;
     Framework->Unknown84 = static_cast<INT*>(MeMemory.Create(2 * sizeof(INT)));
     Framework->Unknown84[0] = 4;
     Framework->Unknown84[1] = 0;
@@ -46,6 +46,25 @@ McdFramework* McdInit(INT GeometryTypeMaxCount, INT ModelCount, INT Unknown3, FL
     Framework->GeometryCount = 0;
     Framework->Scale = Scale;
     return Framework;
+}
+
+// 0x0018cb60. runs each hook, then frees the pools and tables.
+void McdTerm(McdFramework* Framework)
+{
+    for (McdFrameworkHook* Hook = Framework->Hooks; Hook; Hook = Hook->Next)
+        reinterpret_cast<void (*)(McdFramework*)>(Hook->Fn)(Framework);
+    if (Framework->Unknown24.PoolType)
+        MePools.Destroy(&Framework->Unknown24);
+    Framework->GeometryTypeCount = 0;
+    MePools.Destroy(&Framework->ModelPool);
+    MePools.Destroy(&Framework->InstancePool);
+    MeMemory.Destroy(Framework->Unknown84);
+    MeMemory.Destroy(Framework->Types);
+    MeMemory.Destroy(Framework->Interactions);
+    // only the first hook is freed
+    if (Framework->Hooks)
+        MeMemory.Destroy(Framework->Hooks);
+    MeMemory.Destroy(Framework);
 }
 
 // 0x0018cc50

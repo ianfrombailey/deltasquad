@@ -99,10 +99,27 @@ namespace
         NOT_DECOMPILED(0x001871b0);
     }
 
-    // 0x001871d0
-    SWORD McdCylinderGetMassProperties(void*, void*, void*, void*)
+    // the mass properties of a primitive: an identity relative transform, the inertia tensor of a unit mass (3x3) and
+    // the volume as the mass
+    void McdPrimitiveMassSetup(FLOAT* TM, FLOAT* Inertia)
     {
-        NOT_DECOMPILED(0x001871d0);
+        memset(Inertia, 0, 9 * sizeof(FLOAT));
+        for (INT i = 0; i < 16; i++)
+            TM[i] = (i % 5) == 0 ? 1.f : 0.f;
+    }
+
+    // 0x001871d0
+    SWORD McdCylinderGetMassProperties(void* GeometryPtr, void* TMPtr, void* InertiaPtr, void* MassPtr)
+    {
+        const McdCylinder* Cylinder = static_cast<McdCylinder*>(GeometryPtr);
+        FLOAT* Inertia = static_cast<FLOAT*>(InertiaPtr);
+        McdPrimitiveMassSetup(static_cast<FLOAT*>(TMPtr), Inertia);
+        const double Radius = Cylinder->Radius;
+        const double Height = Cylinder->HalfHeight + Cylinder->HalfHeight;
+        const double RadiusSq = Radius * Radius;
+        Inertia[0] = Inertia[4] = static_cast<FLOAT>(Height * Height * (1.0 / 12.0) + RadiusSq * 0.25);
+        Inertia[8] = static_cast<FLOAT>(RadiusSq * 0.5);
+        *static_cast<FLOAT*>(MassPtr) = static_cast<FLOAT>(Height * Radius * Radius * 3.1415927f);
         return 0;
     }
 
@@ -146,9 +163,16 @@ namespace
     }
 
     // 0x001879d0
-    SWORD McdBoxGetMassProperties(void*, void*, void*, void*)
+    SWORD McdBoxGetMassProperties(void* GeometryPtr, void* TMPtr, void* InertiaPtr, void* MassPtr)
     {
-        NOT_DECOMPILED(0x001879d0);
+        const McdBox* Box = static_cast<McdBox*>(GeometryPtr);
+        FLOAT* Inertia = static_cast<FLOAT*>(InertiaPtr);
+        McdPrimitiveMassSetup(static_cast<FLOAT*>(TMPtr), Inertia);
+        const FLOAT X = Box->Radii[0], Y = Box->Radii[1], Z = Box->Radii[2];
+        Inertia[0] = (Y * Y + Z * Z) * (1.f / 3.f);
+        Inertia[4] = (X * X + Z * Z) * (1.f / 3.f);
+        Inertia[8] = (X * X + Y * Y) * (1.f / 3.f);
+        *static_cast<FLOAT*>(MassPtr) = Z * Y * X * 8.f;
         return 0;
     }
 
@@ -191,9 +215,14 @@ namespace
     }
 
     // 0x00187e30
-    SWORD McdSphereGetMassProperties(void*, void*, void*, void*)
+    SWORD McdSphereGetMassProperties(void* GeometryPtr, void* TMPtr, void* InertiaPtr, void* MassPtr)
     {
-        NOT_DECOMPILED(0x00187e30);
+        const McdSphere* Sphere = static_cast<McdSphere*>(GeometryPtr);
+        FLOAT* Inertia = static_cast<FLOAT*>(InertiaPtr);
+        McdPrimitiveMassSetup(static_cast<FLOAT*>(TMPtr), Inertia);
+        const FLOAT Radius = Sphere->Radius;
+        Inertia[0] = Inertia[4] = Inertia[8] = Radius * Radius * 0.4f;
+        *static_cast<FLOAT*>(MassPtr) = Radius * Radius * Radius * 4.1887903f;
         return 0;
     }
 
@@ -292,10 +321,18 @@ namespace
         NOT_DECOMPILED(0x0018af60);
     }
 
-    // 0x0018b010
-    SWORD McdSphylGetMassProperties(void*, void*, void*, void*)
+    // 0x0018b010. taken as a cylinder whose height also covers part of the end caps.
+    SWORD McdSphylGetMassProperties(void* GeometryPtr, void* TMPtr, void* InertiaPtr, void* MassPtr)
     {
-        NOT_DECOMPILED(0x0018b010);
+        const McdSphyl* Sphyl = static_cast<McdSphyl*>(GeometryPtr);
+        FLOAT* Inertia = static_cast<FLOAT*>(InertiaPtr);
+        McdPrimitiveMassSetup(static_cast<FLOAT*>(TMPtr), Inertia);
+        const double Radius = Sphyl->Radius;
+        const double Height = (Radius * 0.67082f + Sphyl->HalfHeight) * 2.0;
+        const double RadiusSq = Radius * Radius;
+        Inertia[0] = Inertia[4] = static_cast<FLOAT>(Height * Height * (1.0 / 12.0) + RadiusSq * 0.25);
+        Inertia[8] = static_cast<FLOAT>(RadiusSq * 0.5);
+        *static_cast<FLOAT*>(MassPtr) = static_cast<FLOAT>(Height * Radius * Radius * 3.1415927f);
         return 0;
     }
 
@@ -2530,7 +2567,7 @@ static UBOOL McdSphylTriangleListRegisterInteraction(McdFramework* Framework)
 }
 
 // 0x0018df20
-static UBOOL McdConvexMeshConvexMeshRegisterInteraction(McdFramework* Framework)
+UBOOL McdConvexMeshConvexMeshRegisterInteraction(McdFramework* Framework)
 {
     const McdInteraction Interaction = { McdConvexHello, McdConvexGoodbye, McdConvexIntersect, nullptr, 0, 1, 0 };
     McdFrameworkSetInteraction(Framework, 7, 7, &Interaction);

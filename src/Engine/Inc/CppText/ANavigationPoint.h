@@ -12,3 +12,6 @@
     }
     // 0x000f653b. CT's name.
     void ReleaseNode(APawn* P);
+    // 0x000f6854. CT's name. the link whose end best lines up with the way to Dest, above MinDot and usable by P
+    // when given.
+    UReachSpec* GetLinkTowards(const FVector& Dest, APawn* P, FLOAT MinDot);

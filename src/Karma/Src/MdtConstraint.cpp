@@ -606,9 +606,9 @@ namespace
             MdtConstraintDisable(&Joint->Base);
         Joint->Base.UnknownB8 = 0;
         Joint->Base.UnknownB4 = 0;
-        Joint->Unknown160 = 0;
-        Joint->Unknown164 = FLT_MAX;
-        Joint->Unknown168 = FLT_MAX;
+        Joint->bRotationEnabled = 0;
+        Joint->Stiffness = FLT_MAX;
+        Joint->Damping = FLT_MAX;
         MdtConstraintReset(&Joint->Base);
     }
 
@@ -663,6 +663,30 @@ MdtAngular3* MdtAngular3Create(MdtWorld* World)
     MdtAngular3* Joint = reinterpret_cast<MdtAngular3*>(Constraint);
     MdtAngular3Reset(Joint);
     return Joint;
+}
+
+// 0x0018d7a0
+void MdtAngular3EnableRotation(MdtAngular3* Joint, UBOOL bEnable)
+{
+    Joint->bRotationEnabled = bEnable;
+}
+
+// 0x00184660, the shared "+0x160" getter
+UBOOL MdtAngular3RotationIsEnabled(MdtAngular3* Joint)
+{
+    return Joint->bRotationEnabled;
+}
+
+// 0x0018d7c0
+void MdtAngular3SetStiffness(MdtAngular3* Joint, FLOAT Stiffness)
+{
+    Joint->Stiffness = Stiffness;
+}
+
+// 0x0018d7e0
+void MdtAngular3SetDamping(MdtAngular3* Joint, FLOAT Damping)
+{
+    Joint->Damping = Damping;
 }
 
 // 0x001853a0

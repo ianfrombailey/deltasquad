@@ -19,7 +19,7 @@ FArchive& operator<<(FArchive& Ar, FKAggregateGeom& G)
     {
         Ar << G.SphereElems << G.BoxElems << G.CylinderElems << G.ConvexElems;
         if (Ar.Ver() > 156)
-            Ar << G.Unknown20;
+            Ar << G.SphylElems;
     }
     return Ar;
 }
@@ -29,8 +29,8 @@ void UKMeshProps::Serialize(FArchive& Ar)
 {
     Super::Serialize(Ar);
     for (INT i = 0; i < 6; i++)
-        Ar << Unknown28[i];
-    Ar << Unknown40 << AggGeom;
+        Ar << InertiaTensor[i];
+    Ar << CenterOfMass << AggGeom;
 }
 
 void KSetActorListed(AActor* Actor, UBOOL bListed);
@@ -901,10 +901,10 @@ namespace
             return 0;
         // a skeletal mesh with its own karma collision is skipped when the actor uses the alternative one
         USkeletalMesh* ActorMesh = static_cast<USkeletalMesh*>(Actor->Mesh);
-        if (ActorMesh && ActorMesh->Unknown298 && Actor->bUseAltKarmaPrim)
+        if (ActorMesh && ActorMesh->KarmaProps && Actor->bUseAltKarmaPrim)
             return 0;
         USkeletalMesh* OtherMesh = static_cast<USkeletalMesh*>(Other->Mesh);
-        if (OtherMesh && OtherMesh->Unknown298 && Other->bUseAltKarmaPrim)
+        if (OtherMesh && OtherMesh->KarmaProps && Other->bUseAltKarmaPrim)
             return 0;
         if (Actor->bNoRagdollPawnCollision && Other->IsAPawn())
             return 0;
@@ -1793,6 +1793,440 @@ void KTermActorCollision(AActor* Actor)
     Actor->KParams->KarmaData = nullptr;
 }
 
+// CT's name. the convex hulls of a brush, for blocking volumes.
+void KModelToHulls(FKAggregateGeom* Geom, UModel* Model, const FVector& Prepivot)
+{
+    NOT_DECOMPILED(0x0008bb57);
+}
+
+// 0x0007f2f4. name invented.
+inline UBOOL KIsUniformScale(const FVector& Scale)
+{
+    return Abs(Scale.X - Scale.Y) < 0.0001f && Abs(Scale.Y - Scale.Z) < 0.0001f;
+}
+
+// 0x00085b4a. CT's name. one aggregate geometry of every element, scaled; primitives only when the scale is uniform.
+McdGeometry* KAggregateGeomInstance(FKAggregateGeom* Geom, const FVector& Scale3D, MeAssetFactory* Factory, const TCHAR* Name)
+{
+    if (KGData)
+        KGData->UseMemStat2 = 1;
+    const UBOOL bUniform = KIsUniformScale(Scale3D);
+    const INT Count = bUniform ? KAggregateGeomCount(*Geom) : Geom->ConvexElems.Num();
+    if (!Count)
+    {
+        if (!bUniform && KAggregateGeomCount(*Geom) > 0)
+            GLog->Logf(TEXT("(Karma:) (%s) Cannot 3D-Scale Karma primitives (sphere, box, cylinder)."), Name);
+        else
+            GLog->Logf(TEXT("(Karma:) (%s) No geometries in FKAggregateGeom."), Name);
+        if (KGData)
+            KGData->UseMemStat2 = 0;
+        return nullptr;
+    }
+
+    McdAggregate* Aggregate = McdAggregateCreate(Factory->Framework, Count);
+    if (KGData)
+        KGData->Unknown15038++;
+    // each element's transform with its position scaled
+    auto AddElement = [&](McdGeometry* Element, const FMatrix& ElemTM)
+    {
+        if (KGData)
+            KGData->Unknown15038++;
+        FMatrix TM = ElemTM;
+        TM.M[3][0] *= Scale3D.X;
+        TM.M[3][1] *= Scale3D.Y;
+        TM.M[3][2] *= Scale3D.Z;
+        McdAggregateAddElement(Aggregate, Element, &TM.M[0][0]);
+    };
+    if (bUniform)
+    {
+        for (INT i = 0; i < Geom->SphereElems.Num(); i++)
+        {
+            const FKSphereElem& E = Geom->SphereElems[i];
+            AddElement(&McdSphereCreate(Factory->Framework, E.Radius * Scale3D.X)->Base, E.TM);
+        }
+        for (INT i = 0; i < Geom->BoxElems.Num(); i++)
+        {
+            const FKBoxElem& E = Geom->BoxElems[i];
+            AddElement(&McdBoxCreate(Factory->Framework, E.X * Scale3D.X, E.Y * Scale3D.X, E.Z * Scale3D.X)->Base, E.TM);
+        }
+        for (INT i = 0; i < Geom->CylinderElems.Num(); i++)
+        {
+            const FKCylinderElem& E = Geom->CylinderElems[i];
+            AddElement(&McdCylinderCreate(Factory->Framework, E.Radius * Scale3D.X, E.Height * Scale3D.X)->Base, E.TM);
+        }
+        for (INT i = 0; i < Geom->SphylElems.Num(); i++)
+        {
+            const FKSphylElem& E = Geom->SphylElems[i];
+            AddElement(&McdSphylCreate(Factory->Framework, E.Radius * Scale3D.X, E.Length * Scale3D.X)->Base, E.TM);
+        }
+    }
+    for (INT i = 0; i < Geom->ConvexElems.Num(); i++)
+    {
+        const FKConvexElem& E = Geom->ConvexElems[i];
+        FLOAT* Vertices = static_cast<FLOAT*>(MeMemory.CreateAligned(E.VertexData.Num() * 3 * sizeof(FLOAT), 0x10));
+        for (INT j = 0; j < E.VertexData.Num(); j++)
+        {
+            const FVector V = E.VertexData[j];
+            Vertices[j * 3 + 0] = Scale3D.X * V.X;
+            Vertices[j * 3 + 1] = Scale3D.Y * V.Y;
+            Vertices[j * 3 + 2] = Scale3D.Z * V.Z;
+        }
+        McdGeometry* Hull = McdConvexMeshCreateHull(Factory->Framework, Vertices, E.VertexData.Num(), 0.f);
+        if (!Hull)
+        {
+            GLog->Logf(TEXT("(Karma:) (%s) Could not create Convex geometry. Memory Leak detected."), Name);
+        }
+        else
+        {
+            FLOAT Center[3], Radius;
+            McdGeometryGetBSphere(Hull, Center, &Radius);
+            if (Radius > 640.f)
+            {
+                GLog->Logf(TEXT("(Karma:) (%s) Bad convex hull geometry"), Name);
+                McdGeometryDestroy(Hull);
+            }
+            else
+            {
+                AddElement(Hull, E.TM);
+            }
+        }
+        MeMemory.DestroyAligned(Vertices);
+    }
+
+    McdGeometry* Result = &Aggregate->Base;
+    if (McdAggregateGetElementCount(Aggregate) <= 0)
+    {
+        McdGeometryDestroy(Result);
+        if (KGData)
+            KGData->Unknown15038--;
+        Result = nullptr;
+    }
+    if (KGData)
+        KGData->UseMemStat2 = 0;
+    return Result;
+}
+
+// 0x000860ae. name invented. works out the props' inertia and centre of mass from their shapes, in a framework of its
+// own.
+void KUpdateMassProps(UKMeshProps* Props, const TCHAR* Name)
+{
+    const INT Count = KAggregateGeomCount(Props->AggGeom);
+    if (Count + 1 == 1)
+        return;
+    McdFramework* Framework = McdInit(0, 1, Count + 1, 1.f);
+    MeAssetFactory* Factory = MeAssetFactoryCreate(Framework);
+    McdPrimitivesRegisterTypes(Framework);
+    McdPrimitivesRegisterInteractions(Framework);
+    McdAggregateRegisterType(Framework);
+    McdAggregateRegisterInteractions(Framework);
+    McdConvexMeshRegisterType(Framework);
+    McdConvexMeshRegisterInteractions(Framework);
+    McdConvexMeshConvexMeshRegisterInteraction(Framework);
+    McdNullRegisterType(Framework);
+    if (!Name)
+        Name = TEXT("UpdateMeshProps");
+    McdGeometry* Geometry = KAggregateGeomInstance(&Props->AggGeom, FVector(1.f, 1.f, 1.f), Factory, Name);
+    FMatrix TM;
+    FLOAT Inertia[9];
+    FLOAT Mass;
+    // the xbox does not check for a failed geometry
+    McdGeometryGetMassProperties(Geometry, &TM.M[0][0], Inertia, &Mass);
+    McdGMDestroyGeometry(Factory, Geometry);
+    MeAssetFactoryDestroy(Factory);
+    McdTerm(Framework);
+    Props->InertiaTensor[0] = Inertia[0];
+    Props->InertiaTensor[1] = Inertia[1];
+    Props->InertiaTensor[2] = Inertia[2];
+    Props->InertiaTensor[3] = Inertia[4];
+    Props->InertiaTensor[4] = Inertia[5];
+    Props->InertiaTensor[5] = Inertia[8];
+    Props->CenterOfMass = FVector(TM.M[3][0], TM.M[3][1], TM.M[3][2]);
+}
+
+// 0x0008bcab. name invented. the collision geometry for the actor: from its static mesh (made once per scale), its
+// skeletal mesh, or the brush of a blocking volume. a pawn whose class blocks karma gets a capsule from its cylinder.
+McdGeometry* KGetActorGeometry(AActor* Actor)
+{
+    USkeletalMesh* SkelMesh = Cast<USkeletalMesh>(Actor->Mesh);
+    const FVector Scale = Actor->DrawScale3D * Actor->DrawScale;
+    AActor* Default = static_cast<AActor*>(Actor->GetClass()->GetDefaultObject());
+    if (SkelMesh && !SkelMesh->KarmaProps && Default->bBlockKarma && Actor->IsA(APawn::StaticClass()))
+    {
+        SkelMesh->KarmaProps = static_cast<UKMeshProps*>(
+            UObject::StaticConstructObject(UKMeshProps::StaticClass(), SkelMesh, NAME_None, 0, nullptr, GError));
+        if (UKMeshProps* Props = SkelMesh->KarmaProps)
+        {
+            const INT Index = Props->AggGeom.SphylElems.AddZeroed(1);
+            FKSphylElem& Elem = Props->AggGeom.SphylElems[Index];
+            Elem.TM = FMatrix::Identity;
+            if (!Actor->bUseAltKarmaPrim)
+            {
+                // the capsule fills the cylinder, raised a little when it has length
+                static const FLOAT CapsuleScale = 0.018f;
+                const FLOAT Radius = Min(Actor->CollisionRadius, Actor->CollisionHeight);
+                Elem.Length = (Actor->CollisionHeight * 2.f - Radius * 2.f) * CapsuleScale;
+                if (Elem.Length > 0.f)
+                {
+                    Elem.TM.M[3][2] = Elem.Length * 0.2f;
+                    Elem.Length *= 0.8f;
+                }
+                Elem.Radius = CapsuleScale * Radius;
+            }
+            else
+            {
+                Elem.Radius = Actor->CollisionRadius * 0.02f;
+                Elem.Length = Actor->CollisionHeight * 0.04f - Elem.Radius;
+                if (Elem.Length < 0.f)
+                {
+                    Elem.Length = 0.f;
+                    Elem.TM.M[3][2] = 0.f;
+                }
+                else
+                {
+                    Elem.TM.M[3][2] = Elem.Radius * -0.5f;
+                }
+            }
+            KUpdateMassProps(Props, SkelMesh->GetName());
+        }
+    }
+
+    UStaticMesh* StaticMesh = Actor->StaticMesh;
+    if (StaticMesh && StaticMesh->KarmaProps && StaticMesh->UseSimpleKarmaCollision)
+    {
+        if (!KAggregateGeomCount(StaticMesh->KarmaProps->AggGeom))
+        {
+            GLog->Logf(TEXT("(Karma): StaticMesh (%s) with empty Karma KAggregateGeometry."), StaticMesh->GetFullName());
+            return nullptr;
+        }
+        // the last cached geometry made at this scale
+        McdGeometry* Found = nullptr;
+        for (INT i = 0; i < StaticMesh->KarmaScales.Num(); i++)
+        {
+            const FVector& Cached = StaticMesh->KarmaScales[i];
+            if (Abs(Cached.X - Scale.X) < 0.0001f && Abs(Cached.Y - Scale.Y) < 0.0001f && Abs(Cached.Z - Scale.Z) < 0.0001f)
+                Found = StaticMesh->KarmaGeometries[i];
+        }
+        if (Found)
+            return Found;
+        McdGeometry* Geometry = KAggregateGeomInstance(&StaticMesh->KarmaProps->AggGeom, Scale, KGData->AssetFactory, StaticMesh->GetFullName());
+        if (!Geometry)
+            return nullptr;
+        StaticMesh->KarmaScales.AddItem(Scale);
+        StaticMesh->KarmaGeometries.AddItem(Geometry);
+        McdGeometryIncrementReferenceCount(Geometry);
+        return Geometry;
+    }
+
+    if (SkelMesh && SkelMesh->KarmaProps)
+    {
+        if (!KIsUniformScale(Scale))
+        {
+            GLog->Logf(TEXT("(Karma): Actor (%s) with non uniform scale factor cannot use skeletal mesh karma collision."), Actor->GetFullName());
+            return nullptr;
+        }
+        if (!KAggregateGeomCount(SkelMesh->KarmaProps->AggGeom))
+        {
+            GLog->Logf(TEXT("(Karma): SkeletalMesh (%s) with empty Karma KAggregateGeometry."), SkelMesh->GetFullName());
+            return nullptr;
+        }
+        return KAggregateGeomInstance(&SkelMesh->KarmaProps->AggGeom, Scale, KGData->AssetFactory, SkelMesh->GetName());
+    }
+
+    if (Actor->IsA(APawn::StaticClass()) || !Actor->IsA(ABlockingVolume::StaticClass()) || !Actor->Brush)
+        return nullptr;
+    FKAggregateGeom Hulls;
+    KModelToHulls(&Hulls, Actor->Brush, Actor->PrePivot);
+    if (!Hulls.ConvexElems.Num())
+    {
+        GLog->Logf(TEXT("(Karma): Could not create Karma collision from blocking volume: %s"), Actor->GetFullName());
+        return nullptr;
+    }
+    // the brush is already at the actor's scale
+    return KAggregateGeomInstance(&Hulls, FVector(1.f, 1.f, 1.f), KGData->AssetFactory, Actor->GetFullName());
+}
+
+// 0x0008c235. name invented. gives the actor a karma collision model at its location: its own geometry, or the null
+// geometry when bNullGeometry.
+void KInitActorCollision(AActor* Actor, UBOOL bNullGeometry)
+{
+    if (!KGData || Actor->bDeleteMe || !KGData->Framework || !Actor->XLevel || Actor->getKModel())
+        return;
+    McdGeometry* Geometry = bNullGeometry ? KGData->AssetFactory->NullGeometry : KGetActorGeometry(Actor);
+    if (!Geometry)
+        return;
+    McdModel* Model = McdModelCreate(Geometry);
+    KGData->Unknown15034++;
+    FLOAT* TM = static_cast<FLOAT*>(MeMemory.CreateAligned(16 * sizeof(FLOAT), 0x10));
+    KU2METransform(TM, Actor->Location, Actor->Rotation);
+    McdModelSetTransformPtr(Model, TM);
+    if (static_cast<BYTE>(Geometry->TypeId))
+        McdModelUpdate(Model);
+    KModelData* Data = new(KMemCreate(sizeof(KModelData))) KModelData;
+    Data->Actor = Actor;
+    McdModelSetUserData(Model, Data);
+    Actor->KParams->KarmaData = Model;
+}
+
+// 0x000848c4. hands the params to the body: the inertia and centre of mass of RBFull params, the mass, damping and the
+// joint that keeps the body upright.
+void UKarmaParams::PostEditChange()
+{
+    UObject::PostEditChange();
+    if (!KarmaData)
+        return;
+    MdtBody* Body = McdModelGetBody(KarmaData);
+    if (!Body)
+        return;
+    if (UKarmaParamsRBFull* Full = Cast<UKarmaParamsRBFull>(this))
+    {
+        const FLOAT SX = KScale3D.X * KScale, SY = KScale3D.Y * KScale, SZ = KScale3D.Z * KScale;
+        const FLOAT* I = Full->KInertiaTensor;
+        FLOAT Inertia[9];
+        Inertia[0] = I[0] * KMass * SZ * SY;
+        Inertia[1] = Inertia[3] = I[1] * KMass * SX * SY;
+        Inertia[2] = Inertia[6] = I[2] * KMass * SX * SZ;
+        Inertia[4] = I[3] * KMass * SX * SZ;
+        Inertia[5] = Inertia[7] = I[4] * KMass * SZ * SY;
+        Inertia[8] = I[5] * KMass * SX * SY;
+        const FVector Com(Full->KCOMOffset.X * SX, Full->KCOMOffset.Y * SY, Full->KCOMOffset.Z * SZ);
+        if (!MeDictFirst(&Body->Constraints))
+            MdtBodySetCenterOfMassRelativePosition(Body, &Com.X);
+        MdtBodySetInertiaTensor(Body, Inertia);
+    }
+    MdtBodySetMass(Body, KMass);
+    if (bKNonSphericalInertia)
+        MdtBodySetFlag4(Body);
+    else
+        MdtBodyClearFlag4(Body);
+    MdtBodySetAngularVelocityDamping(Body, KAngularDamping);
+    MdtBodySetLinearVelocityDamping(Body, KLinearDamping);
+
+    if (!bKStayUpright)
+    {
+        if (KAng3)
+        {
+            MdtConstraintDisable(KAng3);
+            MdtConstraintDestroy(KAng3);
+            KAng3 = nullptr;
+        }
+        return;
+    }
+    MdtAngular3* Upright = reinterpret_cast<MdtAngular3*>(KAng3);
+    if (!Upright)
+    {
+        Upright = MdtAngular3Create(MdtBodyGetWorld(Body));
+        MdtConstraintSetBodies(&Upright->Base, Body, nullptr);
+        MdtConstraintBodySetAxesRel(&Upright->Base, 0, 0.f, 0.f, 1.f, 1.f, 0.f, 0.f);
+        MdtConstraintBodySetAxesRel(&Upright->Base, 1, 0.f, 0.f, 1.f, 1.f, 0.f, 0.f);
+        MdtConstraintEnable(&Upright->Base);
+        KAng3 = &Upright->Base;
+    }
+    if (MdtAngular3RotationIsEnabled(Upright) && !bKAllowRotate)
+        MdtAngular3EnableRotation(Upright, 0);
+    else if (!MdtAngular3RotationIsEnabled(Upright) && bKAllowRotate)
+        MdtAngular3EnableRotation(Upright, 1);
+    MdtAngular3SetStiffness(Upright, StayUprightStiffness);
+    MdtAngular3SetDamping(Upright, StayUprightDamping);
+}
+
+// 0x00090c0f. CT's name (from its log lines). gives a PHYS_Karma actor's collision model a body, with the mass
+// properties of its mesh at the actor's scale and the starting velocities of its params.
+void KInitActorDynamics(AActor* Actor)
+{
+    if (!KGData || Actor->bDeleteMe || !KGData->Framework || !Actor->XLevel)
+        return;
+    if (Actor->bStatic)
+        GLog->Logf(TEXT("(Karma): KInitActorDynamics: bStatic is true."));
+    if (!Actor->KParams)
+    {
+        GLog->Logf(TEXT("(Karma): KInitActorDynamics: No KParams."));
+        return;
+    }
+    McdModel* Model = Actor->getKModel();
+    if (!Model)
+    {
+        GLog->Logf(TEXT("(Karma): KInitActorDynamics: No Model."));
+        return;
+    }
+    if (McdModelGetBody(Model))
+        return;
+    // PHYS_Karma
+    if (Actor->Physics != 13)
+    {
+        GLog->Logf(TEXT("(Karma): KInitActorDynamics: Not in a Karma PHYS mode."));
+        return;
+    }
+    UKarmaParams* KParams = Cast<UKarmaParams>(Actor->KParams);
+    if (!KParams)
+    {
+        GLog->Logf(TEXT("(Karma): KInitActorDynamics: No KarmaParams."));
+        return;
+    }
+    MdtWorld* World = Actor->XLevel->KarmaWorld;
+    if (!World)
+    {
+        GLog->Logf(TEXT("(Karma): KInitActorDynamics: No Karma World"));
+        return;
+    }
+    UKMeshProps* Props = Actor->StaticMesh ? Actor->StaticMesh->KarmaProps : nullptr;
+    if (!Props)
+    {
+        if (USkeletalMesh* SkelMesh = Cast<USkeletalMesh>(Actor->Mesh))
+            Props = SkelMesh->KarmaProps;
+        if (!Props && !KParams->IsA(UKarmaParamsRBFull::StaticClass()))
+        {
+            GLog->Logf(TEXT("(Karma): KInitActorDynamics: (%s) No StaticMesh or KarmaParamsRBFull"), Actor->GetName());
+            KTermActorKarma(Actor);
+            Actor->setPhysics(0, nullptr, FVector(0.f, 0.f, 1.f));
+            return;
+        }
+    }
+
+    // the body takes over the transform the model had
+    FLOAT* OldTM = McdModelGetTransformPtr(Model);
+    MdtBody* Body = MdtBodyCreate(World);
+    FMatrix TM;
+    KU2METransform(&TM.M[0][0], Actor->Location, Actor->Rotation);
+    MdtBodySetTransform(Body, &TM.M[0][0]);
+    McdModelSetBody(Model, Body);
+    KParams->KScale = Actor->DrawScale;
+    KParams->KScale3D = Actor->DrawScale3D;
+    if (Props)
+    {
+        const FLOAT SX = KParams->KScale * KParams->KScale3D.X;
+        const FLOAT SY = KParams->KScale3D.Y * KParams->KScale;
+        const FLOAT SZ = KParams->KScale3D.Z * KParams->KScale;
+        const FLOAT* I = Props->InertiaTensor;
+        const FLOAT Mass = KParams->KMass;
+        FLOAT Inertia[9];
+        Inertia[0] = I[0] * Mass * SZ * SY;
+        Inertia[1] = Inertia[3] = I[1] * Mass * SX * SY;
+        Inertia[2] = Inertia[6] = I[2] * Mass * SX * SZ;
+        Inertia[4] = I[3] * Mass * SX * SZ;
+        Inertia[5] = Inertia[7] = I[4] * Mass * SZ * SY;
+        Inertia[8] = I[5] * Mass * SX * SY;
+        MdtBodySetInertiaTensor(Body, Inertia);
+        MdtBodySetMass(Body, Mass);
+        const FVector Com(Props->CenterOfMass.X * SX, Props->CenterOfMass.Y * SY, Props->CenterOfMass.Z * SZ);
+        if (!MeDictFirst(&Body->Constraints))
+            MdtBodySetCenterOfMassRelativePosition(Body, &Com.X);
+    }
+    KParams->PostEditChange();
+    MeMemory.DestroyAligned(OldTM);
+    if (KParams->KStartEnabled)
+        MdtBodyEnable(Body);
+    else
+        MdtBodyDisable(Body);
+
+    // the start velocities are in the actor's frame; the angular one is scaled like a distance too
+    const FMatrix Rot = FRotationTranslationMatrix(Actor->Rotation, FVector(0.f, 0.f, 0.f));
+    const FVector StartLin = Rot.TransformNormal(KParams->KStartLinVel) * 0.02f;
+    const FVector StartAng = Rot.TransformNormal(KParams->KStartAngVel) * 0.02f;
+    const FVector Vel = Actor->Velocity * 0.02f;
+    MdtBodySetLinearVelocity(Body, Vel.X + StartLin.X, Vel.Y + StartLin.Y, Vel.Z + StartLin.Z);
+    MdtBodySetAngularVelocity(Body, StartAng.X, StartAng.Y, StartAng.Z);
+}
+
 namespace
 {
     // 0x0008c321. name invented. puts the actor's karma collision in line with bBlock: its model and level list
@@ -1817,7 +2251,7 @@ namespace
         if (!Model)
         {
             if (bBlock)
-                NOT_DECOMPILED(0x0008c235);
+                KInitActorCollision(Actor, 0);
             return;
         }
         if (!McdModelGetBody(Model) && !bBlock)
@@ -1830,7 +2264,10 @@ namespace
         {
             // a body with null geometry gets the actor's real collision
             if (bBlock)
-                NOT_DECOMPILED(0x0008bcab);
+            {
+                if (McdGeometry* Real = KGetActorGeometry(Actor))
+                    McdModelSetGeometry(Model, Real);
+            }
             return;
         }
         if (bBlock)
@@ -2261,10 +2698,21 @@ void KInitActorKarma(AActor* Actor)
             KInitConstraintKarma(Constraint);
         return;
     }
+    // an actor that blocks karma gets its real collision, with params made for it if it has none
     if (Actor->bBlockKarma)
-        NOT_DECOMPILED(0x0008c235);
+    {
+        if (!Actor->KParams)
+            Actor->KParams = static_cast<UKarmaParamsCollision*>(UObject::StaticConstructObject(UKarmaParamsCollision::StaticClass(),
+                Actor->GetOuter(), NAME_None, 0, nullptr, GError));
+        KInitActorCollision(Actor, 0);
+    }
     if (Actor->Physics == 13)
-        NOT_DECOMPILED(0x00090c0f);
+    {
+        // a karma actor that does not block karma still needs a model to carry its body
+        if (!Actor->bBlockKarma)
+            KInitActorCollision(Actor, 1);
+        KInitActorDynamics(Actor);
+    }
 }
 
 void AActor::preContactUpdate()

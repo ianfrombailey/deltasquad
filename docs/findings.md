@@ -281,3 +281,8 @@ python3 tools/gen_layouts.py layouts.json generate Core Engine Gameplay CTGame C
 - `KTriList` is a script int that holds a pointer to the ragdoll's triangle lists on the Xbox. The port types it as `KarmaTriListData*`.
 - `UAnimNotify_Effect::Notify` stores the owner in the spawned effect's `SkeletalMeshActor` field without checking that the effect is an emitter. The port only writes it after `Cast<AEmitter>`.
 - Karma's contact handling, contact culling and triangle list tests allocate their buffers on the stack on the Xbox. The port uses `TArray`s.
+- `ACTBot::ProcessStimulus` picks its dodge points by crossing a local vector that is never set with the up vector, so the side the bot dodges to depends on old stack contents. The port uses a zero vector, which puts both dodge points at the pawn.
+- `ACTBot::DoReload` plays the upper body reload with `BlendRate` and `bNoEvents` unset. The port sets both to 0.
+- `ANavigationPoint::GetLinkTowards` works out the unit direction to the destination and then scores each link with the unnormalized offset dotted with the end's absolute location. Kept.
+- `AActor::GetAnimRootTranslation` calls through a null mesh when the actor's mesh is not skeletal. The port does the same.
+- `KInitActorDynamics` scales the start angular velocity from unreal units to karma units like a distance. Kept.

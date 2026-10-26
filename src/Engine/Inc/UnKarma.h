@@ -55,42 +55,58 @@ inline void KarmaTriListDataInit(KarmaTriListData* Data)
     Data->NormalCount = 0;
 }
 
+// each element's sizes are in karma units and TM places it in the mesh (names invented)
 struct FKSphereElem
 {
-    FMatrix Unknown0;
-    FLOAT   Unknown40;
+    FMatrix TM;
+    FLOAT   Radius;
 
     // 0x0008efbe
     friend FArchive& operator<<(FArchive& Ar, FKSphereElem& E)
     {
-        return Ar << E.Unknown0 << E.Unknown40;
+        return Ar << E.TM << E.Radius;
     }
 };
 
 struct FKBoxElem
 {
-    FMatrix Unknown0;
-    FLOAT   Unknown40;
-    FLOAT   Unknown44;
-    FLOAT   Unknown48;
+    FMatrix TM;
+    // the size along each axis
+    FLOAT   X;
+    FLOAT   Y;
+    FLOAT   Z;
 
     // 0x0008f17d
     friend FArchive& operator<<(FArchive& Ar, FKBoxElem& E)
     {
-        return Ar << E.Unknown0 << E.Unknown40 << E.Unknown44 << E.Unknown48;
+        return Ar << E.TM << E.X << E.Y << E.Z;
     }
 };
 
 struct FKCylinderElem
 {
-    FMatrix Unknown0;
-    FLOAT   Unknown40;
-    FLOAT   Unknown44;
+    FMatrix TM;
+    FLOAT   Radius;
+    FLOAT   Height;
 
     // 0x0008f1b7
     friend FArchive& operator<<(FArchive& Ar, FKCylinderElem& E)
     {
-        return Ar << E.Unknown0 << E.Unknown40 << E.Unknown44;
+        return Ar << E.TM << E.Radius << E.Height;
+    }
+};
+
+// a capsule; Length is that of the cylinder between the end caps
+struct FKSphylElem
+{
+    FMatrix TM;
+    FLOAT   Radius;
+    FLOAT   Length;
+
+    // 0x0008f1b7, shared with the cylinder
+    friend FArchive& operator<<(FArchive& Ar, FKSphylElem& E)
+    {
+        return Ar << E.TM << E.Radius << E.Length;
     }
 };
 
@@ -102,11 +118,12 @@ struct FKConvexElem
     // 0x0008f3c3
     friend FArchive& operator<<(FArchive& Ar, FKConvexElem& E)
     {
-        return Ar << E.Unknown0 << E.Unknown40;
+        return Ar << E.TM << E.VertexData;
     }
 
-    FMatrix         Unknown0;
-    TArray<FVector> Unknown40;
+    FMatrix         TM;
+    // the hull's points (names invented)
+    TArray<FVector> VertexData;
     // never serialized
     TArray<FPlane>  Unknown48;
 };
@@ -120,5 +137,11 @@ struct FKAggregateGeom
     TArray<FKBoxElem>      BoxElems;
     TArray<FKCylinderElem> CylinderElems;
     TArray<FKConvexElem>   ConvexElems;
-    TArray<FKCylinderElem> Unknown20;
+    TArray<FKSphylElem>    SphylElems;
 };
+
+// 0x00084474. name invented. the number of elements of every kind.
+inline INT KAggregateGeomCount(const FKAggregateGeom& G)
+{
+    return G.SphereElems.Num() + G.BoxElems.Num() + G.CylinderElems.Num() + G.ConvexElems.Num() + G.SphylElems.Num();
+}

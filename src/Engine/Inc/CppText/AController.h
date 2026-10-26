@@ -1,3 +1,7 @@
+    // 0x000fdb03. CT's name. the pawn's desired rotation follows at once.
+    void SetFocus(AActor* NewFocus);
+    // 0x000fd48e. CT's name. the desired rotation, the pawn's own when focused on itself, or towards the focus.
+    FRotator GetFocusRotation();
     // 0x000fdc2b. CT's name.
     virtual UBOOL WantsLedgeCheck();
     // 0x000fd43b. CT's name. a pawn that may fall off ledges only stops when told to; stopping ends the move.
@@ -9,6 +13,14 @@
             ProcessEvent(FindFunctionChecked(FName(NAME_MayFall)), nullptr);
     }
     // 0x001135e8
+    // 0x00113675
+    UBOOL eventNotifyHitWall(FVector HitNormal, AActor* Wall)
+    {
+        struct { FVector HitNormal; AActor* Wall; UBOOL ReturnValue; } Parms{HitNormal, Wall, 0};
+        if (IsProbing(FName(NAME_NotifyHitWall)))
+            ProcessEvent(FindFunctionChecked(FName(NAME_NotifyHitWall)), &Parms);
+        return Parms.ReturnValue;
+    }
     UBOOL eventNotifyLanded(FVector HitNormal)
     {
         struct { FVector HitNormal; UBOOL ReturnValue; } Parms{HitNormal, 0};

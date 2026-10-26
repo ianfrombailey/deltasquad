@@ -626,7 +626,7 @@ void UStaticMesh::Serialize(FArchive& Ar)
         Ar << InternalVersion;
     }
     if (Ar.Ver() >= 100)
-        Ar << Unknown194;
+        Ar << KarmaProps;
     if (Ar.Ver() >= 120)
         Ar << Unknown184;
     if (Ar.Ver() >= 145)

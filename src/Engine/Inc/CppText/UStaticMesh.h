@@ -27,7 +27,10 @@
     UObject*                             Unknown188;
     UObject*                             Unknown18C;
     UObject*                             Unknown190;
-    UObject*                             Unknown194;
+    // the karma shapes of the mesh, then the geometry made from them for each scale it is used at (names invented)
+    UKMeshProps*                         KarmaProps;
+    TArray<McdGeometry*>                 KarmaGeometries;
+    TArray<FVector>                      KarmaScales;
     BYTE                                 TypeOfMaterial;
 
     void StaticConstructor();

@@ -8,3 +8,5 @@
     virtual UMeshInstance* MeshGetInstance(const AActor* Owner);
     // 0x00052c7d. with bRandom, a sequence in a group with this name is picked at random.
     virtual const FMeshAnimSeq* GetAnimNamed(FName Name, UBOOL bRandom) { return nullptr; }
+    // 0x000382bf. CT's name.
+    virtual FVector GetAnimRootTranslation(FName Sequence) { return FVector(0.f, 0.f, 0.f); }

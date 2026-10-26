@@ -531,6 +531,8 @@ public:
     BITFIELD EnableTurn : 1;
     BITFIELD TurnExact : 1;
     BITFIELD EnableHead : 1;
+
+#include "CppText/UGOAL_ChangeAimTurn.h"
 };
 
 class UGOAL_ChangePhysics : public UGoalObject
@@ -539,6 +541,8 @@ class UGOAL_ChangePhysics : public UGoalObject
 public:
     FPhysicsData NewPhysicsData;
     INT ChangeFlags;
+
+#include "CppText/UGOAL_ChangePhysics.h"
 };
 
 class UGOAL_ChangeWeapon : public UGoalObject
@@ -585,6 +589,8 @@ public:
     FVector StartPos;
     BITFIELD ExecutedMove : 1;
     BITFIELD bWasGodMode : 1;
+
+#include "CppText/UGOAL_FinishingMove.h"
 };
 
 class UGOAL_Follow : public UGoalObject
@@ -679,6 +685,8 @@ public:
     FVector Goal;
     FLOAT ToleranceSquared;
     BITFIELD StopUponCompletion : 1;
+
+#include "CppText/UGOAL_GotoPointBlind.h"
 };
 
 class UGOAL_GotoSpecial : public UGoalObject
@@ -811,6 +819,8 @@ class UGOAL_ThrowGrenade : public UGoalObject
 public:
     UClass* GrenadeType;
     FName ThrowAnimation;
+
+#include "CppText/UGOAL_ThrowGrenade.h"
 };
 
 class UGOAL_Trigger : public UGoalObject
@@ -830,6 +840,8 @@ public:
     FRotator Rotation;
     BITFIELD bExact : 1;
     BITFIELD bUseRotation : 1;
+
+#include "CppText/UGOAL_TurnTo.h"
 };
 
 class UGOAL_UseActor : public UGoalObject

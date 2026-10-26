@@ -431,10 +431,43 @@ void AActor::EndTouch(AActor* Other, UBOOL bNoNotifySelf)
     }
 }
 
+// 0x001109e0. CT's name. moves by Delta, sliding along what it hits (and a second wall after that), then tries to
+// step up when the first wall was steep and the move was roughly level.
 UBOOL AActor::moveSmooth(const FVector& Delta)
 {
-    NOT_DECOMPILED(0x001109e0);
-    return 0;
+    const FVector Target = Location + Delta;
+    FCheckResult Hit(1.f);
+    const UBOOL bResult = XLevel->MoveActor(this, Delta, Rotation, Hit);
+    if (!(Hit.Time < 1.f))
+        return bResult;
+
+    FVector Adjusted = (Delta - Hit.Normal * (Delta | Hit.Normal)) * (1.f - Hit.Time);
+    if ((Delta | Adjusted) > 0.f)
+    {
+        const FVector OldHitNormal = Hit.Normal;
+        const FVector DesiredDir = Delta.SafeNormal();
+        FCheckResult Hit2(1.f);
+        XLevel->MoveActor(this, Adjusted, Rotation, Hit2);
+        if (Hit2.Time < 1.f)
+        {
+            SmoothHitWall(Hit2.Normal, Hit2.Actor, Hit2.TypeOfMaterial);
+            TwoWallAdjust(DesiredDir, Adjusted, Hit2.Normal, OldHitNormal, Hit2.Time);
+            XLevel->MoveActor(this, Adjusted, Rotation, Hit2);
+        }
+    }
+
+    FVector Remaining = Target - Location;
+    FVector GravDir(0.f, 0.f, -1.f);
+    if (CurrentPhysicsVolume->Gravity.Z > 0.f)
+        GravDir.Z = 1.f;
+    const FVector DesiredDir = Remaining.SafeNormal();
+    const FLOAT UpDown = GravDir | DesiredDir;
+    if (Abs(Hit.Normal.Z) < 0.2f && UpDown < 0.5f && UpDown > -0.2f)
+    {
+        Remaining = Remaining * (1.f - Hit.Time);
+        stepUp(GravDir, DesiredDir, Remaining, Hit);
+    }
+    return bResult;
 }
 
 FMatrix AActor::LocalToWorld() const
@@ -522,6 +555,20 @@ APawn* APawn::GetPlayerPawn() const
     if (Controller && Controller->IsAPlayerController() && static_cast<APlayerController*>(Controller)->Player)
         return const_cast<APawn*>(this);
     return nullptr;
+}
+
+void APawn::SmoothHitWall(FVector HitNormal, AActor* HitActor, BYTE MaterialHit)
+{
+    if (Controller)
+    {
+        // the xbox also works out the direction to the controller's destination and never uses it
+        // PHYS_Walking
+        if (Physics == 1)
+            HitNormal.Z = 0.f;
+        if (Controller->eventNotifyHitWall(HitNormal, HitActor))
+            return;
+    }
+    eventHitWall(HitNormal, HitActor, MaterialHit);
 }
 
 UBOOL APawn::IsDead() const
@@ -994,6 +1041,17 @@ void ALevelInfo::execIsDemoBuild(FFrame& Stack, RESULT_DECL)
 {
     P_FINISH;
     *static_cast<DWORD*>(Result) = 0;
+}
+
+UBOOL UReachSpec::CanPawnTravelLink(APawn* P) const
+{
+    if (End->CollisionRadius < P->CollisionRadius)
+        return 0;
+    if ((reachFlags & 8) && !P->bCanLedgeFall)
+        return 0;
+    if ((bJump && !P->bCanJump) || (bPerch && !P->bCanPerch) || (bFly && !P->bCanFly))
+        return 0;
+    return 1;
 }
 
 UReachSpec* UReachSpec::GetReturnLink() const
@@ -2730,6 +2788,24 @@ UBOOL AController::StopAtLedge()
     return 1;
 }
 
+void AController::SetFocus(AActor* NewFocus)
+{
+    bRotateToDesired = 0;
+    Focus = NewFocus;
+    if (Pawn)
+        Pawn->DesiredRotation = GetFocusRotation();
+}
+
+FRotator AController::GetFocusRotation()
+{
+    if (bRotateToDesired)
+        return DesiredRotation;
+    if (Focus == Pawn)
+        return Pawn->Rotation;
+    const FVector FocusLocation = Focus ? Focus->Location : FocalPoint;
+    return (FocusLocation - Pawn->Location).Rotation();
+}
+
 UBOOL AController::WantsLedgeCheck()
 {
     NOT_DECOMPILED(0x000fdc2b);
@@ -3440,6 +3516,32 @@ void AActor::execAttachToBone(FFrame& Stack, RESULT_DECL)
     *static_cast<DWORD*>(Result) = AttachToBone(Attachment, BoneName);
 }
 
+FVector AActor::GetAnimRootTranslation(FName Sequence)
+{
+    if (!Mesh)
+        return FVector(0.f, 0.f, 0.f);
+    // the xbox calls through a null mesh when it is not skeletal
+    return Cast<USkeletalMesh>(Mesh)->GetAnimRootTranslation(Sequence);
+}
+
+// the attachment is not checked for null
+UBOOL AActor::DetachFromBone(AActor* Attachment)
+{
+    if (!Mesh || !Mesh->IsA(USkeletalMesh::StaticClass()))
+        return 0;
+    Attachment->SetBase(nullptr, FVector(0.f, 0.f, 1.f), 1);
+    Attachment->AttachmentBone = NAME_None;
+    return 1;
+}
+
+// 0x000e0eed
+void AActor::execDetachFromBone(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(AActor, Attachment);
+    P_FINISH;
+    *static_cast<DWORD*>(Result) = DetachFromBone(Attachment);
+}
+
 // 0x000e601b. relative to the base's rotation; with a bone it only stores the offset.
 void AActor::execSetRelativeLocation(FFrame& Stack, RESULT_DECL)
 {
@@ -3705,6 +3807,27 @@ void AProjector::execIsActorExcluded(FFrame& Stack, RESULT_DECL)
     P_GET_OBJECT(AActor, Actor);
     P_FINISH;
     *static_cast<UBOOL*>(Result) = IsActorExcluded(Actor);
+}
+
+UReachSpec* ANavigationPoint::GetLinkTowards(const FVector& Dest, APawn* P, FLOAT MinDot)
+{
+    if (!PathList.Num())
+        return nullptr;
+    // the xbox also works out the unit direction and never uses it, so each end's location is scored against the
+    // full offset
+    const FVector Dir = Dest - Location;
+    UReachSpec* Best = nullptr;
+    for (INT i = 0; i < PathList.Num(); i++)
+    {
+        UReachSpec* Spec = PathList[i];
+        const FLOAT Dot = (Spec->End->Location | Dir) / static_cast<FLOAT>(Spec->Distance);
+        if (Dot > MinDot && (!P || (!Spec->End->bBlocked && Spec->CanPawnTravelLink(P))))
+        {
+            Best = Spec;
+            MinDot = Dot;
+        }
+    }
+    return Best;
 }
 
 void ANavigationPoint::ReleaseNode(APawn* P)

@@ -4314,6 +4314,8 @@ public:
     FLOAT StayUprightStiffness;
     FLOAT StayUprightDamping;
     BYTE SafeTimeMode;
+
+#include "CppText/UKarmaParams.h"
 };
 
 class UKarmaParamsRBFull : public UKarmaParams

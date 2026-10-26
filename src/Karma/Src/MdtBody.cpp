@@ -393,6 +393,18 @@ void MdtBodySetFlag4(MdtBody* Body)
     Body->Flags |= 4;
 }
 
+// 0x001865e0
+void MdtBodyClearFlag4(MdtBody* Body)
+{
+    Body->Flags &= ~4;
+}
+
+// 0x001859c0
+MdtWorld* MdtBodyGetWorld(MdtBody* Body)
+{
+    return Body->World;
+}
+
 // 0x001865f0
 void MdtBodySetFlag8(MdtBody* Body)
 {

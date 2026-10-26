@@ -87,12 +87,6 @@ void AActor::execAnimIsInGroup(FFrame& Stack, RESULT_DECL)
     NOT_DECOMPILED(0x000e5b62);
 }
 
-// 0x000e0eed
-void AActor::execDetachFromBone(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e0eed);
-}
-
 // 0x000e7f12
 void AActor::execGetSocketBoneName(FFrame& Stack, RESULT_DECL)
 {
@@ -469,12 +463,6 @@ void AActor::execForceFeedbackSupported(FFrame& Stack, RESULT_DECL)
 void AActor::execPostStimulusAtLocation(FFrame& Stack, RESULT_DECL)
 {
     NOT_DECOMPILED(0x0010a63c);
-}
-
-// 0x0010a6b0
-void AActor::execPostStimulusToIndividual(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x0010a6b0);
 }
 
 // 0x0002b90d

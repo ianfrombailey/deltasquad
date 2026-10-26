@@ -51,6 +51,8 @@ struct FVector
         return fabsf(Z) > Max ? fabsf(Z) : Max;
     }
     // unit length, or unchanged when zero
+    // CT's name. turned by Angle (65536 a full turn) about the unit Axis; inlined on the xbox.
+    FVector RotateAngleAxis(INT Angle, const FVector& Axis) const;
     FVector SafeNormal() const
     {
         const FLOAT SquareSum = SizeSquared();
@@ -435,6 +437,19 @@ private:
 };
 
 extern FGlobalMath GMath;
+
+inline FVector FVector::RotateAngleAxis(INT Angle, const FVector& Axis) const
+{
+    const FLOAT S = GMath.SinTab(Angle);
+    const FLOAT C = GMath.CosTab(Angle);
+    const FLOAT XX = Axis.X * Axis.X, YY = Axis.Y * Axis.Y, ZZ = Axis.Z * Axis.Z;
+    const FLOAT XY = Axis.X * Axis.Y, YZ = Axis.Y * Axis.Z, ZX = Axis.Z * Axis.X;
+    const FLOAT XS = Axis.X * S, YS = Axis.Y * S, ZS = Axis.Z * S;
+    const FLOAT OMC = 1.f - C;
+    return FVector((OMC * XX + C) * X + (OMC * XY - ZS) * Y + (OMC * ZX + YS) * Z,
+                   (OMC * XY + ZS) * X + (OMC * YY + C) * Y + (OMC * YZ - XS) * Z,
+                   (OMC * ZX - YS) * X + (OMC * YZ + XS) * Y + (OMC * ZZ + C) * Z);
+}
 
 inline FCoords FCoords::operator*(const FCoords& Other) const
 {
