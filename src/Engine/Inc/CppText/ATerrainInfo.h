@@ -13,6 +13,8 @@
         const FVector P = V - ToHeightmap[0];
         return FVector(P | ToHeightmap[1], P | ToHeightmap[2], P | ToHeightmap[3]);
     }
+    // 0x00061a84. CT's name. the index of heightmap point (X, Y) in Vertices.
+    INT GetGlobalVertex(INT X, INT Y) { return X + Y * HeightmapX; }
     // 0x000621fd
     UBOOL GetQuadVisibilityBitmap(INT X, INT Y);
     // 0x00062233. whether the quad's diagonal runs from (X + 1, Y) to (X, Y + 1).

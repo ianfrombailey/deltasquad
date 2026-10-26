@@ -9,8 +9,11 @@
     TArray<FStaticMeshMaterial>          Materials;
     TArray<FStaticMeshCollisionTriangle> CollisionTriangles;
     TArray<FStaticMeshCollisionNode>     CollisionNodes;
-    BYTE                                 Unknown138[12];
+    // multiplies the collision nodes' bounds (name invented)
+    FVector                              CollisionScale;
     UModel*                              CollisionModel;
+    // counts sphere queries; a collision triangle keeps the count of the last query that found it
+    INT                                  Unknown148;
     UBOOL                                UseSimpleLineCollision;
     UBOOL                                UseSimpleBoxCollision;
     UBOOL                                UseVertexColor;
@@ -47,3 +50,5 @@
     FVector GetEncroachExtent(AActor* Owner) override { return GetCollisionBoundingBox(Owner).GetExtent(); }
     // 0x00076cc4. the collision box's centre.
     FVector GetEncroachCenter(AActor* Owner) override { return GetCollisionBoundingBox(Owner).GetCenter(); }
+    // 0x0019621f. name invented. adds the collision triangles that may touch the world space sphere, each once.
+    void SphereQuery(AActor* Owner, const FSphere& Sphere, TArray<FStaticMeshCollisionTriangle*>& Triangles);

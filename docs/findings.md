@@ -259,6 +259,11 @@ python3 tools/gen_layouts.py layouts.json generate Core Engine Gameplay CTGame C
 - `USoundMultiple::GetDuration` returns the first sound's duration without checking that the list has one.
 - `AActor::physProjectile` moves the projectile by its velocity times the whole frame time on every pass of its loop, including the passes for the time left after a bounce.
 - `ULevel::MultiPointCheck` replaces the level and terrain hits it has collected with the actor hash's result whenever actors are checked. `EncroachingWorldGeometry`, and through it `FindSpot` and `CheckSlice`, only see world geometry actors.
+- `McdAggregateGetMassProperties` weights each element's offset from the centre of mass by its share of the mass, but adds the elements' own inertias unweighted.
+- `McdCylinderTriangleListIntersect` adds the padding to the cylinder's bounding radius twice when it asks the triangle list for nearby triangles.
+- The cylinder's edge clip (`0x1bace0`) does not check that the narrowed range is still non-empty before reporting a hit.
+- `KBuildTriList` (`0x8d6d4`) advances the list's normal count by three for each static mesh triangle, though each writes one normal. A list that fills up while adding static mesh triangles returns without popping its memory mark.
+- `APawn::Pick3DWallAdjust` treats a trace that hits nothing as blocked when the move target has level geometry, so it gives up on those side steps.
 
 ## Other port deviations
 

@@ -4,6 +4,10 @@
     FRotator GetFocusRotation();
     // 0x000fdc2b. CT's name.
     virtual UBOOL WantsLedgeCheck();
+    // 0x0003ed42. CT's name. does nothing.
+    virtual void AdjustFromWall(const FVector& HitNormal, AActor* HitActor) {}
+    // 0x0005ec28. CT's name. does nothing.
+    virtual void SetAdjustLocation(const FVector& NewLoc) {}
     // 0x000fd43b. CT's name. a pawn that may fall off ledges only stops when told to; stopping ends the move.
     virtual UBOOL StopAtLedge();
     // 0x0011357e
@@ -62,6 +66,13 @@
     UBOOL CanHear(UStimulus* Stimulus);
     // 0x00100692. CT's name.
     UBOOL CanHear(const FVector& NoiseLoc, FLOAT Loudness, FLOAT Range, FLOAT MaxRange, APawn* NoiseMaker);
+    // 0x00100f5d
+    void eventNotifyHitMover(FVector HitNormal, AMover* Wall)
+    {
+        static FName NAME_NotifyHitMover(TEXT("NotifyHitMover"), FNAME_Intrinsic);
+        struct { FVector HitNormal; AMover* Wall; } Parms{HitNormal, Wall};
+        ProcessEvent(FindFunctionChecked(NAME_NotifyHitMover), &Parms);
+    }
     // 0x0011083d
     void eventNotifyJumpApex()
     {

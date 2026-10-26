@@ -45,12 +45,6 @@ void AActor::execGetMeshName(FFrame& Stack, RESULT_DECL)
     NOT_DECOMPILED(0x000e9f2c);
 }
 
-// 0x000df8ab
-void AActor::execLinkMesh(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000df8ab);
-}
-
 // 0x000e8b75
 void AActor::execBoneRefresh(FFrame& Stack, RESULT_DECL)
 {
@@ -619,12 +613,6 @@ void AController::execGetFocusLocation(FFrame& Stack, RESULT_DECL)
 void AController::execLineOfSightTo(FFrame& Stack, RESULT_DECL)
 {
     NOT_DECOMPILED(0x00102254);
-}
-
-// 0x000ff663
-void AController::execPickWallAdjust(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000ff663);
 }
 
 // 0x000ff5d4

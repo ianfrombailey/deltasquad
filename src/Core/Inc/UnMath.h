@@ -106,6 +106,8 @@ struct FSphere : public FPlane
 {
     FSphere() = default;
     constexpr FSphere(const FVector& V, FLOAT InW) : FPlane(V, InW) {}
+    // 0x00136196. centred on the points' box, reaching a little past the furthest point.
+    FSphere(const FVector* Points, INT Count);
 };
 
 // a bounding box; IsValid is 0 for an empty box
@@ -114,6 +116,14 @@ struct FBox
     FVector Min;
     FVector Max;
     BYTE    IsValid;
+
+    FBox() = default;
+    // 0x00135deb. the box around the points, empty for none.
+    FBox(const FVector* Points, INT Count) : Min(0.f, 0.f, 0.f), Max(0.f, 0.f, 0.f), IsValid(0)
+    {
+        for (INT i = 0; i < Count; i++)
+            *this += Points[i];
+    }
 
     // 0x00061b3b
     FBox ExpandBy(FLOAT W) const
@@ -130,6 +140,18 @@ struct FBox
     FBox TransformBy(const struct FCoords& Coords) const;
     // half the size on each axis
     FVector GetExtent() const { return FVector((Max.X - Min.X) * 0.5f, (Max.Y - Min.Y) * 0.5f, (Max.Z - Min.Z) * 0.5f); }
+    // 0x000aa5ea. CT's name.
+    void GetCenterAndExtents(FVector& Center, FVector& Extents) const
+    {
+        Extents = (Max - Min) * 0.5f;
+        Center = Min + Extents;
+    }
+    // 0x00061bb8. CT's name. boxes that only touch intersect.
+    UBOOL Intersect(const FBox& Other) const
+    {
+        return !(Min.X > Other.Max.X || Other.Min.X > Max.X || Min.Y > Other.Max.Y || Other.Min.Y > Max.Y
+            || Min.Z > Other.Max.Z || Other.Min.Z > Max.Z);
+    }
     // 0x000435b6. grows the box to hold Other.
     FBox& operator+=(const FVector& Other)
     {
@@ -160,6 +182,25 @@ struct FBox
         return *this;
     }
 };
+
+inline FSphere::FSphere(const FVector* Points, INT Count) : FPlane(0.f, 0.f, 0.f, 0.f)
+{
+    if (!Count)
+        return;
+    const FBox Box(Points, Count);
+    X = (Box.Min.X + Box.Max.X) * 0.5f;
+    Y = (Box.Min.Y + Box.Max.Y) * 0.5f;
+    Z = (Box.Min.Z + Box.Max.Z) * 0.5f;
+    W = 0.f;
+    for (INT i = 0; i < Count; i++)
+    {
+        const FLOAT DistSquared = (Z - Points[i].Z) * (Z - Points[i].Z) + (Y - Points[i].Y) * (Y - Points[i].Y)
+            + (X - Points[i].X) * (X - Points[i].X);
+        if (DistSquared > W)
+            W = DistSquared;
+    }
+    W = appSqrt(W) * 1.001f;
+}
 
 // the xbox copies vectors, planes and boxes as raw bytes
 inline FArchive& operator<<(FArchive& Ar, FVector& V)

@@ -20,6 +20,7 @@ struct FBspNode
     INT    iChild[2];
     // the next coplanar node
     INT    iPlane;
+    // a sphere around the node's polygon, its radius in W
     FPlane Unknown2C;
     INT    iCollisionBound;
     INT    iRenderBound;

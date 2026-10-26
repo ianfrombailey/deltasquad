@@ -2027,6 +2027,8 @@ public:
     BITFIELD bInitiallyClosed : 1;
     BITFIELD bBlockedWhenClosed : 1;
     BITFIELD bDoorOpen : 1;
+
+#include "CppText/ADoor.h"
 };
 
 class AAutoDoor : public ADoor

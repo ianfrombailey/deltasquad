@@ -745,6 +745,7 @@ INT MeAssetDBXMLReadKarma(MeXMLElement* Element, void* Context);
 void MeMatrix4TMCompose(FLOAT* Out, const FLOAT* A, const FLOAT* B);
 // Out is A followed by B for any 4x4 matrices
 void MeMatrix4MultiplyMatrix(FLOAT* Out, const FLOAT* A, const FLOAT* B);
+void MultiplyMatrix3(const FLOAT* A, const FLOAT* B, FLOAT* Result);
 void MeMatrix4TMTransform(FLOAT* Out, const FLOAT* TM, const FLOAT* V);
 void MeMatrix4TMInverseTransform(FLOAT* Out, const FLOAT* TM, const FLOAT* V);
 void MeMatrix4TMRotate(FLOAT* Out, const FLOAT* TM, const FLOAT* V);

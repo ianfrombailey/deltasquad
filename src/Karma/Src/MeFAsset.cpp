@@ -688,14 +688,6 @@ void MeFModelSetGeometry(MeFModel* Model, MeFGeometry* Geometry)
 
 namespace
 {
-    // 0x00189670. Result = A * B for 3x3 matrices.
-    void MultiplyMatrix3(const FLOAT* A, const FLOAT* B, FLOAT* Result)
-    {
-        for (INT i = 0; i < 3; i++)
-            for (INT j = 0; j < 3; j++)
-                Result[i * 3 + j] = A[i * 3 + 0] * B[0 * 3 + j] + A[i * 3 + 1] * B[1 * 3 + j] + A[i * 3 + 2] * B[2 * 3 + j];
-    }
-
     // 0x0018c630. each element within Epsilon of the identity, relative to the element when it is not tiny.
     UBOOL IsIdentityMatrix3(const FLOAT* M, FLOAT Epsilon)
     {

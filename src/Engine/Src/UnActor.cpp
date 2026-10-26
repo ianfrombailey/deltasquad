@@ -1968,9 +1968,12 @@ void APawn::UpdateSphyll()
     }
 }
 
+// pawns are left to the pawn's own handling
 void AActor::processHitWall(const FVector& HitNormal, AActor* HitActor, BYTE Unknown)
 {
-    NOT_DECOMPILED(0x001147f4);
+    if (HitActor->IsA(APawn::StaticClass()))
+        return;
+    eventHitWall(HitNormal, HitActor, Unknown);
 }
 
 // a bouncing volume throws the actor back up; otherwise a falling actor stops
@@ -1999,9 +2002,319 @@ void AActor::processLanded(const FVector& HitNormal, AActor* HitActor, FLOAT Rem
     }
 }
 
+// a controlled pawn that runs into a wall while heading towards its destination tells the controller, and a walking
+// pawn that can crouch tries to crouch under it or jumps
 void APawn::processHitWall(const FVector& HitNormal, AActor* HitActor, BYTE Unknown)
 {
-    NOT_DECOMPILED(0x0011481c);
+    FVector Normal = HitNormal;
+    if (!HitActor || HitActor->IsA(APawn::StaticClass()))
+        return;
+    if (!bDirectHitWall && Controller)
+    {
+        if (Acceleration.X == 0.f && Acceleration.Y == 0.f && Acceleration.Z == 0.f)
+            return;
+        FVector Dir = (Controller->Destination - Location).SafeNormal();
+        // PHYS_Walking
+        if (Physics == 1)
+        {
+            Normal.Z = 0.f;
+            Normal = Normal.SafeNormal();
+            Dir.Z = 0.f;
+            Dir = Dir.SafeNormal();
+        }
+        if ((Normal | Dir) > Controller->MinHitWall)
+            return;
+        if (Controller->eventNotifyHitWall(Normal, HitActor))
+            return;
+        // PHYS_Falling
+        if (Physics != 2)
+        {
+            UBOOL bTriedCrouch = 0;
+            if (Physics == 1 && !IsHumanControlled() && bCanCrouch && !bIsCrouched)
+            {
+                if (CanCrouchWalk(Location, Location + Dir * CollisionRadius))
+                    return;
+                bTriedCrouch = 1;
+            }
+            // moved down onto the floor, then the crouch again from there
+            FCheckResult Hit(1.f);
+            XLevel->MoveActor(this, FVector(0.f, 0.f, -35.f), Rotation, Hit);
+            if (bTriedCrouch && CanCrouchWalk(Location, Location + Dir * CollisionRadius))
+                return;
+            if (Controller)
+                Controller->AdjustFromWall(Normal, HitActor);
+        }
+    }
+    eventHitWall(Normal, HitActor, Unknown);
+}
+
+// tries a step to one side of the way to the destination, then the other, checking that the destination can be
+// seen from beside the pawn and that the step and the way forward from it are clear. a walking pawn that can jump
+// then tries jumping over the wall.
+UBOOL APawn::PickWallAdjust(const FVector& WallHitNormal)
+{
+    // PHYS_Falling
+    if (Physics == 2 || !Controller)
+        return 0;
+    // PHYS_Swimming, PHYS_Flying
+    if (Physics == 4 || Physics == 3)
+        return Pick3DWallAdjust(WallHitNormal);
+
+    FCheckResult Hit(1.f);
+    const FVector ViewPoint = Location + FVector(0.f, 0.f, BaseEyeHeight);
+    FLOAT AdjustDist = CollisionRadius * 1.5f + 16.f;
+    FVector Dir = Controller->Destination - Location;
+    AActor* TargetGeometry = Controller->MoveTarget ? Controller->MoveTarget->AssociatedLevelGeometry() : nullptr;
+    // already there
+    if (CollisionHeight > Dir.Z && 0.f > Dir.Y * Dir.Y + Dir.X * Dir.X - CollisionRadius * CollisionRadius)
+        return 0;
+    Dir.Z = 0.f;
+    const FLOAT DirLength = Dir.Size();
+    if (DirLength == 0.f)
+        return 0;
+    Dir = Dir * (1.f / DirLength);
+
+    XLevel->SingleLineCheck(Hit, this, Controller->Destination, ViewPoint, 0x286, FVector(0.f, 0.f, 0.f));
+    if (Hit.Actor && Hit.Actor != TargetGeometry)
+        AdjustDist += CollisionRadius;
+
+    // the destination seen from beside the pawn, first on the left
+    FVector Side(Dir.Y, Dir.X * -1.f, 0.f);
+    FVector Check = Side * 1.4f * CollisionRadius;
+    UBOOL bCheckedBoth = 0;
+    XLevel->SingleLineCheck(Hit, this, Controller->Destination, ViewPoint + Check, 0x286, FVector(0.f, 0.f, 0.f));
+    if (Hit.Actor && Hit.Actor != TargetGeometry)
+    {
+        Side = Side * -1.f;
+        Check = Check * -1.f;
+        bCheckedBoth = 1;
+        XLevel->SingleLineCheck(Hit, this, Controller->Destination, ViewPoint + Check, 0x286, FVector(0.f, 0.f, 0.f));
+    }
+    if (Hit.Actor && Hit.Actor != TargetGeometry)
+        return 0;
+
+    const FVector Forward = Dir * 14.f;
+    const FVector Extent(CollisionRadius, CollisionRadius, CollisionHeight);
+    Side = Side * AdjustDist;
+    XLevel->SingleLineCheck(Hit, this, Location + Side, Location, 0x286, Extent);
+    if (Hit.Time == 1.f)
+    {
+        XLevel->SingleLineCheck(Hit, this, Location + Side + Forward, Location + Side, 0x286, Extent);
+        if (Hit.Time == 1.f)
+        {
+            Controller->SetAdjustLocation(Location + Side);
+            return 1;
+        }
+    }
+    if (!bCheckedBoth)
+    {
+        XLevel->SingleLineCheck(Hit, this, Controller->Destination, ViewPoint + Check * -1.f, 0x286,
+            FVector(0.f, 0.f, 0.f));
+        if (1.f > Hit.Time)
+            return 0;
+        Side = Side * -1.f;
+        XLevel->SingleLineCheck(Hit, this, Location + Side, Location, 0x286, Extent);
+        if (Hit.Time == 1.f)
+        {
+            XLevel->SingleLineCheck(Hit, this, Location + Side + Forward, Location + Side, 0x286, Extent);
+            if (Hit.Time == 1.f)
+            {
+                Controller->SetAdjustLocation(Location + Side);
+                return 1;
+            }
+        }
+    }
+
+    // PHYS_Walking
+    if (Physics != 1 || !bCanJump)
+        return 0;
+    XLevel->SingleLineCheck(Hit, this, Location + FVector(0.f, 0.f, 96.f), Location, 0x86, Extent);
+    const FLOAT UpTime = Hit.Time;
+    if (!(UpTime > 0.5f))
+        return 0;
+    const FVector Up = FVector(0.f, 0.f, 96.f) * UpTime;
+    XLevel->SingleLineCheck(Hit, this, Location + Up + Forward, Location + Up, 0x286, Extent);
+    // a trace time is never above 1, so this second try never runs
+    if (1.f > Hit.Time && UpTime > 1.f)
+    {
+        const FVector FullUp(0.f, 0.f, 96.f);
+        XLevel->SingleLineCheck(Hit, this, Location + FullUp + Forward, Location + FullUp, 0x286, Extent);
+    }
+    if (Hit.Time != 1.f)
+        return 0;
+
+    // jumps towards the destination
+    Dir = Controller->Destination - Location;
+    Dir.Z = 0.f;
+    Dir = Dir.SafeNormal();
+    Velocity = Dir * GroundSpeed;
+    bNoJumpAdjust = 1;
+    Acceleration = Dir * AccelRate;
+    Velocity.Z = JumpZ;
+    Controller->bJumpOverWall = 1;
+    Controller->bNotifyApex = 1;
+    // PHYS_Falling
+    setPhysics(2, nullptr, FVector(0.f, 0.f, 1.f));
+    return 1;
+}
+
+// as PickWallAdjust, but a pawn close under or over its destination first tries a step straight up or down, and
+// after the sides it tries up then down instead of a jump. a trace counts as blocked unless it hits the target's
+// geometry, even when it hits nothing.
+UBOOL APawn::Pick3DWallAdjust(const FVector& WallHitNormal)
+{
+    FCheckResult Hit(1.f);
+    const FVector ViewPoint = Location + FVector(0.f, 0.f, BaseEyeHeight);
+    const FLOAT AdjustDist = CollisionRadius * 1.5f + 16.f;
+    FVector Dir = Controller->Destination - Location;
+    const FLOAT DirZ = Dir.Z;
+    Dir.Z = 0.f;
+    AActor* TargetGeometry = Controller->MoveTarget ? Controller->MoveTarget->AssociatedLevelGeometry() : nullptr;
+    const FVector Extent(CollisionRadius, CollisionRadius, CollisionHeight);
+    // 1 when up was tried first, -1 when down was
+    INT VerticalTried = 0;
+    if (CollisionHeight > DirZ)
+    {
+        const FLOAT DistSquared = Dir.Y * Dir.Y + Dir.X * Dir.X;
+        // already there
+        if (0.f > DistSquared - CollisionRadius * CollisionRadius)
+            return 0;
+        if (CollisionHeight * CollisionHeight * 4.f > DistSquared)
+        {
+            FLOAT Up = CollisionHeight;
+            VerticalTried = 1;
+            if (Controller->Destination.Z > Location.Z)
+            {
+                Up = Up * -1.f;
+                VerticalTried = -1;
+            }
+            XLevel->SingleLineCheck(Hit, this, Location + FVector(0.f, 0.f, Up), Location, 0x286, Extent);
+            if (Hit.Time == 1.f)
+            {
+                const FVector Forward = Dir.SafeNormal() * CollisionRadius;
+                const FVector Raised = Location + FVector(0.f, 0.f, Up);
+                XLevel->SingleLineCheck(Hit, this, Raised + Forward, Raised, 0x286, Extent);
+                if (Hit.Time == 1.f)
+                {
+                    Controller->SetAdjustLocation(Raised);
+                    return 1;
+                }
+            }
+        }
+    }
+
+    const FLOAT DirLength = Dir.Size();
+    if (DirLength == 0.f)
+        return 0;
+    Dir = Dir * (1.f / DirLength);
+    XLevel->SingleLineCheck(Hit, this, Controller->Destination, ViewPoint, 0x286, FVector(0.f, 0.f, 0.f));
+    if (Hit.Actor != TargetGeometry && DirZ > 0.f)
+    {
+        // the destination is above: a step up by the full height
+        XLevel->SingleLineCheck(Hit, this, Location + FVector(0.f, 0.f, CollisionHeight * 2.f), Location, 0x286,
+            Extent);
+        if (Hit.Time == 1.f)
+        {
+            Controller->SetAdjustLocation(Location + FVector(0.f, 0.f, CollisionHeight));
+            return 1;
+        }
+    }
+
+    // the destination seen from beside the pawn, first on the left
+    FVector Side(Dir.Y, Dir.X * -1.f, 0.f);
+    FVector Check = Side * 1.4f * CollisionRadius;
+    UBOOL bCheckedBoth = 0;
+    XLevel->SingleLineCheck(Hit, this, Controller->Destination, ViewPoint + Check, 0x286, FVector(0.f, 0.f, 0.f));
+    if (Hit.Actor != TargetGeometry)
+    {
+        Side = Side * -1.f;
+        Check = Check * -1.f;
+        bCheckedBoth = 1;
+        XLevel->SingleLineCheck(Hit, this, Controller->Destination, ViewPoint + Check, 0x286, FVector(0.f, 0.f, 0.f));
+        if (Hit.Actor != TargetGeometry)
+            return 0;
+    }
+
+    const FVector Forward = Dir * 14.f;
+    Side = Side * AdjustDist;
+    XLevel->SingleLineCheck(Hit, this, Location + Side, Location, 0x286, Extent);
+    if (Hit.Time == 1.f)
+    {
+        XLevel->SingleLineCheck(Hit, this, Location + Side + Forward, Location + Side, 0x286, Extent);
+        if (Hit.Time == 1.f)
+        {
+            Controller->SetAdjustLocation(Location + Side);
+            return 1;
+        }
+    }
+    if (!bCheckedBoth)
+    {
+        XLevel->SingleLineCheck(Hit, this, Controller->Destination, ViewPoint + Check * -1.f, 0x286,
+            FVector(0.f, 0.f, 0.f));
+        if (1.f > Hit.Time)
+            return 0;
+        Side = Side * -1.f;
+        XLevel->SingleLineCheck(Hit, this, Location + Side, Location, 0x286, Extent);
+        if (Hit.Time == 1.f)
+        {
+            XLevel->SingleLineCheck(Hit, this, Location + Side + Forward, Location + Side, 0x286, Extent);
+            if (Hit.Time == 1.f)
+            {
+                Controller->SetAdjustLocation(Location + Side);
+                return 1;
+            }
+        }
+    }
+
+    // straight up unless that was tried first, then straight down unless that was
+    FLOAT Up = CollisionHeight;
+    if (VerticalTried != 1)
+    {
+        XLevel->SingleLineCheck(Hit, this, Location + FVector(0.f, 0.f, Up), Location, 0x286, Extent);
+        if (Hit.Time == 1.f)
+        {
+            XLevel->SingleLineCheck(Hit, this, Location + FVector(0.f, 0.f, Up) + Forward,
+                Location + FVector(0.f, 0.f, Up), 0x286, Extent);
+            if (Hit.Time == 1.f)
+            {
+                Controller->SetAdjustLocation(Location + FVector(0.f, 0.f, Up));
+                return 1;
+            }
+        }
+    }
+    if (VerticalTried == -1)
+        return 0;
+    Up = Up * -1.f;
+    XLevel->SingleLineCheck(Hit, this, Location + FVector(0.f, 0.f, Up), Location, 0x286, Extent);
+    if (Hit.Time != 1.f)
+        return 0;
+    XLevel->SingleLineCheck(Hit, this, Location + FVector(0.f, 0.f, Up) + Forward, Location + FVector(0.f, 0.f, Up),
+        0x286, Extent);
+    if (Hit.Time != 1.f)
+        return 0;
+    Controller->SetAdjustLocation(Location + FVector(0.f, 0.f, Up));
+    return 1;
+}
+
+// traces the crouched pawn's path, first as a line at crouched eye level, then with the crouched size
+UBOOL APawn::CanCrouchWalk(const FVector& Start, const FVector& Dest)
+{
+    const FLOAT HeightAdjust = CrouchHeight - CollisionHeight;
+    if (!bCanCrouch)
+        return 0;
+    FCheckResult Hit(1.f);
+    XLevel->SingleLineCheck(Hit, this, Dest + FVector(0.f, 0.f, HeightAdjust), Start + FVector(0.f, 0.f, HeightAdjust),
+        0x286, FVector(0.f, 0.f, 0.f));
+    if (Hit.Actor)
+        return 0;
+    XLevel->SingleLineCheck(Hit, this, Dest + FVector(0.f, 0.f, HeightAdjust), Start + FVector(0.f, 0.f, HeightAdjust),
+        0x86, FVector(CrouchRadius, CrouchRadius, CrouchHeight));
+    if (Hit.Time != 1.f)
+        return 0;
+    bWantsToCrouch = 1;
+    bTryToUncrouch = 1;
+    UncrouchTime = 0.5f;
+    return 1;
 }
 
 // a pawn with no ground under its middle is moved to a free spot nearby and pushed a little sideways
@@ -2990,6 +3303,46 @@ void AActor::execMove(FFrame& Stack, RESULT_DECL)
     *static_cast<DWORD*>(Result) = Move(Delta);
 }
 
+namespace
+{
+    // 0x000df819. name invented. both meshes are skeletal with the same bone hierarchy.
+    UBOOL SameSkeleton(UMesh* OldMesh, UMesh* NewMesh)
+    {
+        if (!NewMesh || !OldMesh)
+            return 0;
+        USkeletalMesh* Old = Cast<USkeletalMesh>(OldMesh);
+        USkeletalMesh* New = Cast<USkeletalMesh>(NewMesh);
+        if (!Old || !New || New->RefSkeleton.Num() != Old->RefSkeleton.Num())
+            return 0;
+        for (INT i = 0; i < Old->RefSkeleton.Num(); i++)
+            if (Old->RefSkeleton[i].ParentIndex != New->RefSkeleton[i].ParentIndex)
+                return 0;
+        return 1;
+    }
+}
+
+// a ragdoll only takes a skeletal mesh with the same bones. bKeepAnim hands the new mesh to the old instance.
+void AActor::execLinkMesh(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(UMesh, NewMesh);
+    P_GET_UBOOL_OPTX(bKeepAnim, 0);
+    P_FINISH;
+    if (Mesh == NewMesh)
+        return;
+    if (NewMesh && NewMesh->IsA(USkeletalMesh::StaticClass()) && Mesh)
+    {
+        // the xbox reads the flag from any instance; the port only from skeletal ones
+        USkeletalMeshInstance* Inst = Cast<USkeletalMeshInstance>(Mesh->MeshGetInstance(this));
+        // PHYS_KarmaRagDoll
+        if (Physics == 14 && Inst && Inst->Unknown178 && !SameSkeleton(Mesh, NewMesh))
+            return;
+        if (bKeepAnim)
+            Mesh->MeshGetInstance(this)->SetMesh(NewMesh);
+    }
+    bNetDirty = 1;
+    Mesh = NewMesh;
+}
+
 void AActor::execSetRotation(FFrame& Stack, RESULT_DECL)
 {
     P_GET_STRUCT(FRotator, NewRotation);
@@ -3023,7 +3376,52 @@ void AController::execRemoveController(FFrame& Stack, RESULT_DECL)
     }
 }
 
+// leaves the result unset without a pawn
+void AController::execPickWallAdjust(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STRUCT(FVector, HitNormal);
+    P_FINISH;
+    if (Pawn)
+        *static_cast<DWORD*>(Result) = Pawn->PickWallAdjust(HitNormal);
+}
+
 // 0x001022ae
+// a mover that belongs to the move target is left to the script, otherwise the pawn looks for a way around the wall
+void AAIController::AdjustFromWall(const FVector& HitNormal, AActor* HitActor)
+{
+    if (!bAdjustFromWalls || !MoveTarget)
+        return;
+    if (Pawn && HitActor->IsAMover())
+    {
+        AMover* Mover = Cast<AMover>(HitActor);
+        if (Mover && MoveTarget->HasAssociatedLevelGeometry(Mover))
+        {
+            ANavigationPoint* Nav = Cast<ANavigationPoint>(MoveTarget);
+            if (Nav && Nav->bSpecialMove && Nav->eventSuggestMovePreparation(Pawn))
+                return;
+            eventNotifyHitMover(HitNormal, Mover);
+            return;
+        }
+    }
+    if (bAdjusting || !Pawn->PickWallAdjust(HitNormal))
+        MoveTimer = -1.f;
+}
+
+AActor* ADoor::AssociatedLevelGeometry()
+{
+    return MyDoor;
+}
+
+UBOOL ADoor::HasAssociatedLevelGeometry(AActor* Other)
+{
+    if (!Other)
+        return 0;
+    for (AMover* M = MyDoor; M; M = M->Follower)
+        if (M == Other)
+            return 1;
+    return 0;
+}
+
 void AAIController::execAddReflexAnimGoal(FFrame& Stack, RESULT_DECL)
 {
     P_GET_NAME(AnimName);

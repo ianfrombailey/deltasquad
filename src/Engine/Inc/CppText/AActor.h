@@ -179,6 +179,10 @@
     virtual UBOOL ShouldTrace(AActor* SourceActor, DWORD TraceFlags);
     // 0x00109bbb. the mesh, static mesh or anti portal, else the engine's cylinder.
     virtual UPrimitive* GetPrimitive();
+    // 0x000f6597. CT's name. world geometry is its own level geometry.
+    virtual AActor* AssociatedLevelGeometry() { return bWorldGeometry ? this : nullptr; }
+    // 0x000f65ad. CT's name.
+    virtual UBOOL HasAssociatedLevelGeometry(AActor* Other) { return bWorldGeometry && Other == this; }
     // 0x00070cad, the class overrides return 1
     virtual UBOOL IsABrush() { return 0; }
     virtual UBOOL IsAMover() { return 0; }

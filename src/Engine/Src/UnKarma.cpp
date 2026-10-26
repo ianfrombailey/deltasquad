@@ -6,6 +6,7 @@
 
 #include "EngineClasses.h"
 #include "Karma.h"
+#include "UnEngineGlobals.h"
 
 // 0x0008ee9e
 FArchive& operator<<(FArchive& Ar, FKAggregateGeom& G)
@@ -59,7 +60,7 @@ namespace
     struct KarmaGlobals
     {
         // 0x000845e4
-        KarmaGlobals() : Unknown15058(0), Unknown1505C(0)
+        KarmaGlobals()
         {
             MemStat = { 0, 0, 0 };
             MemStat2 = { 0, 0, 0 };
@@ -88,8 +89,8 @@ namespace
         FKarmaMemStat MemStat;
         FKarmaMemStat MemStat2;
         McdModelPairContainer* Unknown15054;
-        INT           Unknown15058;
-        INT           Unknown1505C;
+        // the static mesh triangles KBuildTriList found near the sphere
+        TArray<FStaticMeshCollisionTriangle*> Unknown15058;
     };
 
     // 0x004722a0
@@ -308,7 +309,7 @@ void KInitGameKarma()
     }
     GLog->Log(TEXT("(Karma): Beginning Karma for game."));
     KGData = new(appMalloc(sizeof(KarmaGlobals))) KarmaGlobals;
-    memset(KGData, 0, sizeof(KarmaGlobals));
+    memset(static_cast<void*>(KGData), 0, sizeof(KarmaGlobals));
     KGData->MemStat.Add(KGData, 1);
     KGData->Unknown15028 = 1;
     KGData->Unknown15024 = 1;
@@ -459,11 +460,309 @@ namespace
         return Model;
     }
 
+    // corners (X, Y) of a terrain quad's two triangles, with and without the turned diagonal
+    const INT KTerrainCorners[2][6][2] = {
+        { { 0, 0 }, { 1, 1 }, { 0, 1 }, { 0, 0 }, { 1, 0 }, { 1, 1 } },
+        { { 0, 0 }, { 1, 0 }, { 0, 1 }, { 1, 0 }, { 1, 1 }, { 0, 1 } },
+    };
+
+    // 0x000839ab. name invented. adds the terrain's triangles over heightmap points Min to Max, every other point when
+    // bKCollisionHalfRes. lists that fill up mid way keep none of this terrain's additions.
+    void KAddTerrainTriangles(ATerrainInfo* Terrain, INT* Min, INT* Max, KarmaTriListData* Data)
+    {
+        INT AddedVertices = 0;
+        INT AddedTriangles = 0;
+        INT Step = 1;
+        INT Width;
+        if (Terrain->bKCollisionHalfRes)
+        {
+            // an even span, widened at the edge that has room
+            for (INT i = 0; i < 2; i++)
+            {
+                const INT Size = i == 0 ? Terrain->HeightmapX : Terrain->HeightmapY;
+                if ((Max[i] - Min[i]) & 1)
+                {
+                    if (Min[i] > 0)
+                        Min[i]--;
+                    else if (Max[i] < Size - 1)
+                        Max[i]++;
+                }
+            }
+            Step = 2;
+            Width = (Max[0] - Min[0]) / 2;
+        }
+        else
+            Width = Max[0] - Min[0];
+        const INT RowSize = Width + 1;
+
+        for (INT Y = Min[1]; Y <= Max[1]; Y += Step)
+        {
+            for (INT X = Min[0]; X <= Max[0]; X += Step)
+            {
+                if (Data->VertexCount + AddedVertices >= 0xc00)
+                    return;
+                const FVector& P = Terrain->Vertices.Num() > 0 ? Terrain->Vertices[Terrain->GetGlobalVertex(X, Y)]
+                                                               : Terrain->GetVertexFromStreamData(X, Y)->Position;
+                Data->Vertices[Data->VertexCount + AddedVertices] = P * 0.02f;
+                AddedVertices++;
+            }
+        }
+
+        INT Row = 0;
+        for (INT Y = Min[1]; Y < Max[1]; Y += Step, Row++)
+        {
+            INT Column = 0;
+            for (INT X = Min[0]; X < Max[0]; X += Step, Column++)
+            {
+                if (!Terrain->bKCollisionHalfRes && !Terrain->GetQuadVisibilityBitmap(X, Y))
+                    continue;
+                UMaterial* Material = Terrain->GetQuadDomMaterialBitmap(X, Y);
+                for (INT t = 0; t < 2; t++)
+                {
+                    const INT TriIndex = Data->TriangleCount + AddedTriangles;
+                    if (TriIndex >= 0x400)
+                        return;
+                    McdUserTriangle* Tri = &Data->Triangles[TriIndex];
+                    const UBOOL bTurned = Terrain->bKCollisionHalfRes ? 0 : Terrain->GetEdgeTurnBitmap(X, Y);
+                    for (INT c = 0; c < 3; c++)
+                    {
+                        const INT* Corner = KTerrainCorners[bTurned ? 1 : 0][t * 3 + c];
+                        const INT Index = (Corner[1] + Row) * RowSize + Corner[0] + Column;
+                        Tri->Vertices[c] = &Data->Vertices[Data->VertexCount + Index].X;
+                    }
+                    const FVector& V0 = *reinterpret_cast<FVector*>(Tri->Vertices[0]);
+                    const FVector& V1 = *reinterpret_cast<FVector*>(Tri->Vertices[1]);
+                    const FVector& V2 = *reinterpret_cast<FVector*>(Tri->Vertices[2]);
+                    const INT NormalIndex = Data->NormalCount + AddedTriangles;
+                    if (NormalIndex >= 0x400)
+                        return;
+                    FVector& N = Data->Normals[NormalIndex];
+                    N = (V1 - V0) ^ (V2 - V1);
+                    const FLOAT SizeSquared = N.X * N.X + N.Y * N.Y + N.Z * N.Z;
+                    if (SizeSquared > 0.f)
+                        N = N * (1.f / sqrtf(SizeSquared));
+                    else
+                        N = FVector(1.f, 0.f, 0.f);
+                    AddedTriangles++;
+                    Tri->Normal = &N.X;
+                    Tri->Flags = 0x1d;
+                    FKTriangleData& TriData = Data->Data[NormalIndex];
+                    TriData.Friction = 1.f;
+                    TriData.Restitution = 1.f;
+                    TriData.Material = Material;
+                    Tri->Data = &TriData;
+                }
+            }
+        }
+        Data->TriangleCount += AddedTriangles;
+        Data->NormalCount += AddedTriangles;
+        Data->VertexCount += AddedVertices;
+    }
+
+    // 0x00083d9a. name invented. adds the polygons of the bsp nodes from iNode down whose bounds touch the sphere, each
+    // as a fan of triangles sharing one normal. non-solid surfaces (flag 8) are skipped. a full list ends this call
+    // only; the caller's search goes on.
+    void KAddBspTriangles(UModel* Model, INT iNode, const FSphere& Sphere, KarmaTriListData* Data)
+    {
+        while (iNode != -1)
+        {
+            const FBspNode& Node = Model->Nodes[iNode];
+            const FLOAT Dist = (Node.Plane | Sphere) - Node.Plane.W;
+            if (-Sphere.W > Dist)
+            {
+                iNode = Node.iChild[0];
+                continue;
+            }
+            if (Dist > Sphere.W)
+            {
+                iNode = Node.iChild[1];
+                continue;
+            }
+            for (INT i = iNode; i != -1; i = Model->Nodes[i].iPlane)
+            {
+                const FBspNode& Poly = Model->Nodes[i];
+                const FBspSurf& Surf = Model->Surfs[Poly.iSurf];
+                const FVector Offset = Sphere - Poly.Unknown2C;
+                const FLOAT Reach = Poly.Unknown2C.W + Sphere.W;
+                if (!(Reach * Reach > Offset.SizeSquared()) || Poly.NumVertices == 0 || (Surf.PolyFlags & 8))
+                    continue;
+                for (INT v = 0; v < Poly.NumVertices; v++)
+                {
+                    if (Data->VertexCount + v >= 0xc00)
+                        return;
+                    Data->Vertices[Data->VertexCount + v] = Model->Points[Model->Verts[Poly.iVertPool + v].pVertex] * 0.02f;
+                }
+                if (Data->NormalCount >= 0x400)
+                    return;
+                Data->Normals[Data->NormalCount] = Poly.Plane;
+                for (INT t = 0; t < Poly.NumVertices - 2; t++)
+                {
+                    if (Data->TriangleCount >= 0x400)
+                        return;
+                    McdUserTriangle* Tri = &Data->Triangles[Data->TriangleCount];
+                    Tri->Vertices[0] = &Data->Vertices[Data->VertexCount].X;
+                    Tri->Vertices[1] = &Data->Vertices[Data->VertexCount + t + 1].X;
+                    Tri->Vertices[2] = &Data->Vertices[Data->VertexCount + t + 2].X;
+                    const FVector& V0 = Data->Vertices[Data->VertexCount];
+                    const FVector& V1 = Data->Vertices[Data->VertexCount + t + 1];
+                    const FVector& V2 = Data->Vertices[Data->VertexCount + t + 2];
+                    // slivers are dropped
+                    if (1e-4f > ((V1 - V0) ^ (V2 - V1)).SizeSquared())
+                        continue;
+                    Tri->Normal = &Data->Normals[Data->NormalCount].X;
+                    // the fan's outer edges collide: the first edge on the first triangle, the last on the last
+                    Tri->Flags = t == 0 ? 0xd : 9;
+                    if (t == Poly.NumVertices - 3)
+                        Tri->Flags |= 0x10;
+                    FKTriangleData& TriData = Data->Data[Data->TriangleCount];
+                    TriData.Friction = 1.f;
+                    TriData.Restitution = 1.f;
+                    TriData.Material = Surf.Material;
+                    Tri->Data = &TriData;
+                    Data->TriangleCount++;
+                }
+                Data->VertexCount += Poly.NumVertices;
+                Data->NormalCount++;
+            }
+            if (Node.iChild[0] != -1)
+                KAddBspTriangles(Model, Node.iChild[0], Sphere, Data);
+            iNode = Node.iChild[1];
+        }
+    }
+
+    // 0x0008aecb. name invented. a debug line between two points in metres, coloured from R, G and B (0 to 1).
+    void KDrawLine(const FVector& Start, const FVector& End, FLOAT R, FLOAT G, FLOAT B)
+    {
+        if (!GTempLineBatcher)
+            return;
+        FColor Color;
+        Color.B = static_cast<BYTE>(static_cast<INT>(B * 255.f));
+        Color.G = static_cast<BYTE>(static_cast<INT>(G * 255.f));
+        Color.R = static_cast<BYTE>(static_cast<INT>(R * 255.f));
+        Color.A = 0xff;
+        GTempLineBatcher->AddLine(Start * 50.f, End * 50.f, Color);
+    }
+
     // 0x0008d6d4. name invented. fills the list with the level's triangles touching the sphere: terrain, bsp and
-    // static meshes that block karma.
+    // static meshes that block karma without simple karma collision. a static mesh triangle that does not fit ends
+    // the search, leaving the memory mark unpopped. the xbox also points three globals at each static mesh's arrays at 0xfc, 0x108 and 0x114 (0x47f008
+    // to 0x47f010); nothing here reads them.
     void KBuildTriList(ULevel* Level, const FSphere& Sphere, KarmaTriListData* Data)
     {
-        NOT_DECOMPILED(0x0008d6d4);
+        Data->TriangleCount = 0;
+        Data->NormalCount = 0;
+        Data->VertexCount = 0;
+
+        for (INT iZone = 0; iZone < 64; iZone++)
+        {
+            AZoneInfo* Zone = static_cast<AZoneInfo*>(Level->GetZoneActor(iZone));
+            if (!Zone || !Zone->bTerrainZone)
+                continue;
+            for (INT i = 0; i < Zone->Terrains.Num(); i++)
+            {
+                ATerrainInfo* Terrain = Zone->Terrains[i];
+                const FVector Local = Terrain->WorldToHeightmap(Sphere);
+                const FLOAT RadiusX = fabsf(Sphere.W / Terrain->TerrainScale.X);
+                const FLOAT RadiusY = fabsf(Sphere.W / Terrain->TerrainScale.Y);
+                INT Min[2], Max[2];
+                Min[0] = Clamp(appFloor(Local.X - RadiusX), 0, Terrain->HeightmapX - 1);
+                Max[0] = Clamp(appCeil(Local.X + RadiusX), 0, Terrain->HeightmapX - 1);
+                Min[1] = Clamp(appFloor(Local.Y - RadiusY), 0, Terrain->HeightmapY - 1);
+                Max[1] = Clamp(appCeil(Local.Y + RadiusY), 0, Terrain->HeightmapY - 1);
+                if (Max[0] > Min[0] || Max[1] > Min[1])
+                    KAddTerrainTriangles(Terrain, Min, Max, Data);
+            }
+        }
+
+        KAddBspTriangles(Level->Model, 0, Sphere, Data);
+
+        const FVector Radius(Sphere.W, Sphere.W, Sphere.W);
+        FBox Box;
+        Box.Min = Sphere - Radius;
+        Box.Max = Sphere + Radius;
+        Box.IsValid = 1;
+        FMemMark Mark(GMem);
+        for (FCheckResult* Hit = Level->Hash->ActorOverlapCheck(GMem, nullptr, &Box, 1); Hit; Hit = Hit->Next)
+        {
+            AActor* Actor = Hit->Actor;
+            if (!Actor || !Actor->StaticMesh || !Actor->bBlockKarma || Actor->StaticMesh->UseSimpleKarmaCollision)
+                continue;
+            UStaticMesh* Mesh = Actor->StaticMesh;
+            KGData->Unknown15058.Empty();
+            Mesh->SphereQuery(Actor, Sphere, KGData->Unknown15058);
+            const FMatrix LocalToWorld = Actor->LocalToWorld();
+            const FLOAT Determinant = LocalToWorld.Determinant();
+            const FMatrix NormalToWorld = LocalToWorld.TransposeAdjoint();
+            for (INT i = 0; i < KGData->Unknown15058.Num(); i++)
+            {
+                if (Data->TriangleCount >= 0x400 || Data->VertexCount + 2 >= 0xc00 || Data->NormalCount >= 0x400)
+                    return;
+                McdUserTriangle* Tri = &Data->Triangles[Data->TriangleCount];
+                FVector* V = &Data->Vertices[Data->VertexCount];
+                Tri->Vertices[0] = &V[0].X;
+                Tri->Vertices[1] = &V[1].X;
+                Tri->Vertices[2] = &V[2].X;
+                FVector& Normal = Data->Normals[Data->NormalCount];
+                Tri->Normal = &Normal.X;
+                const FStaticMeshCollisionTriangle* Source = KGData->Unknown15058[i];
+                const FVector P0 = Mesh->VertexStream.Vertices[Source->VertexIndices[0]].Position;
+                const FVector P1 = Mesh->VertexStream.Vertices[Source->VertexIndices[1]].Position;
+                const FVector P2 = Mesh->VertexStream.Vertices[Source->VertexIndices[2]].Position;
+                const FVector LocalNormal = ((P1 - P2) ^ (P0 - P2)).SafeNormal();
+                const FVector WorldNormal = NormalToWorld.TransformNormal(LocalNormal).SafeNormal();
+                const FVector Facing = Determinant < 0.f ? WorldNormal * -1.f : WorldNormal;
+                // the corners are swapped unless the transform mirrors
+                if (Determinant <= 0.f)
+                {
+                    V[0] = LocalToWorld.TransformFVector(P0) * 0.02f;
+                    V[1] = LocalToWorld.TransformFVector(P1) * 0.02f;
+                    V[2] = LocalToWorld.TransformFVector(P2) * 0.02f;
+                    Normal = Facing * -1.f;
+                }
+                else
+                {
+                    V[0] = LocalToWorld.TransformFVector(P0) * 0.02f;
+                    V[1] = LocalToWorld.TransformFVector(P2) * 0.02f;
+                    V[2] = LocalToWorld.TransformFVector(P1) * 0.02f;
+                    Normal = Facing;
+                }
+                Tri->Flags = 0x1d;
+                FKTriangleData& TriData = Data->Data[Data->TriangleCount];
+                TriData.Friction = 1.f;
+                TriData.Restitution = 1.f;
+                UMaterial* Material = Actor->GetSkin(Source->MaterialIndex);
+                if (!Material)
+                    Material = Mesh->Materials[Source->MaterialIndex].Material;
+                if (!Material)
+                    Material = static_cast<UMaterial*>(UMaterial::StaticClass()->GetDefaultObject())->DefaultMaterial;
+                TriData.Material = Material;
+                Tri->Data = &TriData;
+                Data->TriangleCount++;
+                Data->VertexCount += 3;
+                // the xbox steps the normals by three though each triangle writes one
+                Data->NormalCount += 3;
+            }
+        }
+        Mark.Pop();
+
+        // KDRAW TRIANGLES: each triangle's edges and normal, shading from red to blue through the list
+        if ((KGData->Unknown15020 & 0x200) && Data->TriangleCount > 0)
+        {
+            for (INT i = 0; i < Data->TriangleCount; i++)
+            {
+                const McdUserTriangle& Tri = Data->Triangles[i];
+                const FVector& V0 = *reinterpret_cast<const FVector*>(Tri.Vertices[0]);
+                const FVector& V1 = *reinterpret_cast<const FVector*>(Tri.Vertices[1]);
+                const FVector& V2 = *reinterpret_cast<const FVector*>(Tri.Vertices[2]);
+                const FLOAT Fraction = static_cast<FLOAT>(i) / static_cast<FLOAT>(Data->TriangleCount);
+                const FVector Center = (V0 + V1 + V2) * 0.333333f;
+                const FVector Tip = Center + *reinterpret_cast<const FVector*>(Tri.Normal);
+                KDrawLine(V0, V1, Fraction, 0.f, 1.f - Fraction);
+                KDrawLine(V1, V2, Fraction, 0.f, 1.f - Fraction);
+                KDrawLine(V2, V0, Fraction, 0.f, 1.f - Fraction);
+                KDrawLine(Center, Tip, Fraction, 0.f, 1.f - Fraction);
+            }
+        }
     }
 
     // 0x0008ec55. hands the collision the level triangles near the model touching the level: a ragdoll's own list,
@@ -798,8 +1097,7 @@ namespace
             GLog->Logf(TEXT("(Karma:) Ragdoll Bounding Box invalid or outside world."));
             return;
         }
-        // 0x00136196 makes the sphere around the box's two corners, which 0x0008d6d4 fills the lists from
-        NOT_DECOMPILED(0x0008d6d4);
+        KBuildTriList(Level, FSphere(&Box.Min, 2), TriList);
     }
 
     void KCloseModelPair(McdModel* Model1, McdModel* Model2, ULevel* Level);

@@ -68,6 +68,12 @@
     USound* PlayOwnedCue(BYTE Cue, FLOAT MinInterval);
     // 0x0011481c. CT's name.
     void processHitWall(const FVector& HitNormal, AActor* HitActor, BYTE Unknown) override;
+    // 0x000ef55a. CT's name. a way around the wall in front: a step to either side, else a jump.
+    UBOOL PickWallAdjust(const FVector& WallHitNormal);
+    // 0x000ec780. CT's name.
+    UBOOL Pick3DWallAdjust(const FVector& WallHitNormal);
+    // 0x00111dbe. CT's name. true when the pawn fits crouched from Start to Dest; it then starts crouching.
+    UBOOL CanCrouchWalk(const FVector& Start, const FVector& Dest);
     // 0x00117cb4. CT's name.
     void processLanded(const FVector& HitNormal, AActor* HitActor, FLOAT RemainingTime, INT Iterations) override;
     // 0x00112f2d. CT's name. a spider lines up with its floor and the controller's view.
