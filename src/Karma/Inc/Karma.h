@@ -162,8 +162,8 @@ struct McdFramework
     McdGeometryType*  Types;
     McdFrameworkHook* Hooks;
     McdInteraction*   Interactions;
-    // a third pool, only freed by McdTerm
-    MePool            Unknown24;
+    // the convex pair caches, made by the first convex pair's Hello and only freed by McdTerm
+    MePool            ConvexCachePool;
     // called for every new pair before its interaction's Hello
     void              (*PairHello)(McdModelPair* Pair);
     MePool            ModelPool;
