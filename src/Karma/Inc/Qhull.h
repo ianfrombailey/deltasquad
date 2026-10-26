@@ -113,6 +113,7 @@ void   qh_setreplace(setT* set, void* oldelem, void* newelem);
 int    qh_setsize(setT* set);
 setT*  qh_settemp(int setsize);
 void   qh_settempfree(setT** set);
+void   qh_settempfree_all();
 setT*  qh_settemppop();
 void   qh_settemppush(setT* set);
 void   qh_settruncate(setT* set, int size);
@@ -163,6 +164,7 @@ enum
 
 void* qh_memalloc(int insize);
 void  qh_memfree(void* object, int size);
+void  qh_memfreeshort(int* curlong, int* totlong);
 void  qh_meminit(FILE* ferr);
 void  qh_meminitbuffers(int tracelevel, int alignment, int numsizes, int bufsize, int bufinit);
 void  qh_memsetup();
@@ -638,18 +640,18 @@ inline int getid_(T* p)
     return p ? static_cast<int>(p->id) : -1;
 }
 
-template <class T>
-inline void maximize_(T& maxval, T val)
+template <class T, class U>
+inline void maximize_(T& maxval, U val)
 {
     if (maxval < val)
-        maxval = val;
+        maxval = static_cast<T>(val);
 }
 
-template <class T>
-inline void minimize_(T& minval, T val)
+template <class T, class U>
+inline void minimize_(T& minval, U val)
 {
     if (minval > val)
-        minval = val;
+        minval = static_cast<T>(val);
 }
 
 // MathEngine's version string for qhull
@@ -676,6 +678,7 @@ extern const char qh_version[];
 #define qh_JOGGLEagain     1
 #define qh_JOGGLEmaxincrease 1e-2
 #define qh_JOGGLEmaxretry  100
+#define qh_MEMalign        (sizeof(realT) > sizeof(void*) ? sizeof(realT) : sizeof(void*))
 #define qh_MEMbufsize      0x10000
 #define qh_MEMinitbuf      0x20000
 #define qh_INFINITE        -10.101
@@ -775,16 +778,19 @@ realT     qh_getangle(pointT* vect1, pointT* vect2);
 pointT*   qh_getcenter(setT* vertices);
 pointT*   qh_getcentrum(facetT* facet);
 realT     qh_getdistance(facetT* facet, facetT* neighbor, realT* mindist, realT* maxdist);
+void      qh_normalize(coordT* normal, int dim, boolT toporient);
 void      qh_normalize2(coordT* normal, int dim, boolT toporient, realT* minnorm, boolT* ismin);
 pointT*   qh_projectpoint(pointT* point, facetT* facet, realT dist);
 void      qh_setfacetplane(facetT* facet);
 void      qh_sethyperplane_det(int dim, coordT** rows, coordT* point0, boolT toporient, coordT* normal, realT* offset, boolT* nearzero);
 void      qh_sethyperplane_gauss(int dim, coordT** rows, pointT* point0, boolT toporient, coordT* normal, coordT* offset, boolT* nearzero);
 coordT*   qh_copypoints(coordT* points, int numpoints, int dimension);
+void      qh_crossproduct(int dim, realT vecA[3], realT vecB[3], realT vecC[3]);
 realT     qh_determinant(realT** rows, int dim, boolT* nearzero);
 realT     qh_detjoggle(pointT* points, int numpoints, int dimension);
 void      qh_detroundoff();
 realT     qh_detsimplex(pointT* apex, setT* points, int dim, boolT* nearzero);
+realT     qh_distnorm(int dim, pointT* point, pointT* normal, realT* offsetp);
 realT     qh_distround(int dimension, realT maxabs, realT maxsumabs);
 realT     qh_divzero(realT numer, realT denom, realT mindenom1, boolT* zerodiv);
 realT     qh_facetarea(facetT* facet);
@@ -982,8 +988,8 @@ void      qh_produce_output();
 void      qh_countfacets(facetT* facetlist, setT* facets, boolT printall, int* numfacetsp, int* numsimplicialp, int* totneighborsp, int* numridgesp, int* numcoplanarsp);
 setT*     qh_detvridge(vertexT* vertex);
 setT*     qh_detvridge3(vertexT* atvertex, vertexT* vertex);
+pointT*   qh_detvnorm(vertexT* vertex, vertexT* vertexA, setT* centers, realT* offsetp);
 int       qh_eachvoronoi(FILE* fp, printvridgeT printvridge, vertexT* atvertex, boolT visitall, qh_RIDGE innerouter, boolT inorder);
-int       qh_eachvoronoi_all(FILE* fp, printvridgeT printvridge, boolT isupper, qh_RIDGE innerouter, boolT inorder);
 void      qh_facet2point(facetT* facet, pointT** point0, pointT** point1, realT* mindist);
 setT*     qh_facetvertices(facetT* facetlist, setT* facets, boolT allfacets);
 void      qh_geomplanes(facetT* facet, realT* outerplane, realT* innerplane);
@@ -993,6 +999,7 @@ void      qh_order_vertexneighbors(vertexT* vertex);
 void      qh_printafacet(FILE* fp, int format, facetT* facet, boolT printall);
 void      qh_printbegin(FILE* fp, int format, facetT* facetlist, setT* facets, boolT printall);
 void      qh_printcenter(FILE* fp, int format, const char* string, facetT* facet);
+void      qh_printcentrum(FILE* fp, facetT* facet, realT radius);
 void      qh_printend(FILE* fp, int format, facetT* facetlist, setT* facets, boolT printall);
 void      qh_printend4geom(FILE* fp, facetT* facet, int* nump, boolT printall);
 void      qh_printextremes(FILE* fp, facetT* facetlist, setT* facets, int printall);
@@ -1024,13 +1031,18 @@ void      qh_printpointid(FILE* fp, const char* string, int dim, pointT* point, 
 void      qh_printpoint3(FILE* fp, pointT* point);
 void      qh_printpoints_out(FILE* fp, facetT* facetlist, setT* facets, int printall);
 void      qh_printpointvect(FILE* fp, pointT* point, coordT* normal, pointT* center, realT radius, realT color[3]);
+void      qh_printpointvect2(FILE* fp, pointT* point, coordT* normal, pointT* center, realT radius);
 void      qh_printridge(FILE* fp, ridgeT* ridge);
+void      qh_printspheres(FILE* fp, setT* vertices, realT radius);
 void      qh_printvdiagram(FILE* fp, int format, facetT* facetlist, setT* facets, boolT printall);
 int       qh_printvdiagram2(FILE* fp, printvridgeT printvridge, setT* vertices, qh_RIDGE innerouter, boolT inorder);
 void      qh_printvertex(FILE* fp, vertexT* vertex);
+void      qh_printvertexlist(FILE* fp, const char* string, facetT* facetlist, setT* facets, boolT printall);
 void      qh_printvertices(FILE* fp, const char* string, setT* vertices);
 void      qh_printvneighbors(FILE* fp, facetT* facetlist, setT* facets, boolT printall);
+void      qh_printvnorm(FILE* fp, vertexT* vertex, vertexT* vertexA, setT* centers, boolT unbounded);
 void      qh_printvoronoi(FILE* fp, int format, facetT* facetlist, setT* facets, boolT printall);
+void      qh_printvridge(FILE* fp, vertexT* vertex, vertexT* vertexA, setT* centers, boolT unbounded);
 void      qh_projectdim3(pointT* source, pointT* destination);
 void      qh_setfeasible(int dim);
 boolT     qh_skipfacet(facetT* facet);

@@ -209,13 +209,6 @@ void McdGeometryGetBSphere(McdGeometry* Geometry, FLOAT* Center, FLOAT* Radius)
     Geometry->Framework->Types[Geometry->TypeId & 0xff].GetBSphere(Geometry, Center, Radius);
 }
 
-// 0x0018b4f0. the hull builder is not decompiled yet.
-McdGeometry* McdConvexMeshCreateHull(McdFramework* Framework, const FLOAT* Vertices, INT Count, FLOAT Unknown4)
-{
-    NOT_DECOMPILED(0x0018b4f0);
-    return nullptr;
-}
-
 // 0x001b1420
 void McdGeometryInstanceSetTransformPtr(McdGeometryInstance* Instance, FLOAT* TM)
 {

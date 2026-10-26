@@ -1,5 +1,6 @@
 add_library(Karma STATIC
     Src/McdBatch.cpp
+    Src/McdConvexMesh.cpp
     Src/McdFrame.cpp
     Src/McdModel.cpp
     Src/McdTypes.cpp
@@ -16,6 +17,18 @@ add_library(Karma STATIC
     Src/MeMessage.cpp
     Src/MeXML.cpp
     Src/MstBridge.cpp
+    Src/Qhull.cpp
+    Src/QhullGeom.cpp
+    Src/QhullGeom2.cpp
+    Src/QhullGlobal.cpp
+    Src/QhullIo.cpp
+    Src/QhullMem.cpp
+    Src/QhullMerge.cpp
+    Src/QhullPoly.cpp
+    Src/QhullPoly2.cpp
+    Src/QhullSet.cpp
+    Src/QhullStat.cpp
+    Src/QhullUser.cpp
 )
 target_include_directories(Karma PUBLIC Inc)
 target_link_libraries(Karma PUBLIC Core)

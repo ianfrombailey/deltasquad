@@ -541,6 +541,12 @@ realT qh_getdistance(facetT* facet, facetT* neighbor, realT* mindist, realT* max
     return maxd > mind ? maxd : mind;
 }
 
+// 0x001fef80
+void qh_normalize(coordT* normal, int dim, boolT toporient)
+{
+    qh_normalize2(normal, dim, toporient, nullptr, nullptr);
+}
+
 // 0x001fe5d0. normalizes the vector, pointing it away from the interior unless toporient; minnorm flags a short one.
 void qh_normalize2(coordT* normal, int dim, boolT toporient, realT* minnorm, boolT* ismin)
 {

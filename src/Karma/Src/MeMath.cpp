@@ -93,6 +93,17 @@ void MeVector3PlaneSpace(const FLOAT* N, FLOAT* P, FLOAT* Q)
     Q[2] = N[0] * P[1];
 }
 
+// 0x001e2c00
+INT MeVector3MaxAbsAxis(const FLOAT* V)
+{
+    const FLOAT X = fabsf(V[0]);
+    const FLOAT Y = fabsf(V[1]);
+    const FLOAT Z = fabsf(V[2]);
+    if (X > Y && X > Z)
+        return 0;
+    return Y > Z ? 1 : 2;
+}
+
 // 0x001ea400. only the 3x3 rotation is written.
 void MeQuaternionToTM(FLOAT* TM, const FLOAT* Q)
 {

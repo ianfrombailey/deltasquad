@@ -33,6 +33,17 @@ coordT* qh_copypoints(coordT* points, int numpoints, int dimension)
     return newpoints;
 }
 
+// 0x001f0880. 3-d only.
+void qh_crossproduct(int dim, realT vecA[3], realT vecB[3], realT vecC[3])
+{
+    if (dim == 3)
+    {
+        vecC[0] = det2_(vecA[1], vecA[2], vecB[1], vecB[2]);
+        vecC[1] = -det2_(vecA[0], vecA[2], vecB[0], vecB[2]);
+        vecC[2] = det2_(vecA[0], vecA[1], vecB[0], vecB[1]);
+    }
+}
+
 // 0x001f08d0. directly for 2-d and 3-d, by gaussian elimination otherwise.
 realT qh_determinant(realT** rows, int dim, boolT* nearzero)
 {
@@ -245,6 +256,15 @@ realT qh_detsimplex(pointT* apex, setT* points, int dim, boolT* nearzero)
     if (qh_qh.IStracing >= 2)
         fprintf(qh_qh.ferr, "qh_detsimplex: det=%2.2g for point p%d, dim %d, nearzero? %d\n", det, qh_pointid(apex), dim, *nearzero);
     return det;
+}
+
+// 0x001f0b10. the distance from a point to a hyperplane given by its normal and offset.
+realT qh_distnorm(int dim, pointT* point, pointT* normal, realT* offsetp)
+{
+    realT dist = *offsetp;
+    for (int k = 0; k < dim; k++)
+        dist += point[k] * normal[k];
+    return dist;
 }
 
 // 0x001f0b40. the roundoff error of a distance computation.

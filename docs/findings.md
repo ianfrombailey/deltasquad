@@ -50,10 +50,32 @@ The engine keeps a table in `.data` of `{name, exec function, native index}` ent
 | Library | Notes | Port impact |
 |---|---|---|
 | Karma (MathEngine) | Physics: `Mdt`, `Mcd`, `Mst` prefixes, about 150 strings | Closed-source middleware. Needs a decomp or a replacement |
-| qhull | Convex hull library, open source | Can use the public source |
+| qhull | Convex hull library, used by Karma to build convex meshes. See [qhull](#qhull) | Decompiled. The public source gives names and structure |
 | Xbox Live / GameSpy | Online play | Likely dropped for the port |
 | XACT, DirectSound | Audio | Replaced by a Vita audio layer |
 | Direct3D 8 | Rendering | Replaced by a Vita renderer |
+
+## qhull
+
+Karma builds convex meshes with qhull (`0x1d3000` to `0x1fffff`). Its version string reads `version 2.6 1998/8/12`, but the data layouts and most of the code match qhull 3.0 built with float coordinates and with statistics and tracing on.
+
+These parts follow an older qhull instead of 3.0:
+
+- `qh_nextfurthest` picks a random outside point without counting coplanar points, and its error message differs.
+- `qh_printsummary` uses the older wording (for example "Number of Delaunay facets") and has no non-simplicial or option-dependent counts.
+- `qh_initqhull_globals` has no `GOODvertex`/`GOODpoint` case for `Pgood`, does not set `Qcoplanar` for coplanar output (it warns instead), does not check the random average against an upper bound, and names the exact merge option `_merge-exact`.
+- `qh_initqhull_start` leaves `MINdenom_1` at zero.
+- `qh_initflags` names options `Error-roundoff` and `FIds`.
+- `qh_printfacets` writes a 7 number summary without the non-simplicial count.
+- `qh_printvdiagram2` has no `QVn` filter. `qh_produce_output` also prints a 12 byte hash entry size.
+- Smaller ones: `qh_projectinput` has no feasible point step, `qh_scalelast` has one error message, `qh_initialvertices` picks random points with `qh_setunique`, `qh_check_points` gives one combined warning, `qh_checkzero` traces less, `qh_collectstatistics` keeps no simplicial counts (the statistics table has two fewer entries), and several messages say "Id" or "qhull" where 3.0 says "ID" or "Qhull".
+
+MathEngine's changes:
+
+- Memory comes from Karma's allocator (`MeMemory`).
+- `qh_clock` returns 0, so every CPU time qhull reports is 0.
+- `qh_rand` is a Park-Miller generator seeded with 1.
+- `qh_new_qhull` resets qhull's memory on every call and always traces to stdout and stderr. Karma calls it as `qh_new_qhull(3, Count, Vertices, 0, "qhull s", NULL, stderr)`.
 
 ## Leftover source paths
 
@@ -208,6 +230,7 @@ python3 tools/gen_layouts.py layouts.json generate Core Engine Gameplay CTGame C
 - `Let` writes through None into a scratch buffer. It is 8 bytes on the Xbox and 1024 here. Statement and switch buffers clear `sizeof(FString)` bytes, which is the 8 bytes the Xbox clears.
 - The script debugger hooks (`0x45a764`) are left out. Nothing in the game sets that pointer.
 - The `==` and `!=` natives for ints and objects share one body on the Xbox. They are split here so object pointers compare at full width.
+- qhull aligns its short allocations to `max(sizeof(realT), sizeof(void*))`, which is 4 on the Xbox and 8 here.
 - Karma's pointer-keyed hash (`HashInt`, 0x189260) takes the key modulo the table size as a signed int. Here the modulo is unsigned, since the low 32 bits of a 64-bit pointer can be negative. Xbox addresses give the same index either way.
 
 ## Platform deviations
@@ -264,10 +287,13 @@ python3 tools/gen_layouts.py layouts.json generate Core Engine Gameplay CTGame C
 - The cylinder's edge clip (`0x1bace0`) does not check that the narrowed range is still non-empty before reporting a hit.
 - `KBuildTriList` (`0x8d6d4`) advances the list's normal count by three for each static mesh triangle, though each writes one normal. A list that fills up while adding static mesh triangles returns without popping its memory mark.
 - `APawn::Pick3DWallAdjust` treats a trace that hits nothing as blocked when the move target has level geometry, so it gives up on those side steps.
+- When `qh_new_qhull` fails, Karma's hull builder returns without freeing qhull's memory.
+- Karma's hull builder sizes its edge array from the faces' neighbour counts and finds each vertex's first edge by searching the whole array. A vertex with no outgoing edge would read one past the end. Kept.
 - `KModelToHulls` drops a leaf's hull as flat unless some point lies more than 0.01 in front of the plane through its first points. Points behind that plane are not counted, so a hull that lies wholly behind it is dropped too.
 
 ## Other port deviations
 
+- `qh_option` bounds its 200 byte buffer. The Xbox writes the option text into it unbounded.
 - `FName::StaticExit` logs memory use from sizes it adds up itself. The Xbox gets them from `FArchiveCountMem`, which asks the Xbox allocator.
 - `UDelegateProperty::ImportText` stops its name buffers at `NAME_SIZE`. The Xbox does not bound them.
 - `appExit` skips freeing a lock pool and a network lock, because the port's `appInit` does not create them yet.

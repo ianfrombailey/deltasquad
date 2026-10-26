@@ -27,7 +27,7 @@ void qh_check_bestdist()
     facetT* facetlist;
     realT dist, maxoutside, maxdist = -REALmax;
     pointT* point;
-    int numpart, facet_i, facet_n, notgood = 0, notverified = 0;
+    int numpart, facet_i, facet_n, notverified = 0;
     setT* facets;
     if (qh_qh.IStracing >= 1)
         fprintf(qh_qh.ferr, "qh_check_bestdist: check points below nearest facet.  Facet_list f%d\n", qh_qh.facet_list->id);
@@ -57,9 +57,8 @@ void qh_check_bestdist()
             maximize_(maxdist, dist);
             if (dist > maxoutside)
             {
-                if (qh_qh.ONLYgood && !bestfacet->good && !((bestfacet = qh_findgooddist(point, bestfacet, &dist, &facetlist)) && dist > maxoutside))
-                    notgood++;
-                else
+                // a point outside only a facet that is not good is no error
+                if (!(qh_qh.ONLYgood && !bestfacet->good && !((bestfacet = qh_findgooddist(point, bestfacet, &dist, &facetlist)) && dist > maxoutside)))
                 {
                     waserror = True;
                     fprintf(qh_qh.ferr, "qhull precision error: point p%d is outside facet f%d, distance= %6.8g maxoutside= %6.8g\n", facet_i,
@@ -461,7 +460,7 @@ void qh_checkfacet(facetT* facet, boolT newmerge, boolT* waserrorp)
     {
         if (numvertices + numneighbors != 2 * qh_qh.hull_dim && !facet->degenerate && !facet->redundant)
         {
-            fprintf(qh_qh.ferr, "qhull internal error (qh_checkfacet): for simplicial facet f%d, #vertices %d + #neighbors %d != 2*qh_qh.hull_dim\n",
+            fprintf(qh_qh.ferr, "qhull internal error (qh_checkfacet): for simplicial facet f%d, #vertices %d + #neighbors %d != 2*qh hull_dim\n",
                     facet->id, numvertices, numneighbors);
             qh_setprint(qh_qh.ferr, "", facet->neighbors);
             waserror = True;
@@ -471,7 +470,7 @@ void qh_checkfacet(facetT* facet, boolT newmerge, boolT* waserrorp)
     {
         if (!newmerge && (numvertices < qh_qh.hull_dim || numneighbors < qh_qh.hull_dim) && !facet->degenerate && !facet->redundant)
         {
-            fprintf(qh_qh.ferr, "qhull internal error (qh_checkfacet): for facet f%d, #vertices %d or #neighbors %d < qh_qh.hull_dim\n", facet->id,
+            fprintf(qh_qh.ferr, "qhull internal error (qh_checkfacet): for facet f%d, #vertices %d or #neighbors %d < qh hull_dim\n", facet->id,
                     numvertices, numneighbors);
             waserror = True;
         }
@@ -701,7 +700,7 @@ void qh_checkpolygon(facetT* facetlist)
                     nextseen = True;
                 else if (qh_setsize(facet->outsideset) && !(qh_qh.NARROWhull && qh_qh.CHECKfrequently))
                 {
-                    fprintf(qh_qh.ferr, "qhull internal error (qh_checkpolygon): f%d has outside set before qh_qh.facet_next\n", facet->id);
+                    fprintf(qh_qh.ferr, "qhull internal error (qh_checkpolygon): f%d has outside set before qh facet_next\n", facet->id);
                     qh_errexit(qh_ERRqhull, facet, nullptr);
                 }
             }
@@ -1767,7 +1766,7 @@ void qh_outcoplanar()
     facetT* facet;
     realT dist;
     if (qh_qh.IStracing >= 1)
-        fprintf(qh_qh.ferr, "qh_outcoplanar: move outsideset to coplanarset for qh_qh.NARROWhull\n");
+        fprintf(qh_qh.ferr, "qh_outcoplanar: move outsideset to coplanarset for qh NARROWhull\n");
     for (facet = qh_qh.facet_list; facet && facet->next; facet = facet->next)
     {
         for (pointp = qh_setelems<pointT>(facet->outsideset); (point = *pointp++);)

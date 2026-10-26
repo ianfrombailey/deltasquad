@@ -753,6 +753,8 @@ void MeMatrix4TMRotate(FLOAT* Out, const FLOAT* TM, const FLOAT* V);
 FLOAT MeVector3Normalize(FLOAT* V);
 // two unit vectors at right angles to N and each other
 void MeVector3PlaneSpace(const FLOAT* N, FLOAT* P, FLOAT* Q);
+// the axis (0 to 2) the vector is longest along
+INT  MeVector3MaxAbsAxis(const FLOAT* V);
 // the rotation of TM as a quaternion, w first
 void MeQuaternionFromTM(FLOAT* Q, const FLOAT* TM);
 // sets the rotation of TM from a unit quaternion, w first
@@ -1459,8 +1461,69 @@ void McdGeometryIncrementReferenceCount(McdGeometry* Geometry);
 // volume as the mass
 SWORD McdGeometryGetMassProperties(McdGeometry* Geometry, FLOAT* TM, FLOAT* Inertia, FLOAT* Mass);
 void  McdGeometryGetBSphere(McdGeometry* Geometry, FLOAT* Center, FLOAT* Radius);
+// a convex hull as qhull builds it, with every face's edges and the edges around every vertex
+struct McdConvexHullVertex
+{
+    FLOAT Position[3];
+    // where the vertex's run starts in VertexEdges
+    INT   FirstEdge;
+};
+
+struct McdConvexHullFace
+{
+    FLOAT Normal[3];
+    // where the face's run starts in Edges
+    INT   FirstEdge;
+};
+
+// one face's side of an edge
+struct McdConvexHullEdge
+{
+    // 1 / the edge's length, or 0 for a zero length
+    FLOAT InvLength;
+    INT   Tail;
+    INT   Head;
+    // the face across the edge
+    INT   Neighbor;
+    INT   Face;
+};
+
+struct McdConvexHull
+{
+    // NumVertices + 1 and NumFaces + 1 entries; the last one ends the runs
+    McdConvexHullVertex* Vertices;
+    McdConvexHullFace*   Faces;
+    McdConvexHullEdge*   Edges;
+    // for each vertex in turn, its outgoing edges in order around it
+    INT*                 VertexEdges;
+    INT                  NumVertices;
+    INT                  NumFaces;
+    INT                  NumEdges;
+};
+
+// geometry type 7
+struct McdConvexMesh
+{
+    McdGeometry   Base;
+    McdConvexHull Hull;
+    // how far the surface sits outside the hull
+    FLOAT         Fatness;
+    FLOAT         BoundRadius;
+    FLOAT         BoundCenter[3];
+};
+
 // a convex mesh around the points (a packed FLOAT[3] each)
-McdGeometry* McdConvexMeshCreateHull(McdFramework* Framework, const FLOAT* Vertices, INT Count, FLOAT Unknown4);
+McdGeometry* McdConvexMeshCreateHull(McdFramework* Framework, const FLOAT* Vertices, INT Count, FLOAT Fatness);
+void         McdConvexHullFree(McdConvexHull* Hull);
+INT          McdConvexHullGetFaceEdgeCount(const McdConvexHull* Hull, INT Face);
+McdConvexHullEdge* McdConvexHullGetFaceEdge(const McdConvexHull* Hull, INT Face, INT Index);
+FLOAT*       McdConvexHullGetFaceVertex(const McdConvexHull* Hull, INT Face, INT Index);
+INT          McdConvexHullGetVertexEdgeCount(const McdConvexHull* Hull, INT Vertex);
+INT          McdConvexHullGetVertexNeighbor(const McdConvexHull* Hull, INT Vertex, INT Index);
+// the hull's volume, and its first moments, second moments (x^2, y^2, z^2) and products (xy, yz, zx) over it
+FLOAT        McdConvexHullVolumeIntegrals(const McdConvexHull* Hull, FLOAT* Moments, FLOAT* SecondMoments, FLOAT* Products);
+// the vertex furthest along Dir, climbing from Start until the distance passes Stop
+FLOAT        McdConvexMeshSupport(const McdConvexMesh* Mesh, const FLOAT* Dir, INT Start, FLOAT Stop, INT* Vertex);
 void McdGeometryDecrementReferenceCount(McdGeometry* Geometry);
 
 // geometry made of others, each with its own transform

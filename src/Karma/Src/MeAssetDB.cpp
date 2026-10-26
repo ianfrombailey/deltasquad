@@ -335,7 +335,7 @@ McdGeometry* McdGMCreateGeometry(MeAssetFactory* Factory, MeFGeometry* Geometry,
             case 6:
                 // a convex hull of the vertices
                 if (Primitive->VertexCount > 0)
-                    NOT_DECOMPILED(0x0018b4f0);
+                    Made = McdConvexMeshCreateHull(Framework, Primitive->Vertices, Primitive->VertexCount, 0.f);
                 break;
             default:
                 MeWarning(0, "McdGMCreateGeometry: Unknown Geometry type.");
