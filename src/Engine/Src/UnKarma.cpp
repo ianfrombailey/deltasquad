@@ -65,7 +65,8 @@ namespace
             MemStat2 = { 0, 0, 0 };
         }
 
-        BYTE          Unknown0[0x1500c];
+        // the triangles shared by everything but ragdolls
+        KarmaTriListData TriList;
         McdFramework* Framework;
         MeAssetDB*      AssetDB;
         MeAssetFactory* AssetFactory;
@@ -86,7 +87,7 @@ namespace
         INT           Unknown15038;
         FKarmaMemStat MemStat;
         FKarmaMemStat MemStat2;
-        MeUnknown1C*  Unknown15054;
+        McdModelPairContainer* Unknown15054;
         INT           Unknown15058;
         INT           Unknown1505C;
     };
@@ -333,7 +334,7 @@ void KInitGameKarma()
     McdPrimitivesRegisterInteractions(Framework);
     McdConvexMeshRegisterInteractions(Framework);
     McdAggregateRegisterInteractions(Framework);
-    KGData->Unknown15054 = MeUnknown1CCreate(1024);
+    KGData->Unknown15054 = McdModelPairContainerCreate(1024);
     KGData->Unknown15034 = 0;
     KGData->Unknown15038 = 0;
     KCreateAssetDB(&KGData->AssetDB, &KGData->AssetFactory);
@@ -403,10 +404,11 @@ namespace
             Actor->XLevel->Unknown1148.RemoveItem(Actor);
     }
 
-    // 0x0007d4c6
-    void KBodyUnknownCB(void* Body)
+    // 0x0007d4c6. name invented. the pair no longer has a group.
+    void KContactGroupDestroyCB(MdtContactGroup* Group)
     {
-        NOT_DECOMPILED(0x0007d4c6);
+        if (Group->Pair)
+            Group->Pair->ContactGroup = nullptr;
     }
 
     // 0x00082f5b. a model for the part, with a body unless the part's model is geometry only. TM places it.
@@ -457,22 +459,60 @@ namespace
         return Model;
     }
 
-    // 0x0008ec55. hands the level's triangles near a model to the collision.
-    INT KTriListGenerator(void* Pair, void* Triangles, FLOAT* Position, FLOAT Radius, INT MaxTriangles)
+    // 0x0008d6d4. name invented. fills the list with the level's triangles touching the sphere: terrain, bsp and
+    // static meshes that block karma.
+    void KBuildTriList(ULevel* Level, const FSphere& Sphere, KarmaTriListData* Data)
     {
-        NOT_DECOMPILED(0x0008ec55);
-        return 0;
+        NOT_DECOMPILED(0x0008d6d4);
+    }
+
+    // 0x0008ec55. hands the collision the level triangles near the model touching the level: a ragdoll's own list,
+    // or the shared one filled now. Position and Radius are in metres; the list's MaxTriangles is not checked.
+    INT KTriListGenerator(McdModelPair* Pair, McdUserTriangle* Triangles, FLOAT* Position, FLOAT Radius, INT MaxTriangles)
+    {
+        const FSphere Sphere(FVector(Position[0], Position[1], Position[2]) * K_ME2UScale, Radius * K_ME2UScale);
+        McdModel* Model1;
+        McdModel* Model2;
+        McdModelPairGetModels(Pair, &Model1, &Model2);
+        McdGeometry* Geometry1 = McdModelGetGeometry(Model1);
+        McdGeometry* Geometry2 = McdModelGetGeometry(Model2);
+        AActor* Actor = nullptr;
+        ULevel* Level = nullptr;
+        McdTriangleList* List = nullptr;
+        if (static_cast<BYTE>(Geometry1->TypeId) == 6)
+        {
+            List = reinterpret_cast<McdTriangleList*>(Geometry1);
+            Level = static_cast<ULevel*>(McdTriangleListGetUserData(List));
+            Actor = KModelGetActor(Model2);
+        }
+        else if (static_cast<BYTE>(Geometry2->TypeId) == 6)
+        {
+            List = reinterpret_cast<McdTriangleList*>(Geometry2);
+            Level = static_cast<ULevel*>(McdTriangleListGetUserData(List));
+            Actor = KModelGetActor(Model1);
+        }
+        // not checked for null
+        KarmaTriListData* Data = nullptr;
+        if (UKarmaParams* KParams = Cast<UKarmaParams>(Actor->KParams))
+            Data = KParams->KTriList;
+        if (!Data)
+        {
+            Data = &KGData->TriList;
+            KBuildTriList(Level, Sphere, Data);
+        }
+        List->Triangles = Data->Triangles;
+        return Data->TriangleCount;
     }
 
     // 0x00086311
-    INT KIntersectCB(void* Unknown1, void* Unknown2, void* Unknown3)
+    UBOOL KPerContactCB(McdIntersectResult* Result, McdContact* Contact, MdtContact* DynamicContact)
     {
         NOT_DECOMPILED(0x00086311);
         return 0;
     }
 
-    // 0x000b3c92, which the xbox shares with UMapProperty::Identical. keeps every contact.
-    INT KPerContactCB(void* Unknown1, void* Unknown2)
+    // 0x000b3c92, which the xbox shares with UMapProperty::Identical. keeps every pair's contacts.
+    UBOOL KPerPairCB(McdIntersectResult* Result, MdtContactGroup* Group)
     {
         return 1;
     }
@@ -520,7 +560,7 @@ void KInitLevelKarma(ULevel* Level)
     MdtWorldSetAutoDisableAliveWindow(Level->KarmaWorld, AliveTime);
     Level->KarmaWorld->BodyDisableCB = KBodyDisableCB;
     Level->KarmaWorld->BodyEnableCB = KBodyEnableCB;
-    Level->KarmaWorld->Unknown1D4 = KBodyUnknownCB;
+    Level->KarmaWorld->ContactGroupDestroyCB = KContactGroupDestroyCB;
 
     Level->KarmaBridge = MstBridgeCreate(KGData->Framework, 2);
     MstBridgeSetUnknown0C(Level->KarmaBridge, 0x400);
@@ -556,8 +596,8 @@ void KInitLevelKarma(ULevel* Level)
     INT* Request = McdFrameworkGetDefaultRequestPtr(KGData->Framework);
     Request[1] = 1;
     Request[0] = 10;
-    MstBridgeSetIntersectCB(Level->KarmaBridge, 0, 0, KIntersectCB);
     MstBridgeSetPerContactCB(Level->KarmaBridge, 0, 0, KPerContactCB);
+    MstBridgeSetPerPairCB(Level->KarmaBridge, 0, 0, KPerPairCB);
     MdtContactParams* Params = MstBridgeGetContactParams(Level->KarmaBridge, 0, 0);
     MdtContactParamsSetType(Params, 2);
     MdtContactParamsSetFrictionModel(Params, 1);
@@ -614,9 +654,88 @@ namespace
 
     // 0x00084631. CT's name (from its log line). finds the contacts of each pending pair and keeps its contact group
     // up to date.
-    void KHandleCollisions(MeUnknown1C* Pending, ULevel* Level)
+    void KHandleCollisions(McdModelPairContainer* Pairs, ULevel* Level)
     {
-        NOT_DECOMPILED(0x00084631);
+        MdtWorld* World = Level->KarmaWorld;
+        MstBridge* Bridge = Level->KarmaBridge;
+        if (Pairs->HelloFirst == Pairs->StayingEnd)
+            return;
+        // the xbox allocates both on the stack
+        TArray<McdIntersectResult> Results;
+        Results.Add(Pairs->Size);
+        TArray<McdContact> Contacts;
+        Contacts.Add(1000);
+        MstBridgeBuffersReset(Bridge->Buffers);
+        UBOOL Finished;
+        do
+        {
+            INT ResultCount;
+            INT ContactCount;
+            Finished = McdBatchIntersect(Bridge->Buffers, Pairs, &Results[0], &ResultCount, Pairs->Size, &Contacts[0], &ContactCount, 1000);
+            for (INT i = 0; i < ResultCount; i++)
+            {
+                McdIntersectResult* Result = &Results[i];
+                McdModelPair* Pair = Result->Pair;
+                McdModel* Model1 = Pair->Model1;
+                McdModel* Model2 = Pair->Model2;
+                const INT Material1 = McdModelGetMaterial(Model1);
+                const INT Material2 = McdModelGetMaterial(Model2);
+                if (Result->Touch)
+                {
+                    MstIntersectCB IntersectCB = MstBridgeGetIntersectCB(Bridge, Material1, Material2);
+                    if (Model1->Unknown38)
+                        Model1->Unknown38(Model1, Result);
+                    if (Model2->Unknown38)
+                        Model2->Unknown38(Model2, Result);
+                    if (IntersectCB)
+                        IntersectCB(Result);
+                }
+                MdtContactGroup* Group = Pair->ContactGroup;
+                if (!Group && !(Group = MstContactGroupCreate(World, Pair)))
+                    continue;
+                // the group's contacts from last time are reused before new ones are made
+                MdtContact* DynamicContact = MdtContactGroupGetFirstContact(Group);
+                const MdtContactParams* Params = MstBridgeGetContactParams(Bridge, Material1, Material2);
+                MstPerContactCB PerContactCB = MstBridgeGetPerContactCB(Bridge, Material1, Material2);
+                McdContact* Contact = Result->Contacts;
+                for (INT j = 0; j < Result->ContactCount; j++, Contact++)
+                {
+                    if (!DynamicContact)
+                        DynamicContact = MdtContactGroupCreateContact(Group);
+                    if (!DynamicContact)
+                    {
+                        GLog->Logf(TEXT("KHandleCollisions: Could not create contact"));
+                        continue;
+                    }
+                    MstSetContact(DynamicContact, Contact, Params, MdtContactGroupIsSwapped(Group));
+                    if (!PerContactCB || PerContactCB(Result, Contact, DynamicContact))
+                        DynamicContact = MdtContactGroupGetNextContact(Group, DynamicContact);
+                }
+                while (DynamicContact)
+                {
+                    MdtContact* Next = MdtContactGroupGetNextContact(Group, DynamicContact);
+                    MdtContactGroupDestroyContact(Group, DynamicContact);
+                    DynamicContact = Next;
+                }
+                MstPerPairCB PerPairCB = MstBridgeGetPerPairCB(Bridge, Material1, Material2);
+                if (PerPairCB && !PerPairCB(Result, Group))
+                {
+                    for (MdtContact* Each = MdtContactGroupGetFirstContact(Group); Each;)
+                    {
+                        MdtContact* Next = MdtContactGroupGetNextContact(Group, Each);
+                        MdtContactGroupDestroyContact(Group, Each);
+                        Each = Next;
+                    }
+                }
+                if (Group->Count > 0)
+                {
+                    if (!MdtConstraintIsEnabled(&Group->Base))
+                        MdtConstraintEnable(&Group->Base);
+                }
+                else if (MdtConstraintIsEnabled(&Group->Base))
+                    MdtConstraintDisable(&Group->Base);
+            }
+        } while (!Finished);
     }
 
     // 0x0007dd91. name invented. whether karma should look for contacts between the two actors.
@@ -795,7 +914,7 @@ namespace
     // 0x0008f98a. name invented. each queued pair stays open, opening it first if it is new, and goes on the list
     // KHandleCollisions works through. Seen stops a pair being listed twice in one update.
     void KOpenModelPairs(TArray<McdModel*>& Pairs1, TArray<McdModel*>& Pairs2, TMap<FKModelPair, McdModelPair*>& Open,
-        TMap<FKModelPair, INT>& Seen, MeUnknown1C* Pending, ULevel* Level)
+        TMap<FKModelPair, INT>& Seen, McdModelPairContainer* Pending, ULevel* Level)
     {
         for (INT i = 0; i < Pairs1.Num(); i++)
         {
@@ -812,7 +931,7 @@ namespace
                 Pair = McdModelPairCreate(Pairs1[i], Pairs2[i]);
                 KRegisterModelPair(Pair, Level);
             }
-            MeUnknown1CAdd14(Pending, Pair);
+            McdModelPairContainerInsertStayingPair(Pending, Pair);
             Seen.Set(Key, 0);
         }
     }
@@ -824,7 +943,7 @@ namespace
             return;
         FMemMark Mark(GMem);
         TMap<FKModelPair, INT> Seen;
-        MeUnknown1CReset(KGData->Unknown15054);
+        McdModelPairContainerReset(KGData->Unknown15054);
         for (INT i = 0; i < Actors.Num(); i++)
         {
             AActor* Actor = Actors[i];
@@ -858,7 +977,7 @@ namespace
             KCloseStalePairs(Model, Inst, Level);
         }
         Mark.Pop();
-        if (MeUnknown1CCount14(KGData->Unknown15054) + MeUnknown1CCount10(KGData->Unknown15054) > 0)
+        if (McdModelPairContainerGetStayingCount(KGData->Unknown15054) + McdModelPairContainerGetHelloCount(KGData->Unknown15054) > 0)
             KHandleCollisions(KGData->Unknown15054, Level);
     }
 

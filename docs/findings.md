@@ -246,6 +246,9 @@ python3 tools/gen_layouts.py layouts.json generate Core Engine Gameplay CTGame C
 - `LoadMap`'s timer keeps a second double next to the time that is never set, so the second value of each lap is garbage. The logs only print the first, and the port leaves the second out.
 - When an actor stops blocking karma, the ragdoll branch closes the collision pairs of every part except the one on the last bone.
 - A ragdoll's self-collision pairs run the inner loop up to `KSkelLastBone` without clamping it to the joint count, unlike the other loops over the parts.
+- Karma's sphere against triangle list test stops at 200 contacts but never checks the room left in the contact buffer it was given, which holds 256 contacts shared by every pair in the round.
+- The level's triangle generator returns every triangle in its list and ignores the most the collision asked for.
+- The collision batch stores a transform for each aggregate part it tests without checking that its table of 1000 has room.
 
 ## Other port deviations
 
@@ -267,3 +270,4 @@ python3 tools/gen_layouts.py layouts.json generate Core Engine Gameplay CTGame C
 - `KAng3` (stay-upright constraint) and `KConstraintData` are script ints that hold pointers on the Xbox. The port types them as `MdtConstraint*`, like `KarmaData`.
 - `KTriList` is a script int that holds a pointer to the ragdoll's triangle lists on the Xbox. The port types it as `KarmaTriListData*`.
 - `UAnimNotify_Effect::Notify` stores the owner in the spawned effect's `SkeletalMeshActor` field without checking that the effect is an emitter. The port only writes it after `Cast<AEmitter>`.
+- Karma's contact handling, contact culling and triangle list tests allocate their buffers on the stack on the Xbox. The port uses `TArray`s.

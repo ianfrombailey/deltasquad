@@ -4,9 +4,55 @@
 #include "Core.h"
 #include "Karma.h"
 
+// 0x00186e70
+FLOAT McdSphereGetRadius(McdSphere* Sphere)
+{
+    return Sphere->Radius;
+}
+
 // collision routines not decompiled yet. each is fatal if reached.
 namespace
 {
+    // 0x001bdf40
+    void McdMatrix4Copy(FLOAT* Out, const FLOAT* In)
+    {
+        for (INT i = 0; i < 16; i++)
+            Out[i] = In[i];
+    }
+
+    // 0x00187590. a point through the transform.
+    void McdTransformPoint(const FLOAT* TM, const FLOAT* In, FLOAT* Out)
+    {
+        Out[0] = TM[4] * In[1] + TM[8] * In[2] + In[0] * TM[0] + TM[12];
+        Out[1] = TM[1] * In[0] + TM[5] * In[1] + TM[9] * In[2] + TM[13];
+        Out[2] = TM[2] * In[0] + TM[6] * In[1] + TM[10] * In[2] + TM[14];
+    }
+
+    // 0x001b57b0. a direction through the transform's rotation.
+    void McdTransformVector(const FLOAT* TM, const FLOAT* In, FLOAT* Out)
+    {
+        Out[0] = TM[4] * In[1] + TM[8] * In[2] + In[0] * TM[0];
+        Out[1] = TM[1] * In[0] + TM[5] * In[1] + TM[9] * In[2];
+        Out[2] = TM[2] * In[0] + TM[6] * In[1] + TM[10] * In[2];
+    }
+
+    // 0x001baba0. name invented. A's transform in B's frame.
+    void McdMatrix4RelativeTransform(FLOAT* Out, const FLOAT* A, const FLOAT* B)
+    {
+        for (INT i = 0; i < 3; i++)
+            for (INT j = 0; j < 3; j++)
+                Out[i * 4 + j] = A[i * 4] * B[j * 4] + A[i * 4 + 1] * B[j * 4 + 1] + A[i * 4 + 2] * B[j * 4 + 2];
+        const FLOAT D[3] = { A[12] - B[12], A[13] - B[13], A[14] - B[14] };
+        for (INT j = 0; j < 3; j++)
+            Out[12 + j] = D[2] * B[j * 4 + 2] + D[0] * B[j * 4] + D[1] * B[j * 4 + 1];
+    }
+
+    // 0x00187620
+    const FLOAT* McdBoxGetRadii(McdBox* Box)
+    {
+        return Box->Radii;
+    }
+
     // the box around a shape with these extents about the transform's origin, grown by the one at FinalTM if given
     // (name invented; inlined in each type's box function)
     template<typename ExtentFn>
@@ -371,9 +417,10 @@ namespace
     }
 
     // 0x0018a350
-    void McdAggregateUnknown8()
+    INT McdAggregateIntersect(McdModelPair*, McdIntersectResult*)
     {
         NOT_DECOMPILED(0x0018a350);
+        return 0;
     }
 
     // 0x0018a640
@@ -395,15 +442,17 @@ namespace
     }
 
     // 0x001b5440
-    void McdConvexUnknown8()
+    INT McdConvexIntersect(McdModelPair*, McdIntersectResult*)
     {
         NOT_DECOMPILED(0x001b5440);
+        return 0;
     }
 
     // 0x001b5460
-    void McdSphylConvexMeshUnknown8()
+    INT McdSphylConvexMeshIntersect(McdModelPair*, McdIntersectResult*)
     {
         NOT_DECOMPILED(0x001b5460);
+        return 0;
     }
 
     // 0x001b5810
@@ -413,45 +462,52 @@ namespace
     }
 
     // 0x001b66e0
-    void McdConvexMeshTriangleListUnknown8()
+    INT McdConvexMeshTriangleListIntersect(McdModelPair*, McdIntersectResult*)
     {
         NOT_DECOMPILED(0x001b66e0);
+        return 0;
     }
 
     // 0x001b7e00
-    void McdSphylPlaneUnknown8()
+    INT McdSphylPlaneIntersect(McdModelPair*, McdIntersectResult*)
     {
         NOT_DECOMPILED(0x001b7e00);
+        return 0;
     }
 
     // 0x001b8180
-    void McdSphylSphereUnknown8()
+    INT McdSphylSphereIntersect(McdModelPair*, McdIntersectResult*)
     {
         NOT_DECOMPILED(0x001b8180);
+        return 0;
     }
 
     // 0x001b8420
-    void McdSphylSphylUnknown8()
+    INT McdSphylSphylIntersect(McdModelPair*, McdIntersectResult*)
     {
         NOT_DECOMPILED(0x001b8420);
+        return 0;
     }
 
     // 0x001b8750
-    void McdSphylBoxUnknown8()
+    INT McdSphylBoxIntersect(McdModelPair*, McdIntersectResult*)
     {
         NOT_DECOMPILED(0x001b8750);
+        return 0;
     }
 
     // 0x001b92e0
-    void McdSphylCylinderUnknown8()
+    INT McdSphylCylinderIntersect(McdModelPair*, McdIntersectResult*)
     {
         NOT_DECOMPILED(0x001b92e0);
+        return 0;
     }
 
     // 0x001ba310
-    void McdSphylTriangleListUnknown8()
+    INT McdSphylTriangleListIntersect(McdModelPair*, McdIntersectResult*)
     {
         NOT_DECOMPILED(0x001ba310);
+        return 0;
     }
 
     // 0x001ba6b0
@@ -461,21 +517,216 @@ namespace
     }
 
     // 0x001bc130
-    void McdCylinderTriangleListUnknown8()
+    INT McdCylinderTriangleListIntersect(McdModelPair*, McdIntersectResult*)
     {
         NOT_DECOMPILED(0x001bc130);
+        return 0;
     }
 
     // 0x001bd930
-    void McdBoxTriangleListUnknown8()
+    INT McdBoxTriangleListIntersect(McdModelPair*, McdIntersectResult*)
     {
         NOT_DECOMPILED(0x001bd930);
+        return 0;
     }
 
-    // 0x001be320
-    void McdSphereTriangleListUnknown8()
+    // 0x001bde60. the point nearest the origin on the segment from Start along Edge, given ToOrigin = -Start. true
+    // when it lies inside the segment.
+    UBOOL McdClosestPointOnSegment(const FLOAT* ToOrigin, const FLOAT* Edge, const FLOAT* Start, FLOAT* Out)
     {
-        NOT_DECOMPILED(0x001be320);
+        const FLOAT Dot = Edge[1] * ToOrigin[1] + Edge[2] * ToOrigin[2] + ToOrigin[0] * Edge[0];
+        if (Dot <= 0.f)
+        {
+            Out[0] = Start[0];
+            Out[1] = Start[1];
+            Out[2] = Start[2];
+            return 0;
+        }
+        const FLOAT LengthSquared = Edge[0] * Edge[0] + Edge[1] * Edge[1] + Edge[2] * Edge[2];
+        if (!(Dot < LengthSquared))
+        {
+            Out[0] = Start[0] + Edge[0];
+            Out[1] = Start[1] + Edge[1];
+            Out[2] = Start[2] + Edge[2];
+            return 0;
+        }
+        const FLOAT T = Dot / LengthSquared;
+        Out[0] = T * Edge[0] + Start[0];
+        Out[1] = T * Edge[1] + Start[1];
+        Out[2] = T * Edge[2] + Start[2];
+        return 1;
+    }
+
+    // 0x001bdfb0. name invented. a sphere of Radius at the origin against a triangle; Edges holds V1 - V0, V2 - V1
+    // and V0 - V2. true on a contact, with the position, the normal towards the sphere, the separation and the
+    // dimensions of the touching features (3 for the sphere, then 2 face, 1 edge or 0 vertex).
+    UBOOL McdSphereTriangleIntersect(const McdUserTriangle* Triangle, FLOAT* Separation, FLOAT* Normal, FLOAT* Position,
+        _WORD* Dims, FLOAT Padding, FLOAT Radius, const FLOAT (*Edges)[3], FLOAT Scale)
+    {
+        const FLOAT Epsilon = Scale * 1e-6f;
+        const FLOAT* N = Triangle->Normal;
+        const FLOAT* V0 = Triangle->Vertices[0];
+        const FLOAT* V1 = Triangle->Vertices[1];
+        const FLOAT* V2 = Triangle->Vertices[2];
+        const FLOAT Distance = N[2] * V0[2] + N[1] * V0[1] + N[0] * V0[0];
+        const FLOAT Gap = fabsf(Distance) - Radius;
+        if (Gap > Padding)
+            return 0;
+        // which side of each edge the origin's projection is on
+        const FLOAT Side0 = (V1[0] * V0[2] - V1[2] * V0[0]) * N[1] + (V1[1] * V0[0] - V1[0] * V0[1]) * N[2]
+            + (V1[2] * V0[1] - V1[1] * V0[2]) * N[0];
+        const FLOAT Side1 = (V1[2] * V2[0] - V1[0] * V2[2]) * N[1] + (V1[0] * V2[1] - V1[1] * V2[0]) * N[2]
+            + (V1[1] * V2[2] - V1[2] * V2[1]) * N[0];
+        const FLOAT Side2 = (V0[0] * V2[2] - V2[0] * V0[2]) * N[1] + (V2[0] * V0[1] - V0[0] * V2[1]) * N[2]
+            + (V0[2] * V2[1] - V2[2] * V0[1]) * N[0];
+        if ((Side0 > -Epsilon && Side1 > -Epsilon && Side2 > -Epsilon) || (Side0 < Epsilon && Side1 < Epsilon && Side2 < Epsilon))
+        {
+            Position[0] = Distance * N[0];
+            Position[1] = Distance * N[1];
+            Position[2] = Distance * N[2];
+            *Dims = 0x203;
+            if (!(Triangle->Flags & 2))
+            {
+                Normal[0] = N[0];
+                Normal[1] = N[1];
+                Normal[2] = N[2];
+                *Separation = -Distance - Radius;
+                return 1;
+            }
+            // a two sided triangle pushes the sphere out the side it is on
+            const FLOAT Sign = Distance > 0.f ? -1.f : 1.f;
+            Normal[0] = Sign * N[0];
+            Normal[1] = Sign * N[1];
+            Normal[2] = Sign * N[2];
+            *Separation = Gap;
+            return 1;
+        }
+        FLOAT Best = FLT_MAX;
+        for (INT i = 0; i < 3; i++)
+        {
+            const FLOAT* V = Triangle->Vertices[i];
+            const FLOAT Start[3] = { V[0], V[1], V[2] };
+            const FLOAT ToOrigin[3] = { -Start[0], -Start[1], -Start[2] };
+            FLOAT Point[3];
+            const UBOOL OnEdge = McdClosestPointOnSegment(ToOrigin, Edges[i], Start, Point);
+            const FLOAT DistanceSquared = Point[2] * Point[2] + Point[1] * Point[1] + Point[0] * Point[0];
+            if (DistanceSquared < Best)
+            {
+                Best = DistanceSquared;
+                Position[0] = Point[0];
+                Position[1] = Point[1];
+                Position[2] = Point[2];
+                *Dims = static_cast<_WORD>((OnEdge << 8) | 3);
+            }
+        }
+        if (!(Radius * Radius >= Best))
+            return 0;
+        const FLOAT Length = sqrtf(Best);
+        const FLOAT Inverse = 1.f / Length;
+        Normal[0] = -Position[0] * Inverse;
+        Normal[1] = -Position[1] * Inverse;
+        Normal[2] = -Position[2] * Inverse;
+        *Separation = Length - Radius;
+        return 1;
+    }
+
+    // 0x001be320. the sphere against each triangle the list hands out near it, at most 200 contacts.
+    INT McdSphereTriangleListIntersect(McdModelPair* Pair, McdIntersectResult* Result)
+    {
+        McdSphere* Sphere = reinterpret_cast<McdSphere*>(McdModelGetGeometry(Pair->Model1));
+        McdTriangleList* List = reinterpret_cast<McdTriangleList*>(McdModelGetGeometry(Pair->Model2));
+        McdFramework* Framework = Pair->Model1->Framework;
+        const FLOAT Radius = McdSphereGetRadius(Sphere);
+        const FLOAT* Center = McdModelGetTransformPtr(Pair->Model1) + 12;
+        const FLOAT* ListTM = McdModelGetTransformPtr(Pair->Model2);
+        // the list's transform moved so the sphere is at the origin
+        FLOAT TM[16];
+        McdMatrix4Copy(TM, ListTM);
+        TM[12] -= Center[0];
+        TM[13] -= Center[1];
+        TM[14] -= Center[2];
+        const FLOAT Padding = McdModelGetPadding(Pair->Model2) + McdModelGetPadding(Pair->Model1);
+        // the xbox allocates the triangles on the stack
+        TArray<McdUserTriangle> Triangles;
+        Triangles.Add(List->MaxTriangles);
+        List->Triangles = &Triangles[0];
+        const FLOAT D[3] = { Center[0] - ListTM[12], Center[1] - ListTM[13], Center[2] - ListTM[14] };
+        FLOAT LocalCenter[3];
+        LocalCenter[0] = D[2] * ListTM[2] + D[1] * ListTM[1] + D[0] * ListTM[0];
+        LocalCenter[1] = D[2] * ListTM[6] + D[1] * ListTM[5] + D[0] * ListTM[4];
+        LocalCenter[2] = D[2] * ListTM[10] + D[1] * ListTM[9] + D[0] * ListTM[8];
+        const INT Count = List->Generator(Pair, List->Triangles, LocalCenter, Padding + Radius, List->MaxTriangles);
+        Result->ContactCount = 0;
+        Result->Touch = 0;
+        Result->Normal[0] = Result->Normal[1] = Result->Normal[2] = 0.f;
+        if (!Count)
+            return 0;
+        McdContact* Contact = Result->Contacts;
+        for (INT i = 0; i < Count && Result->ContactCount < 200; i++)
+        {
+            const McdUserTriangle* Source = &List->Triangles[i];
+            FLOAT V[3][3];
+            for (INT j = 0; j < 3; j++)
+            {
+                const FLOAT* P = Source->Vertices[j];
+                for (INT k = 0; k < 3; k++)
+                    V[j][k] = TM[k] * P[0] + TM[4 + k] * P[1] + TM[8 + k] * P[2] + TM[12 + k];
+            }
+            FLOAT N[3];
+            for (INT k = 0; k < 3; k++)
+                N[k] = TM[k] * Source->Normal[0] + TM[4 + k] * Source->Normal[1] + TM[8 + k] * Source->Normal[2];
+            McdUserTriangle Triangle;
+            Triangle.Vertices[0] = V[0];
+            Triangle.Vertices[1] = V[1];
+            Triangle.Vertices[2] = V[2];
+            Triangle.Normal = N;
+            Triangle.Data = Source->Data;
+            Triangle.Flags = Source->Flags;
+            FLOAT Edges[3][3];
+            for (INT k = 0; k < 3; k++)
+            {
+                Edges[0][k] = V[1][k] - V[0][k];
+                Edges[1][k] = V[2][k] - V[1][k];
+                Edges[2][k] = V[0][k] - V[2][k];
+            }
+            FLOAT Separation;
+            FLOAT Normal[3];
+            FLOAT Position[3];
+            _WORD Dims;
+            if (!McdSphereTriangleIntersect(&Triangle, &Separation, Normal, Position, &Dims, Padding, Radius, Edges, Framework->Scale))
+                continue;
+            Contact->Position[0] = Position[0] + Center[0];
+            Contact->Position[1] = Position[1] + Center[1];
+            Contact->Position[2] = Position[2] + Center[2];
+            Contact->Dims = Dims;
+            Contact->Normal[0] = Normal[0];
+            Contact->Normal[1] = Normal[1];
+            Contact->Normal[2] = Normal[2];
+            Contact->Separation = Separation;
+            Result->Normal[0] += Normal[0];
+            Result->Normal[1] += Normal[1];
+            Result->Normal[2] += Normal[2];
+            Contact->Element2 = Source->Data;
+            Contact++;
+            Result->ContactCount++;
+        }
+        FLOAT* RN = Result->Normal;
+        const FLOAT LengthSquared = RN[0] * RN[0] + RN[1] * RN[1] + RN[2] * RN[2];
+        if (LengthSquared > 0.f)
+        {
+            const FLOAT Scale = 1.f / sqrtf(LengthSquared);
+            RN[0] *= Scale;
+            RN[1] *= Scale;
+            RN[2] *= Scale;
+        }
+        else
+        {
+            RN[0] = 1.f;
+            RN[1] = 0.f;
+            RN[2] = 0.f;
+        }
+        Result->Touch = Result->ContactCount > 0;
+        return Result->Touch;
     }
 
     // 0x001be800
@@ -491,9 +742,10 @@ namespace
     }
 
     // 0x001c1960
-    void McdCylinderCylinderUnknown8()
+    INT McdCylinderCylinderIntersect(McdModelPair*, McdIntersectResult*)
     {
         NOT_DECOMPILED(0x001c1960);
+        return 0;
     }
 
     // 0x001c1e80
@@ -503,15 +755,17 @@ namespace
     }
 
     // 0x001c1fa0
-    void McdCylinderSphereUnknown8()
+    INT McdCylinderSphereIntersect(McdModelPair*, McdIntersectResult*)
     {
         NOT_DECOMPILED(0x001c1fa0);
+        return 0;
     }
 
     // 0x001c2810
-    void McdCylinderPlaneUnknown8()
+    INT McdCylinderPlaneIntersect(McdModelPair*, McdIntersectResult*)
     {
         NOT_DECOMPILED(0x001c2810);
+        return 0;
     }
 
     // 0x001c3090
@@ -521,9 +775,10 @@ namespace
     }
 
     // 0x001c4410
-    void McdBoxCylinderUnknown8()
+    INT McdBoxCylinderIntersect(McdModelPair*, McdIntersectResult*)
     {
         NOT_DECOMPILED(0x001c4410);
+        return 0;
     }
 
     // 0x001c4990
@@ -551,9 +806,10 @@ namespace
     }
 
     // 0x001e9330
-    void McdSpherePlaneUnknown8()
+    INT McdSpherePlaneIntersect(McdModelPair*, McdIntersectResult*)
     {
         NOT_DECOMPILED(0x001e9330);
+        return 0;
     }
 
     // 0x001e97a0
@@ -562,10 +818,106 @@ namespace
         NOT_DECOMPILED(0x001e97a0);
     }
 
-    // 0x001e9890
-    void McdBoxSphereUnknown8()
+    // 0x001e9500. name invented. a sphere at Center in the box's frame against a box of these half extents. Normal
+    // points from the sphere to the box; a centre inside the box, or within Padding of it, is pushed out through the
+    // nearest face.
+    UBOOL McdBoxSphereContact(FLOAT* Normal, const FLOAT* Center, const FLOAT* Radii, FLOAT* Separation, FLOAT* Position,
+        _WORD* Dims, FLOAT Padding, FLOAT Radius)
     {
-        NOT_DECOMPILED(0x001e9890);
+        Normal[0] = Normal[1] = Normal[2] = 0.f;
+        FLOAT DistanceSquared = 0.f;
+        INT Outside = 0;
+        for (INT i = 0; i < 3; i++)
+        {
+            if (Center[i] > Radii[i])
+                Normal[i] = Radii[i] - Center[i];
+            else if (-Radii[i] > Center[i])
+                Normal[i] = -Radii[i] - Center[i];
+            else
+                continue;
+            Outside++;
+            DistanceSquared += Normal[i] * Normal[i];
+        }
+        const FLOAT Reach = Padding + Radius;
+        if (DistanceSquared > Reach * Reach)
+            return 0;
+        if (DistanceSquared > Padding * Padding)
+        {
+            *Dims = static_cast<_WORD>((3 - Outside) | 0x300);
+            const FLOAT Distance = sqrtf(Normal[0] * Normal[0] + Normal[1] * Normal[1] + Normal[2] * Normal[2]);
+            const FLOAT Inverse = 1.f / Distance;
+            Normal[0] *= Inverse;
+            Normal[1] *= Inverse;
+            Normal[2] *= Inverse;
+            Position[0] = Normal[0] * Radius + Center[0];
+            Position[1] = Normal[1] * Radius + Center[1];
+            Position[2] = Normal[2] * Radius + Center[2];
+            *Separation = Distance - Radius;
+            return 1;
+        }
+        FLOAT Nearest = FLT_MAX;
+        INT Axis = 0;
+        FLOAT Sign = 0.f;
+        for (INT i = 0; i < 3; i++)
+        {
+            const FLOAT ToPositive = fabsf(Radii[i] - Center[i]);
+            if (ToPositive < Nearest)
+            {
+                Axis = i;
+                Nearest = ToPositive;
+                Sign = -1.f;
+            }
+            const FLOAT ToNegative = fabsf(Radii[i] + Center[i]);
+            if (ToNegative < Nearest)
+            {
+                Axis = i;
+                Nearest = ToNegative;
+                Sign = 1.f;
+            }
+        }
+        Normal[Axis] = Sign;
+        *Separation = fabsf(Center[Axis]) - Radii[Axis] - Radius;
+        Position[0] = Radius * Normal[0] + Center[0];
+        Position[1] = Radius * Normal[1] + Center[1];
+        Position[2] = Radius * Normal[2] + Center[2];
+        *Dims = 0x302;
+        return 1;
+    }
+
+    // 0x001e9890. one contact at most.
+    INT McdBoxSphereIntersect(McdModelPair* Pair, McdIntersectResult* Result)
+    {
+        const FLOAT* BoxTM = McdModelGetTransformPtr(Pair->Model1);
+        const FLOAT* SphereTM = McdModelGetTransformPtr(Pair->Model2);
+        const FLOAT Padding = McdModelGetPadding(Pair->Model1) + McdModelGetPadding(Pair->Model2);
+        McdBox* Box = reinterpret_cast<McdBox*>(McdModelGetGeometry(Pair->Model1));
+        McdSphere* Sphere = reinterpret_cast<McdSphere*>(McdModelGetGeometry(Pair->Model2));
+        const FLOAT* Radii = McdBoxGetRadii(Box);
+        const FLOAT Radius = McdSphereGetRadius(Sphere);
+        Result->ContactCount = 0;
+        Result->Touch = 0;
+        FLOAT Relative[16];
+        McdMatrix4RelativeTransform(Relative, SphereTM, BoxTM);
+        FLOAT Normal[3];
+        FLOAT Position[3];
+        FLOAT Separation;
+        _WORD Dims;
+        if (!McdBoxSphereContact(Normal, Relative + 12, Radii, &Separation, Position, &Dims, Padding, Radius))
+            return 0;
+        if (Result->ContactMaxCount > 0)
+        {
+            McdTransformVector(BoxTM, Normal, Result->Normal);
+            McdContact* Contact = Result->Contacts;
+            Contact->Dims = Dims;
+            Contact->Separation = Separation;
+            McdTransformPoint(BoxTM, Position, Contact->Position);
+            Contact->Normal[0] = Result->Normal[0];
+            Contact->Normal[1] = Result->Normal[1];
+            Contact->Normal[2] = Result->Normal[2];
+            Result->ContactCount = 1;
+        }
+        Result->Touch = 1;
+        return 1;
     }
 
     // 0x001ea0c0
@@ -575,9 +927,10 @@ namespace
     }
 
     // 0x001ea200
-    void McdBoxPlaneUnknown8()
+    INT McdBoxPlaneIntersect(McdModelPair*, McdIntersectResult*)
     {
         NOT_DECOMPILED(0x001ea200);
+        return 0;
     }
 
     // 0x001eada0
@@ -587,15 +940,17 @@ namespace
     }
 
     // 0x001eb990
-    void McdBoxBoxUnknown8()
+    INT McdBoxBoxIntersect(McdModelPair*, McdIntersectResult*)
     {
         NOT_DECOMPILED(0x001eb990);
+        return 0;
     }
 
     // 0x001ebca0
-    void McdSphereSphereUnknown8()
+    INT McdSphereSphereIntersect(McdModelPair*, McdIntersectResult*)
     {
         NOT_DECOMPILED(0x001ebca0);
+        return 0;
     }
 
     // 0x001ebee0
@@ -716,7 +1071,7 @@ void McdAggregateRegisterType(McdFramework* Framework)
 // 0x001ec080
 static UBOOL McdSphereSphereRegisterInteraction(McdFramework* Framework)
 {
-    const McdInteraction Interaction = { nullptr, nullptr, McdSphereSphereUnknown8, McdSphereSphereUnknownC, 0, 0, 0 };
+    const McdInteraction Interaction = { nullptr, nullptr, McdSphereSphereIntersect, McdSphereSphereUnknownC, 0, 0, 0 };
     McdFrameworkSetInteraction(Framework, 1, 1, &Interaction);
     return 1;
 }
@@ -724,7 +1079,7 @@ static UBOOL McdSphereSphereRegisterInteraction(McdFramework* Framework)
 // 0x001ebc50
 static UBOOL McdBoxBoxRegisterInteraction(McdFramework* Framework)
 {
-    const McdInteraction Interaction = { nullptr, nullptr, McdBoxBoxUnknown8, McdBoxBoxUnknownC, 0, 1, 0 };
+    const McdInteraction Interaction = { nullptr, nullptr, McdBoxBoxIntersect, McdBoxBoxUnknownC, 0, 1, 0 };
     McdFrameworkSetInteraction(Framework, 2, 2, &Interaction);
     return 1;
 }
@@ -732,7 +1087,7 @@ static UBOOL McdBoxBoxRegisterInteraction(McdFramework* Framework)
 // 0x001ea370
 static UBOOL McdBoxPlaneRegisterInteraction(McdFramework* Framework)
 {
-    const McdInteraction Interaction = { nullptr, nullptr, McdBoxPlaneUnknown8, McdBoxPlaneUnknownC, 0, 1, 0 };
+    const McdInteraction Interaction = { nullptr, nullptr, McdBoxPlaneIntersect, McdBoxPlaneUnknownC, 0, 1, 0 };
     McdFrameworkSetInteraction(Framework, 2, 3, &Interaction);
     return 1;
 }
@@ -740,7 +1095,7 @@ static UBOOL McdBoxPlaneRegisterInteraction(McdFramework* Framework)
 // 0x001e99c0
 static UBOOL McdBoxSphereRegisterInteraction(McdFramework* Framework)
 {
-    const McdInteraction Interaction = { nullptr, nullptr, McdBoxSphereUnknown8, McdBoxSphereUnknownC, 0, 0, 0 };
+    const McdInteraction Interaction = { nullptr, nullptr, McdBoxSphereIntersect, McdBoxSphereUnknownC, 0, 0, 0 };
     McdFrameworkSetInteraction(Framework, 2, 1, &Interaction);
     return 1;
 }
@@ -748,7 +1103,7 @@ static UBOOL McdBoxSphereRegisterInteraction(McdFramework* Framework)
 // 0x001e94b0
 static UBOOL McdSpherePlaneRegisterInteraction(McdFramework* Framework)
 {
-    const McdInteraction Interaction = { nullptr, nullptr, McdSpherePlaneUnknown8, McdSpherePlaneUnknownC, 0, 0, 0 };
+    const McdInteraction Interaction = { nullptr, nullptr, McdSpherePlaneIntersect, McdSpherePlaneUnknownC, 0, 0, 0 };
     McdFrameworkSetInteraction(Framework, 1, 3, &Interaction);
     return 1;
 }
@@ -756,7 +1111,7 @@ static UBOOL McdSpherePlaneRegisterInteraction(McdFramework* Framework)
 // 0x001c4720
 static UBOOL McdBoxCylinderRegisterInteraction(McdFramework* Framework)
 {
-    const McdInteraction Interaction = { nullptr, nullptr, McdBoxCylinderUnknown8, McdBoxCylinderUnknownC, 0, 1, 0 };
+    const McdInteraction Interaction = { nullptr, nullptr, McdBoxCylinderIntersect, McdBoxCylinderUnknownC, 0, 1, 0 };
     McdFrameworkSetInteraction(Framework, 2, 4, &Interaction);
     return 1;
 }
@@ -764,7 +1119,7 @@ static UBOOL McdBoxCylinderRegisterInteraction(McdFramework* Framework)
 // 0x001c2a10
 static UBOOL McdCylinderPlaneRegisterInteraction(McdFramework* Framework)
 {
-    const McdInteraction Interaction = { nullptr, nullptr, McdCylinderPlaneUnknown8, nullptr, 0, 1, 0 };
+    const McdInteraction Interaction = { nullptr, nullptr, McdCylinderPlaneIntersect, nullptr, 0, 1, 0 };
     McdFrameworkSetInteraction(Framework, 4, 3, &Interaction);
     return 1;
 }
@@ -772,7 +1127,7 @@ static UBOOL McdCylinderPlaneRegisterInteraction(McdFramework* Framework)
 // 0x001c20f0
 static UBOOL McdCylinderSphereRegisterInteraction(McdFramework* Framework)
 {
-    const McdInteraction Interaction = { nullptr, nullptr, McdCylinderSphereUnknown8, McdCylinderSphereUnknownC, 0, 0, 0 };
+    const McdInteraction Interaction = { nullptr, nullptr, McdCylinderSphereIntersect, McdCylinderSphereUnknownC, 0, 0, 0 };
     McdFrameworkSetInteraction(Framework, 4, 1, &Interaction);
     return 1;
 }
@@ -780,7 +1135,7 @@ static UBOOL McdCylinderSphereRegisterInteraction(McdFramework* Framework)
 // 0x001c1bd0
 static UBOOL McdCylinderCylinderRegisterInteraction(McdFramework* Framework)
 {
-    const McdInteraction Interaction = { nullptr, nullptr, McdCylinderCylinderUnknown8, McdCylinderCylinderUnknownC, 0, 1, 0 };
+    const McdInteraction Interaction = { nullptr, nullptr, McdCylinderCylinderIntersect, McdCylinderCylinderUnknownC, 0, 1, 0 };
     McdFrameworkSetInteraction(Framework, 4, 4, &Interaction);
     return 1;
 }
@@ -788,7 +1143,7 @@ static UBOOL McdCylinderCylinderRegisterInteraction(McdFramework* Framework)
 // 0x001be7b0
 static UBOOL McdSphereTriangleListRegisterInteraction(McdFramework* Framework)
 {
-    const McdInteraction Interaction = { nullptr, nullptr, McdSphereTriangleListUnknown8, nullptr, 0, 1, 0 };
+    const McdInteraction Interaction = { nullptr, nullptr, McdSphereTriangleListIntersect, nullptr, 0, 1, 0 };
     McdFrameworkSetInteraction(Framework, 1, 6, &Interaction);
     return 1;
 }
@@ -796,7 +1151,7 @@ static UBOOL McdSphereTriangleListRegisterInteraction(McdFramework* Framework)
 // 0x001bde10
 static UBOOL McdBoxTriangleListRegisterInteraction(McdFramework* Framework)
 {
-    const McdInteraction Interaction = { nullptr, nullptr, McdBoxTriangleListUnknown8, nullptr, 0, 1, 0 };
+    const McdInteraction Interaction = { nullptr, nullptr, McdBoxTriangleListIntersect, nullptr, 0, 1, 0 };
     McdFrameworkSetInteraction(Framework, 2, 6, &Interaction);
     return 1;
 }
@@ -804,7 +1159,7 @@ static UBOOL McdBoxTriangleListRegisterInteraction(McdFramework* Framework)
 // 0x001bc6c0
 static UBOOL McdCylinderTriangleListRegisterInteraction(McdFramework* Framework)
 {
-    const McdInteraction Interaction = { nullptr, nullptr, McdCylinderTriangleListUnknown8, nullptr, 0, 1, 0 };
+    const McdInteraction Interaction = { nullptr, nullptr, McdCylinderTriangleListIntersect, nullptr, 0, 1, 0 };
     McdFrameworkSetInteraction(Framework, 4, 6, &Interaction);
     return 1;
 }
@@ -812,7 +1167,7 @@ static UBOOL McdCylinderTriangleListRegisterInteraction(McdFramework* Framework)
 // 0x001b8130
 static UBOOL McdSphylPlaneRegisterInteraction(McdFramework* Framework)
 {
-    const McdInteraction Interaction = { nullptr, nullptr, McdSphylPlaneUnknown8, nullptr, 0, 1, 0 };
+    const McdInteraction Interaction = { nullptr, nullptr, McdSphylPlaneIntersect, nullptr, 0, 1, 0 };
     McdFrameworkSetInteraction(Framework, 5, 3, &Interaction);
     return 1;
 }
@@ -820,7 +1175,7 @@ static UBOOL McdSphylPlaneRegisterInteraction(McdFramework* Framework)
 // 0x001b83d0
 static UBOOL McdSphylSphereRegisterInteraction(McdFramework* Framework)
 {
-    const McdInteraction Interaction = { nullptr, nullptr, McdSphylSphereUnknown8, nullptr, 0, 1, 0 };
+    const McdInteraction Interaction = { nullptr, nullptr, McdSphylSphereIntersect, nullptr, 0, 1, 0 };
     McdFrameworkSetInteraction(Framework, 5, 1, &Interaction);
     return 1;
 }
@@ -828,7 +1183,7 @@ static UBOOL McdSphylSphereRegisterInteraction(McdFramework* Framework)
 // 0x001b8700
 static UBOOL McdSphylSphylRegisterInteraction(McdFramework* Framework)
 {
-    const McdInteraction Interaction = { nullptr, nullptr, McdSphylSphylUnknown8, nullptr, 0, 1, 0 };
+    const McdInteraction Interaction = { nullptr, nullptr, McdSphylSphylIntersect, nullptr, 0, 1, 0 };
     McdFrameworkSetInteraction(Framework, 5, 5, &Interaction);
     return 1;
 }
@@ -836,7 +1191,7 @@ static UBOOL McdSphylSphylRegisterInteraction(McdFramework* Framework)
 // 0x001b9290
 static UBOOL McdSphylBoxRegisterInteraction(McdFramework* Framework)
 {
-    const McdInteraction Interaction = { nullptr, nullptr, McdSphylBoxUnknown8, nullptr, 0, 1, 0 };
+    const McdInteraction Interaction = { nullptr, nullptr, McdSphylBoxIntersect, nullptr, 0, 1, 0 };
     McdFrameworkSetInteraction(Framework, 5, 2, &Interaction);
     return 1;
 }
@@ -844,7 +1199,7 @@ static UBOOL McdSphylBoxRegisterInteraction(McdFramework* Framework)
 // 0x001ba2c0
 static UBOOL McdSphylCylinderRegisterInteraction(McdFramework* Framework)
 {
-    const McdInteraction Interaction = { nullptr, nullptr, McdSphylCylinderUnknown8, nullptr, 0, 1, 0 };
+    const McdInteraction Interaction = { nullptr, nullptr, McdSphylCylinderIntersect, nullptr, 0, 1, 0 };
     McdFrameworkSetInteraction(Framework, 5, 4, &Interaction);
     return 1;
 }
@@ -852,7 +1207,7 @@ static UBOOL McdSphylCylinderRegisterInteraction(McdFramework* Framework)
 // 0x001ba500
 static UBOOL McdSphylTriangleListRegisterInteraction(McdFramework* Framework)
 {
-    const McdInteraction Interaction = { nullptr, nullptr, McdSphylTriangleListUnknown8, nullptr, 0, 1, 0 };
+    const McdInteraction Interaction = { nullptr, nullptr, McdSphylTriangleListIntersect, nullptr, 0, 1, 0 };
     McdFrameworkSetInteraction(Framework, 5, 6, &Interaction);
     return 1;
 }
@@ -860,7 +1215,7 @@ static UBOOL McdSphylTriangleListRegisterInteraction(McdFramework* Framework)
 // 0x0018df20
 static UBOOL McdConvexMeshConvexMeshRegisterInteraction(McdFramework* Framework)
 {
-    const McdInteraction Interaction = { McdConvexHello, McdConvexGoodbye, McdConvexUnknown8, nullptr, 0, 1, 0 };
+    const McdInteraction Interaction = { McdConvexHello, McdConvexGoodbye, McdConvexIntersect, nullptr, 0, 1, 0 };
     McdFrameworkSetInteraction(Framework, 7, 7, &Interaction);
     return 1;
 }
@@ -868,7 +1223,7 @@ static UBOOL McdConvexMeshConvexMeshRegisterInteraction(McdFramework* Framework)
 // 0x0018e0b0
 static UBOOL McdBoxConvexMeshRegisterInteraction(McdFramework* Framework)
 {
-    const McdInteraction Interaction = { McdConvexHello, McdConvexGoodbye, McdConvexUnknown8, nullptr, 0, 1, 0 };
+    const McdInteraction Interaction = { McdConvexHello, McdConvexGoodbye, McdConvexIntersect, nullptr, 0, 1, 0 };
     McdFrameworkSetInteraction(Framework, 2, 7, &Interaction);
     return 1;
 }
@@ -876,7 +1231,7 @@ static UBOOL McdBoxConvexMeshRegisterInteraction(McdFramework* Framework)
 // 0x0018e010
 static UBOOL McdSphereConvexMeshRegisterInteraction(McdFramework* Framework)
 {
-    const McdInteraction Interaction = { McdConvexHello, McdConvexGoodbye, McdConvexUnknown8, nullptr, 0, 1, 0 };
+    const McdInteraction Interaction = { McdConvexHello, McdConvexGoodbye, McdConvexIntersect, nullptr, 0, 1, 0 };
     McdFrameworkSetInteraction(Framework, 1, 7, &Interaction);
     return 1;
 }
@@ -884,7 +1239,7 @@ static UBOOL McdSphereConvexMeshRegisterInteraction(McdFramework* Framework)
 // 0x0018e060
 static UBOOL McdCylinderConvexMeshRegisterInteraction(McdFramework* Framework)
 {
-    const McdInteraction Interaction = { McdConvexHello, McdConvexGoodbye, McdConvexUnknown8, nullptr, 0, 1, 0 };
+    const McdInteraction Interaction = { McdConvexHello, McdConvexGoodbye, McdConvexIntersect, nullptr, 0, 1, 0 };
     McdFrameworkSetInteraction(Framework, 4, 7, &Interaction);
     return 1;
 }
@@ -892,7 +1247,7 @@ static UBOOL McdCylinderConvexMeshRegisterInteraction(McdFramework* Framework)
 // 0x001b6c70
 static UBOOL McdConvexMeshTriangleListRegisterInteraction(McdFramework* Framework)
 {
-    const McdInteraction Interaction = { nullptr, nullptr, McdConvexMeshTriangleListUnknown8, nullptr, 0, 1, 0 };
+    const McdInteraction Interaction = { nullptr, nullptr, McdConvexMeshTriangleListIntersect, nullptr, 0, 1, 0 };
     McdFrameworkSetInteraction(Framework, 7, 6, &Interaction);
     McdFrameworkAddHook(Framework, McdConvexMeshTriangleListHook);
     return 1;
@@ -901,7 +1256,7 @@ static UBOOL McdConvexMeshTriangleListRegisterInteraction(McdFramework* Framewor
 // 0x0018df70
 static UBOOL McdConvexMeshPlaneRegisterInteraction(McdFramework* Framework)
 {
-    const McdInteraction Interaction = { McdConvexHello, McdConvexGoodbye, McdConvexUnknown8, nullptr, 0, 1, 0 };
+    const McdInteraction Interaction = { McdConvexHello, McdConvexGoodbye, McdConvexIntersect, nullptr, 0, 1, 0 };
     McdFrameworkSetInteraction(Framework, 7, 3, &Interaction);
     return 1;
 }
@@ -909,7 +1264,7 @@ static UBOOL McdConvexMeshPlaneRegisterInteraction(McdFramework* Framework)
 // 0x0018dfc0
 static UBOOL McdSphylConvexMeshRegisterInteraction(McdFramework* Framework)
 {
-    const McdInteraction Interaction = { nullptr, nullptr, McdSphylConvexMeshUnknown8, nullptr, 0, 1, 0 };
+    const McdInteraction Interaction = { nullptr, nullptr, McdSphylConvexMeshIntersect, nullptr, 0, 1, 0 };
     McdFrameworkSetInteraction(Framework, 5, 7, &Interaction);
     return 1;
 }
@@ -994,7 +1349,7 @@ UBOOL McdConvexMeshRegisterInteractions(McdFramework* Framework)
 // 0x0018a7b0. an aggregate meets every type the same way.
 static UBOOL McdAggregateRegisterAllInteractions(McdFramework* Framework)
 {
-    const McdInteraction Interaction = { nullptr, nullptr, McdAggregateUnknown8, nullptr, 0, 1, 0 };
+    const McdInteraction Interaction = { nullptr, nullptr, McdAggregateIntersect, nullptr, 0, 1, 0 };
     for (INT i = 0; i < Framework->GeometryTypeCount; i++)
         McdFrameworkSetInteraction(Framework, 8, i, &Interaction);
     return 1;

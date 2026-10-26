@@ -132,7 +132,7 @@ namespace
 // 0x001b1300
 void McdGeometryInstanceReset(McdGeometryInstance* Instance)
 {
-    Instance->Unknown20 = 0;
+    Instance->Material = 0;
     Instance->TM = nullptr;
     Instance->Geometry = nullptr;
     Instance->Min[0] = Instance->Min[1] = Instance->Min[2] = FLT_MAX;
@@ -239,7 +239,7 @@ McdModel* McdModelCreate(McdGeometry* Geometry)
     Model->LinearVelocity = nullptr;
     Model->AngularVelocity = nullptr;
     Model->Unknown2C = nullptr;
-    Model->Unknown20 = 0;
+    Model->SortKey = 0;
     Model->Unknown38 = 0;
     Model->Flags = 0;
     McdGeometryInstanceReset(&Model->Instance);
@@ -308,10 +308,28 @@ void McdModelSetGeometry(McdModel* Model, McdGeometry* Geometry)
     McdGeometryInstanceSetGeometry(&Model->Instance, Geometry);
 }
 
+// 0x001b1430
+INT McdGeometryInstanceGetMaterial(McdGeometryInstance* Instance)
+{
+    return Instance->Material;
+}
+
+// 0x001881f0
+INT McdModelGetMaterial(McdModel* Model)
+{
+    return McdGeometryInstanceGetMaterial(&Model->Instance);
+}
+
+// 0x001b36a0
+FLOAT McdModelGetPadding(McdModel* Model)
+{
+    return Model->Padding;
+}
+
 // 0x00188200
 _WORD McdModelGetSortKey(McdModel* Model)
 {
-    return Model->Unknown20;
+    return Model->SortKey;
 }
 
 // 0x00188100
@@ -332,13 +350,10 @@ McdModelPair* McdModelPairCreate(McdModel* Model1, McdModel* Model2)
     return Pair;
 }
 
-namespace
+// 0x0018cd60
+McdInteraction* McdFrameworkGetInteraction(McdFramework* Framework, INT TypeA, INT TypeB)
 {
-    // 0x0018cd60
-    McdInteraction* McdFrameworkGetInteraction(McdFramework* Framework, INT TypeA, INT TypeB)
-    {
-        return &Framework->Interactions[Framework->GeometryTypeCount * TypeB + TypeA];
-    }
+    return &Framework->Interactions[Framework->GeometryTypeCount * TypeB + TypeA];
 }
 
 // 0x0018e5b0. starts tracking the pair: puts the models in the interaction's order and lets it set up.
@@ -526,4 +541,17 @@ McdTriangleList* McdTriangleListCreate(McdFramework* Framework, const FLOAT* Min
 void McdTriangleListSetUserData(McdTriangleList* List, void* UserData)
 {
     List->UserData = UserData;
+}
+
+// 0x00196db0
+void* McdTriangleListGetUserData(McdTriangleList* List)
+{
+    return List->UserData;
+}
+
+// 0x0018e1f0
+void McdModelPairGetModels(McdModelPair* Pair, McdModel** Model1, McdModel** Model2)
+{
+    *Model1 = Pair->Model1;
+    *Model2 = Pair->Model2;
 }

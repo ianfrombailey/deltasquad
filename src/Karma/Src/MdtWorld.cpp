@@ -85,7 +85,7 @@ MdtWorld* MdtWorldCreate(INT MaxBodies, INT MaxConstraints, FLOAT LengthScale, F
     MeChunkInit(&World->Unknown134, 0);
     World->BodyDisableCB = nullptr;
     World->BodyEnableCB = nullptr;
-    World->Unknown1D4 = nullptr;
+    World->ContactGroupDestroyCB = nullptr;
     MdtWorldResetParameters(World);
     World->Unknown1D8 = McdGetVersion();
     return World;

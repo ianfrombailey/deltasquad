@@ -1,9 +1,9 @@
 #pragma once
 
 #include "Core.h"
+#include "Karma.h"
 
-struct McdModel;
-struct MdtConstraint;
+class UMaterial;
 
 // karma works in metres; one is 50 unreal units
 const FLOAT K_ME2UScale = 50.f;
@@ -25,24 +25,33 @@ inline FVector KME2UPosition(const FLOAT* V)
     return FVector(V[0] * K_ME2UScale, V[1] * K_ME2UScale, V[2] * K_ME2UScale);
 }
 
-// a ragdoll's triangle lists, made when it starts (PC name _KarmaTriListData). three lists, each followed by its
-// count; what they hold is not known yet.
+// what each triangle's contacts point at (name invented)
+struct FKTriangleData
+{
+    FLOAT      Unknown0;
+    FLOAT      Unknown4;
+    UMaterial* Material;
+};
+
+// level triangles for karma to collide with (PC name _KarmaTriListData): a ragdoll keeps its own, everything else
+// shares one filled for each test
 struct KarmaTriListData
 {
-    BYTE Unknown0[0x6000];
-    INT  Unknown6000;
-    BYTE Unknown6004[0x9000];
-    INT  UnknownF004;
-    BYTE UnknownF008[0x6000];
-    INT  Unknown15008;
+    McdUserTriangle Triangles[1024];
+    INT             TriangleCount;
+    FVector         Vertices[3072];
+    INT             VertexCount;
+    FVector         Normals[1024];
+    FKTriangleData  Data[1024];
+    INT             NormalCount;
 };
 
 // inlined. empties the lists.
 inline void KarmaTriListDataInit(KarmaTriListData* Data)
 {
-    Data->Unknown6000 = 0;
-    Data->UnknownF004 = 0;
-    Data->Unknown15008 = 0;
+    Data->TriangleCount = 0;
+    Data->VertexCount = 0;
+    Data->NormalCount = 0;
 }
 
 struct FKSphereElem

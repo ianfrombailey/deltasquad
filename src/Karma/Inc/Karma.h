@@ -126,17 +126,21 @@ struct McdGeometryType
 
 // what happens when two geometry types meet. Swapped marks the entry for the reversed pair.
 struct McdModelPair;
+struct McdIntersectResult;
 
 struct McdInteraction
 {
     // called when a pair of models of these types starts and stops being tracked
     void (*Hello)(McdModelPair* Pair);
     void (*Goodbye)(McdModelPair* Pair);
-    void (*Unknown8)();
+    // finds the contacts between the pair's models
+    INT  (*Intersect)(McdModelPair* Pair, McdIntersectResult* Result);
     void (*UnknownC)();
     UBOOL Swapped;
-    INT   Unknown14;
-    INT   Unknown18;
+    // the contacts found are culled down to what the pair asks for
+    UBOOL Cull;
+    // set once a missing test has been warned about
+    UBOOL Warned;
 };
 
 struct McdFrameworkHook
@@ -181,6 +185,10 @@ void McdGeometryRegisterType(McdFramework* Framework, SWORD TypeId, const char* 
 void McdFrameworkSetTypeFunction(McdFramework* Framework, INT TypeId, void (*Fn)());
 void McdFrameworkSetInteraction(McdFramework* Framework, INT TypeA, INT TypeB, const McdInteraction* Interaction);
 void McdFrameworkAddHook(McdFramework* Framework, void (*Fn)());
+McdInteraction* McdFrameworkGetInteraction(McdFramework* Framework, INT TypeA, INT TypeB);
+const char* McdFrameworkGetTypeName(McdFramework* Framework, INT TypeId);
+UBOOL McdFrameworkGetInteractionWarned(McdFramework* Framework, INT TypeA, INT TypeB);
+void  McdFrameworkSetInteractionWarned(McdFramework* Framework, INT TypeA, INT TypeB, UBOOL Warned);
 // 0x0018cc40
 INT* McdFrameworkGetDefaultRequestPtr(McdFramework* Framework);
 
@@ -193,24 +201,25 @@ void McdAggregateRegisterInteractions(McdFramework* Framework);
 UBOOL McdPrimitivesRegisterInteractions(McdFramework* Framework);
 UBOOL McdConvexMeshRegisterInteractions(McdFramework* Framework);
 
-// a fixed array of pointers; its use is not known yet
-struct MeUnknown1C
+// the pairs of models karma tracks, split into ranges: pairs saying goodbye, pairs saying hello and pairs staying
+struct McdModelPairContainer
 {
-    void** Data;
-    INT    Max;
-    INT    Unknown8;
-    INT    UnknownC;
-    INT    Unknown10;
-    INT    Unknown14;
-    INT    Unknown18;
+    McdModelPair** Array;
+    INT            Size;
+    INT            GoodbyeFirst;
+    INT            GoodbyeEnd;
+    INT            HelloFirst;
+    // also the first staying pair
+    INT            HelloEnd;
+    INT            StayingEnd;
 };
 
-MeUnknown1C* MeUnknown1CCreate(INT Max);
-void         MeUnknown1CDestroy(MeUnknown1C* Array);
-void         MeUnknown1CReset(MeUnknown1C* Array);
-INT          MeUnknown1CCount10(MeUnknown1C* Array);
-INT          MeUnknown1CCount14(MeUnknown1C* Array);
-UBOOL        MeUnknown1CAdd14(MeUnknown1C* Array, void* Item);
+McdModelPairContainer* McdModelPairContainerCreate(INT Size);
+void  McdModelPairContainerDestroy(McdModelPairContainer* Container);
+void  McdModelPairContainerReset(McdModelPairContainer* Container);
+INT   McdModelPairContainerGetHelloCount(McdModelPairContainer* Container);
+INT   McdModelPairContainerGetStayingCount(McdModelPairContainer* Container);
+UBOOL McdModelPairContainerInsertStayingPair(McdModelPairContainer* Container, McdModelPair* Pair);
 
 // ---------------------------------------------------------------------------------------------- files
 
@@ -882,8 +891,8 @@ struct MdtWorld
     INT         Unknown1C8;
     MdtBodyCB   BodyEnableCB;
     MdtBodyCB   BodyDisableCB;
-    // called with a type 5 constraint when it is destroyed
-    MdtBodyCB   Unknown1D4;
+    // called with a contact group when it is destroyed
+    void        (*ContactGroupDestroyCB)(struct MdtContactGroup* Group);
     const char* Unknown1D8;
     INT         Unknown1DC;
     FLOAT       Epsilon;
@@ -1165,12 +1174,60 @@ struct MdtSkeletal
     FLOAT         ConeDamping;
 };
 
+struct MdtContactGroup;
+
+// a contact between two bodies (type 4); its group lists it
+struct MdtContact
+{
+    MdtConstraint    Base;
+    FLOAT            Position[3];
+    FLOAT            Normal[3];
+    FLOAT            Penetration;
+    FLOAT            Direction[3];
+    FLOAT            Unknown188[3];
+    MdtContactParams Params;
+    MdtContact*      Next;
+    MdtContact*      Prev;
+    MdtContactGroup* Group;
+    FLOAT            Unknown1E8;
+};
+
+// the contacts between two bodies (type 5), in a list
+struct MdtContactGroup
+{
+    MdtConstraint Base;
+    INT           Count;
+    MdtContact*   First;
+    MdtContact*   Last;
+    // the bodies are in the other order from the pair's models
+    UBOOL         Swapped;
+    INT           Unknown170;
+    struct McdModelPair* Pair;
+};
+
+MdtContact*      MdtContactCreate(MdtWorld* World);
+void             MdtContactSetNormal(MdtContact* Contact, FLOAT X, FLOAT Y, FLOAT Z);
+void             MdtContactSetPosition(MdtContact* Contact, FLOAT X, FLOAT Y, FLOAT Z);
+void             MdtContactSetPenetration(MdtContact* Contact, FLOAT Penetration);
+void             MdtContactSetParams(MdtContact* Contact, const MdtContactParams* Params);
+MdtContact*      MdtContactGetNext(MdtContact* Contact);
+MdtContactGroup* MdtContactGroupCreate(MdtWorld* World);
+void             MdtContactGroupReset(MdtContactGroup* Group);
+MdtContact*      MdtContactGroupGetFirstContact(MdtContactGroup* Group);
+MdtContact*      MdtContactGroupGetNextContact(MdtContactGroup* Group, MdtContact* Contact);
+UBOOL            MdtContactGroupIsSwapped(MdtContactGroup* Group);
+void             MdtContactGroupSetPair(MdtContactGroup* Group, struct McdModelPair* Pair);
+MdtContact*      MdtContactGroupCreateContact(MdtContactGroup* Group);
+void             MdtContactGroupDestroyContact(MdtContactGroup* Group, MdtContact* Contact);
+void             MdtConstraintSetSortKey(MdtConstraint* Constraint, INT Key);
+
 // what the constraint pool hands out; every type fits. the xbox entries are 0x1ec bytes.
 union MdtConstraintStorage
 {
     MdtBSJoint  BSJoint;
     MdtHinge    Hinge;
     MdtSkeletal Skeletal;
+    MdtContact  Contact;
     BYTE        Xbox[0x1ec];
 };
 
@@ -1253,7 +1310,8 @@ struct McdGeometryInstance
     FLOAT*               TM;
     FLOAT                Min[3];
     FLOAT                Max[3];
-    INT                  Unknown20;
+    // what the bridge picks contact params by
+    INT                  Material;
     McdGeometryInstance* Prev;
     McdGeometryInstance* Next;
     McdGeometryInstance* Parent;
@@ -1280,7 +1338,7 @@ struct McdModel
     FLOAT               Padding;
     // the model's slot in its space
     INT                 SpaceIndex;
-    _WORD               Unknown20;
+    _WORD               SortKey;
     // the dynamics body the model follows
     MdtBody*            Body;
     INT                 Unknown28;
@@ -1288,7 +1346,8 @@ struct McdModel
     // when set, the instance's transform is RelTM followed by BodyTM
     FLOAT*              RelTM;
     FLOAT*              BodyTM;
-    INT                 Unknown38;
+    // called with each result where the model touches another
+    void                (*Unknown38)(McdModel* Model, McdIntersectResult* Result);
     // bit 0: the model owns RelTM and the instance's transform
     DWORD               Flags;
     McdGeometryInstance Instance;
@@ -1312,16 +1371,48 @@ struct McdModelPair
     INT       Unknown10;
     INT       Unknown14;
     // the contact group karma keeps for the pair (name invented)
-    MdtConstraint* ContactGroup;
+    struct MdtContactGroup* ContactGroup;
 };
 
 McdModelPair* McdModelPairCreate(McdModel* Model1, McdModel* Model2);
+void          McdModelPairGetModels(McdModelPair* Pair, McdModel** Model1, McdModel** Model2);
+
+// a point where two models touch. Dims has the dimension of each model's touching feature, 2 for a face, in its low
+// and high byte.
+struct McdContact
+{
+    FLOAT Position[3];
+    FLOAT Normal[3];
+    FLOAT Separation;
+    _WORD Dims;
+    _WORD Unknown1E;
+    void* Element1;
+    void* Element2;
+};
+
+// what a collision test finds for a pair
+struct McdIntersectResult
+{
+    McdModelPair* Pair;
+    McdContact*   Contacts;
+    INT           ContactMaxCount;
+    INT           ContactCount;
+    UBOOL         Touch;
+    FLOAT         Normal[3];
+    void*         Data;
+};
+
+INT McdContactSimplify(const FLOAT* Normal, McdContact* Contacts, INT Count, McdContact* Out, INT MaxContacts,
+    UBOOL FacesFirst, FLOAT Scale);
 void          McdHello(McdModelPair* Pair);
 void          McdGoodbye(McdModelPair* Pair);
 void      McdModelUpdate(McdModel* Model);
 FLOAT*       McdModelGetTransformPtr(McdModel* Model);
 McdGeometry* McdModelGetGeometry(McdModel* Model);
 void         McdModelSetGeometry(McdModel* Model, McdGeometry* Geometry);
+INT          McdGeometryInstanceGetMaterial(McdGeometryInstance* Instance);
+INT          McdModelGetMaterial(McdModel* Model);
+FLOAT        McdModelGetPadding(McdModel* Model);
 MdtBody*     McdModelGetBody(McdModel* Model);
 void         McdModelSetBody(McdModel* Model, MdtBody* Body);
 void         McdModelDestroy(McdModel* Model);
@@ -1388,6 +1479,7 @@ struct McdSphyl
 };
 
 McdSphere*   McdSphereCreate(McdFramework* Framework, FLOAT Radius);
+FLOAT        McdSphereGetRadius(McdSphere* Sphere);
 McdBox*      McdBoxCreate(McdFramework* Framework, FLOAT X, FLOAT Y, FLOAT Z);
 McdCylinder* McdCylinderCreate(McdFramework* Framework, FLOAT Radius, FLOAT Height);
 McdSphyl*    McdSphylCreate(McdFramework* Framework, FLOAT Radius, FLOAT Height);
@@ -1395,8 +1487,19 @@ McdGeometry* McdPlaneCreate(McdFramework* Framework);
 INT          McdGeometryGetReferenceCount(McdGeometry* Geometry);
 void         McdGeometryDestroy(McdGeometry* Geometry);
 
-// triangles a callback hands out for whatever a model's box touches
-typedef INT (*McdTriangleListGenerator)(void* Pair, void* Triangles, FLOAT* Position, FLOAT Radius, INT MaxTriangles);
+// a triangle a triangle list's generator hands out
+struct McdUserTriangle
+{
+    FLOAT* Vertices[3];
+    FLOAT* Normal;
+    // stored in the contacts' Element2
+    void*  Data;
+    // 2 makes it two sided
+    DWORD  Flags;
+};
+
+// the triangles within Radius of Position, in the list's frame
+typedef INT (*McdTriangleListGenerator)(McdModelPair* Pair, McdUserTriangle* Triangles, FLOAT* Position, FLOAT Radius, INT MaxTriangles);
 
 struct McdTriangleList
 {
@@ -1406,74 +1509,141 @@ struct McdTriangleList
     INT                      MaxTriangles;
     void*                    UserData;
     McdTriangleListGenerator Generator;
-    void*                    Unknown34;
+    // what the generator fills; each test sets it to a buffer of its own
+    McdUserTriangle*         Triangles;
 };
 
 McdTriangleList* McdTriangleListCreate(McdFramework* Framework, const FLOAT* Min, const FLOAT* Max, INT MaxTriangles,
     McdTriangleListGenerator Generator);
 void McdTriangleListSetUserData(McdTriangleList* List, void* UserData);
+void* McdTriangleListGetUserData(McdTriangleList* List);
 
 // ---------------------------------------------------------------------------------------------- bridge
 
-// buffers the bridge collides with (name invented)
+// contacts found by one round of collision tests (name invented)
 struct MstBridgeBuffer
 {
-    void*  Data;
-    INT    Unknown4;
-    INT    Max;
+    McdContact* Contacts;
+    INT         Used;
+    INT         Max;
 };
 
+struct McdBatchItem;
+
+// a pair the batch collides, with the items its models break into (names invented). State is 1 while its one item
+// waits, 2 once tested and 3 once reported; an aggregate's have 0x10 added.
+struct McdBatchPair
+{
+    McdModelPair* Pair;
+    McdBatchItem* Items;
+    INT           ItemCount;
+    INT           DoneCount;
+    DWORD         State;
+};
+
+// what one collision test needs about one side
+struct McdBatchSide
+{
+    FLOAT*       Min;
+    FLOAT*       Max;
+    FLOAT        Padding;
+    FLOAT*       TM;
+    McdGeometry* Geometry;
+    _WORD        Type;
+};
+
+// two geometry instances to test, listed under their pair of types (names invented)
+struct McdBatchItem
+{
+    McdBatchSide         Side[2];
+    FLOAT                Normal[3];
+    UBOOL                Touch;
+    INT                  ContactCount;
+    McdContact*          Contacts;
+    McdGeometryInstance* Instance1;
+    McdGeometryInstance* Instance2;
+    // the contact buffer it fills
+    INT                  BufferIndex;
+    // bit 0 swaps the sides; bits 1 and 2 store each instance in the contacts' Element1 or Element2
+    DWORD                Flags;
+    McdBatchItem*        Next;
+    McdBatchPair*        Owner;
+};
+
+// what the bridge collides with (name invented). State has a bit for each stage that ran out of room: 1 building,
+// 2 testing, 4 reporting.
 struct MstBridgeBuffers
 {
-    INT              Unknown0;
-    // a slot for each pair of geometry types
-    INT*             PairTable;
+    DWORD            State;
+    // the items waiting for each pair of geometry types
+    McdBatchItem**   Buckets;
     McdFramework*    Framework;
     INT              TypeCount;
-    void*            Unknown10;
-    void*            Unknown14;
-    INT              Unknown18;
-    INT              Unknown1C;
-    void*            Unknown20;
-    INT              Unknown24;
-    INT              Unknown28;
-    void*            Unknown2C;
-    INT              Unknown30;
-    INT              Unknown34;
-    MstBridgeBuffer* Unknown38;
-    INT              Unknown3C;
-    INT              Unknown40;
-    INT              Unknown44[3];
+    // transforms made for aggregate parts, and the part instances pointing at them
+    FLOAT*           TMs;
+    FLOAT***         TMSlots;
+    INT              MaxTMs;
+    INT              TMCount;
+    McdBatchItem*    Items;
+    INT              MaxItems;
+    INT              ItemCount;
+    McdBatchPair*    Pairs;
+    INT              MaxPairs;
+    INT              PairCount;
+    // the first is shared by single pairs, each aggregate pair with several items gets one of the rest
+    MstBridgeBuffer* ContactBuffers;
+    INT              NextContactBuffer;
+    INT              ContactBufferCount;
+    // the next pair of the container to build, and the next pairs to report
+    INT              Cursor;
+    INT              ReportCursor;
+    INT              AggregateReportCursor;
 };
 
-// what happens between two materials. the callback names follow Karma's bridge but their order is a guess.
+void MstBridgeBuffersReset(MstBridgeBuffers* Buffers);
+UBOOL McdBatchIntersect(MstBridgeBuffers* Buffers, McdModelPairContainer* Pairs, McdIntersectResult* Results, INT* ResultCount,
+    INT MaxResults, McdContact* Contacts, INT* ContactCount, INT MaxContacts);
+
+struct MdtContactGroup;
+
+typedef void  (*MstIntersectCB)(McdIntersectResult* Result);
+// false drops the contact
+typedef UBOOL (*MstPerContactCB)(McdIntersectResult* Result, McdContact* Contact, MdtContact* DynamicContact);
+// false drops all the pair's contacts
+typedef UBOOL (*MstPerPairCB)(McdIntersectResult* Result, MdtContactGroup* Group);
+
+// what happens between two materials
 struct MstMaterialPair
 {
     MdtContactParams Params;
-    INT              (*IntersectCB)(void* Unknown1, void* Unknown2, void* Unknown3);
-    INT              (*PerContactCB)(void* Unknown1, void* Unknown2);
-    void*            PerPairCB;
+    MstPerContactCB  PerContactCB;
+    MstPerPairCB     PerPairCB;
+    MstIntersectCB   IntersectCB;
 };
 
 // turns collisions into contacts for the dynamics
 struct MstBridge
 {
-    INT               MaxMaterials;
-    INT               MaterialCount;
+    INT                    MaxMaterials;
+    INT                    MaterialCount;
     // one for each pair of materials
-    MstMaterialPair*  Pairs;
-    MeUnknown1C*      Unknown0C;
-    MstBridgeBuffers* Buffers;
-    void*             Unknown14;
-    INT               Unknown18;
+    MstMaterialPair*       Pairs;
+    McdModelPairContainer* Unknown0C;
+    MstBridgeBuffers*      Buffers;
+    void*                  Unknown14;
+    INT                    Unknown18;
 };
 
 MstBridge*        MstBridgeCreate(McdFramework* Framework, INT MaxMaterials);
 void              MstBridgeSetUnknown0C(MstBridge* Bridge, INT Max);
 MdtContactParams* MstBridgeGetContactParams(MstBridge* Bridge, DWORD Material1, DWORD Material2);
-void              MstBridgeSetIntersectCB(MstBridge* Bridge, DWORD Material1, DWORD Material2,
-    INT (*Fn)(void* Unknown1, void* Unknown2, void* Unknown3));
-void              MstBridgeSetPerContactCB(MstBridge* Bridge, DWORD Material1, DWORD Material2, INT (*Fn)(void* Unknown1, void* Unknown2));
+void              MstBridgeSetPerContactCB(MstBridge* Bridge, DWORD Material1, DWORD Material2, MstPerContactCB Fn);
+void              MstBridgeSetPerPairCB(MstBridge* Bridge, DWORD Material1, DWORD Material2, MstPerPairCB Fn);
+MstPerContactCB   MstBridgeGetPerContactCB(MstBridge* Bridge, DWORD Material1, DWORD Material2);
+MstPerPairCB      MstBridgeGetPerPairCB(MstBridge* Bridge, DWORD Material1, DWORD Material2);
+MstIntersectCB    MstBridgeGetIntersectCB(MstBridge* Bridge, DWORD Material1, DWORD Material2);
+MdtContactGroup*  MstContactGroupCreate(MdtWorld* World, McdModelPair* Pair);
+void              MstSetContact(MdtContact* DynamicContact, const McdContact* Contact, const MdtContactParams* Params, UBOOL Swapped);
 
 // ---------------------------------------------------------------------------------------------- asset instances
 

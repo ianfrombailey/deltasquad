@@ -9,20 +9,20 @@ namespace
         MstBridgeBuffers* Buffers = static_cast<MstBridgeBuffers*>(MeMemory.Create(sizeof(MstBridgeBuffers)));
         Buffers->Framework = Framework;
         Buffers->TypeCount = Framework->GeometryTypeCount;
-        Buffers->Unknown10 = MeMemory.CreateAligned(64000, 0x10);
-        Buffers->Unknown14 = MeMemory.Create(4000);
-        Buffers->Unknown18 = 1000;
-        Buffers->PairTable = static_cast<INT*>(MeMemory.Create(Buffers->TypeCount * Buffers->TypeCount * static_cast<INT>(sizeof(INT))));
-        Buffers->Unknown20 = MeMemory.Create(0x6000);
-        Buffers->Unknown24 = 0x100;
-        Buffers->Unknown2C = MeMemory.Create(20000);
-        Buffers->Unknown30 = 1000;
-        Buffers->Unknown38 = static_cast<MstBridgeBuffer*>(MeMemory.Create(17 * sizeof(MstBridgeBuffer)));
-        Buffers->Unknown40 = 17;
+        Buffers->TMs = static_cast<FLOAT*>(MeMemory.CreateAligned(1000 * 16 * static_cast<INT>(sizeof(FLOAT)), 0x10));
+        Buffers->TMSlots = static_cast<FLOAT***>(MeMemory.Create(1000 * static_cast<INT>(sizeof(FLOAT**))));
+        Buffers->MaxTMs = 1000;
+        Buffers->Buckets = static_cast<McdBatchItem**>(MeMemory.Create(Buffers->TypeCount * Buffers->TypeCount * static_cast<INT>(sizeof(McdBatchItem*))));
+        Buffers->Items = static_cast<McdBatchItem*>(MeMemory.Create(0x100 * static_cast<INT>(sizeof(McdBatchItem))));
+        Buffers->MaxItems = 0x100;
+        Buffers->Pairs = static_cast<McdBatchPair*>(MeMemory.Create(1000 * static_cast<INT>(sizeof(McdBatchPair))));
+        Buffers->MaxPairs = 1000;
+        Buffers->ContactBuffers = static_cast<MstBridgeBuffer*>(MeMemory.Create(17 * sizeof(MstBridgeBuffer)));
+        Buffers->ContactBufferCount = 17;
         for (INT i = 0; i < 17; i++)
         {
-            Buffers->Unknown38[i].Data = MeMemory.Create(0x2800);
-            Buffers->Unknown38[i].Max = 0x100;
+            Buffers->ContactBuffers[i].Contacts = static_cast<McdContact*>(MeMemory.Create(0x100 * static_cast<INT>(sizeof(McdContact))));
+            Buffers->ContactBuffers[i].Max = 0x100;
         }
         return Buffers;
     }
@@ -59,7 +59,7 @@ MstBridge* MstBridgeCreate(McdFramework* Framework, INT MaxMaterials)
         Pair->PerContactCB = nullptr;
     }
     Bridge->MaterialCount = 1;
-    Bridge->Unknown0C = MeUnknown1CCreate(50);
+    Bridge->Unknown0C = McdModelPairContainerCreate(50);
     Bridge->Buffers = MstBridgeBuffersCreate(Framework);
     Bridge->Unknown18 = 50;
     Bridge->Unknown14 = MeMemory.Create(2000);
@@ -69,8 +69,8 @@ MstBridge* MstBridgeCreate(McdFramework* Framework, INT MaxMaterials)
 // 0x0018d700
 void MstBridgeSetUnknown0C(MstBridge* Bridge, INT Max)
 {
-    MeUnknown1CDestroy(Bridge->Unknown0C);
-    Bridge->Unknown0C = MeUnknown1CCreate(Max);
+    McdModelPairContainerDestroy(Bridge->Unknown0C);
+    Bridge->Unknown0C = McdModelPairContainerCreate(Max);
 }
 
 // 0x0018d490
@@ -81,15 +81,87 @@ MdtContactParams* MstBridgeGetContactParams(MstBridge* Bridge, DWORD Material1, 
 }
 
 // 0x0018d6a0
-void MstBridgeSetIntersectCB(MstBridge* Bridge, DWORD Material1, DWORD Material2, INT (*Fn)(void* Unknown1, void* Unknown2, void* Unknown3))
-{
-    if (MstMaterialPair* Pair = MstBridgeGetPair(Bridge, Material1, Material2))
-        Pair->IntersectCB = Fn;
-}
-
-// 0x0018d640
-void MstBridgeSetPerContactCB(MstBridge* Bridge, DWORD Material1, DWORD Material2, INT (*Fn)(void* Unknown1, void* Unknown2))
+void MstBridgeSetPerContactCB(MstBridge* Bridge, DWORD Material1, DWORD Material2, MstPerContactCB Fn)
 {
     if (MstMaterialPair* Pair = MstBridgeGetPair(Bridge, Material1, Material2))
         Pair->PerContactCB = Fn;
+}
+
+// 0x0018d640
+void MstBridgeSetPerPairCB(MstBridge* Bridge, DWORD Material1, DWORD Material2, MstPerPairCB Fn)
+{
+    if (MstMaterialPair* Pair = MstBridgeGetPair(Bridge, Material1, Material2))
+        Pair->PerPairCB = Fn;
+}
+
+// 0x0018d560
+MstPerContactCB MstBridgeGetPerContactCB(MstBridge* Bridge, DWORD Material1, DWORD Material2)
+{
+    MstMaterialPair* Pair = MstBridgeGetPair(Bridge, Material1, Material2);
+    return Pair ? Pair->PerContactCB : nullptr;
+}
+
+// 0x0018d4f0
+MstPerPairCB MstBridgeGetPerPairCB(MstBridge* Bridge, DWORD Material1, DWORD Material2)
+{
+    MstMaterialPair* Pair = MstBridgeGetPair(Bridge, Material1, Material2);
+    return Pair ? Pair->PerPairCB : nullptr;
+}
+
+// 0x0018d5d0
+MstIntersectCB MstBridgeGetIntersectCB(MstBridge* Bridge, DWORD Material1, DWORD Material2)
+{
+    MstMaterialPair* Pair = MstBridgeGetPair(Bridge, Material1, Material2);
+    return Pair ? Pair->IntersectCB : nullptr;
+}
+
+// 0x0007dec1. name invented. the group for the pair's contacts, between the bodies its models follow, or null when
+// neither has a body. a model without a body goes second.
+MdtContactGroup* MstContactGroupCreate(MdtWorld* World, McdModelPair* Pair)
+{
+    const INT Key1 = static_cast<SWORD>(McdModelGetSortKey(Pair->Model1));
+    const INT Key2 = static_cast<SWORD>(McdModelGetSortKey(Pair->Model2));
+    MdtBody* Body1 = McdModelGetBody(Pair->Model1);
+    MdtBody* Body2 = McdModelGetBody(Pair->Model2);
+    if (!Body1 && !Body2)
+        return nullptr;
+    if (Body1 == Body2)
+    {
+        MeFatalError(0, "Attempt to create contact group between two collision models with the same dynamics body. You "
+            "should disable collisions between such models in theMcdSpace.");
+        return nullptr;
+    }
+    MdtContactGroup* Group = MdtContactGroupCreate(World);
+    if (!Group)
+    {
+        MeFatalError(0, "Constraint pool too small during Mcd->Mdt ContactGroup creation.");
+        return nullptr;
+    }
+    if (Body1)
+    {
+        MdtConstraintSetBodies(&Group->Base, Body1, Body2);
+        MdtConstraintSetSortKey(&Group->Base, -(Key1 * 0x8000 + Key2));
+        Group->Swapped = 0;
+    }
+    else
+    {
+        MdtConstraintSetBodies(&Group->Base, Body2, nullptr);
+        MdtConstraintSetSortKey(&Group->Base, -(Key2 * 0x8000 + Key1));
+        Group->Swapped = 1;
+    }
+    MdtContactGroupSetPair(Group, Pair);
+    Pair->ContactGroup = Group;
+    return Group;
+}
+
+// 0x0007de35. name invented. copies a collision contact into a dynamics contact; Swapped turns the normal around.
+void MstSetContact(MdtContact* DynamicContact, const McdContact* Contact, const MdtContactParams* Params, UBOOL Swapped)
+{
+    if (Swapped)
+        MdtContactSetNormal(DynamicContact, 0.f - Contact->Normal[0], 0.f - Contact->Normal[1], 0.f - Contact->Normal[2]);
+    else
+        MdtContactSetNormal(DynamicContact, Contact->Normal[0], Contact->Normal[1], Contact->Normal[2]);
+    MdtContactSetPosition(DynamicContact, Contact->Position[0], Contact->Position[1], Contact->Position[2]);
+    MdtContactSetPenetration(DynamicContact, 0.f - Contact->Separation);
+    MdtContactSetParams(DynamicContact, Params);
 }

@@ -103,6 +103,7 @@ struct FPlane : public FVector
 struct FSphere : public FPlane
 {
     FSphere() = default;
+    constexpr FSphere(const FVector& V, FLOAT InW) : FPlane(V, InW) {}
 };
 
 // a bounding box; IsValid is 0 for an empty box
