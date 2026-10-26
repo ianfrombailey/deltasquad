@@ -1,4 +1,4 @@
-# Deltasquad
+# Delta Squad
 
 ![decompiled](https://img.shields.io/badge/decompiled-16.07%25-blue)
 ![C++17](https://img.shields.io/badge/C%2B%2B-17-00599C?logo=cplusplus)
@@ -7,7 +7,7 @@
 ![Target](https://img.shields.io/badge/target-Xbox-107C10)
 ![Host](https://img.shields.io/badge/builds%20on-macOS-000000?logo=apple)
 
-Deltasquad is a work-in-progress decompilation of *Star Wars: Republic Commando* for the original Xbox (USA release). The project reconstructs the game's C++ source from `Default.xbe`.
+Delta Squad is a work-in-progress decompilation of *Star Wars: Republic Commando* for the original Xbox (USA release). The project reconstructs the game's C++ source from `Default.xbe`.
 
 This decompilation is non-matching. 
 
