@@ -73,6 +73,13 @@ public:
         LineColor.AddItem(Color);
     }
 
+    // 0x00089339. CT's name.
+    void AddBox(const FBox& Box, FColor Color)
+    {
+        BoxArray.AddItem(Box);
+        BoxColor.AddItem(Color);
+    }
+
     TArray<FVector> LineStart;
     TArray<FVector> LineEnd;
     TArray<FColor>  LineColor;

@@ -7,6 +7,7 @@ add_library(Karma STATIC
     Src/McdTypes.cpp
     Src/MdtBody.cpp
     Src/MdtConstraint.cpp
+    Src/MdtKea.cpp
     Src/MdtWorld.cpp
     Src/MeAssetInstance.cpp
     Src/MeAssetDB.cpp

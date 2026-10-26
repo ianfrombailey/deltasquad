@@ -7,19 +7,36 @@
 
 namespace
 {
-    // 0x0018f200
-    void MdtWorldUnknown228(void* Unknown1, void* Bodies, INT Count)
+    // 0x0018f200. stops every body and clears the constraints' forces.
+    void MdtDefaultSimErrorCallBack(MdtKeaConstraints* Constraints, MdtBody* const* Bodies, INT Count)
     {
-        NOT_DECOMPILED(0x0018f200);
+        for (INT i = 0; i < Count; i++)
+        {
+            MdtBody* Body = Bodies[i];
+            for (INT k = 0; k < 3; k++)
+            {
+                Body->Force[k] = 0.f;
+                Body->Torque[k] = 0.f;
+                Body->Acceleration[k] = 0.f;
+                Body->AngularAcceleration[k] = 0.f;
+                Body->LinearVelocity[k] = 0.f;
+                Body->AngularVelocity[k] = 0.f;
+            }
+        }
+        for (INT i = 0; i < Constraints->NumConstraints; i++)
+            for (INT v = 0; v < 4; v++)
+                for (INT k = 0; k < 3; k++)
+                    Constraints->Forces[i * 16 + v * 4 + k] = 0.f;
+        MeWarning(0, "MdtDefaultSimErrorCallBack: Error in simulation.");
     }
 
     // 0x00192290. the defaults of every world setting, scaled by the world's units (name invented).
     void MdtWorldResetParameters(MdtWorld* World)
     {
         const FLOAT Epsilon = 0.01f / World->MassScale;
-        World->Unknown1E4 = 0.2f;
+        World->KeaParameters.Gamma = 0.2f;
         World->Gamma = 0.2f;
-        World->Unknown18C = 0.001f;
+        World->MinSafeTime = 0.001f;
         World->AutoDisableAngularVelocityThreshold = 0.001f;
         World->AutoDisableAliveWindow = 0.2f;
         World->AutoDisableAngularAccelerationThreshold = 0.05f;
@@ -28,24 +45,24 @@ namespace
         World->Unknown1B4 = 100.f;
         World->Unknown1B8 = 40.f;
         World->Unknown1C4 = 40.f;
-        World->Unknown1A8 = 0x7ffffffc;
+        World->MaxPartitionRows = 0x7ffffffc;
         World->AutoDisable = 1;
         World->Gravity[0] = 0.f;
         World->Gravity[1] = 0.f;
         World->Gravity[2] = 0.f;
         World->Unknown1C8 = 0;
-        World->Unknown174 = 0;
-        World->Unknown178 = 0;
-        World->Unknown1E8 = 10;
-        World->Unknown204 = 0;
-        World->Unknown1FC = 0;
-        World->Unknown20C = 0;
-        World->Unknown214 = 0;
+        World->RowHistogram = nullptr;
+        World->RowHistogramSize = 0;
+        World->KeaParameters.MaxIterations = 10;
+        World->KeaParameters.Unknown28 = 0;
+        World->KeaParameters.DumpInput = 0;
+        World->KeaParameters.DumpPartitions = 0;
+        World->KeaParameters.Unknown38 = 0;
         World->Unknown22C = 0;
-        World->Unknown228 = MdtWorldUnknown228;
+        World->SimErrorCallBack = MdtDefaultSimErrorCallBack;
         World->Unknown230 = 0;
-        World->Epsilon = Epsilon;
-        World->Unknown1EC = World->LengthScale * 0.03f;
+        World->KeaParameters.Epsilon = Epsilon;
+        World->KeaParameters.Tolerance = World->LengthScale * 0.03f;
         World->AutoDisableVelocityThreshold = World->LengthScale * 0.02f;
         World->AutoDisableAccelerationThreshold = World->LengthScale * 0.05f;
         World->Unknown1BC = World->LengthScale * 15.f;
@@ -65,7 +82,7 @@ MdtWorld* MdtWorldCreate(INT MaxBodies, INT MaxConstraints, FLOAT LengthScale, F
     World->MassScale = MassScale;
     World->DensityScale = MassScale / (LengthScale * LengthScale * LengthScale);
     // 0x001d4190 returns 0
-    World->Unknown1F8 = 0;
+    World->KeaParameters.Unknown1C = 0;
     MeChunkInit(&World->Unknown9C, 0x10);
     World->BodyCount = 0;
     World->EnabledBodyCount = 0;
@@ -94,13 +111,13 @@ MdtWorld* MdtWorldCreate(INT MaxBodies, INT MaxConstraints, FLOAT LengthScale, F
 // 0x00192440
 void MdtWorldSetEpsilon(MdtWorld* World, FLOAT Epsilon)
 {
-    World->Epsilon = Epsilon;
+    World->KeaParameters.Epsilon = Epsilon;
 }
 
 // 0x001923e0
 FLOAT MdtWorldGetEpsilon(MdtWorld* World)
 {
-    return World->Epsilon;
+    return World->KeaParameters.Epsilon;
 }
 
 // 0x00192480
@@ -142,7 +159,7 @@ void MdtWorldSetAutoDisableAliveWindow(MdtWorld* World, FLOAT Time)
 // 0x00192460
 void MdtWorldSetGamma(MdtWorld* World, FLOAT Gamma)
 {
-    World->Unknown1E4 = Gamma;
+    World->KeaParameters.Gamma = Gamma;
     World->Gamma = Gamma;
 }
 
@@ -327,4 +344,63 @@ void MdtContactParamsSetSlip(MdtContactParams* Params, FLOAT Slip)
 {
     MdtContactParamsSetPrimarySlip(Params, Slip);
     MdtContactParamsSetSecondarySlip(Params, Slip);
+}
+
+// 0x001869e0
+void MdtPartitionInfoReset(MdtPartitionInfo* Info)
+{
+    Info->ContactCount = 0;
+    Info->JointCount = 0;
+    Info->RowCount = 0;
+}
+
+// 0x00186a00
+void MdtPartitionInfoAddConstraint(MdtPartitionInfo* Info, MdtConstraint* Constraint)
+{
+    MdtConstraint* Group = MdtConstraintDCastContactGroup(Constraint);
+    Info->RowCount += MdtConstraintGetRowCount(Constraint);
+    if (Group)
+        Info->ContactCount += reinterpret_cast<MdtContactGroup*>(Group)->Count;
+    else
+        Info->JointCount++;
+}
+
+// 0x00165910. a contact group's rows are one per contact and one per friction direction.
+INT MdtConstraintGetRowCount(MdtConstraint* Constraint)
+{
+    INT Rows = 0;
+    if (MdtConstraint* Group = MdtConstraintDCastContactGroup(Constraint))
+    {
+        for (MdtContact* Contact = reinterpret_cast<MdtContactGroup*>(Group)->First; Contact; Contact = Contact->Next)
+        {
+            if (Contact->Params.Type == 0)
+                Rows += 1;
+            else if (Contact->Params.Type == 1)
+                Rows += 2;
+            else
+                Rows += 3;
+        }
+        return Rows;
+    }
+    return Constraint->MaxRows;
+}
+
+// 0x00186290
+void MdtBodyResetForces(MdtBody* Body)
+{
+    for (INT i = 0; i < 4; i++)
+    {
+        Body->Force[i] = 0.f;
+        Body->Torque[i] = 0.f;
+    }
+}
+
+// 0x001862c0
+void MdtBodyResetImpulses(MdtBody* Body)
+{
+    for (INT i = 0; i < 4; i++)
+    {
+        Body->Impulse[i] = 0.f;
+        Body->AngularImpulse[i] = 0.f;
+    }
 }

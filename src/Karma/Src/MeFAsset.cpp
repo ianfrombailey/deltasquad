@@ -92,6 +92,18 @@ void MeIDPoolReset(MeIDPool* Pool)
     Pool->Used = 0;
 }
 
+// 0x001ca440. frees the id if it is taken.
+void MeIDPoolReturnID(MeIDPool* Pool, INT Id)
+{
+    const DWORD Bit = 0x80000000u >> (Id % 32);
+    DWORD& Word = Pool->Bits[Id / 32];
+    if (Bit & Word)
+    {
+        Word &= ~Bit;
+        Pool->Used--;
+    }
+}
+
 // ---------------------------------------------------------------------------------------------- hash tables
 
 struct MeHashEntry
@@ -303,34 +315,82 @@ namespace
         memset(Asset->NoCollision, 0, Asset->MaxParts * Asset->MaxParts / 8);
     }
 
+    // takes the item's node out of the list; a missing item takes out the list's head (name invented; inlined in each
+    // remove)
+    MeFAssetNode* Unlink(MeFAssetNode* List, void* Item)
+    {
+        MeFAssetNode* Node = List->Next;
+        while (Node != List && Node->Item != Item)
+            Node = Node->Next;
+        Node->Next->Prev = Node->Prev;
+        Node->Prev->Next = Node->Next;
+        return Node;
+    }
+
     // 0x00190f00
     void RemoveGeometry(MeFGeometry* Geometry)
     {
-        NOT_DECOMPILED(0x00190f00);
+        MeFAsset* Asset = Geometry->Owner;
+        if (!Asset)
+            return;
+        MeFAssetNode* Node = Unlink(Asset->Geometries, Geometry);
+        MeHashRemove(Geometry->Name, Asset->GeometryHash);
+        MeMemory.Destroy(Node);
+        Asset->GeometryCount--;
+        Geometry->Owner = nullptr;
     }
 
     // 0x00190f60
     void RemoveModel(MeFModel* Model)
     {
-        NOT_DECOMPILED(0x00190f60);
+        MeFAsset* Asset = Model->Owner;
+        if (!Asset)
+            return;
+        MeFAssetNode* Node = Unlink(Asset->Models, Model);
+        MeHashRemove(Model->Name, Asset->ModelHash);
+        MeMemory.Destroy(Node);
+        Asset->ModelCount--;
+        Model->Owner = nullptr;
     }
 
-    // 0x00191020
+    // 0x00191020. the part's collision bits are cleared and its id goes back to the pool.
     void RemovePart(MeFPart* Part)
     {
-        NOT_DECOMPILED(0x00191020);
+        MeFAsset* Asset = Part->Owner;
+        if (!Asset)
+            return;
+        MeFAssetNode* Node = Unlink(Asset->Parts, Part);
+        MeHashRemove(Part->Name, Asset->PartHash);
+        MeMemory.Destroy(Node);
+        MeFPartEnableAllCollisions(Part);
+        MeIDPoolReturnID(Part->Owner->PartIDs, Part->Id);
+        Part->Id = -1;
+        Part->Owner->PartCount--;
+        Part->Owner = nullptr;
     }
 
     // 0x00190fc0
     void RemoveJoint(MeFJoint* Joint)
     {
-        NOT_DECOMPILED(0x00190fc0);
+        MeFAsset* Asset = Joint->Owner;
+        if (!Asset)
+            return;
+        MeFAssetNode* Node = Unlink(Asset->Joints, Joint);
+        MeHashRemove(Joint->Name, Asset->JointHash);
+        MeMemory.Destroy(Node);
+        Asset->JointCount--;
+        Joint->Owner = nullptr;
     }
 
     // 0x00191eb0
     void RemovePrimitive(MeFPrimitive* Primitive)
     {
-        NOT_DECOMPILED(0x00191eb0);
+        MeFGeometry* Geometry = Primitive->Owner;
+        if (!Geometry)
+            return;
+        MeMemory.Destroy(Unlink(Geometry->Primitives, Primitive));
+        Geometry->PrimitiveCount--;
+        Primitive->Owner = nullptr;
     }
 }
 
@@ -827,6 +887,17 @@ void MeFPartSetCollision(MeFPart* Part1, MeFPart* Part2, UBOOL Enable)
         *Word |= Bit;
 }
 
+// 0x0018d350. name invented. the part collides with every other part of its asset again.
+void MeFPartEnableAllCollisions(MeFPart* Part)
+{
+    if (!Part->Owner)
+        return;
+    MeFAssetIterator It;
+    MeFAssetGetPartIterator(Part->Owner, &It);
+    while (MeFPart* Other = static_cast<MeFPart*>(MeFAssetIteratorGetNext(&It)))
+        MeFPartSetCollision(Other, Part, 1);
+}
+
 // 0x0018d260. a part always collides with itself.
 UBOOL MeFPartIsCollisionEnabled(MeFPart* Part1, MeFPart* Part2)
 {
@@ -873,6 +944,12 @@ void* MeFAssetIteratorGetNext(MeFAssetIterator* It)
     void* Item = (*It)->Item;
     *It = (*It)->Next;
     return Item;
+}
+
+// 0x00190d00
+void MeFAssetGetPartIterator(MeFAsset* Asset, MeFAssetIterator* It)
+{
+    *It = Asset->Parts->Next;
 }
 
 // 0x00190cc0

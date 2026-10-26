@@ -232,6 +232,7 @@ python3 tools/gen_layouts.py layouts.json generate Core Engine Gameplay CTGame C
 - The `==` and `!=` natives for ints and objects share one body on the Xbox. They are split here so object pointers compare at full width.
 - qhull aligns its short allocations to `max(sizeof(realT), sizeof(void*))`, which is 4 on the Xbox and 8 here.
 - Karma's pointer-keyed hash (`HashInt`, 0x189260) takes the key modulo the table size as a signed int. Here the modulo is unsigned, since the low 32 bits of a 64-bit pointer can be negative. Xbox addresses give the same index either way.
+- Karma's solver keeps pointer tables for its block matrices in its scratch pool. They are 4 byte entries on the Xbox and pointer sized here, and `MdtKeaMemoryRequired` counts them that way.
 
 ## Platform deviations
 
@@ -297,10 +298,19 @@ python3 tools/gen_layouts.py layouts.json generate Core Engine Gameplay CTGame C
 - Karma's box against cylinder test packs each contact's feature dimensions as the cylinder's shifted left by 2, where every other test shifts by 8. It counts the box's dimension from the normal's components below 1e-4 without taking their absolute value.
 - Karma's line minimizer used by the cylinder against cylinder test differs from the textbook routine it follows in a few comparisons: the Brent step accepts a secant step only when the slope times the step is strictly negative, takes a new point as the best only when strictly lower, halves towards the lower end only when the slope is strictly positive, and after 100 steps returns the value at its start point instead of failing.
 - `KModelToHulls` drops a leaf's hull as flat unless some point lies more than 0.01 in front of the plane through its first points. Points behind that plane are not counted, so a hull that lies wholly behind it is dropped too.
+- Karma's aggregate collision test runs each element's test into a contact buffer of its own and only reports whether they touch. The caller gets no contacts.
+- `McdIntersect` warns once about a pair of types with no test, then calls the missing test the next time.
+- Karma's convex mesh line test, started inside the mesh, reports where the segment leaves it.
+- Karma's capsule line test, started inside the capsule's straight part, reports no distance or normal.
+- Karma's cylinder against cylinder safe time sizes both cylinders' boxes from the first cylinder.
+- Karma's sphere against plane safe time divides the sphere's height over the plane by its speed along the normal without checking which way it moves.
+- `McdError` adds "This message will not be repeated again" when an error's count is 1, but no count is ever lowered from 5.
+- Karma's aggregate debug draw counts up to the number of elements in use, so after an element is removed it draws the empty slot as a null geometry and skips the last element.
 
 ## Other port deviations
 
 - `qh_option` bounds its 200 byte buffer. The Xbox writes the option text into it unbounded.
+- `McdError` bounds its 512 byte message buffer. The Xbox writes into it with `sprintf`.
 - `FName::StaticExit` logs memory use from sizes it adds up itself. The Xbox gets them from `FArchiveCountMem`, which asks the Xbox allocator.
 - `UDelegateProperty::ImportText` stops its name buffers at `NAME_SIZE`. The Xbox does not bound them.
 - `appExit` skips freeing a lock pool and a network lock, because the port's `appInit` does not create them yet.
@@ -320,8 +330,14 @@ python3 tools/gen_layouts.py layouts.json generate Core Engine Gameplay CTGame C
 - `KTriList` is a script int that holds a pointer to the ragdoll's triangle lists on the Xbox. The port types it as `KarmaTriListData*`.
 - `UAnimNotify_Effect::Notify` stores the owner in the spawned effect's `SkeletalMeshActor` field without checking that the effect is an emitter. The port only writes it after `Cast<AEmitter>`.
 - Karma's contact handling, contact culling and triangle list tests allocate their buffers on the stack on the Xbox. The port uses `TArray`s.
+- Karma's aggregate collision test leaves the fields it does not set in its per element pair and result uninitialized. The port zeroes them.
 - `ACTBot::ProcessStimulus` picks its dodge points by crossing a local vector that is never set with the up vector, so the side the bot dodges to depends on old stack contents. The port uses a zero vector, which puts both dodge points at the pawn.
 - `ACTBot::DoReload` plays the upper body reload with `BlendRate` and `bNoEvents` unset. The port sets both to 0.
 - `ANavigationPoint::GetLinkTowards` works out the unit direction to the destination and then scores each link with the unnormalized offset dotted with the end's absolute location. Kept.
 - `AActor::GetAnimRootTranslation` calls through a null mesh when the actor's mesh is not skeletal. The port does the same.
 - `KInitActorDynamics` scales the start angular velocity from unreal units to karma units like a distance. Kept.
+- The Kea solver writes the "partition" line of its input dump to file 0. The dump closes its own file, and its start returns 0 as the handle.
+- `AActor::preKarmaStep` and `preKarmaStep_skeletal` read the physics volume's `bWaterVolume` without checking the volume for null.
+- `KCheckSimError` reads `bDestroyOnSimError` through `Cast<UKarmaParams>` without a null check.
+- Kea, Karma's solver (0x18faa0 and the 0x1c5100 to 0x1ca130 region), is a C++ build with two classes: one for the per step work (vtable 0x3df324) and a block matrix (vtable 0x3df33c). Each partition's rows are packed four to a block, with each constraint's rows placed at their offset within the block, so a block lists every (constraint, body) pair that has a row in it. The matrix J M^-1 J^T plus epsilon and slip on the diagonal is factorised as a block Cholesky, with fill-in blocks taken from the end of the factor's storage. The limits are handled by an active set loop: free rows solve with w = 0 and clamped rows sit at a limit. Each pass either refactorises the free rows or, when few rows are clamped, solves a small system through cached rows of A^-1. The last 30 states of each row are kept as bits, and a repeated state ends the loop with each row set to its majority state.
+- With safe time on (`KSAFETIME`, the default), a karma actor whose aggregate parts have a safe time mode cuts its partition's step short: each part's inner ball is swept from the old to the predicted position and the earliest level or terrain hit sets the step, no shorter than the world's 0.001.

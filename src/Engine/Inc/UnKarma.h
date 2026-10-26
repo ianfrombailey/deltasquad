@@ -19,6 +19,18 @@ inline void KU2METransform(FLOAT* TM, const FVector& Position, const FRotator& R
     M.M[3][3] = 1.f;
 }
 
+// 0x0007ea9f. the position in unreal units and the rotation of a karma transform.
+inline void KME2UTransform(FVector* Position, FRotator* Rotation, const FLOAT* TM)
+{
+    FMatrix M = *reinterpret_cast<const FMatrix*>(TM);
+    M.M[3][0] *= K_ME2UScale;
+    M.M[3][1] *= K_ME2UScale;
+    M.M[3][2] *= K_ME2UScale;
+    M.M[3][3] = 1.f;
+    *Position = FVector(M.M[3][0], M.M[3][1], M.M[3][2]);
+    *Rotation = M.Rotator();
+}
+
 // 0x0007eb49
 inline FVector KME2UPosition(const FLOAT* V)
 {

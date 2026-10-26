@@ -2,6 +2,10 @@
     McdModel* getKModel() const override { return nullptr; }
     // 0x00086d0f
     void physKarma(FLOAT DeltaTime) override;
+    // 0x0005ec28, an empty function the xbox shares
+    void preKarmaStep(FLOAT DeltaTime) override {}
+    // 0x00052bf0, shared with KUpdateConstraintParams
+    void postKarmaStep() override {}
     // 0x0007f3d9
     void PostEditMove() override;
     // 0x0007d6dd

@@ -11,6 +11,20 @@ FLOAT McdSphereGetRadius(McdSphere* Sphere)
     return Sphere->Radius;
 }
 
+// 0x00186e90
+FLOAT McdCylinderGetHalfHeight(McdCylinder* Cylinder)
+{
+    return Cylinder->HalfHeight;
+}
+
+// 0x001875f0
+void McdBoxGetDimensions(McdBox* Box, FLOAT* X, FLOAT* Y, FLOAT* Z)
+{
+    *X = Box->Radii[0] + Box->Radii[0];
+    *Y = Box->Radii[1] + Box->Radii[1];
+    *Z = Box->Radii[2] + Box->Radii[2];
+}
+
 // 0x001b2820
 void McdConvexMeshSupportPoint(McdGeometryInstance* Instance, const FLOAT* Dir, FLOAT* Out)
 {
@@ -54,6 +68,144 @@ namespace
         Out[2] = TM[2] * In[0] + TM[6] * In[1] + TM[10] * In[2];
     }
 
+    // 0x001b5750. name invented. a point into the transform's frame.
+    void McdInverseTransformPoint(const FLOAT* TM, const FLOAT* In, FLOAT* Out)
+    {
+        const FLOAT D[3] = { In[0] - TM[12], In[1] - TM[13], In[2] - TM[14] };
+        Out[0] = D[2] * TM[2] + D[1] * TM[1] + D[0] * TM[0];
+        Out[1] = D[2] * TM[6] + D[1] * TM[5] + D[0] * TM[4];
+        Out[2] = D[2] * TM[10] + D[1] * TM[9] + D[0] * TM[8];
+    }
+
+    // 0x001ea4e0. name invented. the rate of change of the rotation Q (w first) turning at Omega.
+    void McdQuaternionDerivative(const FLOAT* Omega, const FLOAT* Q, FLOAT* Out)
+    {
+        Out[0] = (-(Omega[0] * Q[1]) - Q[2] * Omega[1] - Q[3] * Omega[2]) * 0.5f;
+        Out[1] = (Q[0] * Omega[0] + Q[3] * Omega[1] - Q[2] * Omega[2]) * 0.5f;
+        Out[2] = (Q[0] * Omega[1] + (Q[1] * Omega[2] - Q[3] * Omega[0])) * 0.5f;
+        Out[3] = (Q[0] * Omega[2] + (Q[2] * Omega[0] - Q[1] * Omega[1])) * 0.5f;
+    }
+
+    // 0x001e7510. name invented. two boxes moving at constant velocities without turning, tested on the 15 separating
+    // axes at the start and after MaxTime. false when one keeps them apart the whole time; otherwise Time is the
+    // latest an axis stops separating them (0 when they already overlap). callers also pass a buffer it never writes.
+    UBOOL McdBoxBoxSweep(const FLOAT* Radii1, const FLOAT* TM1, const FLOAT* V1, const FLOAT* Radii2, const FLOAT* TM2,
+        const FLOAT* V2, FLOAT MaxTime, FLOAT* Time)
+    {
+        const FLOAT D0[3] = { TM2[12] - TM1[12], TM2[13] - TM1[13], TM2[14] - TM1[14] };
+        *Time = 0.f;
+        FLOAT D1[3];
+        for (INT i = 0; i < 3; i++)
+            D1[i] = (V2[i] - V1[i]) * MaxTime + D0[i];
+        // the rotation between the boxes, and both offsets along box 1's axes
+        FLOAT C[3][3];
+        FLOAT AbsC[3][3];
+        FLOAT A0[3];
+        FLOAT A1[3];
+        for (INT i = 0; i < 3; i++)
+        {
+            const FLOAT* Axis = TM1 + i * 4;
+            for (INT j = 0; j < 3; j++)
+            {
+                const FLOAT* Other = TM2 + j * 4;
+                C[i][j] = Axis[0] * Other[0] + Axis[1] * Other[1] + Axis[2] * Other[2];
+                AbsC[i][j] = fabsf(C[i][j]);
+            }
+            A0[i] = D0[0] * Axis[0] + D0[1] * Axis[1] + D0[2] * Axis[2];
+            A1[i] = D1[0] * Axis[0] + D1[1] * Axis[1] + D1[2] * Axis[2];
+        }
+        // false when the axis separates them at both ends of the move; otherwise moves Time up to where it stops
+        auto Axis = [&](FLOAT Start, FLOAT End, FLOAT R) -> UBOOL
+        {
+            FLOAT T;
+            if (Start > R)
+            {
+                if (End > R)
+                    return 0;
+                T = ((R - Start) * MaxTime) / (End - Start);
+            }
+            else if (Start < -R)
+            {
+                if (End < -R)
+                    return 0;
+                T = -(((Start + R) * MaxTime) / (End - Start));
+            }
+            else
+                return 1;
+            if (T > *Time)
+                *Time = T;
+            return 1;
+        };
+        for (INT i = 0; i < 3; i++)
+        {
+            const FLOAT R = AbsC[i][0] * Radii2[0] + AbsC[i][1] * Radii2[1] + AbsC[i][2] * Radii2[2] + Radii1[i];
+            if (!Axis(A0[i], A1[i], R))
+                return 0;
+        }
+        for (INT j = 0; j < 3; j++)
+        {
+            const FLOAT* Other = TM2 + j * 4;
+            const FLOAT Start = D0[0] * Other[0] + D0[1] * Other[1] + D0[2] * Other[2];
+            const FLOAT End = D1[0] * Other[0] + D1[1] * Other[1] + D1[2] * Other[2];
+            const FLOAT R = AbsC[1][j] * Radii1[1] + AbsC[2][j] * Radii1[2] + AbsC[0][j] * Radii1[0] + Radii2[j];
+            if (!Axis(Start, End, R))
+                return 0;
+        }
+        // box 1's axis i crossed with box 2's axis j
+        for (INT i = 0; i < 3; i++)
+        {
+            const INT I1 = (i + 1) % 3;
+            const INT I2 = (i + 2) % 3;
+            for (INT j = 0; j < 3; j++)
+            {
+                const INT J1 = (j + 1) % 3;
+                const INT J2 = (j + 2) % 3;
+                const FLOAT Start = A0[I2] * C[I1][j] - A0[I1] * C[I2][j];
+                const FLOAT End = A1[I2] * C[I1][j] - A1[I1] * C[I2][j];
+                const FLOAT R = AbsC[I1][j] * Radii1[I2] + AbsC[I2][j] * Radii1[I1] + AbsC[i][J2] * Radii2[J1]
+                    + AbsC[i][J1] * Radii2[J2];
+                if (!Axis(Start, End, R))
+                    return 0;
+            }
+        }
+        return 1;
+    }
+
+    // 0x001b3b70. name invented. the plane's normal, z without a transform.
+    void McdPlaneGetNormal(McdGeometry*, const FLOAT* TM, FLOAT* Out)
+    {
+        if (TM)
+        {
+            Out[0] = TM[8];
+            Out[1] = TM[9];
+            Out[2] = TM[10];
+            return;
+        }
+        Out[0] = 0.f;
+        Out[1] = 0.f;
+        Out[2] = 1.f;
+    }
+
+    // 0x001b3bb0. name invented. how far P is above the plane.
+    FLOAT McdPlaneGetDistance(McdGeometry*, const FLOAT* TM, const FLOAT* P)
+    {
+        FLOAT N[3] = { 0.f, 0.f, 1.f };
+        if (TM)
+        {
+            N[0] = TM[8];
+            N[1] = TM[9];
+            N[2] = TM[10];
+        }
+        FLOAT D[3] = { P[0], P[1], P[2] };
+        if (TM)
+        {
+            D[0] -= TM[12];
+            D[1] -= TM[13];
+            D[2] -= TM[14];
+        }
+        return N[0] * D[0] + N[1] * D[1] + N[2] * D[2];
+    }
+
     // 0x001baba0. name invented. A's transform in B's frame.
     void McdMatrix4RelativeTransform(FLOAT* Out, const FLOAT* A, const FLOAT* B)
     {
@@ -69,6 +221,31 @@ namespace
     const FLOAT* McdBoxGetRadii(McdBox* Box)
     {
         return Box->Radii;
+    }
+
+    // 0x001b1660. checks a global at 0x004df59c that nothing sets, so it always says so.
+    void McdDefaultDebugDrawLine(const FLOAT*, const FLOAT*, FLOAT, FLOAT, FLOAT)
+    {
+        MeInfo(0, "Cannot draw debug line: No Debug Line Drawing Function Set.");
+    }
+
+    // 0x004327b0. nothing replaces the default.
+    void (*McdDebugDrawLine)(const FLOAT* From, const FLOAT* To, FLOAT R, FLOAT G, FLOAT B) = McdDefaultDebugDrawLine;
+
+    // each line of a unit shape scaled by Extent and put through the transform (name invented; inlined in each type's
+    // debug draw). Color's red, green and blue are its second to fourth floats.
+    void McdDebugDrawLines(const FLOAT (*Lines)[6], INT Count, const FLOAT* Extent, const FLOAT* TM, const FLOAT* Color)
+    {
+        for (INT i = 0; i < Count; i++)
+        {
+            FLOAT Ends[2][3];
+            for (INT e = 0; e < 2; e++)
+            {
+                const FLOAT P[3] = { Extent[0] * Lines[i][e * 3], Extent[1] * Lines[i][e * 3 + 1], Extent[2] * Lines[i][e * 3 + 2] };
+                McdTransformPoint(TM, P, Ends[e]);
+            }
+            McdDebugDrawLine(Ends[0], Ends[1], Color[1], Color[2], Color[3]);
+        }
     }
 
     // the box around a shape with these extents about the transform's origin, grown by the one at FinalTM if given
@@ -110,12 +287,6 @@ namespace
         });
     }
 
-    // 0x00186e90
-    FLOAT McdCylinderGetHalfHeight(McdCylinder* Cylinder)
-    {
-        return Cylinder->HalfHeight;
-    }
-
     // 0x001871b0. the sphere is centred on the cylinder.
     void McdCylinderGetBSphere(void* Geometry, void* Center, void* Radius)
     {
@@ -150,10 +321,28 @@ namespace
         return 0;
     }
 
+    // 0x003de790. both rims as octagons and four lines down the side.
+    const FLOAT McdCylinderLines[20][6] = {
+        { 0.f, -1.f, -1.f, 0.7071f, -0.7071f, -1.f }, { 0.7071f, -0.7071f, -1.f, 1.f, 0.f, -1.f },
+        { 1.f, 0.f, -1.f, 0.7071f, 0.7071f, -1.f }, { 0.7071f, 0.7071f, -1.f, 0.f, 1.f, -1.f },
+        { 0.f, 1.f, -1.f, -0.7071f, 0.7071f, -1.f }, { -0.7071f, 0.7071f, -1.f, -1.f, 0.f, -1.f },
+        { -1.f, 0.f, -1.f, -0.7071f, -0.7071f, -1.f }, { -0.7071f, -0.7071f, -1.f, 0.f, -1.f, -1.f },
+        { 0.f, -1.f, 1.f, 0.7071f, -0.7071f, 1.f }, { 0.7071f, -0.7071f, 1.f, 1.f, 0.f, 1.f },
+        { 1.f, 0.f, 1.f, 0.7071f, 0.7071f, 1.f }, { 0.7071f, 0.7071f, 1.f, 0.f, 1.f, 1.f },
+        { 0.f, 1.f, 1.f, -0.7071f, 0.7071f, 1.f }, { -0.7071f, 0.7071f, 1.f, -1.f, 0.f, 1.f },
+        { -1.f, 0.f, 1.f, -0.7071f, -0.7071f, 1.f }, { -0.7071f, -0.7071f, 1.f, 0.f, -1.f, 1.f },
+        { 0.f, -1.f, -1.f, 0.f, -1.f, 1.f }, { 0.f, 1.f, -1.f, 0.f, 1.f, 1.f },
+        { 1.f, 0.f, -1.f, 1.f, 0.f, 1.f }, { -1.f, 0.f, -1.f, -1.f, 0.f, 1.f },
+    };
+
     // 0x00187270
-    void McdCylinderDebugDraw(void*, void*, void*)
+    void McdCylinderDebugDraw(void* GeometryPtr, void* TM, void* Color)
     {
-        NOT_DECOMPILED(0x00187270);
+        McdCylinder* Cylinder = static_cast<McdCylinder*>(GeometryPtr);
+        if ((Cylinder->Base.TypeId & 0xff) != 4)
+            return;
+        const FLOAT Extent[3] = { Cylinder->Radius, Cylinder->Radius, Cylinder->HalfHeight };
+        McdDebugDrawLines(McdCylinderLines, 20, Extent, static_cast<FLOAT*>(TM), static_cast<FLOAT*>(Color));
     }
 
     // 0x001873e0. the end cap's rim point furthest along Dir; a direction across the axis gives the middle of the side.
@@ -242,10 +431,25 @@ namespace
         return 0;
     }
 
+    // 0x003de980. the twelve edges.
+    const FLOAT McdBoxLines[12][6] = {
+        { 1.f, -1.f, -1.f, 1.f, 1.f, -1.f }, { 1.f, 1.f, -1.f, 1.f, 1.f, 1.f }, { 1.f, 1.f, 1.f, 1.f, -1.f, 1.f },
+        { 1.f, -1.f, 1.f, 1.f, -1.f, -1.f }, { -1.f, -1.f, -1.f, -1.f, 1.f, -1.f }, { -1.f, 1.f, -1.f, -1.f, 1.f, 1.f },
+        { -1.f, 1.f, 1.f, -1.f, -1.f, 1.f }, { -1.f, -1.f, 1.f, -1.f, -1.f, -1.f }, { -1.f, -1.f, -1.f, 1.f, -1.f, -1.f },
+        { -1.f, 1.f, -1.f, 1.f, 1.f, -1.f }, { -1.f, 1.f, 1.f, 1.f, 1.f, 1.f }, { -1.f, -1.f, 1.f, 1.f, -1.f, 1.f },
+    };
+
     // 0x00187a80
-    void McdBoxDebugDraw(void*, void*, void*)
+    void McdBoxDebugDraw(void* GeometryPtr, void* TM, void* Color)
     {
-        NOT_DECOMPILED(0x00187a80);
+        McdBox* Box = static_cast<McdBox*>(GeometryPtr);
+        if ((Box->Base.TypeId & 0xff) != 2)
+            return;
+        // the full size halved
+        FLOAT Extent[3];
+        for (INT i = 0; i < 3; i++)
+            Extent[i] = (Box->Radii[i] + Box->Radii[i]) * 0.5f;
+        McdDebugDrawLines(McdBoxLines, 12, Extent, static_cast<FLOAT*>(TM), static_cast<FLOAT*>(Color));
     }
 
     // 0x00187c90. the centres' box first, then grown by the radius.
@@ -302,10 +506,30 @@ namespace
         return 0;
     }
 
+    // 0x003deab0. three great circles as octagons.
+    const FLOAT McdSphereLines[24][6] = {
+        { 0.f, 0.f, -1.f, 0.f, 0.7071f, -0.7071f }, { 0.f, 0.7071f, -0.7071f, 0.f, 1.f, 0.f },
+        { 0.f, 1.f, 0.f, 0.f, 0.7071f, 0.7071f }, { 0.f, 0.7071f, 0.7071f, 0.f, 0.f, 1.f },
+        { 0.f, 0.f, 1.f, 0.f, -0.7071f, 0.7071f }, { 0.f, -0.7071f, 0.7071f, 0.f, -1.f, 0.f },
+        { 0.f, -1.f, 0.f, 0.f, -0.7071f, -0.7071f }, { 0.f, -0.7071f, -0.7071f, 0.f, 0.f, -1.f },
+        { 0.f, 0.f, -1.f, 0.7071f, 0.f, -0.7071f }, { 0.7071f, 0.f, -0.7071f, 1.f, 0.f, 0.f },
+        { 1.f, 0.f, 0.f, 0.7071f, 0.f, 0.7071f }, { 0.7071f, 0.f, 0.7071f, 0.f, 0.f, 1.f },
+        { 0.f, 0.f, 1.f, -0.7071f, 0.f, 0.7071f }, { -0.7071f, 0.f, 0.7071f, -1.f, 0.f, 0.f },
+        { -1.f, 0.f, 0.f, -0.7071f, 0.f, -0.7071f }, { -0.7071f, 0.f, -0.7071f, 0.f, 0.f, -1.f },
+        { 0.f, -1.f, 0.f, 0.7071f, -0.7071f, 0.f }, { 0.7071f, -0.7071f, 0.f, 1.f, 0.f, 0.f },
+        { 1.f, 0.f, 0.f, 0.7071f, 0.7071f, 0.f }, { 0.7071f, 0.7071f, 0.f, 0.f, 1.f, 0.f },
+        { 0.f, 1.f, 0.f, -0.7071f, 0.7071f, 0.f }, { -0.7071f, 0.7071f, 0.f, -1.f, 0.f, 0.f },
+        { -1.f, 0.f, 0.f, -0.7071f, -0.7071f, 0.f }, { -0.7071f, -0.7071f, 0.f, 0.f, -1.f, 0.f },
+    };
+
     // 0x00187ee0
-    void McdSphereDebugDraw(void*, void*, void*)
+    void McdSphereDebugDraw(void* GeometryPtr, void* TM, void* Color)
     {
-        NOT_DECOMPILED(0x00187ee0);
+        McdSphere* Sphere = static_cast<McdSphere*>(GeometryPtr);
+        if ((Sphere->Base.TypeId & 0xff) != 1)
+            return;
+        const FLOAT Extent[3] = { Sphere->Radius, Sphere->Radius, Sphere->Radius };
+        McdDebugDrawLines(McdSphereLines, 24, Extent, static_cast<FLOAT*>(TM), static_cast<FLOAT*>(Color));
     }
 
     void McdGeometryDestroyDefault(void* Ptr);
@@ -456,10 +680,21 @@ namespace
         return 0;
     }
 
-    // 0x0018a810
-    void McdAggregateDebugDraw(void*, void*, void*)
+    // 0x0018a810. counts up to the number of elements in use, so a removed element's empty slot is drawn as a null
+    // geometry and the last ones are skipped.
+    void McdAggregateDebugDraw(void* GeometryPtr, void* TMPtr, void* Color)
     {
-        NOT_DECOMPILED(0x0018a810);
+        McdAggregate* Aggregate = static_cast<McdAggregate*>(GeometryPtr);
+        if ((Aggregate->Base.TypeId & 0xff) != 8)
+            return;
+        for (INT i = 0; i < Aggregate->UsedCount; i++)
+        {
+            McdGeometry* Geometry = i < Aggregate->ElementCount ? Aggregate->Elements[i].Geometry : nullptr;
+            const FLOAT* ElementTM = i < Aggregate->ElementCount ? Aggregate->Elements[i].TM : nullptr;
+            FLOAT TM[16];
+            MeMatrix4MultiplyMatrix(TM, ElementTM, static_cast<FLOAT*>(TMPtr));
+            McdGeometryDebugDraw(Geometry, TM, Color);
+        }
     }
 
     // 0x0018adb0. the sphyl's axis is the transform's z.
@@ -656,10 +891,15 @@ namespace
         return 0;
     }
 
+    // 0x004322c8
+    UBOOL GWarnTriangleListDebugDraw = 1;
+
     // 0x00196dd0
     void McdTriangleListDebugDraw(void*, void*, void*)
     {
-        NOT_DECOMPILED(0x00196dd0);
+        if (GWarnTriangleListDebugDraw)
+            MeWarning(0, "McdTriangleListDebugDraw: Don't know how to draw a TriangleList!");
+        GWarnTriangleListDebugDraw = 0;
     }
 
     // 0x001b3110. the centre of mass from the volume integrals, and the inertia of a unit mass about it.
@@ -769,29 +1009,207 @@ namespace
         return 0;
     }
 
+    // 0x004329b4
+    UBOOL GWarnPlaneDebugDraw = 1;
+
     // 0x001b3c20
     void McdPlaneDebugDraw(void*, void*, void*)
     {
-        NOT_DECOMPILED(0x001b3c20);
+        if (GWarnPlaneDebugDraw)
+            MeWarning(0, "McdPlaneDebugDraw: Don't know how to draw a plane!");
+        GWarnPlaneDebugDraw = 0;
     }
 
-    // 0x0018a350
-    INT McdAggregateIntersect(McdModelPair*, McdIntersectResult*)
+    // 0x001b1440. name invented. whether the two instances' boxes overlap.
+    UBOOL McdGeometryInstanceBoxesOverlap(const McdGeometryInstance* A, const McdGeometryInstance* B)
     {
-        NOT_DECOMPILED(0x0018a350);
-        return 0;
+        return A->Min[0] < B->Max[0] && B->Min[0] < A->Max[0] && A->Min[1] < B->Max[1] && B->Min[1] < A->Max[1]
+            && A->Min[2] < B->Max[2] && B->Min[2] < A->Max[2];
     }
 
-    // 0x0018a640
-    void McdAggregateTypeFunction()
+    // 0x0018a350. the aggregate (model 1) tested element by element against model 2 through a copy of the model.
+    // only Touch reaches the caller: the contacts go to a buffer of its own and the count stays 0. the Xbox leaves the
+    // rest of the copied pair and result unset (zeroed here), and sums each test's normal times its contact count
+    // without using it.
+    INT McdAggregateIntersect(McdModelPair* Pair, McdIntersectResult* Result)
     {
-        NOT_DECOMPILED(0x0018a640);
+        McdGeometryInstance* Instance1 = &Pair->Model1->Instance;
+        McdAggregate* Aggregate = reinterpret_cast<McdAggregate*>(Instance1->Geometry);
+        Result->Touch = 0;
+        Result->ContactCount = 0;
+        McdModel Model = *Pair->Model1;
+        McdModelPair ElementPair = {};
+        ElementPair.Model1 = &Model;
+        ElementPair.Model2 = Pair->Model2;
+        ElementPair.Request = Pair->Request;
+        McdIntersectResult ElementResult = {};
+        ElementResult.Pair = &ElementPair;
+        McdGeometryInstance* Instance2 = &Pair->Model2->Instance;
+        McdGeometryInstance* Child = Instance1->Child;
+        McdContact Contacts[400];
+        INT Count = 0;
+        FLOAT TM[16];
+        for (INT i = 0; i < Aggregate->ElementCount; i++, Child = Child->Next)
+        {
+            if (!Aggregate->Elements[i].Geometry || !McdGeometryInstanceBoxesOverlap(Instance2, Child))
+                continue;
+            Model.Instance = *Child;
+            if (!Model.Instance.TM)
+            {
+                Model.Instance.TM = TM;
+                MeMatrix4MultiplyMatrix(TM, Aggregate->Elements[i].TM, Instance1->TM);
+            }
+            ElementResult.Contacts = &Contacts[Count];
+            ElementResult.ContactMaxCount = 400 - Count;
+            ElementResult.Touch = 0;
+            McdHello(&ElementPair);
+            McdIntersect(&ElementPair, &ElementResult);
+            McdGoodbye(&ElementPair);
+            if (!ElementResult.Touch)
+                continue;
+            Result->Touch = 1;
+            // triangle lists and aggregates name their own elements
+            const INT Type = McdModelGetGeometryType(&Model);
+            const UBOOL SetElement = Type != 6 && Type != 8;
+            McdContact* C = ElementResult.Contacts;
+            if (ElementPair.Model2 == Pair->Model2)
+            {
+                if (SetElement)
+                    for (INT j = 0; j < ElementResult.ContactCount; j++)
+                        C[j].Element1 = Child;
+            }
+            else
+            {
+                // hello swapped the models
+                for (INT k = 0; k < 3; k++)
+                    ElementResult.Normal[k] *= -1.f;
+                for (INT j = 0; j < ElementResult.ContactCount; j++)
+                {
+                    for (INT k = 0; k < 3; k++)
+                        C[j].Normal[k] *= -1.f;
+                    C[j].Element2 = C[j].Element1;
+                    if (SetElement)
+                        C[j].Element1 = Child;
+                }
+            }
+            Count += ElementResult.ContactCount;
+        }
+        return Result->Touch;
     }
 
-    // 0x001b5810
-    void McdConvexMeshTypeFunction()
+    // 0x0018a640. the nearest hit over the elements, each tested through a copy of the model. the result names the
+    // aggregate's model.
+    INT McdAggregateLineSegIntersect(McdModel* Model, const FLOAT* P0, const FLOAT* P1, McdLineSegResult* Result)
     {
-        NOT_DECOMPILED(0x001b5810);
+        McdAggregate* Aggregate = reinterpret_cast<McdAggregate*>(McdModelGetGeometry(Model));
+        McdGeometryInstance* Instance = &Model->Instance;
+        McdModelGetTransformPtr(Model);
+        Result->Distance = FLT_MAX;
+        McdModel Element = *Model;
+        McdGeometryInstance* Child = Instance->Child;
+        FLOAT TM[16];
+        for (INT i = 0; i < Aggregate->ElementCount; i++, Child = Child->Next)
+        {
+            if (!Aggregate->Elements[i].Geometry)
+                continue;
+            Element.Instance = *Child;
+            if (!Element.Instance.TM)
+            {
+                Element.Instance.TM = TM;
+                MeMatrix4MultiplyMatrix(TM, Aggregate->Elements[i].TM, Instance->TM);
+            }
+            McdLineSegResult Hit;
+            if (McdLineSegIntersect(&Element, P0, P1, &Hit) && Hit.Distance < Result->Distance)
+            {
+                for (INT k = 0; k < 3; k++)
+                {
+                    Result->Normal[k] = Hit.Normal[k];
+                    Result->Position[k] = Hit.Position[k];
+                }
+                Result->Model = Model;
+                Result->Distance = Hit.Distance;
+            }
+        }
+        return Result->Distance != FLT_MAX;
+    }
+
+    // 0x001b5810. the segment clipped against each face plane. a start inside reports where it leaves, through the
+    // exit face, and only when that is within the segment.
+    INT McdConvexMeshLineSegIntersect(McdModel* Model, const FLOAT* P0, const FLOAT* P1, McdLineSegResult* Result)
+    {
+        McdConvexMesh* Mesh = reinterpret_cast<McdConvexMesh*>(McdModelGetGeometry(Model));
+        const FLOAT* TM = McdModelGetTransformPtr(Model);
+        FLOAT L0[3];
+        FLOAT L1[3];
+        McdInverseTransformPoint(TM, P0, L0);
+        McdInverseTransformPoint(TM, P1, L1);
+        FLOAT D[3] = { L1[0] - L0[0], L1[1] - L0[1], L1[2] - L0[2] };
+        const FLOAT Length = sqrtf(D[2] * D[2] + D[1] * D[1] + D[0] * D[0]);
+        if (Length != 0.f)
+        {
+            const FLOAT Inv = 1.f / Length;
+            D[0] *= Inv;
+            D[1] *= Inv;
+            D[2] *= Inv;
+        }
+        const McdConvexHull* Hull = &Mesh->Hull;
+        FLOAT Exit = Length;
+        FLOAT Enter = -1e20f;
+        INT EnterFace = 0;
+        INT ExitFace = 0;
+        for (INT i = 0; i < Hull->NumFaces; i++)
+        {
+            const FLOAT* N = Hull->Faces[i].Normal;
+            const FLOAT* V = McdConvexHullGetFaceVertex(Hull, i, 0);
+            const FLOAT Denom = D[0] * N[0] + D[2] * N[2] + D[1] * N[1];
+            const FLOAT Num = (L0[0] * N[0] + L0[2] * N[2] + L0[1] * N[1]) - (V[2] * N[2] + V[1] * N[1] + V[0] * N[0]);
+            if (Enter > Exit)
+                return 0;
+            if (fabsf(Denom) < 1e-6f)
+            {
+                // parallel: outside this face misses
+                if (Num > 0.f)
+                    return 0;
+                continue;
+            }
+            const FLOAT T = -(Num / Denom);
+            if (Denom < 0.f)
+            {
+                if (T > Exit)
+                    return 0;
+                if (T > Enter)
+                {
+                    Enter = T;
+                    EnterFace = i;
+                }
+            }
+            else
+            {
+                if (T < 0.f)
+                    return 0;
+                if (T < Exit)
+                {
+                    Exit = T;
+                    ExitFace = i;
+                }
+            }
+        }
+        INT Face = EnterFace;
+        FLOAT T = Enter;
+        if (Enter < 0.f)
+        {
+            if (Exit >= Length)
+                return 0;
+            Face = ExitFace;
+            T = Exit;
+        }
+        const FLOAT S = T / Length;
+        for (INT i = 0; i < 3; i++)
+            Result->Position[i] = (P1[i] - P0[i]) * S + P0[i];
+        Result->Distance = T;
+        McdTransformVector(TM, Hull->Faces[Face].Normal, Result->Normal);
+        Result->Model = Model;
+        return 1;
     }
 
     // 0x001b7e00. the capsule (model 1) against the plane's z axis: a contact under the capsule's lower end, and a
@@ -2282,10 +2700,140 @@ namespace
         return Result->Touch;
     }
 
-    // 0x001ba6b0
-    void McdSphylTypeFunction()
+    // 0x001ba550. name invented. where the ray from Origin along the unit Dir enters the sphere within Length. a start
+    // inside hits at distance 0 with the normal left as it was.
+    UBOOL McdSphereRayIntersect(const FLOAT* Center, FLOAT Radius, const FLOAT* Origin, const FLOAT* Dir, FLOAT Length,
+        McdLineSegResult* Result)
     {
-        NOT_DECOMPILED(0x001ba6b0);
+        const FLOAT RadiusSquared = Radius * Radius;
+        const FLOAT V[3] = { Center[0] - Origin[0], Center[1] - Origin[1], Center[2] - Origin[2] };
+        FLOAT DistanceSquared = V[2] * V[2] + V[1] * V[1] + V[0] * V[0];
+        const FLOAT T = V[1] * Dir[1] + V[2] * Dir[2] + V[0] * Dir[0];
+        if (DistanceSquared < RadiusSquared)
+        {
+            Result->Distance = 0.f;
+            Result->Position[0] = Origin[0];
+            Result->Position[1] = Origin[1];
+            Result->Position[2] = Origin[2];
+            return 1;
+        }
+        if (T < 0.f && DistanceSquared > RadiusSquared)
+            return 0;
+        const FLOAT MissSquared = DistanceSquared - T * T;
+        if (MissSquared > RadiusSquared)
+            return 0;
+        // an end past the sphere's centre must still be inside it
+        const FLOAT Past = T - Length;
+        if (Past > 0.f && RadiusSquared - MissSquared < Past * Past)
+            return 0;
+        const FLOAT Hit = T - sqrtf(RadiusSquared - MissSquared);
+        Result->Distance = Hit;
+        for (INT i = 0; i < 3; i++)
+            Result->Position[i] = Hit * Dir[i] + Origin[i];
+        const FLOAT InvRadius = 1.f / Radius;
+        for (INT i = 0; i < 3; i++)
+            Result->Normal[i] = (Result->Position[i] - Center[i]) * InvRadius;
+        return 1;
+    }
+
+    // 0x001ba6b0. the end spheres the segment reaches past, then the side. a start inside the side part hits there
+    // with the Xbox leaving the distance and normal unset (zero here unless an end sphere test wrote them).
+    INT McdSphylLineSegIntersect(McdModel* Model, const FLOAT* P0, const FLOAT* P1, McdLineSegResult* Result)
+    {
+        McdSphyl* Sphyl = reinterpret_cast<McdSphyl*>(McdModelGetGeometry(Model));
+        const FLOAT* TM = McdModelGetTransformPtr(Model);
+        FLOAT L0[3];
+        FLOAT L1[3];
+        McdInverseTransformPoint(TM, P0, L0);
+        McdInverseTransformPoint(TM, P1, L1);
+        const FLOAT H = Sphyl->HalfHeight;
+        UBOOL Top = 0;
+        UBOOL Bottom = 0;
+        UBOOL Side = 0;
+        if (L0[2] >= H)
+        {
+            Top = 1;
+            if (L1[2] < H)
+            {
+                Side = 1;
+                Bottom = L1[2] < -H;
+            }
+        }
+        else if (L0[2] >= -H)
+        {
+            Side = 1;
+            Top = L1[2] >= H;
+            Bottom = L1[2] < -H;
+        }
+        else
+        {
+            Bottom = 1;
+            if (L1[2] >= -H)
+            {
+                Side = 1;
+                Top = L1[2] >= H;
+            }
+        }
+        FLOAT D[3] = { L1[0] - L0[0], L1[1] - L0[1], L1[2] - L0[2] };
+        FLOAT Center[3] = { 0.f, 0.f, 0.f };
+        const FLOAT Length = MeVector3Normalize(D);
+        McdLineSegResult Hit = {};
+        UBOOL Found = 0;
+        if (Top)
+        {
+            Center[2] = H;
+            Found = McdSphereRayIntersect(Center, Sphyl->Radius, L0, D, Length, &Hit);
+            if (Found && Hit.Position[2] < H)
+                Found = 0;
+        }
+        if (Bottom && !Found)
+        {
+            Center[2] = -H;
+            Found = McdSphereRayIntersect(Center, Sphyl->Radius, L0, D, Length, &Hit);
+            if (Found && -H < Hit.Position[2])
+                Found = 0;
+        }
+        if (!Side)
+        {
+            if (!Found)
+                return 0;
+        }
+        else if (!Found)
+        {
+            const FLOAT Rho = L0[1] * L0[1] + L0[0] * L0[0];
+            const FLOAT RadiusSquared = Sphyl->Radius * Sphyl->Radius;
+            if (Rho <= RadiusSquared && L0[2] <= H && -H <= L0[2])
+            {
+                Hit.Position[0] = L0[0];
+                Hit.Position[1] = L0[1];
+                Hit.Position[2] = L0[2];
+            }
+            else
+            {
+                const FLOAT A = D[1] * D[1] + D[0] * D[0];
+                const FLOAT B = (L0[1] * D[1] + L0[0] * D[0]) * 2.f;
+                const FLOAT Discriminant = B * B - (Rho - RadiusSquared) * A * 4.f;
+                if (Discriminant < 0.f || fabsf(A) <= 1e-12f)
+                    return 0;
+                const FLOAT T = (-B - sqrtf(Discriminant)) / (A + A);
+                const FLOAT Z = T * D[2] + L0[2];
+                if (T <= 0.f || T >= Length || Z > H || -H > Z)
+                    return 0;
+                Hit.Distance = T;
+                Hit.Position[0] = T * D[0] + L0[0];
+                Hit.Position[1] = T * D[1] + L0[1];
+                Hit.Position[2] = Z;
+                Hit.Normal[0] = Hit.Position[0];
+                Hit.Normal[1] = Hit.Position[1];
+                Hit.Normal[2] = 0.f;
+                MeVector3Normalize(Hit.Normal);
+            }
+            Found = 1;
+        }
+        McdTransformPoint(TM, Hit.Position, Result->Position);
+        McdTransformVector(TM, Hit.Normal, Result->Normal);
+        Result->Distance = Hit.Distance;
+        return Found;
     }
 
     // the next axis after I, wrapping from z to x
@@ -3348,22 +3896,55 @@ namespace
         return Result->Touch;
     }
 
-    // 0x001be800
-    void McdCylinderTypeFunction()
+    // the half width the safe time tests give a cylinder or sphere of this radius as a box (name invented)
+    inline FLOAT McdSafeTimeBoxRadius(FLOAT Radius)
     {
-        NOT_DECOMPILED(0x001be800);
+        return 2.f / (sqrtf(2.f) + 1.f) * Radius;
     }
 
-    // 0x001bf2f0
-    void McdCylinderCylinderUnknownC()
+    // 0x001bf2f0. both cylinders as boxes. the second box takes the first cylinder's size too.
+    INT McdCylinderCylinderSafeTime(McdModelPair* Pair, FLOAT MaxTime, McdSafeTimeResult* Result)
     {
-        NOT_DECOMPILED(0x001bf2f0);
+        Result->Pair = Pair;
+        Result->Time = MaxTime;
+        McdCylinder* Cylinder = reinterpret_cast<McdCylinder*>(McdModelGetGeometry(Pair->Model1));
+        McdModelGetGeometry(Pair->Model2);
+        const FLOAT* V1 = McdModelGetLinearVelocityPtr(Pair->Model1);
+        const FLOAT* V2 = McdModelGetLinearVelocityPtr(Pair->Model2);
+        const FLOAT W1 = McdSafeTimeBoxRadius(McdSphereGetRadius(reinterpret_cast<McdSphere*>(Cylinder)));
+        const FLOAT H1 = McdCylinderGetHalfHeight(Cylinder);
+        const FLOAT W2 = McdSafeTimeBoxRadius(McdSphereGetRadius(reinterpret_cast<McdSphere*>(Cylinder)));
+        const FLOAT H2 = McdCylinderGetHalfHeight(Cylinder);
+        const FLOAT* TM1 = McdModelGetTransformPtr(Pair->Model1);
+        const FLOAT* TM2 = McdModelGetTransformPtr(Pair->Model2);
+        const FLOAT Radii1[3] = { W1, W1, H1 };
+        const FLOAT Radii2[3] = { W2, W2, H2 };
+        FLOAT Time;
+        const UBOOL Hit = McdBoxBoxSweep(Radii1, TM1, V1, Radii2, TM2, V2, MaxTime, &Time);
+        Result->Time = Hit ? Time : MaxTime;
+        return Hit;
     }
 
-    // 0x001c1e80
-    void McdCylinderSphereUnknownC()
+    // 0x001c1e80. the cylinder and the sphere as boxes.
+    INT McdCylinderSphereSafeTime(McdModelPair* Pair, FLOAT MaxTime, McdSafeTimeResult* Result)
     {
-        NOT_DECOMPILED(0x001c1e80);
+        Result->Pair = Pair;
+        Result->Time = MaxTime;
+        McdCylinder* Cylinder = reinterpret_cast<McdCylinder*>(McdModelGetGeometry(Pair->Model1));
+        McdSphere* Sphere = reinterpret_cast<McdSphere*>(McdModelGetGeometry(Pair->Model2));
+        const FLOAT* V1 = McdModelGetLinearVelocityPtr(Pair->Model1);
+        const FLOAT* V2 = McdModelGetLinearVelocityPtr(Pair->Model2);
+        const FLOAT W1 = McdSafeTimeBoxRadius(McdSphereGetRadius(reinterpret_cast<McdSphere*>(Cylinder)));
+        const FLOAT H1 = McdCylinderGetHalfHeight(Cylinder);
+        const FLOAT W2 = McdSafeTimeBoxRadius(McdSphereGetRadius(Sphere));
+        const FLOAT* TM1 = McdModelGetTransformPtr(Pair->Model1);
+        const FLOAT* TM2 = McdModelGetTransformPtr(Pair->Model2);
+        const FLOAT Radii1[3] = { W1, W1, H1 };
+        const FLOAT Radii2[3] = { W2, W2, W2 };
+        FLOAT Time;
+        const UBOOL Hit = McdBoxBoxSweep(Radii1, TM1, V1, Radii2, TM2, V2, MaxTime, &Time);
+        Result->Time = Hit ? Time : MaxTime;
+        return Hit;
     }
 
     // 0x001b5710. name invented. normalizes V unless it is zero; returns its length.
@@ -3378,6 +3959,104 @@ namespace
             V[2] = Inverse * V[2];
         }
         return Length;
+    }
+
+    // 0x001be800. the nearest of the end caps and the side, with T a fraction of the segment. a start inside hits at
+    // distance 0 with the z axis as its normal.
+    INT McdCylinderLineSegIntersect(McdModel* Model, const FLOAT* P0, const FLOAT* P1, McdLineSegResult* Result)
+    {
+        const FLOAT* TM = McdModelGetTransformPtr(Model);
+        McdCylinder* Cylinder = reinterpret_cast<McdCylinder*>(McdModelGetGeometry(Model));
+        const FLOAT Radius = McdSphereGetRadius(reinterpret_cast<McdSphere*>(Cylinder));
+        const FLOAT H = McdCylinderGetHalfHeight(Cylinder);
+        if (H < 1e-6f)
+            return 0;
+        FLOAT L0[3];
+        FLOAT L1[3];
+        McdInverseTransformPoint(TM, P0, L0);
+        McdInverseTransformPoint(TM, P1, L1);
+        const FLOAT D[3] = { L1[0] - L0[0], L1[1] - L0[1], L1[2] - L0[2] };
+        FLOAT Best = FLT_MAX;
+        FLOAT N[3] = { 0.f, 0.f, 0.f };
+        const FLOAT Rho = L0[1] * L0[1] + L0[0] * L0[0];
+        const FLOAT RadiusSquared = Radius * Radius;
+        if (Rho <= RadiusSquared && L0[2] <= H && -H <= L0[2])
+        {
+            Best = 0.f;
+            N[2] = 1.f;
+        }
+        else
+        {
+            // the end caps
+            if (fabsf(D[2]) > 1e-6f)
+            {
+                const FLOAT Inv = 1.f / D[2];
+                FLOAT T = (H - L0[2]) * Inv;
+                if (T >= 0.f && T < FLT_MAX)
+                {
+                    const FLOAT Y = T * D[1] + L0[1];
+                    const FLOAT X = T * D[0] + L0[0];
+                    if (X * X + Y * Y <= RadiusSquared)
+                    {
+                        Best = T;
+                        N[2] = 1.f;
+                    }
+                }
+                T = (-H - L0[2]) * Inv;
+                if (T >= 0.f && T < Best)
+                {
+                    const FLOAT Y = T * D[1] + L0[1];
+                    const FLOAT X = T * D[0] + L0[0];
+                    if (X * X + Y * Y <= RadiusSquared)
+                    {
+                        Best = T;
+                        N[2] = -1.f;
+                    }
+                }
+            }
+            // the side
+            const FLOAT A = D[1] * D[1] + D[0] * D[0];
+            const FLOAT B = (D[1] * L0[1] + D[0] * L0[0]) * 2.f;
+            const FLOAT Discriminant = B * B - (Rho - RadiusSquared) * A * 4.f;
+            if (Discriminant >= 0.f && fabsf(A) > 1e-12f)
+            {
+                const FLOAT Root = sqrtf(Discriminant);
+                const FLOAT TwoA = A + A;
+                FLOAT T = (Root - B) / TwoA;
+                if (T >= 0.f && T < Best)
+                {
+                    const FLOAT Z = D[2] * T + L0[2];
+                    if (Z <= H && Z >= -H)
+                    {
+                        Best = T;
+                        N[2] = 0.f;
+                    }
+                }
+                T = (-B - Root) / TwoA;
+                if (T >= 0.f && T < Best)
+                {
+                    const FLOAT Z = D[2] * T + L0[2];
+                    if (Z <= H && Z >= -H)
+                    {
+                        Best = T;
+                        N[2] = 0.f;
+                    }
+                }
+            }
+            if (Best >= 1.f)
+                return 0;
+        }
+        const FLOAT Local[3] = { D[0] * Best + L0[0], D[1] * Best + L0[1], D[2] * Best + L0[2] };
+        McdTransformPoint(TM, Local, Result->Position);
+        Result->Distance = sqrtf(D[2] * D[2] + D[1] * D[1] + D[0] * D[0]) * Best;
+        if (N[2] == 0.f)
+        {
+            N[0] = Local[0];
+            N[1] = Local[1];
+            McdVector3NormalizeLength(N);
+        }
+        McdTransformVector(TM, N, Result->Normal);
+        return 1;
     }
 
     // 0x001c1c20. name invented. a sphere at Center in the cylinder's frame against the cylinder: the deepest of its
@@ -3494,34 +4173,240 @@ namespace
         return 1;
     }
 
-    // 0x001c3090
-    void McdBoxCylinderUnknownC()
+    // 0x001c3090. the cylinder as a box.
+    INT McdBoxCylinderSafeTime(McdModelPair* Pair, FLOAT MaxTime, McdSafeTimeResult* Result)
     {
-        NOT_DECOMPILED(0x001c3090);
+        Result->Pair = Pair;
+        Result->Time = MaxTime;
+        McdBox* Box = reinterpret_cast<McdBox*>(McdModelGetGeometry(Pair->Model1));
+        McdCylinder* Cylinder = reinterpret_cast<McdCylinder*>(McdModelGetGeometry(Pair->Model2));
+        const FLOAT* V1 = McdModelGetLinearVelocityPtr(Pair->Model1);
+        const FLOAT* V2 = McdModelGetLinearVelocityPtr(Pair->Model2);
+        const FLOAT W = McdSafeTimeBoxRadius(McdSphereGetRadius(reinterpret_cast<McdSphere*>(Cylinder)));
+        const FLOAT H = McdCylinderGetHalfHeight(Cylinder);
+        const FLOAT* TM1 = McdModelGetTransformPtr(Pair->Model1);
+        const FLOAT* TM2 = McdModelGetTransformPtr(Pair->Model2);
+        const FLOAT Radii2[3] = { W, W, H };
+        FLOAT Time;
+        const UBOOL Hit = McdBoxBoxSweep(McdBoxGetRadii(Box), TM1, V1, Radii2, TM2, V2, MaxTime, &Time);
+        Result->Time = Hit ? Time : MaxTime;
+        return Hit;
     }
 
-    // 0x001c4990
-    void McdSphereTypeFunction()
+    // 0x001c4990. a start inside the sphere hits at distance 0.
+    INT McdSphereLineSegIntersect(McdModel* Model, const FLOAT* P0, const FLOAT* P1, McdLineSegResult* Result)
     {
-        NOT_DECOMPILED(0x001c4990);
+        McdSphere* Sphere = reinterpret_cast<McdSphere*>(McdModelGetGeometry(Model));
+        const FLOAT* TM = McdModelGetTransformPtr(Model);
+        const FLOAT C[3] = { TM[12], TM[13], TM[14] };
+        const FLOAT Radius = McdSphereGetRadius(Sphere);
+        const FLOAT RadiusSquared = Radius * Radius;
+        const FLOAT D[3] = { P1[0] - P0[0], P1[1] - P0[1], P1[2] - P0[2] };
+        const FLOAT Length = sqrtf(D[0] * D[0] + D[1] * D[1] + D[2] * D[2]);
+        if (Length < 1e-6f)
+            return 0;
+        const FLOAT InvLength = Length != 0.f ? 1.f / Length : 0.f;
+        const FLOAT V[3] = { C[0] - P0[0], C[1] - P0[1], C[2] - P0[2] };
+        FLOAT T = V[0] * D[0] * InvLength + V[1] * D[1] * InvLength + D[2] * InvLength * V[2];
+        const FLOAT DistanceSquared = V[0] * V[0] + V[1] * V[1] + V[2] * V[2];
+        if (DistanceSquared < RadiusSquared)
+        {
+            Result->Distance = 0.f;
+            Result->Position[0] = P0[0];
+            Result->Position[1] = P0[1];
+            Result->Position[2] = P0[2];
+            return 1;
+        }
+        if (T < 0.f && DistanceSquared > RadiusSquared)
+            return 0;
+        const FLOAT MissSquared = DistanceSquared - T * T;
+        if (MissSquared > RadiusSquared)
+            return 0;
+        T -= sqrtf(RadiusSquared - MissSquared);
+        if (T > Length)
+            return 0;
+        for (INT i = 0; i < 3; i++)
+            Result->Position[i] = D[i] * InvLength * T + P0[i];
+        const FLOAT InvRadius = McdSafeReciprocal(Radius);
+        for (INT i = 0; i < 3; i++)
+            Result->Normal[i] = (Result->Position[i] - C[i]) * InvRadius;
+        Result->Distance = T;
+        return 1;
     }
 
-    // 0x001c4bd0
-    void McdPlaneTypeFunction()
+    // 0x001c4bd0. the half space under the plane's z axis; a start under it hits at distance 0.
+    INT McdPlaneLineSegIntersect(McdModel* Model, const FLOAT* P0, const FLOAT* P1, McdLineSegResult* Result)
     {
-        NOT_DECOMPILED(0x001c4bd0);
+        McdModelGetGeometry(Model);
+        const FLOAT* TM = McdModelGetTransformPtr(Model);
+        const FLOAT A[3] = { P0[0] - TM[12], P0[1] - TM[13], P0[2] - TM[14] };
+        FLOAT Local[3] = {
+            A[0] * TM[0] + A[1] * TM[1] + A[2] * TM[2],
+            A[0] * TM[4] + A[1] * TM[5] + A[2] * TM[6],
+            A[0] * TM[8] + A[1] * TM[9] + A[2] * TM[10],
+        };
+        const FLOAT B[3] = { P1[0] - TM[12], P1[1] - TM[13], P1[2] - TM[14] };
+        const FLOAT Z1 = B[0] * TM[8] + B[1] * TM[9] + B[2] * TM[10];
+        const FLOAT Z0 = Local[2];
+        if (Z0 > 0.f && Z1 > 0.f)
+            return 0;
+        if (Z0 < 0.f)
+        {
+            Result->Position[0] = P0[0];
+            Result->Position[1] = P0[1];
+            Result->Position[2] = P0[2];
+            Result->Normal[0] = TM[8];
+            Result->Normal[1] = TM[9];
+            Result->Normal[2] = TM[10];
+            Result->Distance = 0.f;
+            return 1;
+        }
+        const FLOAT DX = (B[1] * TM[1] + B[0] * TM[0] + B[2] * TM[2]) - Local[0];
+        const FLOAT DY = (B[0] * TM[4] + B[1] * TM[5] + B[2] * TM[6]) - Local[1];
+        const FLOAT DZ = Z1 - Z0;
+        if (fabsf(DZ) < 1e-6f && Z0 > 0.f)
+            return 0;
+        const FLOAT S = -(Z0 / DZ);
+        Local[0] = DX * S + Local[0];
+        Local[1] = DY * S + Local[1];
+        Local[2] = 0.f;
+        McdTransformPoint(TM, Local, Result->Position);
+        Result->Normal[0] = TM[8];
+        Result->Normal[1] = TM[9];
+        Result->Normal[2] = TM[10];
+        Result->Distance = sqrtf(DX * DX + DY * DY + DZ * DZ) * S;
+        return 1;
     }
 
-    // 0x001c4e30
-    void McdBoxTypeFunction()
+    // 0x001c47a0. name invented. where the ray from Origin along Dir enters the box Min..Max, with the face's axis and
+    // whether it is the Min side. 2 when the origin is inside (T 0), 1 for a hit, 0 for a miss.
+    INT McdBoxRayIntersect(const FLOAT* Min, const FLOAT* Max, const FLOAT* Origin, const FLOAT* Dir, FLOAT* Hit, FLOAT* T,
+        SWORD* Face)
     {
-        NOT_DECOMPILED(0x001c4e30);
+        enum { Above, Below, Between };
+        INT Side[3];
+        FLOAT Plane[3];
+        UBOOL Inside = 1;
+        for (INT i = 0; i < 3; i++)
+        {
+            if (Origin[i] < Min[i])
+            {
+                Side[i] = Below;
+                Plane[i] = Min[i];
+                Inside = 0;
+            }
+            else if (Origin[i] > Max[i])
+            {
+                Side[i] = Above;
+                Plane[i] = Max[i];
+                Inside = 0;
+            }
+            else
+                Side[i] = Between;
+        }
+        if (Inside)
+        {
+            Hit[0] = Origin[0];
+            Hit[1] = Origin[1];
+            Hit[2] = Origin[2];
+            *T = 0.f;
+            return 2;
+        }
+        FLOAT MaxT[3];
+        for (INT i = 0; i < 3; i++)
+            MaxT[i] = Side[i] == Between || Dir[i] == 0.f ? -1.f : (Plane[i] - Origin[i]) / Dir[i];
+        INT Axis = MaxT[0] < MaxT[1];
+        if (MaxT[Axis] < MaxT[2])
+            Axis = 2;
+        if (MaxT[Axis] < 0.f)
+            return 0;
+        for (INT i = 0; i < 3; i++)
+        {
+            if (i == Axis)
+                Hit[i] = Plane[i];
+            else
+            {
+                Hit[i] = Dir[i] * MaxT[Axis] + Origin[i];
+                if (Hit[i] < Min[i] || Hit[i] > Max[i])
+                    return 0;
+            }
+        }
+        Face[0] = static_cast<SWORD>(Axis);
+        Face[1] = Side[Axis] == Below;
+        *T = MaxT[Axis];
+        return 1;
     }
 
-    // 0x001e91b0
-    void McdSpherePlaneUnknownC()
+    // 0x001c4e30. a start inside the box hits at distance 0 with the normal left as it was.
+    INT McdBoxLineSegIntersect(McdModel* Model, const FLOAT* P0, const FLOAT* P1, McdLineSegResult* Result)
     {
-        NOT_DECOMPILED(0x001e91b0);
+        McdBox* Box = reinterpret_cast<McdBox*>(McdModelGetGeometry(Model));
+        const FLOAT* TM = McdModelGetTransformPtr(Model);
+        const FLOAT A[3] = { P0[0] - TM[12], P0[1] - TM[13], P0[2] - TM[14] };
+        const FLOAT Local0[3] = {
+            A[1] * TM[1] + A[2] * TM[2] + A[0] * TM[0],
+            A[0] * TM[4] + A[1] * TM[5] + A[2] * TM[6],
+            A[0] * TM[8] + A[1] * TM[9] + A[2] * TM[10],
+        };
+        const FLOAT B[3] = { P1[0] - TM[12], P1[1] - TM[13], P1[2] - TM[14] };
+        const FLOAT Local1[3] = {
+            B[2] * TM[2] + B[1] * TM[1] + B[0] * TM[0],
+            B[0] * TM[4] + B[1] * TM[5] + B[2] * TM[6],
+            B[0] * TM[8] + B[1] * TM[9] + B[2] * TM[10],
+        };
+        const FLOAT* Radii = McdBoxGetRadii(Box);
+        const FLOAT Max[3] = { Radii[0], Radii[1], Radii[2] };
+        const FLOAT Min[3] = { -Radii[0], -Radii[1], -Radii[2] };
+        FLOAT Dir[3] = { Local1[0] - Local0[0], Local1[1] - Local0[1], Local1[2] - Local0[2] };
+        const FLOAT Length = sqrtf(Dir[0] * Dir[0] + Dir[1] * Dir[1] + Dir[2] * Dir[2]);
+        if (Length < 1e-6f)
+            return 0;
+        const FLOAT InvLength = Length != 0.f ? 1.f / Length : 0.f;
+        for (INT i = 0; i < 3; i++)
+            Dir[i] *= InvLength;
+        FLOAT Hit[3];
+        FLOAT T;
+        SWORD Face[2];
+        const INT Found = McdBoxRayIntersect(Min, Max, Local0, Dir, Hit, &T, Face);
+        if (!Found || T > Length)
+            return 0;
+        McdTransformPoint(TM, Hit, Result->Position);
+        if (Found == 1)
+        {
+            for (INT i = 0; i < 3; i++)
+                Result->Normal[i] = TM[Face[0] * 4 + i];
+            if (Face[1])
+                for (INT i = 0; i < 3; i++)
+                    Result->Normal[i] = -Result->Normal[i];
+        }
+        Result->Distance = T;
+        return 1;
+    }
+
+    // 0x001e91b0. the sphere's height over the plane at the speed along the normal, moving towards it or not. false
+    // under 0.001 (in the framework's scale) of normal movement.
+    INT McdSpherePlaneSafeTime(McdModelPair* Pair, FLOAT MaxTime, McdSafeTimeResult* Result)
+    {
+        Result->Pair = Pair;
+        Result->Time = MaxTime;
+        const FLOAT Scale = Pair->Model1->Framework->Scale;
+        const FLOAT* V1 = McdModelGetLinearVelocityPtr(Pair->Model1);
+        const FLOAT* TM1 = McdModelGetTransformPtr(Pair->Model1);
+        const FLOAT* V2 = McdModelGetLinearVelocityPtr(Pair->Model2);
+        McdModelGetTransformPtr(Pair->Model2);
+        McdSphere* Sphere = reinterpret_cast<McdSphere*>(McdModelGetGeometry(Pair->Model1));
+        McdGeometry* Plane = McdModelGetGeometry(Pair->Model2);
+        const FLOAT Radius = McdSphereGetRadius(Sphere);
+        FLOAT N[3];
+        McdPlaneGetNormal(Plane, McdModelGetTransformPtr(Pair->Model2), N);
+        const FLOAT V[3] = { V1[0] - V2[0], V1[1] - V2[1], V1[2] - V2[2] };
+        const FLOAT Height = McdPlaneGetDistance(Plane, McdModelGetTransformPtr(Pair->Model2), TM1 + 12);
+        const FLOAT Along = N[0] * V[0] + N[1] * V[1] + N[2] * V[2];
+        const FLOAT Speed = sqrtf(N[0] * Along * N[0] * Along + N[1] * Along * N[1] * Along + N[2] * Along * N[2] * Along);
+        if (MaxTime * Speed < Scale * 0.001f)
+            return 0;
+        Result->Time = (Height - Radius) / Speed;
+        return 1;
     }
 
     // 0x001e9330. the sphere (model 1) against the plane's z axis; one contact on the sphere's deepest point.
@@ -3562,10 +4447,23 @@ namespace
         return 1;
     }
 
-    // 0x001e97a0
-    void McdBoxSphereUnknownC()
+    // 0x001e97a0. the sphere as a box.
+    INT McdBoxSphereSafeTime(McdModelPair* Pair, FLOAT MaxTime, McdSafeTimeResult* Result)
     {
-        NOT_DECOMPILED(0x001e97a0);
+        Result->Pair = Pair;
+        Result->Time = MaxTime;
+        const FLOAT* V1 = McdModelGetLinearVelocityPtr(Pair->Model1);
+        const FLOAT* V2 = McdModelGetLinearVelocityPtr(Pair->Model2);
+        const FLOAT* TM1 = McdModelGetTransformPtr(Pair->Model1);
+        const FLOAT* TM2 = McdModelGetTransformPtr(Pair->Model2);
+        McdBox* Box = reinterpret_cast<McdBox*>(McdModelGetGeometry(Pair->Model1));
+        McdSphere* Sphere = reinterpret_cast<McdSphere*>(McdModelGetGeometry(Pair->Model2));
+        const FLOAT W = McdSafeTimeBoxRadius(McdSphereGetRadius(Sphere));
+        const FLOAT Radii2[3] = { W, W, W };
+        FLOAT Time;
+        const UBOOL Hit = McdBoxBoxSweep(McdBoxGetRadii(Box), TM1, V1, Radii2, TM2, V2, MaxTime, &Time);
+        Result->Time = Hit ? Time : MaxTime;
+        return Hit;
     }
 
     // 0x001e9500. name invented. a sphere at Center in the box's frame against a box of these half extents. Normal
@@ -3670,10 +4568,31 @@ namespace
         return 1;
     }
 
-    // 0x001ea0c0
-    void McdBoxPlaneUnknownC()
+    // 0x001ea0c0. the box's lowest corner's height over the plane at the speed into it. false under 0.0001 of
+    // movement, with Time left at MaxTime.
+    INT McdBoxPlaneSafeTime(McdModelPair* Pair, FLOAT MaxTime, McdSafeTimeResult* Result)
     {
-        NOT_DECOMPILED(0x001ea0c0);
+        Result->Pair = Pair;
+        McdModelGetGeometry(Pair->Model1);
+        McdGeometry* Plane = McdModelGetGeometry(Pair->Model2);
+        const FLOAT* TM2 = McdModelGetTransformPtr(Pair->Model2);
+        const FLOAT* V2 = McdModelGetLinearVelocityPtr(Pair->Model2);
+        const FLOAT* V1 = McdModelGetLinearVelocityPtr(Pair->Model1);
+        const FLOAT V[3] = { V1[0] - V2[0], V1[1] - V2[1], V1[2] - V2[2] };
+        if (sqrtf(V[2] * V[2] + V[1] * V[1] + V[0] * V[0]) * MaxTime < 0.0001f)
+        {
+            Result->Time = MaxTime;
+            return 0;
+        }
+        FLOAT Down[3];
+        McdPlaneGetNormal(Plane, McdModelGetTransformPtr(Pair->Model2), Down);
+        for (INT i = 0; i < 3; i++)
+            Down[i] *= -1.f;
+        FLOAT Corner[3];
+        McdBoxMaximumPoint(&Pair->Model1->Instance, Down, Corner);
+        const FLOAT Height = McdPlaneGetDistance(Plane, TM2, Corner);
+        Result->Time = Height / (Down[2] * V[2] + Down[1] * V[1] + Down[0] * V[0]);
+        return 1;
     }
 
     // 0x001c2140. name invented. narrows Lo..Hi on the line Origin + t * Dir to where z <= 0, with InvZ = 1 / Dir's z.
@@ -4001,10 +4920,74 @@ namespace
         return 1;
     }
 
-    // 0x001eada0
-    void McdBoxBoxUnknownC()
+    // 0x00432a50. how far (in radians) the boxes may turn between the box-box safe time's sweeps (name invented)
+    const FLOAT McdSafeTimeMaxRotation = 0.2f;
+
+    // 0x001eada0. the move cut into steps short enough for the boxes to turn little in each, swept one step at a time
+    // with each box turned and moved on between them. false without all four velocities.
+    INT McdBoxBoxSafeTime(McdModelPair* Pair, FLOAT MaxTime, McdSafeTimeResult* Result)
     {
-        NOT_DECOMPILED(0x001eada0);
+        Result->Pair = Pair;
+        Result->Time = MaxTime;
+        const FLOAT* V1 = McdModelGetLinearVelocityPtr(Pair->Model1);
+        const FLOAT* V2 = McdModelGetLinearVelocityPtr(Pair->Model2);
+        const FLOAT* W1 = McdModelGetAngularVelocityPtr(Pair->Model1);
+        const FLOAT* W2 = McdModelGetAngularVelocityPtr(Pair->Model2);
+        if (!V1 || !V2 || !W1 || !W2)
+            return 0;
+        const FLOAT* TM1 = McdModelGetTransformPtr(Pair->Model1);
+        const FLOAT* TM2 = McdModelGetTransformPtr(Pair->Model2);
+        McdBox* Box1 = reinterpret_cast<McdBox*>(McdModelGetGeometry(Pair->Model1));
+        McdBox* Box2 = reinterpret_cast<McdBox*>(McdModelGetGeometry(Pair->Model2));
+        const FLOAT* Radii1 = McdBoxGetRadii(Box1);
+        const FLOAT* Radii2 = McdBoxGetRadii(Box2);
+        const FLOAT Turn = sqrtf(W2[0] * W2[0] + W2[1] * W2[1] + W2[2] * W2[2])
+            + sqrtf(W1[0] * W1[0] + W1[1] * W1[1] + W1[2] * W1[2]);
+        const INT Steps = static_cast<INT>(Turn / McdSafeTimeMaxRotation * MaxTime) + 1;
+        const FLOAT Step = MaxTime / static_cast<FLOAT>(Steps);
+        FLOAT A[16];
+        FLOAT B[16];
+        McdMatrix4Copy(A, TM1);
+        McdMatrix4Copy(B, TM2);
+        FLOAT Q1[4];
+        FLOAT Q2[4];
+        MeQuaternionFromTM(Q1, A);
+        MeQuaternionFromTM(Q2, B);
+        for (INT i = 0; i < Steps; i++)
+        {
+            FLOAT Time;
+            if (McdBoxBoxSweep(Radii1, A, V1, Radii2, B, V2, Step, &Time))
+            {
+                Result->Time = static_cast<FLOAT>(i) * Step + Time + 1e-6f;
+                return 1;
+            }
+            if (i >= Steps - 1)
+                continue;
+            FLOAT Rate1[4];
+            FLOAT Rate2[4];
+            McdQuaternionDerivative(W1, Q1, Rate1);
+            McdQuaternionDerivative(W2, Q2, Rate2);
+            for (INT k = 0; k < 4; k++)
+            {
+                Q1[k] = Rate1[k] * Step + Q1[k];
+                Q2[k] = Rate2[k] * Step + Q2[k];
+            }
+            const FLOAT Inv1 = 1.f / sqrtf(Q1[3] * Q1[3] + Q1[2] * Q1[2] + Q1[1] * Q1[1] + Q1[0] * Q1[0]);
+            const FLOAT Inv2 = 1.f / sqrtf(Q2[3] * Q2[3] + Q2[2] * Q2[2] + Q2[1] * Q2[1] + Q2[0] * Q2[0]);
+            for (INT k = 0; k < 4; k++)
+            {
+                Q1[k] *= Inv1;
+                Q2[k] *= Inv2;
+            }
+            MeQuaternionToTM(A, Q1);
+            MeQuaternionToTM(B, Q2);
+            for (INT k = 0; k < 3; k++)
+            {
+                A[12 + k] = Step * V1[k] + A[12 + k];
+                B[12 + k] = Step * V2[k] + B[12 + k];
+            }
+        }
+        return 0;
     }
 
     // 0x001ea3c0. name invented.
@@ -5839,10 +6822,33 @@ namespace
         return 1;
     }
 
-    // 0x001ebee0
-    void McdSphereSphereUnknownC()
+    // 0x001ebee0. the gap between the spheres at their closing speed. false under 0.001 of movement, and when they
+    // move apart, with the time negated.
+    INT McdSphereSphereSafeTime(McdModelPair* Pair, FLOAT MaxTime, McdSafeTimeResult* Result)
     {
-        NOT_DECOMPILED(0x001ebee0);
+        Result->Pair = Pair;
+        Result->Time = MaxTime;
+        const FLOAT* V1 = McdModelGetLinearVelocityPtr(Pair->Model1);
+        const FLOAT* TM1 = McdModelGetTransformPtr(Pair->Model1);
+        const FLOAT* V2 = McdModelGetLinearVelocityPtr(Pair->Model2);
+        const FLOAT* TM2 = McdModelGetTransformPtr(Pair->Model2);
+        McdSphere* Sphere1 = reinterpret_cast<McdSphere*>(McdModelGetGeometry(Pair->Model1));
+        McdSphere* Sphere2 = reinterpret_cast<McdSphere*>(McdModelGetGeometry(Pair->Model2));
+        const FLOAT Radius1 = McdSphereGetRadius(Sphere1);
+        const FLOAT Radius2 = McdSphereGetRadius(Sphere2);
+        const FLOAT D[3] = { TM2[12] - TM1[12], TM2[13] - TM1[13], TM2[14] - TM1[14] };
+        const FLOAT V[3] = { V2[0] - V1[0], V2[1] - V1[1], V2[2] - V1[2] };
+        const FLOAT Speed = sqrtf(V[0] * V[0] + V[1] * V[1] + V[2] * V[2]);
+        if (Speed * MaxTime < 0.001f)
+            return 0;
+        const FLOAT Time = (sqrtf(D[0] * D[0] + D[1] * D[1] + D[2] * D[2]) - Radius1 - Radius2) / Speed;
+        if (V[0] * D[0] + V[1] * D[1] + V[2] * D[2] < 0.f)
+        {
+            Result->Time = Time;
+            return 1;
+        }
+        Result->Time = Time * -1.f;
+        return 0;
     }
 
     // 0x001f01a0. empty.
@@ -5956,7 +6962,7 @@ void McdAggregateRegisterType(McdFramework* Framework)
 // 0x001ec080
 static UBOOL McdSphereSphereRegisterInteraction(McdFramework* Framework)
 {
-    const McdInteraction Interaction = { nullptr, nullptr, McdSphereSphereIntersect, McdSphereSphereUnknownC, 0, 0, 0 };
+    const McdInteraction Interaction = { nullptr, nullptr, McdSphereSphereIntersect, McdSphereSphereSafeTime, 0, 0, 0 };
     McdFrameworkSetInteraction(Framework, 1, 1, &Interaction);
     return 1;
 }
@@ -5964,7 +6970,7 @@ static UBOOL McdSphereSphereRegisterInteraction(McdFramework* Framework)
 // 0x001ebc50
 static UBOOL McdBoxBoxRegisterInteraction(McdFramework* Framework)
 {
-    const McdInteraction Interaction = { nullptr, nullptr, McdBoxBoxIntersect, McdBoxBoxUnknownC, 0, 1, 0 };
+    const McdInteraction Interaction = { nullptr, nullptr, McdBoxBoxIntersect, McdBoxBoxSafeTime, 0, 1, 0 };
     McdFrameworkSetInteraction(Framework, 2, 2, &Interaction);
     return 1;
 }
@@ -5972,7 +6978,7 @@ static UBOOL McdBoxBoxRegisterInteraction(McdFramework* Framework)
 // 0x001ea370
 static UBOOL McdBoxPlaneRegisterInteraction(McdFramework* Framework)
 {
-    const McdInteraction Interaction = { nullptr, nullptr, McdBoxPlaneIntersect, McdBoxPlaneUnknownC, 0, 1, 0 };
+    const McdInteraction Interaction = { nullptr, nullptr, McdBoxPlaneIntersect, McdBoxPlaneSafeTime, 0, 1, 0 };
     McdFrameworkSetInteraction(Framework, 2, 3, &Interaction);
     return 1;
 }
@@ -5980,7 +6986,7 @@ static UBOOL McdBoxPlaneRegisterInteraction(McdFramework* Framework)
 // 0x001e99c0
 static UBOOL McdBoxSphereRegisterInteraction(McdFramework* Framework)
 {
-    const McdInteraction Interaction = { nullptr, nullptr, McdBoxSphereIntersect, McdBoxSphereUnknownC, 0, 0, 0 };
+    const McdInteraction Interaction = { nullptr, nullptr, McdBoxSphereIntersect, McdBoxSphereSafeTime, 0, 0, 0 };
     McdFrameworkSetInteraction(Framework, 2, 1, &Interaction);
     return 1;
 }
@@ -5988,7 +6994,7 @@ static UBOOL McdBoxSphereRegisterInteraction(McdFramework* Framework)
 // 0x001e94b0
 static UBOOL McdSpherePlaneRegisterInteraction(McdFramework* Framework)
 {
-    const McdInteraction Interaction = { nullptr, nullptr, McdSpherePlaneIntersect, McdSpherePlaneUnknownC, 0, 0, 0 };
+    const McdInteraction Interaction = { nullptr, nullptr, McdSpherePlaneIntersect, McdSpherePlaneSafeTime, 0, 0, 0 };
     McdFrameworkSetInteraction(Framework, 1, 3, &Interaction);
     return 1;
 }
@@ -5996,7 +7002,7 @@ static UBOOL McdSpherePlaneRegisterInteraction(McdFramework* Framework)
 // 0x001c4720
 static UBOOL McdBoxCylinderRegisterInteraction(McdFramework* Framework)
 {
-    const McdInteraction Interaction = { nullptr, nullptr, McdBoxCylinderIntersect, McdBoxCylinderUnknownC, 0, 1, 0 };
+    const McdInteraction Interaction = { nullptr, nullptr, McdBoxCylinderIntersect, McdBoxCylinderSafeTime, 0, 1, 0 };
     McdFrameworkSetInteraction(Framework, 2, 4, &Interaction);
     return 1;
 }
@@ -6012,7 +7018,7 @@ static UBOOL McdCylinderPlaneRegisterInteraction(McdFramework* Framework)
 // 0x001c20f0
 static UBOOL McdCylinderSphereRegisterInteraction(McdFramework* Framework)
 {
-    const McdInteraction Interaction = { nullptr, nullptr, McdCylinderSphereIntersect, McdCylinderSphereUnknownC, 0, 0, 0 };
+    const McdInteraction Interaction = { nullptr, nullptr, McdCylinderSphereIntersect, McdCylinderSphereSafeTime, 0, 0, 0 };
     McdFrameworkSetInteraction(Framework, 4, 1, &Interaction);
     return 1;
 }
@@ -6020,7 +7026,7 @@ static UBOOL McdCylinderSphereRegisterInteraction(McdFramework* Framework)
 // 0x001c1bd0
 static UBOOL McdCylinderCylinderRegisterInteraction(McdFramework* Framework)
 {
-    const McdInteraction Interaction = { nullptr, nullptr, McdCylinderCylinderIntersect, McdCylinderCylinderUnknownC, 0, 1, 0 };
+    const McdInteraction Interaction = { nullptr, nullptr, McdCylinderCylinderIntersect, McdCylinderCylinderSafeTime, 0, 1, 0 };
     McdFrameworkSetInteraction(Framework, 4, 4, &Interaction);
     return 1;
 }
@@ -6193,15 +7199,15 @@ UBOOL McdPrimitivesRegisterInteractions(McdFramework* Framework)
 {
     McdSphereBoxPlaneRegisterInteractions(Framework);
     // 0x001c4df0, 0x001c5090 and 0x001c4e10
-    McdFrameworkSetTypeFunction(Framework, 1, McdSphereTypeFunction);
-    McdFrameworkSetTypeFunction(Framework, 2, McdBoxTypeFunction);
-    McdFrameworkSetTypeFunction(Framework, 3, McdPlaneTypeFunction);
+    McdFrameworkSetLineSegIntersect(Framework, 1, McdSphereLineSegIntersect);
+    McdFrameworkSetLineSegIntersect(Framework, 2, McdBoxLineSegIntersect);
+    McdFrameworkSetLineSegIntersect(Framework, 3, McdPlaneLineSegIntersect);
     McdBoxCylinderRegisterInteraction(Framework);
     McdCylinderPlaneRegisterInteraction(Framework);
     McdCylinderSphereRegisterInteraction(Framework);
     McdCylinderCylinderRegisterInteraction(Framework);
     // 0x001bec30
-    McdFrameworkSetTypeFunction(Framework, 4, McdCylinderTypeFunction);
+    McdFrameworkSetLineSegIntersect(Framework, 4, McdCylinderLineSegIntersect);
     McdSphereTriangleListRegisterInteraction(Framework);
     McdBoxTriangleListRegisterInteraction(Framework);
     McdCylinderTriangleListRegisterInteraction(Framework);
@@ -6212,7 +7218,7 @@ UBOOL McdPrimitivesRegisterInteractions(McdFramework* Framework)
     McdSphylCylinderRegisterInteraction(Framework);
     McdSphylTriangleListRegisterInteraction(Framework);
     // 0x001bab80
-    McdFrameworkSetTypeFunction(Framework, 5, McdSphylTypeFunction);
+    McdFrameworkSetLineSegIntersect(Framework, 5, McdSphylLineSegIntersect);
     return 1;
 }
 
@@ -6226,7 +7232,7 @@ UBOOL McdConvexMeshRegisterInteractions(McdFramework* Framework)
     McdConvexMeshTriangleListRegisterInteraction(Framework);
     McdConvexMeshPlaneRegisterInteraction(Framework);
     // 0x001b5ba0
-    McdFrameworkSetTypeFunction(Framework, 7, McdConvexMeshTypeFunction);
+    McdFrameworkSetLineSegIntersect(Framework, 7, McdConvexMeshLineSegIntersect);
     McdSphylConvexMeshRegisterInteraction(Framework);
     return 1;
 }
@@ -6244,5 +7250,5 @@ static UBOOL McdAggregateRegisterAllInteractions(McdFramework* Framework)
 void McdAggregateRegisterInteractions(McdFramework* Framework)
 {
     McdAggregateRegisterAllInteractions(Framework);
-    McdFrameworkSetTypeFunction(Framework, 8, McdAggregateTypeFunction);
+    McdFrameworkSetLineSegIntersect(Framework, 8, McdAggregateLineSegIntersect);
 }

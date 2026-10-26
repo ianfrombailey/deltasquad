@@ -85,6 +85,23 @@
     virtual void physKarma(FLOAT DeltaTime);
     // 0x00084e26. called on each karma actor before its contacts are found.
     virtual void preContactUpdate();
+    // 0x00086f93. before each step of the actor's partition.
+    virtual void preKarmaStep(FLOAT DeltaTime);
+    // 0x00084b92. after each step of the actor's partition.
+    virtual void postKarmaStep();
+    // 0x00085830
+    void preKarmaStep_skeletal(FLOAT DeltaTime);
+    // 0x000834a7
+    void postKarmaStep_skeletal();
+    // 0x00084357. the script adds Force and Torque to the body.
+    void KApplyForce(FVector& Force, FVector& Torque)
+    {
+        static FName NAME_KApplyForce(TEXT("KApplyForce"), FNAME_Intrinsic);
+        struct { FVector Force; FVector Torque; } Parms{Force, Torque};
+        ProcessEvent(FindFunctionChecked(NAME_KApplyForce), &Parms);
+        Force = Parms.Force;
+        Torque = Parms.Torque;
+    }
     // 0x000861d1
     UBOOL eventKUpdateState(FKRigidBodyState& NewState)
     {

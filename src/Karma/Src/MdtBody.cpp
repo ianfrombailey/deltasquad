@@ -89,8 +89,8 @@ void MdtBodyReset(MdtBody* Body)
     Body->InvMass = 1.f / World->MassScale;
     for (INT i = 0; i < 4; i++)
     {
-        Body->Unknown10[i] = 0.f;
-        Body->Unknown20[i] = 0.f;
+        Body->Force[i] = 0.f;
+        Body->Torque[i] = 0.f;
         for (INT Row = 0; Row < 3; Row++)
         {
             Body->InvInertia[Row][i] = 0.f;
@@ -99,8 +99,8 @@ void MdtBodyReset(MdtBody* Body)
         Body->LinearVelocity[i] = 0.f;
         Body->AngularVelocity[i] = 0.f;
         Body->Quaternion[i] = 0.f;
-        Body->UnknownC0[i] = 0.f;
-        Body->UnknownD0[i] = 0.f;
+        Body->Acceleration[i] = 0.f;
+        Body->AngularAcceleration[i] = 0.f;
         Body->FastSpinAxis[i] = 0.f;
         Body->Impulse[i] = 0.f;
         Body->AngularImpulse[i] = 0.f;
@@ -358,6 +358,28 @@ void MdtBodySetLinearVelocity(MdtBody* Body, FLOAT X, FLOAT Y, FLOAT Z)
     Body->LinearVelocity[0] = X;
     Body->LinearVelocity[1] = Y;
     Body->LinearVelocity[2] = Z;
+}
+
+// 0x00185a00
+FLOAT MdtBodyGetMass(MdtBody* Body)
+{
+    return Body->Mass;
+}
+
+// 0x00186350
+void MdtBodyAddForce(MdtBody* Body, FLOAT X, FLOAT Y, FLOAT Z)
+{
+    Body->Force[0] = X + Body->Force[0];
+    Body->Force[1] = Y + Body->Force[1];
+    Body->Force[2] = Z + Body->Force[2];
+}
+
+// 0x00186380
+void MdtBodyAddTorque(MdtBody* Body, FLOAT X, FLOAT Y, FLOAT Z)
+{
+    Body->Torque[0] = X + Body->Torque[0];
+    Body->Torque[1] = Y + Body->Torque[1];
+    Body->Torque[2] = Z + Body->Torque[2];
 }
 
 // 0x00185dc0

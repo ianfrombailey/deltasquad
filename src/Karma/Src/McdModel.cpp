@@ -102,6 +102,14 @@ McdGeometry* McdAggregateGetElementGeometry(McdAggregate* Aggregate, INT Index)
     return Aggregate->Elements[Index].Geometry;
 }
 
+// 0x001898e0
+FLOAT* McdAggregateGetElementTransformPtr(McdAggregate* Aggregate, INT Index)
+{
+    if (Index >= Aggregate->ElementCount)
+        return nullptr;
+    return Aggregate->Elements[Index].TM;
+}
+
 // ---------------------------------------------------------------------------------------------- instances
 
 namespace
@@ -401,6 +409,59 @@ void McdGoodbye(McdModelPair* Pair)
         McdModelGetGeometryType(Pair->Model2));
     if (Interaction->Goodbye)
         Interaction->Goodbye(Pair);
+}
+
+// 0x0018e650. runs the pair's test. with culling the test writes into a buffer of 512 contacts (still told the caller's
+// maximum) and the result is simplified back into the caller's contacts. a pair with no test is warned about once;
+// after that the Xbox calls the missing test anyway.
+INT McdIntersect(McdModelPair* Pair, McdIntersectResult* Result)
+{
+    McdFramework* Framework = Pair->Model1->Framework;
+    const INT Type1 = McdModelGetGeometryType(Pair->Model1);
+    const INT Type2 = McdModelGetGeometryType(Pair->Model2);
+    Result->Pair = Pair;
+    const McdInteraction* Interaction = McdFrameworkGetInteraction(Framework, Type1, Type2);
+    if (!Interaction->Intersect && !McdFrameworkGetInteractionWarned(Framework, Type1, Type2))
+    {
+        MeWarning(1, "No test registered between %s and %s", McdFrameworkGetTypeName(Framework, Type1),
+            McdFrameworkGetTypeName(Framework, Type2));
+        McdFrameworkSetInteractionWarned(Framework, Type1, Type2, 1);
+        Result->Touch = 0;
+        Result->ContactCount = 0;
+        return 0;
+    }
+    McdContact Culled[512];
+    McdContact* Contacts = Result->Contacts;
+    if (Interaction->Cull)
+        Result->Contacts = Culled;
+    Result->Touch = Interaction->Intersect(Pair, Result);
+    if (Interaction->Cull)
+    {
+        Result->ContactCount = McdContactSimplify(Result->Normal, Result->Contacts, Result->ContactCount, Contacts,
+            Pair->Request[0], Pair->Request[1], Framework->Scale);
+        Result->Contacts = Contacts;
+    }
+    return 1;
+}
+
+// 0x00189190. name invented.
+static INT (*McdGeometryGetLineSegIntersect(McdGeometry* Geometry))(McdModel*, const FLOAT*, const FLOAT*, McdLineSegResult*)
+{
+    return Geometry->Framework->Types[Geometry->TypeId & 0xff].LineSegIntersect;
+}
+
+// 0x00189200
+void McdGeometryDebugDraw(McdGeometry* Geometry, const FLOAT* TM, void* Color)
+{
+    Geometry->Framework->Types[Geometry->TypeId & 0xff].DebugDraw(Geometry, const_cast<FLOAT*>(TM), Color);
+}
+
+// 0x0018e760
+INT McdLineSegIntersect(McdModel* Model, const FLOAT* P0, const FLOAT* P1, McdLineSegResult* Result)
+{
+    Result->Model = Model;
+    INT (*Fn)(McdModel*, const FLOAT*, const FLOAT*, McdLineSegResult*) = McdGeometryGetLineSegIntersect(McdModelGetGeometry(Model));
+    return Fn && Fn(Model, P0, P1, Result);
 }
 
 // 0x00188700. the dynamics body the model follows, if any.
