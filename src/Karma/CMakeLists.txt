@@ -1,5 +1,6 @@
 add_library(Karma STATIC
     Src/McdBatch.cpp
+    Src/McdConvex.cpp
     Src/McdConvexMesh.cpp
     Src/McdFrame.cpp
     Src/McdModel.cpp

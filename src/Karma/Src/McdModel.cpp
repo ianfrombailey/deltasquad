@@ -222,6 +222,13 @@ void McdGeometryInstanceUpdateAABB(McdGeometryInstance* Instance, void* Unknown1
     Geometry->Framework->Types[Geometry->TypeId & 0xff].GetAABB(Instance, Unknown1, Unknown2);
 }
 
+// 0x001b13b0. name invented.
+void McdGeometryInstanceMaximumPoint(McdGeometryInstance* Instance, FLOAT* Dir, FLOAT* Out)
+{
+    McdGeometry* Geometry = Instance->Geometry;
+    Geometry->Framework->Types[Geometry->TypeId & 0xff].MaximumPoint(Instance, Dir, Out);
+}
+
 // 0x001b13e0
 void McdGeometryInstanceGetAABB(McdGeometryInstance* Instance, FLOAT* Min, FLOAT* Max)
 {

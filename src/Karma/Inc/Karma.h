@@ -789,6 +789,10 @@ struct MeDict
 void MeDictInit(MeDict* Dict, DWORD MaxCount, INT (*Compare)(const void* A, const void* B));
 void MeDictAllowDupes(MeDict* Dict);
 void MeDictNodeInit(MeDictNode* Node, void* Data);
+// null AllocNode or FreeNode picks the default, which uses MeMemory
+void MeDictSetAllocator(MeDict* Dict, MeDictNode* (*AllocNode)(void* Context), void (*FreeNode)(MeDictNode* Node, void* Context),
+    void* Context);
+MeDictNode* MeDictLookup(MeDict* Dict, const void* Key);
 void MeDictInsert(MeDict* Dict, MeDictNode* Node, const void* Key);
 MeDictNode* MeDictDelete(MeDict* Dict, MeDictNode* Node);
 MeDictNode* MeDictFirst(MeDict* Dict);
@@ -1356,6 +1360,8 @@ void McdGeometryInstanceSetGeometry(McdGeometryInstance* Instance, McdGeometry* 
 void McdGeometryInstanceSetTransformPtr(McdGeometryInstance* Instance, FLOAT* TM);
 void McdGeometryInstanceUpdateAABB(McdGeometryInstance* Instance, void* Unknown1, void* Unknown2);
 void McdGeometryInstanceGetAABB(McdGeometryInstance* Instance, FLOAT* Min, FLOAT* Max);
+// the geometry's point furthest along Dir, from its type
+void McdGeometryInstanceMaximumPoint(McdGeometryInstance* Instance, FLOAT* Dir, FLOAT* Out);
 
 // something that collides
 struct McdModel
@@ -1402,7 +1408,8 @@ struct McdModelPair
     INT       Unknown8;
     INT*      Request;
     INT       Unknown10;
-    INT       Unknown14;
+    // what the pair's interaction keeps between tests; convex pairs keep an McdConvexCache here
+    void*     Cache;
     // the contact group karma keeps for the pair (name invented)
     struct MdtContactGroup* ContactGroup;
 };
@@ -1435,6 +1442,13 @@ struct McdIntersectResult
     void*         Data;
 };
 
+// the closest points of the segments P1 + s * D1 (D1 a unit vector, s in Lo1..Hi1) and P2 + t * D2 (t in Lo2..Hi2).
+// false for parallel segments, with the length of s the two share in Overlap.
+UBOOL McdSegmentSegmentClosest(const FLOAT* P1, const FLOAT* D1, FLOAT Lo1, FLOAT Hi1, const FLOAT* P2, const FLOAT* D2,
+    FLOAT Lo2, FLOAT Hi2, FLOAT* S, FLOAT* T, FLOAT* Overlap);
+// adds a contact to the result, and a second one Length along Direction when both are given
+void McdResultAddContact(const FLOAT* Position, const FLOAT* Normal, FLOAT Separation, INT Dims1, INT Dims2,
+    const FLOAT* Direction, FLOAT Length, const FLOAT* TM, McdIntersectResult* Result);
 INT McdContactSimplify(const FLOAT* Normal, McdContact* Contacts, INT Count, McdContact* Out, INT MaxContacts,
     UBOOL FacesFirst, FLOAT Scale);
 void          McdHello(McdModelPair* Pair);
@@ -1524,6 +1538,16 @@ INT          McdConvexHullGetVertexNeighbor(const McdConvexHull* Hull, INT Verte
 FLOAT        McdConvexHullVolumeIntegrals(const McdConvexHull* Hull, FLOAT* Moments, FLOAT* SecondMoments, FLOAT* Products);
 // the vertex furthest along Dir, climbing from Start until the distance passes Stop
 FLOAT        McdConvexMeshSupport(const McdConvexMesh* Mesh, const FLOAT* Dir, INT Start, FLOAT Stop, INT* Vertex);
+// the mesh's vertex furthest along a world direction, in world space
+void         McdConvexMeshSupportPoint(McdGeometryInstance* Instance, const FLOAT* Dir, FLOAT* Out);
+
+// convex collision: GJK and EPA between any two convex shapes, with a cache kept for each pair
+void McdConvexHello(McdModelPair* Pair);
+void McdConvexGoodbye(McdModelPair* Pair);
+INT  McdConvexIntersect(McdModelPair* Pair, McdIntersectResult* Result);
+INT  McdSphylConvexMeshIntersect(McdModelPair* Pair, McdIntersectResult* Result);
+INT  McdConvexMeshTriangleListIntersect(McdModelPair* Pair, McdIntersectResult* Result);
+void McdConvexMeshGetBSphere(void* Geometry, void* Center, void* Radius);
 void McdGeometryDecrementReferenceCount(McdGeometry* Geometry);
 
 // geometry made of others, each with its own transform

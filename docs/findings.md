@@ -289,6 +289,13 @@ python3 tools/gen_layouts.py layouts.json generate Core Engine Gameplay CTGame C
 - `APawn::Pick3DWallAdjust` treats a trace that hits nothing as blocked when the move target has level geometry, so it gives up on those side steps.
 - When `qh_new_qhull` fails, Karma's hull builder returns without freeing qhull's memory.
 - Karma's hull builder sizes its edge array from the faces' neighbour counts and finds each vertex's first edge by searching the whole array. A vertex with no outgoing edge would read one past the end. Kept.
+- Karma's convex against plane test writes the deepest point as one more contact after the others, even when they already fill the room it was given. The count it returns can then be one more than that room.
+- When a capsule's or triangle edge's segment passes exactly through a convex mesh edge, the penetration test (`0x1e5390`) scales the direction across the two lines by 1 / 0 and the normal comes out as NaN.
+- The convex mesh against triangle test checks an edge's deepest point with `t > 0 || t < 1`, which is always true. Its other branch only runs for a NaN `t`.
+- Karma's box against box test writes every clipped edge point deeper than a hundredth of the depth as a contact, up to 48, without checking the room it was given. Where corners of the two boxes meet, the same point is added once from each box.
+- Karma's cylinder against sphere test reports no contact when the sphere's centre is inside the cylinder by more than the sphere's radius.
+- Karma's box against cylinder test packs each contact's feature dimensions as the cylinder's shifted left by 2, where every other test shifts by 8. It counts the box's dimension from the normal's components below 1e-4 without taking their absolute value.
+- Karma's line minimizer used by the cylinder against cylinder test differs from the textbook routine it follows in a few comparisons: the Brent step accepts a secant step only when the slope times the step is strictly negative, takes a new point as the best only when strictly lower, halves towards the lower end only when the slope is strictly positive, and after 100 steps returns the value at its start point instead of failing.
 - `KModelToHulls` drops a leaf's hull as flat unless some point lies more than 0.01 in front of the plane through its first points. Points behind that plane are not counted, so a hull that lies wholly behind it is dropped too.
 
 ## Other port deviations
