@@ -601,7 +601,7 @@ void KInitLevelKarma(ULevel* Level)
     MdtContactParams* Params = MstBridgeGetContactParams(Level->KarmaBridge, 0, 0);
     MdtContactParamsSetType(Params, 2);
     MdtContactParamsSetFrictionModel(Params, 1);
-    MdtContactParamsSetPrimarySlip(Params, 0.5f);
+    MdtContactParamsSetFrictionCoefficient(Params, 0.5f);
     MdtContactParamsSetSoftness(Params, KSettings.ContactSoft);
     MdtContactParamsSetFriction(Params, 10.f);
 }
@@ -1828,6 +1828,137 @@ namespace
         Inst->Unknown1BC = 0.f;
         if (KParams->bKDoConvulsions)
             Inst->Unknown1C8 = KParams->KConvulseSpacing.GetRand() + Inst->Unknown1BC + 1.f;
+    }
+
+    // 0x000838a8. name invented. scales every ragdoll joint's limits by Scale and gives them this stiffness.
+    void KScaleRagdollLimits(USkeletalMeshInstance* Inst, FLOAT Scale, FLOAT Stiffness)
+    {
+        for (INT i = 0; i < Inst->KSkelJoints.Num(); i++)
+        {
+            MdtConstraint* Joint = Inst->KSkelJoints[i];
+            if (!Joint)
+                continue;
+            MdtHinge* Hinge = MdtConstraintDCastHinge(Joint);
+            MdtSkeletal* Skeletal = MdtConstraintDCastSkeletal(Joint);
+            if (Hinge)
+            {
+                MdtLimit* Limit = MdtHingeGetLimit(Hinge);
+                MdtSingleLimitSetStop(MdtLimitGetUpperLimit(Limit), MdtSingleLimitGetStop(MdtLimitGetUpperLimit(Limit)) * Scale);
+                MdtSingleLimitSetStiffness(MdtLimitGetUpperLimit(Limit), Stiffness);
+                MdtSingleLimitSetStop(MdtLimitGetLowerLimit(Limit), MdtSingleLimitGetStop(MdtLimitGetLowerLimit(Limit)) * Scale);
+                MdtSingleLimitSetStiffness(MdtLimitGetLowerLimit(Limit), Stiffness);
+            }
+            else if (Skeletal)
+            {
+                MdtSkeletalSetConeHalfAngleX(Skeletal, MdtSkeletalGetConeHalfAngleX(Skeletal) * Scale);
+                MdtSkeletalSetConeHalfAngleY(Skeletal, MdtSkeletalGetConeHalfAngleY(Skeletal) * Scale);
+                MdtSkeletalSetConeStiffness(Skeletal, Stiffness);
+            }
+        }
+    }
+}
+
+// 0x0008d209. starts the ragdoll if needed, runs its convulsions (joints halved and loosened for a tenth of a
+// second, every KConvulseSpacing) and drives its bone lifters.
+void AActor::physKarmaRagDoll(FLOAT DeltaTime)
+{
+    if (getKModel())
+        KTermActorCollision(this);
+    USkeletalMesh* SkelMesh = Cast<USkeletalMesh>(Mesh);
+    if (!SkelMesh)
+    {
+        GLog->Logf(TEXT("postKarmaStep_skeletal: No skelMesh."));
+        return;
+    }
+    USkeletalMeshInstance* Inst = static_cast<USkeletalMeshInstance*>(SkelMesh->MeshGetInstance(this));
+    if (!Inst)
+    {
+        GLog->Logf(TEXT("postKarmaStep_skeletal: No USkeletalMeshInstance."));
+        return;
+    }
+    if (Inst->Unknown17A)
+        return;
+    KStartRagdoll(Inst);
+    if (!Inst->Unknown178)
+        return;
+    UKarmaParamsSkel* SkelParams = Cast<UKarmaParamsSkel>(KParams);
+    if (!SkelParams)
+    {
+        GLog->Logf(TEXT("(Karma:) physKarmaRagDoll_internal: No KarmaParamsSkel."));
+        return;
+    }
+    SkelParams->KLastVel = Velocity.Size();
+
+    Inst->Unknown1BC += DeltaTime;
+    if (Inst->Unknown1BC > Inst->Unknown1C0 && Inst->Unknown1C4)
+    {
+        KScaleRagdollLimits(Inst, 2.f, FLT_MAX);
+        Inst->Unknown1C4 = 0;
+        if (SkelParams->bKDoConvulsions)
+            Inst->Unknown1C8 = SkelParams->KConvulseSpacing.GetRand() + Inst->Unknown1BC;
+    }
+    if (SkelParams->bKDoConvulsions && !Inst->Unknown1C4 && Inst->Unknown1BC > Inst->Unknown1C8)
+    {
+        static FName NAME_KSkelConvulse(TEXT("KSkelConvulse"), FNAME_Intrinsic);
+        ProcessEvent(FindFunctionChecked(NAME_KSkelConvulse), nullptr);
+        // wakes the first part with a body
+        const INT Last = Min(Inst->KSkelLastBone, Inst->KSkelJoints.Num() - 1);
+        UBOOL Woken = 0;
+        for (INT i = Max(Inst->KSkelFirstBone, 0); i <= Last && !Woken; i++)
+        {
+            if (!Inst->KSkelModels[i])
+                continue;
+            if (MdtBody* Body = McdModelGetBody(Inst->KSkelModels[i]))
+            {
+                MdtBodyEnable(Body);
+                Woken = 1;
+            }
+        }
+        KScaleRagdollLimits(Inst, 0.5f, 1000.f);
+        Inst->Unknown1C0 = Inst->Unknown1BC + 0.1f;
+        Inst->Unknown1C4 = 1;
+    }
+
+    if (!KGData->Unknown15024)
+        return;
+    for (INT i = 0; i < Inst->KBoneLifters.Num(); i++)
+    {
+        FKBoneLifter& Lifter = Inst->KBoneLifters[i];
+        McdModel* Model = Inst->KSkelModels[Lifter.Bone];
+        if (!Model)
+            continue;
+        MdtBody* Body = McdModelGetBody(Model);
+        if (!Body)
+            continue;
+        Lifter.CurrentTime += DeltaTime;
+        const FLOAT Lift = Lifter.LiftVel.Eval(Lifter.CurrentTime) * (1.f / K_ME2UScale);
+        const FLOAT Softness = Lifter.Softness.Eval(Lifter.CurrentTime);
+        MdtBodyEnable(Body);
+        MdtContactGroup* Group = Lifter.LiftContact;
+        if (!MdtContactGroupGetCount(Group))
+            MdtContactGroupCreateContact(Group);
+        MdtContact* Contact = MdtContactGroupGetFirstContact(Group);
+        const FLOAT Epsilon = MdtWorldGetEpsilon(Group->Base.World);
+        FLOAT Position[3];
+        MdtBodyGetCenterOfMassPosition(Body, Position);
+        MdtContactSetPosition(Contact, Position[0], Position[1], Position[2]);
+        MdtContactSetNormal(Contact, 0.f, 0.f, 1.f);
+        MdtContactSetPenetration(Contact, 0.f);
+        MdtContactParams* Params = MdtContactGetParams(Contact);
+        MdtContactParamsSetMaxAdhesiveForce(Params, FLT_MAX);
+        MdtContactParamsSetSoftness(Params, Softness > Epsilon ? Softness : Epsilon);
+        if (Lifter.LateralFriction >= 0.0001f)
+        {
+            MdtContactParamsSetType(Params, 2);
+            MdtContactParamsSetFrictionModel(Params, 0);
+            MdtContactParamsSetFrictionCoefficient(Params, FLT_MAX);
+            MdtContactParamsSetFriction(Params, FLT_MAX);
+            const FLOAT Slip = 1.f / Lifter.LateralFriction - 1.f;
+            MdtContactParamsSetSlip(Params, Slip > Epsilon ? Slip : Epsilon);
+        }
+        else
+            MdtContactParamsSetType(Params, 0);
+        MdtContactSetVelocity(Contact, 0.f, 0.f, Lift);
     }
 }
 

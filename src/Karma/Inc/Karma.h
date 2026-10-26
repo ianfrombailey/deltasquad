@@ -817,18 +817,19 @@ struct MdtContactParams
     // 0 box friction, 1 friction scaled by the normal force
     INT   PrimaryFrictionModel;
     INT   SecondaryFrictionModel;
-    // 4 is set while the contact is soft
+    // 4 is set while the contact is soft, 8 adhesive, 0x10 and 0x20 with each slip, 0x100 with a contact velocity
     DWORD Options;
     FLOAT Restitution;
     FLOAT VelocityThreshold;
     FLOAT Softness;
-    FLOAT Unknown1C;
+    FLOAT MaxAdhesiveForce;
+    // per friction direction: the force limit, the coefficient used by friction model 1, and the slip
     FLOAT PrimaryFriction;
+    FLOAT PrimaryFrictionCoefficient;
     FLOAT PrimarySlip;
-    FLOAT Unknown28;
     FLOAT SecondaryFriction;
+    FLOAT SecondaryFrictionCoefficient;
     FLOAT SecondarySlip;
-    FLOAT Unknown34;
     FLOAT Unknown38;
     FLOAT Unknown3C;
     INT   Unknown40;
@@ -840,7 +841,11 @@ void MdtContactParamsSetType(MdtContactParams* Params, INT Type);
 void MdtContactParamsSetFrictionModel(MdtContactParams* Params, INT Model);
 void MdtContactParamsSetSoftness(MdtContactParams* Params, FLOAT Softness);
 void MdtContactParamsSetFriction(MdtContactParams* Params, FLOAT Friction);
+void MdtContactParamsSetFrictionCoefficient(MdtContactParams* Params, FLOAT Coefficient);
+void MdtContactParamsSetMaxAdhesiveForce(MdtContactParams* Params, FLOAT Force);
 void MdtContactParamsSetPrimarySlip(MdtContactParams* Params, FLOAT Slip);
+void MdtContactParamsSetSecondarySlip(MdtContactParams* Params, FLOAT Slip);
+void MdtContactParamsSetSlip(MdtContactParams* Params, FLOAT Slip);
 
 typedef void (*MdtBodyCB)(void* Body);
 
@@ -916,6 +921,7 @@ struct MdtWorld
 
 MdtWorld* MdtWorldCreate(INT MaxBodies, INT MaxConstraints, FLOAT LengthScale, FLOAT MassScale);
 void MdtWorldSetEpsilon(MdtWorld* World, FLOAT Epsilon);
+FLOAT MdtWorldGetEpsilon(MdtWorld* World);
 void MdtWorldSetAutoDisable(MdtWorld* World, UBOOL AutoDisable);
 void MdtWorldSetAutoDisableVelocityThreshold(MdtWorld* World, FLOAT Threshold);
 void MdtWorldSetAutoDisableAngularVelocityThreshold(MdtWorld* World, FLOAT Threshold);
@@ -986,6 +992,7 @@ MdtBody* MdtBodyCreate(MdtWorld* World);
 void     MdtBodyReset(MdtBody* Body);
 void     MdtBodyDestroy(MdtBody* Body);
 void     MdtBodyEnable(MdtBody* Body);
+void     MdtBodyGetCenterOfMassPosition(MdtBody* Body, FLOAT* Position);
 void     MdtBodyDisable(MdtBody* Body);
 UBOOL    MdtBodyIsEnabled(MdtBody* Body);
 void     MdtBodySetTransform(MdtBody* Body, const FLOAT* TM);
@@ -1098,6 +1105,7 @@ void            MdtLimitSetLimited(MdtLimit* Limit, UBOOL Limited);
 void            MdtLimitSetLimitedForceMotor(MdtLimit* Limit, FLOAT DesiredVelocity, FLOAT MaxForce);
 void            MdtLimitActivateMotor(MdtLimit* Limit, UBOOL Motorized);
 void            MdtSingleLimitSetStop(MdtSingleLimit* Limit, FLOAT Stop);
+FLOAT           MdtSingleLimitGetStop(MdtSingleLimit* Limit);
 void            MdtSingleLimitSetStiffness(MdtSingleLimit* Limit, FLOAT Stiffness);
 void            MdtSingleLimitSetDamping(MdtSingleLimit* Limit, FLOAT Damping);
 
@@ -1184,7 +1192,8 @@ struct MdtContact
     FLOAT            Normal[3];
     FLOAT            Penetration;
     FLOAT            Direction[3];
-    FLOAT            Unknown188[3];
+    // the velocity the surfaces move at against each other (name invented)
+    FLOAT            Velocity[3];
     MdtContactParams Params;
     MdtContact*      Next;
     MdtContact*      Prev;
@@ -1210,6 +1219,9 @@ void             MdtContactSetNormal(MdtContact* Contact, FLOAT X, FLOAT Y, FLOA
 void             MdtContactSetPosition(MdtContact* Contact, FLOAT X, FLOAT Y, FLOAT Z);
 void             MdtContactSetPenetration(MdtContact* Contact, FLOAT Penetration);
 void             MdtContactSetParams(MdtContact* Contact, const MdtContactParams* Params);
+MdtContactParams* MdtContactGetParams(MdtContact* Contact);
+void             MdtContactSetVelocity(MdtContact* Contact, FLOAT X, FLOAT Y, FLOAT Z);
+INT              MdtContactGroupGetCount(MdtContactGroup* Group);
 MdtContact*      MdtContactGetNext(MdtContact* Contact);
 MdtContactGroup* MdtContactGroupCreate(MdtWorld* World);
 void             MdtContactGroupReset(MdtContactGroup* Group);
@@ -1264,6 +1276,8 @@ void MdtSkeletalSetConeType(MdtSkeletal* Joint, INT Type);
 void MdtSkeletalSetTwistType(MdtSkeletal* Joint, INT Type);
 void MdtSkeletalSetConeHalfAngleX(MdtSkeletal* Joint, FLOAT Angle);
 void MdtSkeletalSetConeHalfAngleY(MdtSkeletal* Joint, FLOAT Angle);
+FLOAT MdtSkeletalGetConeHalfAngleX(MdtSkeletal* Joint);
+FLOAT MdtSkeletalGetConeHalfAngleY(MdtSkeletal* Joint);
 void MdtSkeletalSetTwistHalfAngle(MdtSkeletal* Joint, FLOAT Angle);
 void MdtSkeletalSetConeStiffness(MdtSkeletal* Joint, FLOAT Stiffness);
 void MdtSkeletalSetConeDamping(MdtSkeletal* Joint, FLOAT Damping);

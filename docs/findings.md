@@ -249,6 +249,10 @@ python3 tools/gen_layouts.py layouts.json generate Core Engine Gameplay CTGame C
 - Karma's sphere against triangle list test stops at 200 contacts but never checks the room left in the contact buffer it was given, which holds 256 contacts shared by every pair in the round.
 - The level's triangle generator returns every triangle in its list and ignores the most the collision asked for.
 - The collision batch stores a transform for each aggregate part it tests without checking that its table of 1000 has room.
+- The box against triangle list test stops at 400 contacts, also without checking the room left in the buffer.
+- The capsule against triangle test adds a second contact for a capsule lying over a face. It builds that point from the centre in the triangle list's frame plus the axis already turned into world space, then turns the sum into world space again. The point is only right while the list's transform has no rotation.
+- In the same test, when the contact normal's dot product with the axis is exactly 0.00025, the bits of an integer flag (1) are read as the float parameter of the second contact.
+- The Karma contact parameter function at `0x18ad70` sets both friction coefficients, but its warning text names `MdtContactParamsSetPrimarySlip`.
 
 ## Other port deviations
 

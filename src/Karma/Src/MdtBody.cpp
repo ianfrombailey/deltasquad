@@ -158,6 +158,16 @@ void MdtBodyDestroy(MdtBody* Body)
     MePools.PutStruct(&World->BodyPool, Body);
 }
 
+// 0x00185bc0. the centre of mass in the world.
+void MdtBodyGetCenterOfMassPosition(MdtBody* Body, FLOAT* Position)
+{
+    const FLOAT* TM = Body->TM;
+    const FLOAT* C = Body->ComOffset;
+    Position[0] = TM[0] * C[0] + TM[4] * C[1] + TM[8] * C[2] + TM[12];
+    Position[1] = TM[5] * C[1] + TM[9] * C[2] + TM[1] * C[0] + TM[13];
+    Position[2] = TM[6] * C[1] + TM[10] * C[2] + TM[2] * C[0] + TM[14];
+}
+
 // 0x00186200
 void MdtBodyEnable(MdtBody* Body)
 {

@@ -357,6 +357,12 @@ void MdtSingleLimitSetStop(MdtSingleLimit* Limit, FLOAT Stop)
     Limit->Stop = Stop;
 }
 
+// 0x00184c10
+FLOAT MdtSingleLimitGetStop(MdtSingleLimit* Limit)
+{
+    return Limit->Stop;
+}
+
 // 0x00184c30
 void MdtSingleLimitSetStiffness(MdtSingleLimit* Limit, FLOAT Stiffness)
 {
@@ -491,6 +497,18 @@ void MdtSkeletalSetConeType(MdtSkeletal* Joint, INT Type)
 void MdtSkeletalSetTwistType(MdtSkeletal* Joint, INT Type)
 {
     Joint->TwistType = Type;
+}
+
+// 0x00184960
+FLOAT MdtSkeletalGetConeHalfAngleX(MdtSkeletal* Joint)
+{
+    return acosf(Joint->CosConeHalfAngleX) * 2.f;
+}
+
+// 0x00184980
+FLOAT MdtSkeletalGetConeHalfAngleY(MdtSkeletal* Joint)
+{
+    return acosf(Joint->CosConeHalfAngleY) * 2.f;
 }
 
 // 0x001849c0. angles are full angles; the joint keeps the cosine of half.
@@ -716,7 +734,7 @@ namespace
             Contact->Position[i] = 0.f;
             Contact->Normal[i] = 0.f;
             Contact->Direction[i] = 0.f;
-            Contact->Unknown188[i] = 0.f;
+            Contact->Velocity[i] = 0.f;
         }
         Contact->Direction[0] = 1.f;
         Contact->Normal[1] = 1.f;
@@ -782,6 +800,25 @@ MdtContact* MdtContactCreate(MdtWorld* World)
     Constraint->SetAxis = MdtConstraintSetAxisDefault;
     MdtContactReset(Contact);
     return Contact;
+}
+
+// 0x001883f0
+MdtContactParams* MdtContactGetParams(MdtContact* Contact)
+{
+    return &Contact->Params;
+}
+
+// 0x001885a0
+void MdtContactSetVelocity(MdtContact* Contact, FLOAT X, FLOAT Y, FLOAT Z)
+{
+    Contact->Velocity[0] = X;
+    Contact->Velocity[2] = Z;
+    Contact->Velocity[1] = Y;
+    if (Contact->Velocity[2] * Contact->Velocity[2] + Contact->Velocity[1] * Contact->Velocity[1]
+        + Contact->Velocity[0] * Contact->Velocity[0] > 1e-12f)
+        Contact->Params.Options |= 0x100;
+    else
+        Contact->Params.Options &= ~0x100;
 }
 
 // 0x00188530
@@ -856,6 +893,12 @@ MdtContactGroup* MdtContactGroupCreate(MdtWorld* World)
     Group->Last = nullptr;
     MdtContactGroupReset(Group);
     return Group;
+}
+
+// 0x00184660
+INT MdtContactGroupGetCount(MdtContactGroup* Group)
+{
+    return Group->Count;
 }
 
 // 0x00184630

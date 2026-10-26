@@ -1530,11 +1530,6 @@ void AActor::physTrailer(FLOAT DeltaTime)
     NOT_DECOMPILED(0x001129d0);
 }
 
-void AActor::physKarmaRagDoll(FLOAT DeltaTime)
-{
-    NOT_DECOMPILED(0x0008d209);
-}
-
 void AActor::physicsRotation(FLOAT DeltaTime)
 {
     if (!bRotateToDesired && !bFixedRotationDir)
