@@ -86,7 +86,7 @@ void FPoly::Serialize(FArchive& Ar)
     {
         Ar << Vertices;
     }
-    Ar << Base << Unknown0C << TextureU << TextureV;
+    Ar << Base << Normal << TextureU << TextureV;
     if (Ar.Ver() < 139)
     {
         for (INT i = 0; i < Vertices.Num(); i++)
@@ -110,6 +110,106 @@ void FPoly::Serialize(FArchive& Ar)
         Ar << Unknown88;
     else if (Ar.IsLoading())
         Unknown88 = 32.f;
+}
+
+void FPoly::Init()
+{
+    Base = FVector(0.f, 0.f, 0.f);
+    Normal = FVector(0.f, 0.f, 0.f);
+    TextureU = FVector(0.f, 0.f, 0.f);
+    TextureV = FVector(0.f, 0.f, 0.f);
+    Unknown48 = INDEX_NONE;
+    Unknown4C = INDEX_NONE;
+    Unknown50[0] = INDEX_NONE;
+    Unknown50[1] = 0;
+    Unknown50[2] = 0;
+    Unknown50[3] = 0;
+    Unknown38 = 0;
+    Unknown3C = nullptr;
+    Unknown40 = nullptr;
+    Unknown44 = NAME_None;
+    Unknown84 = 0;
+    Unknown88 = 32.f;
+    // only the first two of the three vectors
+    Unknown60[0] = FVector(0.f, 0.f, 0.f);
+    Unknown60[1] = FVector(0.f, 0.f, 0.f);
+    Vertices.Empty();
+}
+
+INT FPoly::SplitWithPlaneFast(const FPlane& Plane, FPoly* Front, FPoly* Back) const
+{
+    TArray<INT> Sides;
+    Sides.Set(Vertices.Num());
+    UBOOL bFront = 0;
+    UBOOL bBack = 0;
+    for (INT i = 0; i < Vertices.Num(); i++)
+    {
+        const FLOAT Dist = (Vertices[i] | Plane) - Plane.W;
+        if (Dist < 0.f)
+        {
+            Sides[i] = 1;
+            if (Dist < -0.25f)
+                bBack = 1;
+        }
+        else
+        {
+            Sides[i] = 0;
+            if (Dist > 0.25f)
+                bFront = 1;
+        }
+    }
+    if (!bFront)
+        return bBack ? 2 : 0;
+    if (!bBack)
+        return 1;
+    if (Front)
+    {
+        INT PrevSide = Sides[Vertices.Num() - 1];
+        const FVector* Prev = &Vertices[Vertices.Num() - 1];
+        Front->Vertices.Empty();
+        Back->Vertices.Empty();
+        for (INT i = 0; i < Vertices.Num(); i++)
+        {
+            const FVector& Cur = Vertices[i];
+            const INT Side = Sides[i];
+            if (Side != PrevSide)
+            {
+                // the edge crosses the plane: both halves get the crossing point
+                const FVector Edge = Cur - *Prev;
+                const FLOAT Time = (Plane.W - (*Prev | Plane)) / (Plane | Edge);
+                const FVector Cross = *Prev + Edge * Time;
+                Front->Vertices.AddItem(Cross);
+                Back->Vertices.AddItem(Cross);
+            }
+            (Side == 0 ? Front : Back)->Vertices.AddItem(Cur);
+            PrevSide = Side;
+            Prev = &Cur;
+        }
+        Front->Base = Base;
+        Front->Normal = Normal;
+        Front->Unknown38 = Unknown38;
+        Back->Base = Base;
+        Back->Normal = Normal;
+        Back->Unknown38 = Unknown38;
+    }
+    return 3;
+}
+
+INT FPoly::Split(const FVector& InNormal, const FVector& InBase, INT NoOverflow)
+{
+    const FPlane Plane(InNormal, InNormal | InBase);
+    if (NoOverflow && Vertices.Num() >= 16)
+        return SplitWithPlaneFast(Plane, nullptr, nullptr) != 2 ? Vertices.Num() : 0;
+    FPoly Front;
+    FPoly Back;
+    Front.Init();
+    Back.Init();
+    const INT Result = SplitWithPlaneFast(Plane, &Front, &Back);
+    if (Result == 2)
+        return 0;
+    if (Result == 3)
+        *this = Front;
+    return Vertices.Num();
 }
 
 // ---------------------------------------------------------------------------------------------- render data

@@ -6,6 +6,7 @@
 
 #include "EngineClasses.h"
 #include "Karma.h"
+#include "UnEngineGlobals.h"
 
 // 0x0008ee9e
 FArchive& operator<<(FArchive& Ar, FKAggregateGeom& G)
@@ -19,7 +20,7 @@ FArchive& operator<<(FArchive& Ar, FKAggregateGeom& G)
     {
         Ar << G.SphereElems << G.BoxElems << G.CylinderElems << G.ConvexElems;
         if (Ar.Ver() > 156)
-            Ar << G.Unknown20;
+            Ar << G.SphylElems;
     }
     return Ar;
 }
@@ -29,8 +30,8 @@ void UKMeshProps::Serialize(FArchive& Ar)
 {
     Super::Serialize(Ar);
     for (INT i = 0; i < 6; i++)
-        Ar << Unknown28[i];
-    Ar << Unknown40 << AggGeom;
+        Ar << InertiaTensor[i];
+    Ar << CenterOfMass << AggGeom;
 }
 
 void KSetActorListed(AActor* Actor, UBOOL bListed);
@@ -59,7 +60,7 @@ namespace
     struct KarmaGlobals
     {
         // 0x000845e4
-        KarmaGlobals() : Unknown15058(0), Unknown1505C(0)
+        KarmaGlobals()
         {
             MemStat = { 0, 0, 0 };
             MemStat2 = { 0, 0, 0 };
@@ -88,8 +89,8 @@ namespace
         FKarmaMemStat MemStat;
         FKarmaMemStat MemStat2;
         McdModelPairContainer* Unknown15054;
-        INT           Unknown15058;
-        INT           Unknown1505C;
+        // the static mesh triangles KBuildTriList found near the sphere
+        TArray<FStaticMeshCollisionTriangle*> Unknown15058;
     };
 
     // 0x004722a0
@@ -308,7 +309,7 @@ void KInitGameKarma()
     }
     GLog->Log(TEXT("(Karma): Beginning Karma for game."));
     KGData = new(appMalloc(sizeof(KarmaGlobals))) KarmaGlobals;
-    memset(KGData, 0, sizeof(KarmaGlobals));
+    memset(static_cast<void*>(KGData), 0, sizeof(KarmaGlobals));
     KGData->MemStat.Add(KGData, 1);
     KGData->Unknown15028 = 1;
     KGData->Unknown15024 = 1;
@@ -459,11 +460,309 @@ namespace
         return Model;
     }
 
+    // corners (X, Y) of a terrain quad's two triangles, with and without the turned diagonal
+    const INT KTerrainCorners[2][6][2] = {
+        { { 0, 0 }, { 1, 1 }, { 0, 1 }, { 0, 0 }, { 1, 0 }, { 1, 1 } },
+        { { 0, 0 }, { 1, 0 }, { 0, 1 }, { 1, 0 }, { 1, 1 }, { 0, 1 } },
+    };
+
+    // 0x000839ab. name invented. adds the terrain's triangles over heightmap points Min to Max, every other point when
+    // bKCollisionHalfRes. lists that fill up mid way keep none of this terrain's additions.
+    void KAddTerrainTriangles(ATerrainInfo* Terrain, INT* Min, INT* Max, KarmaTriListData* Data)
+    {
+        INT AddedVertices = 0;
+        INT AddedTriangles = 0;
+        INT Step = 1;
+        INT Width;
+        if (Terrain->bKCollisionHalfRes)
+        {
+            // an even span, widened at the edge that has room
+            for (INT i = 0; i < 2; i++)
+            {
+                const INT Size = i == 0 ? Terrain->HeightmapX : Terrain->HeightmapY;
+                if ((Max[i] - Min[i]) & 1)
+                {
+                    if (Min[i] > 0)
+                        Min[i]--;
+                    else if (Max[i] < Size - 1)
+                        Max[i]++;
+                }
+            }
+            Step = 2;
+            Width = (Max[0] - Min[0]) / 2;
+        }
+        else
+            Width = Max[0] - Min[0];
+        const INT RowSize = Width + 1;
+
+        for (INT Y = Min[1]; Y <= Max[1]; Y += Step)
+        {
+            for (INT X = Min[0]; X <= Max[0]; X += Step)
+            {
+                if (Data->VertexCount + AddedVertices >= 0xc00)
+                    return;
+                const FVector& P = Terrain->Vertices.Num() > 0 ? Terrain->Vertices[Terrain->GetGlobalVertex(X, Y)]
+                                                               : Terrain->GetVertexFromStreamData(X, Y)->Position;
+                Data->Vertices[Data->VertexCount + AddedVertices] = P * 0.02f;
+                AddedVertices++;
+            }
+        }
+
+        INT Row = 0;
+        for (INT Y = Min[1]; Y < Max[1]; Y += Step, Row++)
+        {
+            INT Column = 0;
+            for (INT X = Min[0]; X < Max[0]; X += Step, Column++)
+            {
+                if (!Terrain->bKCollisionHalfRes && !Terrain->GetQuadVisibilityBitmap(X, Y))
+                    continue;
+                UMaterial* Material = Terrain->GetQuadDomMaterialBitmap(X, Y);
+                for (INT t = 0; t < 2; t++)
+                {
+                    const INT TriIndex = Data->TriangleCount + AddedTriangles;
+                    if (TriIndex >= 0x400)
+                        return;
+                    McdUserTriangle* Tri = &Data->Triangles[TriIndex];
+                    const UBOOL bTurned = Terrain->bKCollisionHalfRes ? 0 : Terrain->GetEdgeTurnBitmap(X, Y);
+                    for (INT c = 0; c < 3; c++)
+                    {
+                        const INT* Corner = KTerrainCorners[bTurned ? 1 : 0][t * 3 + c];
+                        const INT Index = (Corner[1] + Row) * RowSize + Corner[0] + Column;
+                        Tri->Vertices[c] = &Data->Vertices[Data->VertexCount + Index].X;
+                    }
+                    const FVector& V0 = *reinterpret_cast<FVector*>(Tri->Vertices[0]);
+                    const FVector& V1 = *reinterpret_cast<FVector*>(Tri->Vertices[1]);
+                    const FVector& V2 = *reinterpret_cast<FVector*>(Tri->Vertices[2]);
+                    const INT NormalIndex = Data->NormalCount + AddedTriangles;
+                    if (NormalIndex >= 0x400)
+                        return;
+                    FVector& N = Data->Normals[NormalIndex];
+                    N = (V1 - V0) ^ (V2 - V1);
+                    const FLOAT SizeSquared = N.X * N.X + N.Y * N.Y + N.Z * N.Z;
+                    if (SizeSquared > 0.f)
+                        N = N * (1.f / sqrtf(SizeSquared));
+                    else
+                        N = FVector(1.f, 0.f, 0.f);
+                    AddedTriangles++;
+                    Tri->Normal = &N.X;
+                    Tri->Flags = 0x1d;
+                    FKTriangleData& TriData = Data->Data[NormalIndex];
+                    TriData.Friction = 1.f;
+                    TriData.Restitution = 1.f;
+                    TriData.Material = Material;
+                    Tri->Data = &TriData;
+                }
+            }
+        }
+        Data->TriangleCount += AddedTriangles;
+        Data->NormalCount += AddedTriangles;
+        Data->VertexCount += AddedVertices;
+    }
+
+    // 0x00083d9a. name invented. adds the polygons of the bsp nodes from iNode down whose bounds touch the sphere, each
+    // as a fan of triangles sharing one normal. non-solid surfaces (flag 8) are skipped. a full list ends this call
+    // only; the caller's search goes on.
+    void KAddBspTriangles(UModel* Model, INT iNode, const FSphere& Sphere, KarmaTriListData* Data)
+    {
+        while (iNode != -1)
+        {
+            const FBspNode& Node = Model->Nodes[iNode];
+            const FLOAT Dist = (Node.Plane | Sphere) - Node.Plane.W;
+            if (-Sphere.W > Dist)
+            {
+                iNode = Node.iChild[0];
+                continue;
+            }
+            if (Dist > Sphere.W)
+            {
+                iNode = Node.iChild[1];
+                continue;
+            }
+            for (INT i = iNode; i != -1; i = Model->Nodes[i].iPlane)
+            {
+                const FBspNode& Poly = Model->Nodes[i];
+                const FBspSurf& Surf = Model->Surfs[Poly.iSurf];
+                const FVector Offset = Sphere - Poly.Unknown2C;
+                const FLOAT Reach = Poly.Unknown2C.W + Sphere.W;
+                if (!(Reach * Reach > Offset.SizeSquared()) || Poly.NumVertices == 0 || (Surf.PolyFlags & 8))
+                    continue;
+                for (INT v = 0; v < Poly.NumVertices; v++)
+                {
+                    if (Data->VertexCount + v >= 0xc00)
+                        return;
+                    Data->Vertices[Data->VertexCount + v] = Model->Points[Model->Verts[Poly.iVertPool + v].pVertex] * 0.02f;
+                }
+                if (Data->NormalCount >= 0x400)
+                    return;
+                Data->Normals[Data->NormalCount] = Poly.Plane;
+                for (INT t = 0; t < Poly.NumVertices - 2; t++)
+                {
+                    if (Data->TriangleCount >= 0x400)
+                        return;
+                    McdUserTriangle* Tri = &Data->Triangles[Data->TriangleCount];
+                    Tri->Vertices[0] = &Data->Vertices[Data->VertexCount].X;
+                    Tri->Vertices[1] = &Data->Vertices[Data->VertexCount + t + 1].X;
+                    Tri->Vertices[2] = &Data->Vertices[Data->VertexCount + t + 2].X;
+                    const FVector& V0 = Data->Vertices[Data->VertexCount];
+                    const FVector& V1 = Data->Vertices[Data->VertexCount + t + 1];
+                    const FVector& V2 = Data->Vertices[Data->VertexCount + t + 2];
+                    // slivers are dropped
+                    if (1e-4f > ((V1 - V0) ^ (V2 - V1)).SizeSquared())
+                        continue;
+                    Tri->Normal = &Data->Normals[Data->NormalCount].X;
+                    // the fan's outer edges collide: the first edge on the first triangle, the last on the last
+                    Tri->Flags = t == 0 ? 0xd : 9;
+                    if (t == Poly.NumVertices - 3)
+                        Tri->Flags |= 0x10;
+                    FKTriangleData& TriData = Data->Data[Data->TriangleCount];
+                    TriData.Friction = 1.f;
+                    TriData.Restitution = 1.f;
+                    TriData.Material = Surf.Material;
+                    Tri->Data = &TriData;
+                    Data->TriangleCount++;
+                }
+                Data->VertexCount += Poly.NumVertices;
+                Data->NormalCount++;
+            }
+            if (Node.iChild[0] != -1)
+                KAddBspTriangles(Model, Node.iChild[0], Sphere, Data);
+            iNode = Node.iChild[1];
+        }
+    }
+
+    // 0x0008aecb. name invented. a debug line between two points in metres, coloured from R, G and B (0 to 1).
+    void KDrawLine(const FVector& Start, const FVector& End, FLOAT R, FLOAT G, FLOAT B)
+    {
+        if (!GTempLineBatcher)
+            return;
+        FColor Color;
+        Color.B = static_cast<BYTE>(static_cast<INT>(B * 255.f));
+        Color.G = static_cast<BYTE>(static_cast<INT>(G * 255.f));
+        Color.R = static_cast<BYTE>(static_cast<INT>(R * 255.f));
+        Color.A = 0xff;
+        GTempLineBatcher->AddLine(Start * 50.f, End * 50.f, Color);
+    }
+
     // 0x0008d6d4. name invented. fills the list with the level's triangles touching the sphere: terrain, bsp and
-    // static meshes that block karma.
+    // static meshes that block karma without simple karma collision. a static mesh triangle that does not fit ends
+    // the search, leaving the memory mark unpopped. the xbox also points three globals at each static mesh's arrays at 0xfc, 0x108 and 0x114 (0x47f008
+    // to 0x47f010); nothing here reads them.
     void KBuildTriList(ULevel* Level, const FSphere& Sphere, KarmaTriListData* Data)
     {
-        NOT_DECOMPILED(0x0008d6d4);
+        Data->TriangleCount = 0;
+        Data->NormalCount = 0;
+        Data->VertexCount = 0;
+
+        for (INT iZone = 0; iZone < 64; iZone++)
+        {
+            AZoneInfo* Zone = static_cast<AZoneInfo*>(Level->GetZoneActor(iZone));
+            if (!Zone || !Zone->bTerrainZone)
+                continue;
+            for (INT i = 0; i < Zone->Terrains.Num(); i++)
+            {
+                ATerrainInfo* Terrain = Zone->Terrains[i];
+                const FVector Local = Terrain->WorldToHeightmap(Sphere);
+                const FLOAT RadiusX = fabsf(Sphere.W / Terrain->TerrainScale.X);
+                const FLOAT RadiusY = fabsf(Sphere.W / Terrain->TerrainScale.Y);
+                INT Min[2], Max[2];
+                Min[0] = Clamp(appFloor(Local.X - RadiusX), 0, Terrain->HeightmapX - 1);
+                Max[0] = Clamp(appCeil(Local.X + RadiusX), 0, Terrain->HeightmapX - 1);
+                Min[1] = Clamp(appFloor(Local.Y - RadiusY), 0, Terrain->HeightmapY - 1);
+                Max[1] = Clamp(appCeil(Local.Y + RadiusY), 0, Terrain->HeightmapY - 1);
+                if (Max[0] > Min[0] || Max[1] > Min[1])
+                    KAddTerrainTriangles(Terrain, Min, Max, Data);
+            }
+        }
+
+        KAddBspTriangles(Level->Model, 0, Sphere, Data);
+
+        const FVector Radius(Sphere.W, Sphere.W, Sphere.W);
+        FBox Box;
+        Box.Min = Sphere - Radius;
+        Box.Max = Sphere + Radius;
+        Box.IsValid = 1;
+        FMemMark Mark(GMem);
+        for (FCheckResult* Hit = Level->Hash->ActorOverlapCheck(GMem, nullptr, &Box, 1); Hit; Hit = Hit->Next)
+        {
+            AActor* Actor = Hit->Actor;
+            if (!Actor || !Actor->StaticMesh || !Actor->bBlockKarma || Actor->StaticMesh->UseSimpleKarmaCollision)
+                continue;
+            UStaticMesh* Mesh = Actor->StaticMesh;
+            KGData->Unknown15058.Empty();
+            Mesh->SphereQuery(Actor, Sphere, KGData->Unknown15058);
+            const FMatrix LocalToWorld = Actor->LocalToWorld();
+            const FLOAT Determinant = LocalToWorld.Determinant();
+            const FMatrix NormalToWorld = LocalToWorld.TransposeAdjoint();
+            for (INT i = 0; i < KGData->Unknown15058.Num(); i++)
+            {
+                if (Data->TriangleCount >= 0x400 || Data->VertexCount + 2 >= 0xc00 || Data->NormalCount >= 0x400)
+                    return;
+                McdUserTriangle* Tri = &Data->Triangles[Data->TriangleCount];
+                FVector* V = &Data->Vertices[Data->VertexCount];
+                Tri->Vertices[0] = &V[0].X;
+                Tri->Vertices[1] = &V[1].X;
+                Tri->Vertices[2] = &V[2].X;
+                FVector& Normal = Data->Normals[Data->NormalCount];
+                Tri->Normal = &Normal.X;
+                const FStaticMeshCollisionTriangle* Source = KGData->Unknown15058[i];
+                const FVector P0 = Mesh->VertexStream.Vertices[Source->VertexIndices[0]].Position;
+                const FVector P1 = Mesh->VertexStream.Vertices[Source->VertexIndices[1]].Position;
+                const FVector P2 = Mesh->VertexStream.Vertices[Source->VertexIndices[2]].Position;
+                const FVector LocalNormal = ((P1 - P2) ^ (P0 - P2)).SafeNormal();
+                const FVector WorldNormal = NormalToWorld.TransformNormal(LocalNormal).SafeNormal();
+                const FVector Facing = Determinant < 0.f ? WorldNormal * -1.f : WorldNormal;
+                // the corners are swapped unless the transform mirrors
+                if (Determinant <= 0.f)
+                {
+                    V[0] = LocalToWorld.TransformFVector(P0) * 0.02f;
+                    V[1] = LocalToWorld.TransformFVector(P1) * 0.02f;
+                    V[2] = LocalToWorld.TransformFVector(P2) * 0.02f;
+                    Normal = Facing * -1.f;
+                }
+                else
+                {
+                    V[0] = LocalToWorld.TransformFVector(P0) * 0.02f;
+                    V[1] = LocalToWorld.TransformFVector(P2) * 0.02f;
+                    V[2] = LocalToWorld.TransformFVector(P1) * 0.02f;
+                    Normal = Facing;
+                }
+                Tri->Flags = 0x1d;
+                FKTriangleData& TriData = Data->Data[Data->TriangleCount];
+                TriData.Friction = 1.f;
+                TriData.Restitution = 1.f;
+                UMaterial* Material = Actor->GetSkin(Source->MaterialIndex);
+                if (!Material)
+                    Material = Mesh->Materials[Source->MaterialIndex].Material;
+                if (!Material)
+                    Material = static_cast<UMaterial*>(UMaterial::StaticClass()->GetDefaultObject())->DefaultMaterial;
+                TriData.Material = Material;
+                Tri->Data = &TriData;
+                Data->TriangleCount++;
+                Data->VertexCount += 3;
+                // the xbox steps the normals by three though each triangle writes one
+                Data->NormalCount += 3;
+            }
+        }
+        Mark.Pop();
+
+        // KDRAW TRIANGLES: each triangle's edges and normal, shading from red to blue through the list
+        if ((KGData->Unknown15020 & 0x200) && Data->TriangleCount > 0)
+        {
+            for (INT i = 0; i < Data->TriangleCount; i++)
+            {
+                const McdUserTriangle& Tri = Data->Triangles[i];
+                const FVector& V0 = *reinterpret_cast<const FVector*>(Tri.Vertices[0]);
+                const FVector& V1 = *reinterpret_cast<const FVector*>(Tri.Vertices[1]);
+                const FVector& V2 = *reinterpret_cast<const FVector*>(Tri.Vertices[2]);
+                const FLOAT Fraction = static_cast<FLOAT>(i) / static_cast<FLOAT>(Data->TriangleCount);
+                const FVector Center = (V0 + V1 + V2) * 0.333333f;
+                const FVector Tip = Center + *reinterpret_cast<const FVector*>(Tri.Normal);
+                KDrawLine(V0, V1, Fraction, 0.f, 1.f - Fraction);
+                KDrawLine(V1, V2, Fraction, 0.f, 1.f - Fraction);
+                KDrawLine(V2, V0, Fraction, 0.f, 1.f - Fraction);
+                KDrawLine(Center, Tip, Fraction, 0.f, 1.f - Fraction);
+            }
+        }
     }
 
     // 0x0008ec55. hands the collision the level triangles near the model touching the level: a ragdoll's own list,
@@ -798,8 +1097,7 @@ namespace
             GLog->Logf(TEXT("(Karma:) Ragdoll Bounding Box invalid or outside world."));
             return;
         }
-        // 0x00136196 makes the sphere around the box's two corners, which 0x0008d6d4 fills the lists from
-        NOT_DECOMPILED(0x0008d6d4);
+        KBuildTriList(Level, FSphere(&Box.Min, 2), TriList);
     }
 
     void KCloseModelPair(McdModel* Model1, McdModel* Model2, ULevel* Level);
@@ -901,10 +1199,10 @@ namespace
             return 0;
         // a skeletal mesh with its own karma collision is skipped when the actor uses the alternative one
         USkeletalMesh* ActorMesh = static_cast<USkeletalMesh*>(Actor->Mesh);
-        if (ActorMesh && ActorMesh->Unknown298 && Actor->bUseAltKarmaPrim)
+        if (ActorMesh && ActorMesh->KarmaProps && Actor->bUseAltKarmaPrim)
             return 0;
         USkeletalMesh* OtherMesh = static_cast<USkeletalMesh*>(Other->Mesh);
-        if (OtherMesh && OtherMesh->Unknown298 && Other->bUseAltKarmaPrim)
+        if (OtherMesh && OtherMesh->KarmaProps && Other->bUseAltKarmaPrim)
             return 0;
         if (Actor->bNoRagdollPawnCollision && Other->IsAPawn())
             return 0;
@@ -1793,6 +2091,568 @@ void KTermActorCollision(AActor* Actor)
     Actor->KParams->KarmaData = nullptr;
 }
 
+// 0x00089095. name invented. adds the point unless one within 0.01 is already there.
+static void KAddUniqueVertex(TArray<FVector>& Vertices, const FVector& Point)
+{
+    for (INT i = 0; i < Vertices.Num(); i++)
+    {
+        if ((Point - Vertices[i]).SizeSquared() < 0.0001f)
+            return;
+    }
+    Vertices.AddItem(Point);
+}
+
+// 0x0008afd1. name invented. one convex element bounded by every plane on the stack: each plane's huge quad is
+// clipped by all the others, the corners are snapped to nearby model points and scaled to karma units.
+static void KAddLeafHull(FKAggregateGeom* Geom, const TArray<FPlane>& Planes, UModel* Model, const FVector& Prepivot)
+{
+    const INT ElemIndex = Geom->ConvexElems.AddZeroed();
+    FKConvexElem& Elem = Geom->ConvexElems[ElemIndex];
+    Elem.Unknown48 = Planes;
+    Elem.TM = FMatrix::Identity;
+    for (INT i = 0; i < Planes.Num(); i++)
+    {
+        FPoly Poly;
+        Poly.Normal = Planes[i];
+        Poly.Vertices.Set(4);
+        FVector Axis1, Axis2;
+        Poly.Normal.FindBestAxisVectors(Axis1, Axis2);
+        const FVector Base = Planes[i] * Planes[i].W;
+        Poly.Vertices[0] = Base + Axis1 * 262144.f + Axis2 * 262144.f;
+        Poly.Vertices[1] = Base - Axis1 * 262144.f + Axis2 * 262144.f;
+        Poly.Vertices[2] = Base - Axis1 * 262144.f - Axis2 * 262144.f;
+        Poly.Vertices[3] = Base + Axis1 * 262144.f - Axis2 * 262144.f;
+        for (INT j = 0; j < Planes.Num(); j++)
+        {
+            if (i == j)
+                continue;
+            if (!Poly.Split(-Planes[j], Planes[j] * Planes[j].W))
+            {
+                Poly.Vertices.Empty();
+                break;
+            }
+        }
+        for (INT k = 0; k < Poly.Vertices.Num(); k++)
+        {
+            const FVector& Vertex = Poly.Vertices[k];
+            // the closest model point, used when within 0.1
+            INT Best = INDEX_NONE;
+            FLOAT BestDistSquared = FLT_MAX;
+            for (INT v = 0; v < Model->Verts.Num(); v++)
+            {
+                const INT pVertex = Model->Verts[v].pVertex;
+                if (pVertex >= 0 && pVertex < Model->Points.Num())
+                {
+                    const FLOAT DistSquared = (Vertex - Model->Points[pVertex]).SizeSquared();
+                    if (DistSquared < BestDistSquared)
+                    {
+                        Best = v;
+                        BestDistSquared = DistSquared;
+                    }
+                }
+            }
+            FVector Point;
+            if (Best != INDEX_NONE && BestDistSquared < 0.01f)
+                Point = (Model->Points[Model->Verts[Best].pVertex] - Prepivot) * 0.02f;
+            else
+                Point = (Vertex - Prepivot) * 0.02f;
+            KAddUniqueVertex(Elem.VertexData, Point);
+        }
+    }
+    // keep it only when it has volume: four points, not on one line, not on one plane
+    if (Elem.VertexData.Num() >= 4)
+    {
+        const TArray<FVector>& V = Elem.VertexData;
+        const FVector Dir1 = (V[1] - V[0]).SafeNormal();
+        FVector Dir2(0.f, 0.f, 0.f);
+        UBOOL bFound = 0;
+        for (INT i = 2; i < V.Num() && !bFound; i++)
+        {
+            Dir2 = (V[i] - V[0]).SafeNormal();
+            if ((Dir2 | Dir1) < 0.99f)
+                bFound = 1;
+        }
+        if (bFound)
+        {
+            const FVector PlaneNormal = (Dir1 ^ Dir2).SafeNormal();
+            // only points in front of the plane count
+            for (INT i = 2; i < V.Num(); i++)
+            {
+                if ((V[i] | PlaneNormal) - (V[0] | PlaneNormal) > 0.01f)
+                    return;
+            }
+        }
+    }
+    Geom->ConvexElems.Remove(ElemIndex);
+}
+
+// 0x0008b90e. name invented. walks the bsp keeping a stack of the planes passed, adding a hull at each solid leaf.
+static void KModelToHullsNode(FKAggregateGeom* Geom, UModel* Model, INT iNode, UBOOL Outside, TArray<FPlane>& Planes, const FVector& Prepivot)
+{
+    const FBspNode& Node = Model->Nodes[iNode];
+    if (Node.iChild[0] != INDEX_NONE)
+    {
+        Planes.AddItem(Node.Plane);
+        KModelToHullsNode(Geom, Model, Node.iChild[0], Node.ChildOutside(0, Outside), Planes, Prepivot);
+        Planes.Remove(Planes.Num() - 1);
+    }
+    else if (!Node.ChildOutside(0, Outside))
+    {
+        Planes.AddItem(Node.Plane);
+        KAddLeafHull(Geom, Planes, Model, Prepivot);
+        Planes.Remove(Planes.Num() - 1);
+    }
+    const FPlane Flipped(-Node.Plane, 0.f - Node.Plane.W);
+    if (Node.iChild[1] != INDEX_NONE)
+    {
+        Planes.AddItem(Flipped);
+        KModelToHullsNode(Geom, Model, Node.iChild[1], Node.ChildOutside(1, Outside), Planes, Prepivot);
+        Planes.Remove(Planes.Num() - 1);
+    }
+    else if (!Node.ChildOutside(1, Outside))
+    {
+        Planes.AddItem(Flipped);
+        KAddLeafHull(Geom, Planes, Model, Prepivot);
+        Planes.Remove(Planes.Num() - 1);
+    }
+}
+
+// 0x0008bb57. CT's name. the convex hulls of a brush's solid leaves, for blocking volumes.
+void KModelToHulls(FKAggregateGeom* Geom, UModel* Model, const FVector& Prepivot)
+{
+    Geom->ConvexElems.Empty();
+    TArray<FPlane> Planes;
+    KModelToHullsNode(Geom, Model, 0, Model->RootOutside, Planes, Prepivot);
+}
+
+// 0x0007f2f4. name invented.
+inline UBOOL KIsUniformScale(const FVector& Scale)
+{
+    return Abs(Scale.X - Scale.Y) < 0.0001f && Abs(Scale.Y - Scale.Z) < 0.0001f;
+}
+
+// 0x00085b4a. CT's name. one aggregate geometry of every element, scaled; primitives only when the scale is uniform.
+McdGeometry* KAggregateGeomInstance(FKAggregateGeom* Geom, const FVector& Scale3D, MeAssetFactory* Factory, const TCHAR* Name)
+{
+    if (KGData)
+        KGData->UseMemStat2 = 1;
+    const UBOOL bUniform = KIsUniformScale(Scale3D);
+    const INT Count = bUniform ? KAggregateGeomCount(*Geom) : Geom->ConvexElems.Num();
+    if (!Count)
+    {
+        if (!bUniform && KAggregateGeomCount(*Geom) > 0)
+            GLog->Logf(TEXT("(Karma:) (%s) Cannot 3D-Scale Karma primitives (sphere, box, cylinder)."), Name);
+        else
+            GLog->Logf(TEXT("(Karma:) (%s) No geometries in FKAggregateGeom."), Name);
+        if (KGData)
+            KGData->UseMemStat2 = 0;
+        return nullptr;
+    }
+
+    McdAggregate* Aggregate = McdAggregateCreate(Factory->Framework, Count);
+    if (KGData)
+        KGData->Unknown15038++;
+    // each element's transform with its position scaled
+    auto AddElement = [&](McdGeometry* Element, const FMatrix& ElemTM)
+    {
+        if (KGData)
+            KGData->Unknown15038++;
+        FMatrix TM = ElemTM;
+        TM.M[3][0] *= Scale3D.X;
+        TM.M[3][1] *= Scale3D.Y;
+        TM.M[3][2] *= Scale3D.Z;
+        McdAggregateAddElement(Aggregate, Element, &TM.M[0][0]);
+    };
+    if (bUniform)
+    {
+        for (INT i = 0; i < Geom->SphereElems.Num(); i++)
+        {
+            const FKSphereElem& E = Geom->SphereElems[i];
+            AddElement(&McdSphereCreate(Factory->Framework, E.Radius * Scale3D.X)->Base, E.TM);
+        }
+        for (INT i = 0; i < Geom->BoxElems.Num(); i++)
+        {
+            const FKBoxElem& E = Geom->BoxElems[i];
+            AddElement(&McdBoxCreate(Factory->Framework, E.X * Scale3D.X, E.Y * Scale3D.X, E.Z * Scale3D.X)->Base, E.TM);
+        }
+        for (INT i = 0; i < Geom->CylinderElems.Num(); i++)
+        {
+            const FKCylinderElem& E = Geom->CylinderElems[i];
+            AddElement(&McdCylinderCreate(Factory->Framework, E.Radius * Scale3D.X, E.Height * Scale3D.X)->Base, E.TM);
+        }
+        for (INT i = 0; i < Geom->SphylElems.Num(); i++)
+        {
+            const FKSphylElem& E = Geom->SphylElems[i];
+            AddElement(&McdSphylCreate(Factory->Framework, E.Radius * Scale3D.X, E.Length * Scale3D.X)->Base, E.TM);
+        }
+    }
+    for (INT i = 0; i < Geom->ConvexElems.Num(); i++)
+    {
+        const FKConvexElem& E = Geom->ConvexElems[i];
+        FLOAT* Vertices = static_cast<FLOAT*>(MeMemory.CreateAligned(E.VertexData.Num() * 3 * sizeof(FLOAT), 0x10));
+        for (INT j = 0; j < E.VertexData.Num(); j++)
+        {
+            const FVector V = E.VertexData[j];
+            Vertices[j * 3 + 0] = Scale3D.X * V.X;
+            Vertices[j * 3 + 1] = Scale3D.Y * V.Y;
+            Vertices[j * 3 + 2] = Scale3D.Z * V.Z;
+        }
+        McdGeometry* Hull = McdConvexMeshCreateHull(Factory->Framework, Vertices, E.VertexData.Num(), 0.f);
+        if (!Hull)
+        {
+            GLog->Logf(TEXT("(Karma:) (%s) Could not create Convex geometry. Memory Leak detected."), Name);
+        }
+        else
+        {
+            FLOAT Center[3], Radius;
+            McdGeometryGetBSphere(Hull, Center, &Radius);
+            if (Radius > 640.f)
+            {
+                GLog->Logf(TEXT("(Karma:) (%s) Bad convex hull geometry"), Name);
+                McdGeometryDestroy(Hull);
+            }
+            else
+            {
+                AddElement(Hull, E.TM);
+            }
+        }
+        MeMemory.DestroyAligned(Vertices);
+    }
+
+    McdGeometry* Result = &Aggregate->Base;
+    if (McdAggregateGetElementCount(Aggregate) <= 0)
+    {
+        McdGeometryDestroy(Result);
+        if (KGData)
+            KGData->Unknown15038--;
+        Result = nullptr;
+    }
+    if (KGData)
+        KGData->UseMemStat2 = 0;
+    return Result;
+}
+
+// 0x000860ae. name invented. works out the props' inertia and centre of mass from their shapes, in a framework of its
+// own.
+void KUpdateMassProps(UKMeshProps* Props, const TCHAR* Name)
+{
+    const INT Count = KAggregateGeomCount(Props->AggGeom);
+    if (Count + 1 == 1)
+        return;
+    McdFramework* Framework = McdInit(0, 1, Count + 1, 1.f);
+    MeAssetFactory* Factory = MeAssetFactoryCreate(Framework);
+    McdPrimitivesRegisterTypes(Framework);
+    McdPrimitivesRegisterInteractions(Framework);
+    McdAggregateRegisterType(Framework);
+    McdAggregateRegisterInteractions(Framework);
+    McdConvexMeshRegisterType(Framework);
+    McdConvexMeshRegisterInteractions(Framework);
+    McdConvexMeshConvexMeshRegisterInteraction(Framework);
+    McdNullRegisterType(Framework);
+    if (!Name)
+        Name = TEXT("UpdateMeshProps");
+    McdGeometry* Geometry = KAggregateGeomInstance(&Props->AggGeom, FVector(1.f, 1.f, 1.f), Factory, Name);
+    FMatrix TM;
+    FLOAT Inertia[9];
+    FLOAT Mass;
+    // the xbox does not check for a failed geometry
+    McdGeometryGetMassProperties(Geometry, &TM.M[0][0], Inertia, &Mass);
+    McdGMDestroyGeometry(Factory, Geometry);
+    MeAssetFactoryDestroy(Factory);
+    McdTerm(Framework);
+    Props->InertiaTensor[0] = Inertia[0];
+    Props->InertiaTensor[1] = Inertia[1];
+    Props->InertiaTensor[2] = Inertia[2];
+    Props->InertiaTensor[3] = Inertia[4];
+    Props->InertiaTensor[4] = Inertia[5];
+    Props->InertiaTensor[5] = Inertia[8];
+    Props->CenterOfMass = FVector(TM.M[3][0], TM.M[3][1], TM.M[3][2]);
+}
+
+// 0x0008bcab. name invented. the collision geometry for the actor: from its static mesh (made once per scale), its
+// skeletal mesh, or the brush of a blocking volume. a pawn whose class blocks karma gets a capsule from its cylinder.
+McdGeometry* KGetActorGeometry(AActor* Actor)
+{
+    USkeletalMesh* SkelMesh = Cast<USkeletalMesh>(Actor->Mesh);
+    const FVector Scale = Actor->DrawScale3D * Actor->DrawScale;
+    AActor* Default = static_cast<AActor*>(Actor->GetClass()->GetDefaultObject());
+    if (SkelMesh && !SkelMesh->KarmaProps && Default->bBlockKarma && Actor->IsA(APawn::StaticClass()))
+    {
+        SkelMesh->KarmaProps = static_cast<UKMeshProps*>(
+            UObject::StaticConstructObject(UKMeshProps::StaticClass(), SkelMesh, NAME_None, 0, nullptr, GError));
+        if (UKMeshProps* Props = SkelMesh->KarmaProps)
+        {
+            const INT Index = Props->AggGeom.SphylElems.AddZeroed(1);
+            FKSphylElem& Elem = Props->AggGeom.SphylElems[Index];
+            Elem.TM = FMatrix::Identity;
+            if (!Actor->bUseAltKarmaPrim)
+            {
+                // the capsule fills the cylinder, raised a little when it has length
+                static const FLOAT CapsuleScale = 0.018f;
+                const FLOAT Radius = Min(Actor->CollisionRadius, Actor->CollisionHeight);
+                Elem.Length = (Actor->CollisionHeight * 2.f - Radius * 2.f) * CapsuleScale;
+                if (Elem.Length > 0.f)
+                {
+                    Elem.TM.M[3][2] = Elem.Length * 0.2f;
+                    Elem.Length *= 0.8f;
+                }
+                Elem.Radius = CapsuleScale * Radius;
+            }
+            else
+            {
+                Elem.Radius = Actor->CollisionRadius * 0.02f;
+                Elem.Length = Actor->CollisionHeight * 0.04f - Elem.Radius;
+                if (Elem.Length < 0.f)
+                {
+                    Elem.Length = 0.f;
+                    Elem.TM.M[3][2] = 0.f;
+                }
+                else
+                {
+                    Elem.TM.M[3][2] = Elem.Radius * -0.5f;
+                }
+            }
+            KUpdateMassProps(Props, SkelMesh->GetName());
+        }
+    }
+
+    UStaticMesh* StaticMesh = Actor->StaticMesh;
+    if (StaticMesh && StaticMesh->KarmaProps && StaticMesh->UseSimpleKarmaCollision)
+    {
+        if (!KAggregateGeomCount(StaticMesh->KarmaProps->AggGeom))
+        {
+            GLog->Logf(TEXT("(Karma): StaticMesh (%s) with empty Karma KAggregateGeometry."), StaticMesh->GetFullName());
+            return nullptr;
+        }
+        // the last cached geometry made at this scale
+        McdGeometry* Found = nullptr;
+        for (INT i = 0; i < StaticMesh->KarmaScales.Num(); i++)
+        {
+            const FVector& Cached = StaticMesh->KarmaScales[i];
+            if (Abs(Cached.X - Scale.X) < 0.0001f && Abs(Cached.Y - Scale.Y) < 0.0001f && Abs(Cached.Z - Scale.Z) < 0.0001f)
+                Found = StaticMesh->KarmaGeometries[i];
+        }
+        if (Found)
+            return Found;
+        McdGeometry* Geometry = KAggregateGeomInstance(&StaticMesh->KarmaProps->AggGeom, Scale, KGData->AssetFactory, StaticMesh->GetFullName());
+        if (!Geometry)
+            return nullptr;
+        StaticMesh->KarmaScales.AddItem(Scale);
+        StaticMesh->KarmaGeometries.AddItem(Geometry);
+        McdGeometryIncrementReferenceCount(Geometry);
+        return Geometry;
+    }
+
+    if (SkelMesh && SkelMesh->KarmaProps)
+    {
+        if (!KIsUniformScale(Scale))
+        {
+            GLog->Logf(TEXT("(Karma): Actor (%s) with non uniform scale factor cannot use skeletal mesh karma collision."), Actor->GetFullName());
+            return nullptr;
+        }
+        if (!KAggregateGeomCount(SkelMesh->KarmaProps->AggGeom))
+        {
+            GLog->Logf(TEXT("(Karma): SkeletalMesh (%s) with empty Karma KAggregateGeometry."), SkelMesh->GetFullName());
+            return nullptr;
+        }
+        return KAggregateGeomInstance(&SkelMesh->KarmaProps->AggGeom, Scale, KGData->AssetFactory, SkelMesh->GetName());
+    }
+
+    if (Actor->IsA(APawn::StaticClass()) || !Actor->IsA(ABlockingVolume::StaticClass()) || !Actor->Brush)
+        return nullptr;
+    FKAggregateGeom Hulls;
+    KModelToHulls(&Hulls, Actor->Brush, Actor->PrePivot);
+    if (!Hulls.ConvexElems.Num())
+    {
+        GLog->Logf(TEXT("(Karma): Could not create Karma collision from blocking volume: %s"), Actor->GetFullName());
+        return nullptr;
+    }
+    // the brush is already at the actor's scale
+    return KAggregateGeomInstance(&Hulls, FVector(1.f, 1.f, 1.f), KGData->AssetFactory, Actor->GetFullName());
+}
+
+// 0x0008c235. name invented. gives the actor a karma collision model at its location: its own geometry, or the null
+// geometry when bNullGeometry.
+void KInitActorCollision(AActor* Actor, UBOOL bNullGeometry)
+{
+    if (!KGData || Actor->bDeleteMe || !KGData->Framework || !Actor->XLevel || Actor->getKModel())
+        return;
+    McdGeometry* Geometry = bNullGeometry ? KGData->AssetFactory->NullGeometry : KGetActorGeometry(Actor);
+    if (!Geometry)
+        return;
+    McdModel* Model = McdModelCreate(Geometry);
+    KGData->Unknown15034++;
+    FLOAT* TM = static_cast<FLOAT*>(MeMemory.CreateAligned(16 * sizeof(FLOAT), 0x10));
+    KU2METransform(TM, Actor->Location, Actor->Rotation);
+    McdModelSetTransformPtr(Model, TM);
+    if (static_cast<BYTE>(Geometry->TypeId))
+        McdModelUpdate(Model);
+    KModelData* Data = new(KMemCreate(sizeof(KModelData))) KModelData;
+    Data->Actor = Actor;
+    McdModelSetUserData(Model, Data);
+    Actor->KParams->KarmaData = Model;
+}
+
+// 0x000848c4. hands the params to the body: the inertia and centre of mass of RBFull params, the mass, damping and the
+// joint that keeps the body upright.
+void UKarmaParams::PostEditChange()
+{
+    UObject::PostEditChange();
+    if (!KarmaData)
+        return;
+    MdtBody* Body = McdModelGetBody(KarmaData);
+    if (!Body)
+        return;
+    if (UKarmaParamsRBFull* Full = Cast<UKarmaParamsRBFull>(this))
+    {
+        const FLOAT SX = KScale3D.X * KScale, SY = KScale3D.Y * KScale, SZ = KScale3D.Z * KScale;
+        const FLOAT* I = Full->KInertiaTensor;
+        FLOAT Inertia[9];
+        Inertia[0] = I[0] * KMass * SZ * SY;
+        Inertia[1] = Inertia[3] = I[1] * KMass * SX * SY;
+        Inertia[2] = Inertia[6] = I[2] * KMass * SX * SZ;
+        Inertia[4] = I[3] * KMass * SX * SZ;
+        Inertia[5] = Inertia[7] = I[4] * KMass * SZ * SY;
+        Inertia[8] = I[5] * KMass * SX * SY;
+        const FVector Com(Full->KCOMOffset.X * SX, Full->KCOMOffset.Y * SY, Full->KCOMOffset.Z * SZ);
+        if (!MeDictFirst(&Body->Constraints))
+            MdtBodySetCenterOfMassRelativePosition(Body, &Com.X);
+        MdtBodySetInertiaTensor(Body, Inertia);
+    }
+    MdtBodySetMass(Body, KMass);
+    if (bKNonSphericalInertia)
+        MdtBodySetFlag4(Body);
+    else
+        MdtBodyClearFlag4(Body);
+    MdtBodySetAngularVelocityDamping(Body, KAngularDamping);
+    MdtBodySetLinearVelocityDamping(Body, KLinearDamping);
+
+    if (!bKStayUpright)
+    {
+        if (KAng3)
+        {
+            MdtConstraintDisable(KAng3);
+            MdtConstraintDestroy(KAng3);
+            KAng3 = nullptr;
+        }
+        return;
+    }
+    MdtAngular3* Upright = reinterpret_cast<MdtAngular3*>(KAng3);
+    if (!Upright)
+    {
+        Upright = MdtAngular3Create(MdtBodyGetWorld(Body));
+        MdtConstraintSetBodies(&Upright->Base, Body, nullptr);
+        MdtConstraintBodySetAxesRel(&Upright->Base, 0, 0.f, 0.f, 1.f, 1.f, 0.f, 0.f);
+        MdtConstraintBodySetAxesRel(&Upright->Base, 1, 0.f, 0.f, 1.f, 1.f, 0.f, 0.f);
+        MdtConstraintEnable(&Upright->Base);
+        KAng3 = &Upright->Base;
+    }
+    if (MdtAngular3RotationIsEnabled(Upright) && !bKAllowRotate)
+        MdtAngular3EnableRotation(Upright, 0);
+    else if (!MdtAngular3RotationIsEnabled(Upright) && bKAllowRotate)
+        MdtAngular3EnableRotation(Upright, 1);
+    MdtAngular3SetStiffness(Upright, StayUprightStiffness);
+    MdtAngular3SetDamping(Upright, StayUprightDamping);
+}
+
+// 0x00090c0f. CT's name (from its log lines). gives a PHYS_Karma actor's collision model a body, with the mass
+// properties of its mesh at the actor's scale and the starting velocities of its params.
+void KInitActorDynamics(AActor* Actor)
+{
+    if (!KGData || Actor->bDeleteMe || !KGData->Framework || !Actor->XLevel)
+        return;
+    if (Actor->bStatic)
+        GLog->Logf(TEXT("(Karma): KInitActorDynamics: bStatic is true."));
+    if (!Actor->KParams)
+    {
+        GLog->Logf(TEXT("(Karma): KInitActorDynamics: No KParams."));
+        return;
+    }
+    McdModel* Model = Actor->getKModel();
+    if (!Model)
+    {
+        GLog->Logf(TEXT("(Karma): KInitActorDynamics: No Model."));
+        return;
+    }
+    if (McdModelGetBody(Model))
+        return;
+    // PHYS_Karma
+    if (Actor->Physics != 13)
+    {
+        GLog->Logf(TEXT("(Karma): KInitActorDynamics: Not in a Karma PHYS mode."));
+        return;
+    }
+    UKarmaParams* KParams = Cast<UKarmaParams>(Actor->KParams);
+    if (!KParams)
+    {
+        GLog->Logf(TEXT("(Karma): KInitActorDynamics: No KarmaParams."));
+        return;
+    }
+    MdtWorld* World = Actor->XLevel->KarmaWorld;
+    if (!World)
+    {
+        GLog->Logf(TEXT("(Karma): KInitActorDynamics: No Karma World"));
+        return;
+    }
+    UKMeshProps* Props = Actor->StaticMesh ? Actor->StaticMesh->KarmaProps : nullptr;
+    if (!Props)
+    {
+        if (USkeletalMesh* SkelMesh = Cast<USkeletalMesh>(Actor->Mesh))
+            Props = SkelMesh->KarmaProps;
+        if (!Props && !KParams->IsA(UKarmaParamsRBFull::StaticClass()))
+        {
+            GLog->Logf(TEXT("(Karma): KInitActorDynamics: (%s) No StaticMesh or KarmaParamsRBFull"), Actor->GetName());
+            KTermActorKarma(Actor);
+            Actor->setPhysics(0, nullptr, FVector(0.f, 0.f, 1.f));
+            return;
+        }
+    }
+
+    // the body takes over the transform the model had
+    FLOAT* OldTM = McdModelGetTransformPtr(Model);
+    MdtBody* Body = MdtBodyCreate(World);
+    FMatrix TM;
+    KU2METransform(&TM.M[0][0], Actor->Location, Actor->Rotation);
+    MdtBodySetTransform(Body, &TM.M[0][0]);
+    McdModelSetBody(Model, Body);
+    KParams->KScale = Actor->DrawScale;
+    KParams->KScale3D = Actor->DrawScale3D;
+    if (Props)
+    {
+        const FLOAT SX = KParams->KScale * KParams->KScale3D.X;
+        const FLOAT SY = KParams->KScale3D.Y * KParams->KScale;
+        const FLOAT SZ = KParams->KScale3D.Z * KParams->KScale;
+        const FLOAT* I = Props->InertiaTensor;
+        const FLOAT Mass = KParams->KMass;
+        FLOAT Inertia[9];
+        Inertia[0] = I[0] * Mass * SZ * SY;
+        Inertia[1] = Inertia[3] = I[1] * Mass * SX * SY;
+        Inertia[2] = Inertia[6] = I[2] * Mass * SX * SZ;
+        Inertia[4] = I[3] * Mass * SX * SZ;
+        Inertia[5] = Inertia[7] = I[4] * Mass * SZ * SY;
+        Inertia[8] = I[5] * Mass * SX * SY;
+        MdtBodySetInertiaTensor(Body, Inertia);
+        MdtBodySetMass(Body, Mass);
+        const FVector Com(Props->CenterOfMass.X * SX, Props->CenterOfMass.Y * SY, Props->CenterOfMass.Z * SZ);
+        if (!MeDictFirst(&Body->Constraints))
+            MdtBodySetCenterOfMassRelativePosition(Body, &Com.X);
+    }
+    KParams->PostEditChange();
+    MeMemory.DestroyAligned(OldTM);
+    if (KParams->KStartEnabled)
+        MdtBodyEnable(Body);
+    else
+        MdtBodyDisable(Body);
+
+    // the start velocities are in the actor's frame; the angular one is scaled like a distance too
+    const FMatrix Rot = FRotationTranslationMatrix(Actor->Rotation, FVector(0.f, 0.f, 0.f));
+    const FVector StartLin = Rot.TransformNormal(KParams->KStartLinVel) * 0.02f;
+    const FVector StartAng = Rot.TransformNormal(KParams->KStartAngVel) * 0.02f;
+    const FVector Vel = Actor->Velocity * 0.02f;
+    MdtBodySetLinearVelocity(Body, Vel.X + StartLin.X, Vel.Y + StartLin.Y, Vel.Z + StartLin.Z);
+    MdtBodySetAngularVelocity(Body, StartAng.X, StartAng.Y, StartAng.Z);
+}
+
 namespace
 {
     // 0x0008c321. name invented. puts the actor's karma collision in line with bBlock: its model and level list
@@ -1817,7 +2677,7 @@ namespace
         if (!Model)
         {
             if (bBlock)
-                NOT_DECOMPILED(0x0008c235);
+                KInitActorCollision(Actor, 0);
             return;
         }
         if (!McdModelGetBody(Model) && !bBlock)
@@ -1830,7 +2690,10 @@ namespace
         {
             // a body with null geometry gets the actor's real collision
             if (bBlock)
-                NOT_DECOMPILED(0x0008bcab);
+            {
+                if (McdGeometry* Real = KGetActorGeometry(Actor))
+                    McdModelSetGeometry(Model, Real);
+            }
             return;
         }
         if (bBlock)
@@ -2261,10 +3124,21 @@ void KInitActorKarma(AActor* Actor)
             KInitConstraintKarma(Constraint);
         return;
     }
+    // an actor that blocks karma gets its real collision, with params made for it if it has none
     if (Actor->bBlockKarma)
-        NOT_DECOMPILED(0x0008c235);
+    {
+        if (!Actor->KParams)
+            Actor->KParams = static_cast<UKarmaParamsCollision*>(UObject::StaticConstructObject(UKarmaParamsCollision::StaticClass(),
+                Actor->GetOuter(), NAME_None, 0, nullptr, GError));
+        KInitActorCollision(Actor, 0);
+    }
     if (Actor->Physics == 13)
-        NOT_DECOMPILED(0x00090c0f);
+    {
+        // a karma actor that does not block karma still needs a model to carry its body
+        if (!Actor->bBlockKarma)
+            KInitActorCollision(Actor, 1);
+        KInitActorDynamics(Actor);
+    }
 }
 
 void AActor::preContactUpdate()

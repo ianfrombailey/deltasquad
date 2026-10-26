@@ -38,6 +38,7 @@
     // 0x000ebe1c. CT's name. what the pawn's team thinks of the other team; 0 when either has no team.
     BYTE GetRelationTowards(INT OtherTeam) const;
     // 0x000ed504. CT's name. made by the instigator, or the pawn itself when it has none.
+    using AActor::GenerateStimulus;
     UStimulus* GenerateStimulus(BYTE Type, const FVector& InLocation) override;
     // 0x000326a8. CT's name. the controller receives it.
     void ReceiveStimulus(UStimulus* Stimulus) override;
@@ -67,6 +68,12 @@
     USound* PlayOwnedCue(BYTE Cue, FLOAT MinInterval);
     // 0x0011481c. CT's name.
     void processHitWall(const FVector& HitNormal, AActor* HitActor, BYTE Unknown) override;
+    // 0x000ef55a. CT's name. a way around the wall in front: a step to either side, else a jump.
+    UBOOL PickWallAdjust(const FVector& WallHitNormal);
+    // 0x000ec780. CT's name.
+    UBOOL Pick3DWallAdjust(const FVector& WallHitNormal);
+    // 0x00111dbe. CT's name. true when the pawn fits crouched from Start to Dest; it then starts crouching.
+    UBOOL CanCrouchWalk(const FVector& Start, const FVector& Dest);
     // 0x00117cb4. CT's name.
     void processLanded(const FVector& HitNormal, AActor* HitActor, FLOAT RemainingTime, INT Iterations) override;
     // 0x00112f2d. CT's name. a spider lines up with its floor and the controller's view.
@@ -81,6 +88,8 @@
     void UpdateSphyll();
     // 0x001113c2. CT's name.
     void stepUp(const FVector& GravDir, const FVector& DesiredDir, const FVector& Delta, FCheckResult& Hit) override;
+    // 0x00113799. the controller hears of the wall first.
+    void SmoothHitWall(FVector HitNormal, AActor* HitActor, BYTE MaterialHit) override;
     // 0x001141bf. CT's name. accelerates towards AccelDir up to MaxSpeed, with friction and braking.
     void calcVelocity(const FVector& AccelDir, FLOAT DeltaTime, FLOAT MaxSpeed, FLOAT Friction, INT bFluid, INT bBrake,
         INT bBuoyant);

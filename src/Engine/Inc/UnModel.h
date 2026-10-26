@@ -20,6 +20,7 @@ struct FBspNode
     INT    iChild[2];
     // the next coplanar node
     INT    iPlane;
+    // a sphere around the node's polygon, its radius in W
     FPlane Unknown2C;
     INT    iCollisionBound;
     INT    iRenderBound;
@@ -128,9 +129,15 @@ struct FPoly
         return Ar;
     }
 
-    // the origin and axes of the texture mapping
+    // 0x0009cce7
+    void Init();
+    // 0x0009d023. 0 coplanar, 1 in front, 2 behind, 3 split into Front and Back when they are given.
+    INT SplitWithPlaneFast(const FPlane& Plane, FPoly* Front, FPoly* Back) const;
+    // 0x0009d34d. keeps the part in front of the plane; returns the vertices left, 0 when all of it is behind.
+    INT Split(const FVector& InNormal, const FVector& InBase, INT NoOverflow = 0);
+
     FVector         Base;
-    FVector         Unknown0C;
+    FVector         Normal;
     FVector         TextureU;
     FVector         TextureV;
     TArray<FVector> Vertices;

@@ -45,12 +45,6 @@ void AActor::execGetMeshName(FFrame& Stack, RESULT_DECL)
     NOT_DECOMPILED(0x000e9f2c);
 }
 
-// 0x000df8ab
-void AActor::execLinkMesh(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000df8ab);
-}
-
 // 0x000e8b75
 void AActor::execBoneRefresh(FFrame& Stack, RESULT_DECL)
 {
@@ -85,12 +79,6 @@ void AActor::execGetAnimParams(FFrame& Stack, RESULT_DECL)
 void AActor::execAnimIsInGroup(FFrame& Stack, RESULT_DECL)
 {
     NOT_DECOMPILED(0x000e5b62);
-}
-
-// 0x000e0eed
-void AActor::execDetachFromBone(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e0eed);
 }
 
 // 0x000e7f12
@@ -471,12 +459,6 @@ void AActor::execPostStimulusAtLocation(FFrame& Stack, RESULT_DECL)
     NOT_DECOMPILED(0x0010a63c);
 }
 
-// 0x0010a6b0
-void AActor::execPostStimulusToIndividual(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x0010a6b0);
-}
-
 // 0x0002b90d
 void AActor::execCalcTrajectoryVelocity(FFrame& Stack, RESULT_DECL)
 {
@@ -631,12 +613,6 @@ void AController::execGetFocusLocation(FFrame& Stack, RESULT_DECL)
 void AController::execLineOfSightTo(FFrame& Stack, RESULT_DECL)
 {
     NOT_DECOMPILED(0x00102254);
-}
-
-// 0x000ff663
-void AController::execPickWallAdjust(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000ff663);
 }
 
 // 0x000ff5d4

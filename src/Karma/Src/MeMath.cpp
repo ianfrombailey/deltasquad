@@ -16,6 +16,14 @@ void MeMatrix4MultiplyMatrix(FLOAT* Out, const FLOAT* A, const FLOAT* B)
     }
 }
 
+// 0x00189670. Result = A * B for 3x3 matrices.
+void MultiplyMatrix3(const FLOAT* A, const FLOAT* B, FLOAT* Result)
+{
+    for (INT i = 0; i < 3; i++)
+        for (INT j = 0; j < 3; j++)
+            Result[i * 3 + j] = A[i * 3 + 0] * B[0 * 3 + j] + A[i * 3 + 1] * B[1 * 3 + j] + A[i * 3 + 2] * B[2 * 3 + j];
+}
+
 // 0x00196e90
 void MeMatrix4TMTransform(FLOAT* Out, const FLOAT* TM, const FLOAT* V)
 {

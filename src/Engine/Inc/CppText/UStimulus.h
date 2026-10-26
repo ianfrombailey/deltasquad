@@ -24,6 +24,8 @@
     void PostToWorld();
     // 0x000c5015. CT's name.
     void PostToIndividual(AActor* Actor);
+    // 0x00206fca (a CTGame copy). CT's name. the pawn's team is at war with the stimulus's.
+    UBOOL IsHostile(APawn* Pawn) const;
     // CT's names
     INT Group() const { return Params[StimType].Group; }
     INT Flags() const { return Params[StimType].Flags; }

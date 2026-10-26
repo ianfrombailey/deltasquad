@@ -573,7 +573,7 @@ void UStaticMesh::Serialize(FArchive& Ar)
             Ar.ArSkipObjectRefs = SkipCollision;
             Ar << CollisionNodes;
             Ar.ArSkipObjectRefs = SkipCollision;
-            Ar.Serialize(Unknown138, sizeof(Unknown138));
+            Ar.Serialize(&CollisionScale, sizeof(CollisionScale));
             Ar.ArSkipObjectRefs = false;
         }
         if (Ar.Ver() < 114)
@@ -626,7 +626,7 @@ void UStaticMesh::Serialize(FArchive& Ar)
         Ar << InternalVersion;
     }
     if (Ar.Ver() >= 100)
-        Ar << Unknown194;
+        Ar << KarmaProps;
     if (Ar.Ver() >= 120)
         Ar << Unknown184;
     if (Ar.Ver() >= 145)
@@ -745,6 +745,87 @@ UBOOL UProjectorPrimitive::LineCheck(FCheckResult& Result, AActor* Owner, const 
 UBOOL UTerrainPrimitive::LineCheck(FCheckResult& Result, AActor* Owner, const FVector& End, const FVector& Start, const FVector& Extent, DWORD ExtraNodeFlags, DWORD TraceFlags)
 {
     return Info->LineCheck(Result, End, Start, Extent, TraceFlags, 0);
+}
+
+// walks the collision tree with the sphere's box in the mesh's space. a node's triangle plane splits the walk; when
+// the box straddles it, the node's coplanar triangles are tested against the box edge by edge.
+void UStaticMesh::SphereQuery(AActor* Owner, const FSphere& Sphere, TArray<FStaticMeshCollisionTriangle*>& Triangles)
+{
+    if (!CollisionNodes.Num())
+        return;
+    const FMatrix WorldToLocal = Owner->WorldToLocal();
+    const FVector Radius(Sphere.W, Sphere.W, Sphere.W);
+    const FVector Corners[2] = { Sphere - Radius, Sphere + Radius };
+    FBox LocalBox{};
+    for (INT i = 0; i < 2; i++)
+        for (INT j = 0; j < 2; j++)
+            for (INT k = 0; k < 2; k++)
+                LocalBox += WorldToLocal.TransformFVector(FVector(Corners[i].X, Corners[j].Y, Corners[k].Z));
+    FVector Center, Extent;
+    LocalBox.GetCenterAndExtents(Center, Extent);
+    Unknown148++;
+
+    TArray<_WORD> Stack;
+    Stack.AddItem(0);
+    while (Stack.Num())
+    {
+        const _WORD NodeIndex = Stack[Stack.Num() - 1];
+        Stack.Remove(Stack.Num() - 1);
+        const FStaticMeshCollisionNode& Node = CollisionNodes[NodeIndex];
+        FBox NodeBox;
+        NodeBox.Min = FVector(static_cast<SWORD>(Node.BoundsMin[0]) * CollisionScale.X,
+            static_cast<SWORD>(Node.BoundsMin[1]) * CollisionScale.Y, static_cast<SWORD>(Node.BoundsMin[2]) * CollisionScale.Z);
+        NodeBox.Max = FVector(static_cast<SWORD>(Node.BoundsMax[0]) * CollisionScale.X,
+            static_cast<SWORD>(Node.BoundsMax[1]) * CollisionScale.Y, static_cast<SWORD>(Node.BoundsMax[2]) * CollisionScale.Z);
+        NodeBox.IsValid = 1;
+        if (!LocalBox.Intersect(NodeBox))
+            continue;
+
+        const FStaticMeshCollisionTriangle& Tri = CollisionTriangles[Node.TriangleIndex];
+        const FVector V0 = VertexStream.Vertices[Tri.VertexIndices[0]].Position;
+        const FVector V1 = VertexStream.Vertices[Tri.VertexIndices[1]].Position;
+        const FVector V2 = VertexStream.Vertices[Tri.VertexIndices[2]].Position;
+        const FVector Normal = (V1 - V2) ^ (V0 - V2);
+        const FLOAT Dist = (Normal | Center) - (Normal | V0);
+        const FLOAT PushOut = fabsf(Extent.Z * Normal.Z) + fabsf(Extent.Y * Normal.Y) + fabsf(Extent.X * Normal.X);
+        if (-PushOut >= Dist)
+        {
+            if (Node.ChildIndices[0] != 0xffff)
+                Stack.AddItem(Node.ChildIndices[0]);
+            continue;
+        }
+        if (Dist >= PushOut)
+        {
+            if (Node.ChildIndices[1] != 0xffff)
+                Stack.AddItem(Node.ChildIndices[1]);
+            continue;
+        }
+        for (_WORD Index = NodeIndex; Index != 0xffff; Index = CollisionNodes[Index].CoplanarIndex)
+        {
+            FStaticMeshCollisionTriangle& Coplanar = CollisionTriangles[CollisionNodes[Index].TriangleIndex];
+            if (Coplanar.UnknownC == Unknown148)
+                continue;
+            Coplanar.UnknownC = Unknown148;
+            const FVector T[3] = { VertexStream.Vertices[Coplanar.VertexIndices[0]].Position,
+                VertexStream.Vertices[Coplanar.VertexIndices[1]].Position,
+                VertexStream.Vertices[Coplanar.VertexIndices[2]].Position };
+            UBOOL bInside = 1;
+            for (INT e = 0; e < 3 && bInside; e++)
+            {
+                const FVector EdgeNormal = Normal ^ (T[(e + 1) % 3] - T[e]);
+                const FLOAT EdgePush = fabsf(EdgeNormal.Z * Extent.Z) + fabsf(EdgeNormal.Y * Extent.Y)
+                    + fabsf(EdgeNormal.X * Extent.X);
+                if ((EdgeNormal | Center) - (EdgeNormal | T[e]) > EdgePush)
+                    bInside = 0;
+            }
+            if (bInside)
+                Triangles.AddItem(&Coplanar);
+        }
+        if (Node.ChildIndices[0] != 0xffff)
+            Stack.AddItem(Node.ChildIndices[0]);
+        if (Node.ChildIndices[1] != 0xffff)
+            Stack.AddItem(Node.ChildIndices[1]);
+    }
 }
 
 // 0x001960bf. like LineCheck without the 0x100 flag, so simple box collision always wins when there is a model.

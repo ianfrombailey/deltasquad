@@ -264,6 +264,14 @@ MeAssetFactory* MeAssetFactoryCreate(McdFramework* Framework)
     return Factory;
 }
 
+// 0x0018d900. the null geometry is left to the framework.
+void MeAssetFactoryDestroy(MeAssetFactory* Factory)
+{
+    MeHashDestroy(Factory->GeometryByName);
+    MeHashDestroy(Factory->NameByGeometry);
+    MeMemory.Destroy(Factory);
+}
+
 namespace
 {
     // a new string of the parts joined by "::"

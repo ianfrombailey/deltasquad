@@ -55,6 +55,8 @@
     virtual void PlayOwnedFootstepSound(BYTE SurfaceType, BYTE FootstepType, USound* DefaultSound) {}
     // 0x001118cf. CT's name. moves up a step, or along the wall, after Delta was blocked.
     virtual void stepUp(const FVector& GravDir, const FVector& DesiredDir, const FVector& Delta, FCheckResult& Hit);
+    // 0x00113794. CT's name.
+    virtual void SmoothHitWall(FVector HitNormal, AActor* HitActor, BYTE MaterialHit) { eventHitWall(HitNormal, HitActor, MaterialHit); }
     // 0x00113338
     void eventFalling()
     {
@@ -145,6 +147,8 @@
     // 0x0010542e. CT's name. nothing is posted by a client or when the game makes the AI deaf; a stimulus nobody kept
     // is deleted.
     UStimulus* PostStimulusToWorld(BYTE Type, const FVector& InLocation);
+    // 0x00105480. CT's name. as PostStimulusToWorld, given to one actor only.
+    UStimulus* PostStimulusToIndividual(BYTE Type, AActor* Actor);
     // 0x001054e4. CT's name. pushes this actor on the level's SquadInterestList.
     void AddToSquadInterest();
     // 0x00105501. CT's name.
@@ -155,6 +159,8 @@
     void RemoveFromTargetList();
     // 0x0010a738. CT's name. the instigator makes it, with its team.
     virtual UStimulus* GenerateStimulus(BYTE Type, const FVector& InLocation);
+    // 0x001054ce. CT's name. at the actor's location.
+    virtual UStimulus* GenerateStimulus(BYTE Type) { return GenerateStimulus(Type, Location); }
     // 0x0005ec28. CT's name. does nothing.
     virtual void ReceiveStimulus(UStimulus* Stimulus) {}
     // 0x0012962d
@@ -173,6 +179,10 @@
     virtual UBOOL ShouldTrace(AActor* SourceActor, DWORD TraceFlags);
     // 0x00109bbb. the mesh, static mesh or anti portal, else the engine's cylinder.
     virtual UPrimitive* GetPrimitive();
+    // 0x000f6597. CT's name. world geometry is its own level geometry.
+    virtual AActor* AssociatedLevelGeometry() { return bWorldGeometry ? this : nullptr; }
+    // 0x000f65ad. CT's name.
+    virtual UBOOL HasAssociatedLevelGeometry(AActor* Other) { return bWorldGeometry && Other == this; }
     // 0x00070cad, the class overrides return 1
     virtual UBOOL IsABrush() { return 0; }
     virtual UBOOL IsAMover() { return 0; }
@@ -356,6 +366,10 @@
     }
     // 0x0010cafb
     UBOOL AttachToBone(AActor* Attachment, FName BoneName);
+    // 0x0010906f. CT's name. zero without a mesh.
+    FVector GetAnimRootTranslation(FName Sequence);
+    // 0x00109e43
+    UBOOL DetachFromBone(AActor* Attachment);
     // 0x001090be. null past the end of Skins.
     virtual UMaterial* GetSkin(INT Index);
     // 0x000e0dbf

@@ -543,6 +543,22 @@ const FMeshAnimSeq* USkeletalMesh::GetAnimNamed(FName Name, UBOOL bRandom)
     return nullptr;
 }
 
+FVector USkeletalMesh::GetAnimRootTranslation(FName Sequence)
+{
+    for (INT i = 0; i < AnimLinkups.Num(); i++)
+    {
+        UMeshAnimation* Anim = AnimLinkups[i].Anim;
+        if (!Anim)
+            continue;
+        for (INT j = 0; j < Anim->Moves.Num(); j++)
+        {
+            if (Anim->Moves[j].Name == Sequence)
+                return Anim->Moves[j].RootTranslation;
+        }
+    }
+    return FVector(0.f, 0.f, 0.f);
+}
+
 // 0x000522f6
 void USkeletalMesh::Serialize(FArchive& Ar)
 {
@@ -650,7 +666,7 @@ void USkeletalMesh::Serialize(FArchive& Ar)
         Ar << Unknown124;
     if (Ar.Ver() > 133)
     {
-        Ar << Unknown298;
+        Ar << KarmaProps;
         if (Ar.Ver() < 138)
         {
             TArray<FSkeletalMeshLegacy14> Skipped1;
@@ -1998,7 +2014,7 @@ void UAnimNotify_Script::Notify(UMeshInstance* Instance, AActor* Owner)
 
 void UAnimNotify_Scripted::Notify(UMeshInstance* Instance, AActor* Owner)
 {
-    NOT_DECOMPILED(0x00046d03);
+    eventNotifyScript(Owner);
 }
 
 // played by the audio subsystem, so a server without one hears nothing

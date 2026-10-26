@@ -34,6 +34,20 @@ FRotator FCoords::OrthoRotation() const
     return R;
 }
 
+// 0x001352b7
+void FVector::FindBestAxisVectors(FVector& Axis1, FVector& Axis2) const
+{
+    const FLOAT NX = fabsf(X);
+    const FLOAT NY = fabsf(Y);
+    const FLOAT NZ = fabsf(Z);
+    if (NZ > NX && NZ > NY)
+        Axis1 = FVector(1.f, 0.f, 0.f);
+    else
+        Axis1 = FVector(0.f, 0.f, 1.f);
+    Axis1 = (Axis1 - *this * (Axis1 | *this)).SafeNormal();
+    Axis2 = Axis1 ^ *this;
+}
+
 // 0x00133a41. truncates; roll is always 0.
 FRotator FVector::Rotation() const
 {

@@ -197,6 +197,25 @@ void McdGeometryInstanceSetGeometry(McdGeometryInstance* Instance, McdGeometry* 
     }
 }
 
+// 0x001891e0
+SWORD McdGeometryGetMassProperties(McdGeometry* Geometry, FLOAT* TM, FLOAT* Inertia, FLOAT* Mass)
+{
+    return Geometry->Framework->Types[Geometry->TypeId & 0xff].GetMassProperties(Geometry, TM, Inertia, Mass);
+}
+
+// 0x001891b0
+void McdGeometryGetBSphere(McdGeometry* Geometry, FLOAT* Center, FLOAT* Radius)
+{
+    Geometry->Framework->Types[Geometry->TypeId & 0xff].GetBSphere(Geometry, Center, Radius);
+}
+
+// 0x0018b4f0. the hull builder is not decompiled yet.
+McdGeometry* McdConvexMeshCreateHull(McdFramework* Framework, const FLOAT* Vertices, INT Count, FLOAT Unknown4)
+{
+    NOT_DECOMPILED(0x0018b4f0);
+    return nullptr;
+}
+
 // 0x001b1420
 void McdGeometryInstanceSetTransformPtr(McdGeometryInstance* Instance, FLOAT* TM)
 {

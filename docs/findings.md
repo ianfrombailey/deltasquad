@@ -259,6 +259,12 @@ python3 tools/gen_layouts.py layouts.json generate Core Engine Gameplay CTGame C
 - `USoundMultiple::GetDuration` returns the first sound's duration without checking that the list has one.
 - `AActor::physProjectile` moves the projectile by its velocity times the whole frame time on every pass of its loop, including the passes for the time left after a bounce.
 - `ULevel::MultiPointCheck` replaces the level and terrain hits it has collected with the actor hash's result whenever actors are checked. `EncroachingWorldGeometry`, and through it `FindSpot` and `CheckSlice`, only see world geometry actors.
+- `McdAggregateGetMassProperties` weights each element's offset from the centre of mass by its share of the mass, but adds the elements' own inertias unweighted.
+- `McdCylinderTriangleListIntersect` adds the padding to the cylinder's bounding radius twice when it asks the triangle list for nearby triangles.
+- The cylinder's edge clip (`0x1bace0`) does not check that the narrowed range is still non-empty before reporting a hit.
+- `KBuildTriList` (`0x8d6d4`) advances the list's normal count by three for each static mesh triangle, though each writes one normal. A list that fills up while adding static mesh triangles returns without popping its memory mark.
+- `APawn::Pick3DWallAdjust` treats a trace that hits nothing as blocked when the move target has level geometry, so it gives up on those side steps.
+- `KModelToHulls` drops a leaf's hull as flat unless some point lies more than 0.01 in front of the plane through its first points. Points behind that plane are not counted, so a hull that lies wholly behind it is dropped too.
 
 ## Other port deviations
 
@@ -281,3 +287,8 @@ python3 tools/gen_layouts.py layouts.json generate Core Engine Gameplay CTGame C
 - `KTriList` is a script int that holds a pointer to the ragdoll's triangle lists on the Xbox. The port types it as `KarmaTriListData*`.
 - `UAnimNotify_Effect::Notify` stores the owner in the spawned effect's `SkeletalMeshActor` field without checking that the effect is an emitter. The port only writes it after `Cast<AEmitter>`.
 - Karma's contact handling, contact culling and triangle list tests allocate their buffers on the stack on the Xbox. The port uses `TArray`s.
+- `ACTBot::ProcessStimulus` picks its dodge points by crossing a local vector that is never set with the up vector, so the side the bot dodges to depends on old stack contents. The port uses a zero vector, which puts both dodge points at the pawn.
+- `ACTBot::DoReload` plays the upper body reload with `BlendRate` and `bNoEvents` unset. The port sets both to 0.
+- `ANavigationPoint::GetLinkTowards` works out the unit direction to the destination and then scores each link with the unnormalized offset dotted with the end's absolute location. Kept.
+- `AActor::GetAnimRootTranslation` calls through a null mesh when the actor's mesh is not skeletal. The port does the same.
+- `KInitActorDynamics` scales the start angular velocity from unreal units to karma units like a distance. Kept.

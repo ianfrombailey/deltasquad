@@ -50,6 +50,11 @@ void UStimulus::PostToWorld()
             PostToIndividual(C);
 }
 
+UBOOL UStimulus::IsHostile(APawn* Pawn) const
+{
+    return Pawn && Pawn->GetRelationTowards(TeamIndex) == 0;
+}
+
 void UStimulus::PostToIndividual(AActor* Actor)
 {
     Actor->ReceiveStimulus(this);
@@ -75,6 +80,32 @@ UStimulus* AActor::PostStimulusToWorld(BYTE Type, const FVector& InLocation)
         return nullptr;
     }
     return Stimulus;
+}
+
+UStimulus* AActor::PostStimulusToIndividual(BYTE Type, AActor* Actor)
+{
+    // NM_Client
+    if (Level->NetMode == 3 || !Actor)
+        return nullptr;
+    UStimulus* Stimulus = GenerateStimulus(Type);
+    if (!Stimulus)
+        return nullptr;
+    Stimulus->PostToIndividual(Actor);
+    if (!Stimulus->RefCount)
+    {
+        delete Stimulus;
+        return nullptr;
+    }
+    return Stimulus;
+}
+
+// 0x0010a6b0
+void AActor::execPostStimulusToIndividual(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_BYTE(Type);
+    P_GET_OBJECT(AActor, Actor);
+    P_FINISH;
+    PostStimulusToIndividual(Type, Actor);
 }
 
 // 0x0010a5e0

@@ -39,3 +39,30 @@
     void ClearStimuliFromInstigator(APawn* StimInstigator);
     // 0x0020ecb9. CT's name. true when the stimulus was handled.
     UBOOL ProcessStimulus(UStimulus* Stimulus);
+    // 0x0020780a. CT's name. the response set for the stimulus's group, from the hostile or benign table.
+    BYTE GetStimulusResponse(UStimulus* Stimulus);
+    // 0x00207085. CT's name.
+    UBOOL CanDodge();
+    // 0x00207d27. CT's name.
+    void StopShooting();
+    // 0x00206a9d. CT's name. drops the move target and the pawn's acceleration, and a flyer's velocity.
+    void Stop();
+    // 0x0020778d. CT's name. the pawn faces Dir at once and stands still.
+    void SnapRotationTo(const FVector& Dir);
+    // 0x00207e51. CT's name. a trace from the pawn to Dest hits nothing, or only Ignore.
+    UBOOL IsClearTo(const FVector& Dest, UBOOL bActors, UBOOL bLevel, const FVector& Extent, AActor* Ignore);
+    // 0x00207eba. CT's name. clear to Dest and, unless flying, with floor under it.
+    UBOOL CanMoveTo(const FVector& Dest, AActor* Ignore);
+    // 0x0020881d. CT's name. a direction away from From in which the pawn can move Distance: straight away, along a
+    // path link, or turned by 45 or 90 degrees either way.
+    UBOOL FindLegalMoveDirectionAway(const FVector& From, FVector& OutDir, FLOAT Distance);
+    // 0x0020bfee. CT's name.
+    void DoMeleeAttack(APawn* Target, UGoalQueue* Queue);
+    // 0x00208e53. CT's name. turns away from the stimulus and shields.
+    UBOOL DoShieldReaction(UStimulus* Stimulus, UGoalQueue* Queue);
+    // 0x0020c242. CT's name. steps away from whoever bumped it, to the side when it was moving.
+    UBOOL DoBumpResponse(UStimulus* Stimulus, UGoalQueue* Queue);
+    // 0x0020d70a. CT's name. throws a grenade at its feet back, or dives away from it, or shields.
+    UBOOL DoGrenadeReaction(UStimulus* Stimulus, UGoalQueue* Queue);
+    // 0x0020e732. CT's name.
+    void DoReload(UGoalQueue* Queue);

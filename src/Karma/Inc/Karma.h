@@ -162,8 +162,8 @@ struct McdFramework
     McdGeometryType*  Types;
     McdFrameworkHook* Hooks;
     McdInteraction*   Interactions;
-    INT               Unknown24;
-    INT               Unknown28[6];
+    // a third pool, only freed by McdTerm
+    MePool            Unknown24;
     // called for every new pair before its interaction's Hello
     void              (*PairHello)(McdModelPair* Pair);
     MePool            ModelPool;
@@ -179,6 +179,7 @@ struct McdFramework
 
 const char*   McdGetVersion();
 McdFramework* McdInit(INT GeometryTypeMaxCount, INT ModelCount, INT Unknown3, FLOAT Scale);
+void          McdTerm(McdFramework* Framework);
 void McdGeometryRegisterType(McdFramework* Framework, SWORD TypeId, const char* Name, void (*Destroy)(void*),
     void (*GetAABB)(void*, void*, void*), void (*GetBSphere)(void*, void*, void*), void (*MaximumPoint)(void*, void*, void*),
     SWORD (*GetMassProperties)(void*, void*, void*, void*), void (*DebugDraw)(void*, void*, void*));
@@ -200,6 +201,7 @@ void McdAggregateRegisterType(McdFramework* Framework);
 void McdAggregateRegisterInteractions(McdFramework* Framework);
 UBOOL McdPrimitivesRegisterInteractions(McdFramework* Framework);
 UBOOL McdConvexMeshRegisterInteractions(McdFramework* Framework);
+UBOOL McdConvexMeshConvexMeshRegisterInteraction(McdFramework* Framework);
 
 // the pairs of models karma tracks, split into ranges: pairs saying goodbye, pairs saying hello and pairs staying
 struct McdModelPairContainer
@@ -600,6 +602,7 @@ struct MeAssetFactory
 };
 
 MeAssetFactory* MeAssetFactoryCreate(McdFramework* Framework);
+void            MeAssetFactoryDestroy(MeAssetFactory* Factory);
 // the collision geometry of an asset's geometry: an aggregate of its primitives
 McdGeometry*    McdGMCreateGeometry(MeAssetFactory* Factory, MeFGeometry* Geometry, const char* AssetId);
 void            McdGMDestroyGeometry(MeAssetFactory* Factory, McdGeometry* Geometry);
@@ -742,6 +745,7 @@ INT MeAssetDBXMLReadKarma(MeXMLElement* Element, void* Context);
 void MeMatrix4TMCompose(FLOAT* Out, const FLOAT* A, const FLOAT* B);
 // Out is A followed by B for any 4x4 matrices
 void MeMatrix4MultiplyMatrix(FLOAT* Out, const FLOAT* A, const FLOAT* B);
+void MultiplyMatrix3(const FLOAT* A, const FLOAT* B, FLOAT* Result);
 void MeMatrix4TMTransform(FLOAT* Out, const FLOAT* TM, const FLOAT* V);
 void MeMatrix4TMInverseTransform(FLOAT* Out, const FLOAT* TM, const FLOAT* V);
 void MeMatrix4TMRotate(FLOAT* Out, const FLOAT* TM, const FLOAT* V);
@@ -1017,6 +1021,8 @@ void     MdtBodySetLinearVelocity(MdtBody* Body, FLOAT X, FLOAT Y, FLOAT Z);
 void     MdtBodyAddImpulse(MdtBody* Body, FLOAT X, FLOAT Y, FLOAT Z);
 void     MdtBodySetAngularVelocity(MdtBody* Body, FLOAT X, FLOAT Y, FLOAT Z);
 void     MdtBodySetFlag4(MdtBody* Body);
+void     MdtBodyClearFlag4(MdtBody* Body);
+MdtWorld* MdtBodyGetWorld(MdtBody* Body);
 void     MdtBodySetFlag8(MdtBody* Body);
 void     MdtBodyClearFlag8(MdtBody* Body);
 void     MdtBodyForAllConstraints(MdtBody* Body, void (*Fn)(struct MdtConstraint* Constraint, void* Context), void* Context);
@@ -1136,9 +1142,10 @@ struct MdtFixedPath
 struct MdtAngular3
 {
     MdtConstraint Base;
-    INT           Unknown160;
-    FLOAT         Unknown164;
-    FLOAT         Unknown168;
+    // whether the body may turn, and how stiffly it is held when it may (names invented)
+    UBOOL         bRotationEnabled;
+    FLOAT         Stiffness;
+    FLOAT         Damping;
 };
 
 // keeps the primary axes within a cone (type 15); reset to pi, -1, FLT_MAX, FLT_MAX
@@ -1269,6 +1276,10 @@ MdtHinge*    MdtConstraintDCastHinge(MdtConstraint* Constraint);
 MdtSkeletal* MdtConstraintDCastSkeletal(MdtConstraint* Constraint);
 MdtFixedPath* MdtFixedPathCreate(MdtWorld* World);
 MdtAngular3*  MdtAngular3Create(MdtWorld* World);
+void          MdtAngular3EnableRotation(MdtAngular3* Joint, UBOOL bEnable);
+UBOOL         MdtAngular3RotationIsEnabled(MdtAngular3* Joint);
+void          MdtAngular3SetStiffness(MdtAngular3* Joint, FLOAT Stiffness);
+void          MdtAngular3SetDamping(MdtAngular3* Joint, FLOAT Damping);
 MdtConeLimit* MdtConeLimitCreate(MdtWorld* World);
 MdtRPROJoint* MdtRPROJointCreate(MdtWorld* World);
 MdtFixedPath* MdtConstraintDCastFixedPath(MdtConstraint* Constraint);
@@ -1444,6 +1455,12 @@ void         McdModelSetAngularVelocityPtr(McdModel* Model, FLOAT* V);
 void      McdModelGetAABB(McdModel* Model, FLOAT* Min, FLOAT* Max);
 
 void McdGeometryIncrementReferenceCount(McdGeometry* Geometry);
+// the geometry's mass properties: its centre of mass as a relative transform, the inertia (3x3) of a unit mass and the
+// volume as the mass
+SWORD McdGeometryGetMassProperties(McdGeometry* Geometry, FLOAT* TM, FLOAT* Inertia, FLOAT* Mass);
+void  McdGeometryGetBSphere(McdGeometry* Geometry, FLOAT* Center, FLOAT* Radius);
+// a convex mesh around the points (a packed FLOAT[3] each)
+McdGeometry* McdConvexMeshCreateHull(McdFramework* Framework, const FLOAT* Vertices, INT Count, FLOAT Unknown4);
 void McdGeometryDecrementReferenceCount(McdGeometry* Geometry);
 
 // geometry made of others, each with its own transform

@@ -65,6 +65,14 @@ public:
     // 0x000a3f6b
     FTempLineBatcher() = default;
 
+    // 0x0008929b. CT's name.
+    void AddLine(const FVector& Start, const FVector& End, FColor Color)
+    {
+        LineStart.AddItem(Start);
+        LineEnd.AddItem(End);
+        LineColor.AddItem(Color);
+    }
+
     TArray<FVector> LineStart;
     TArray<FVector> LineEnd;
     TArray<FColor>  LineColor;

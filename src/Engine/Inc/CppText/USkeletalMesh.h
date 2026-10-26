@@ -20,7 +20,8 @@
     TArray<FMatrix>                 RefBasesInverse;
     TArray<FSkeletalMeshUnknown288> Unknown288;
     TArray<FAttachAlias>            AttachAliases;
-    UObject*                        Unknown298;
+    // the karma shapes of the mesh (name invented)
+    UKMeshProps*                    KarmaProps;
     // how far the pose's bounding box is grown below and above (names invented)
     FVector                         BoundsMinPad;
     FVector                         BoundsMaxPad;
@@ -39,6 +40,8 @@
     FMeshAnimLinkup* GetLinkupFromSeq(const FSkelAnimSeq* Seq);
     // 0x000455a6
     const FMeshAnimSeq* GetAnimNamed(FName Name, UBOOL bRandom) override;
+    // 0x00044346. CT's name. the root's move over the first sequence of that name in the linked animations.
+    FVector GetAnimRootTranslation(FName Sequence) override;
     // 0x0016834b
     FBox GetCollisionBoundingBox(const AActor* Owner) const override;
     // 0x001680d8. ragdolls (physics 14) collide with their bodies.
