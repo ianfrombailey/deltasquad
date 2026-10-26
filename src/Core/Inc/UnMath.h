@@ -60,6 +60,8 @@ struct FVector
     }
     // 0x00133a41
     FRotator Rotation() const;
+    // 0x001352b7. two unit axes at right angles to this unit vector.
+    void FindBestAxisVectors(FVector& Axis1, FVector& Axis2) const;
 };
 
 struct FRotator

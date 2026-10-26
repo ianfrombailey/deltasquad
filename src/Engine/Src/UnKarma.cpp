@@ -2091,10 +2091,138 @@ void KTermActorCollision(AActor* Actor)
     Actor->KParams->KarmaData = nullptr;
 }
 
-// CT's name. the convex hulls of a brush, for blocking volumes.
+// 0x00089095. name invented. adds the point unless one within 0.01 is already there.
+static void KAddUniqueVertex(TArray<FVector>& Vertices, const FVector& Point)
+{
+    for (INT i = 0; i < Vertices.Num(); i++)
+    {
+        if ((Point - Vertices[i]).SizeSquared() < 0.0001f)
+            return;
+    }
+    Vertices.AddItem(Point);
+}
+
+// 0x0008afd1. name invented. one convex element bounded by every plane on the stack: each plane's huge quad is
+// clipped by all the others, the corners are snapped to nearby model points and scaled to karma units.
+static void KAddLeafHull(FKAggregateGeom* Geom, const TArray<FPlane>& Planes, UModel* Model, const FVector& Prepivot)
+{
+    const INT ElemIndex = Geom->ConvexElems.AddZeroed();
+    FKConvexElem& Elem = Geom->ConvexElems[ElemIndex];
+    Elem.Unknown48 = Planes;
+    Elem.TM = FMatrix::Identity;
+    for (INT i = 0; i < Planes.Num(); i++)
+    {
+        FPoly Poly;
+        Poly.Normal = Planes[i];
+        Poly.Vertices.Set(4);
+        FVector Axis1, Axis2;
+        Poly.Normal.FindBestAxisVectors(Axis1, Axis2);
+        const FVector Base = Planes[i] * Planes[i].W;
+        Poly.Vertices[0] = Base + Axis1 * 262144.f + Axis2 * 262144.f;
+        Poly.Vertices[1] = Base - Axis1 * 262144.f + Axis2 * 262144.f;
+        Poly.Vertices[2] = Base - Axis1 * 262144.f - Axis2 * 262144.f;
+        Poly.Vertices[3] = Base + Axis1 * 262144.f - Axis2 * 262144.f;
+        for (INT j = 0; j < Planes.Num(); j++)
+        {
+            if (i == j)
+                continue;
+            if (!Poly.Split(-Planes[j], Planes[j] * Planes[j].W))
+            {
+                Poly.Vertices.Empty();
+                break;
+            }
+        }
+        for (INT k = 0; k < Poly.Vertices.Num(); k++)
+        {
+            const FVector& Vertex = Poly.Vertices[k];
+            // the closest model point, used when within 0.1
+            INT Best = INDEX_NONE;
+            FLOAT BestDistSquared = FLT_MAX;
+            for (INT v = 0; v < Model->Verts.Num(); v++)
+            {
+                const INT pVertex = Model->Verts[v].pVertex;
+                if (pVertex >= 0 && pVertex < Model->Points.Num())
+                {
+                    const FLOAT DistSquared = (Vertex - Model->Points[pVertex]).SizeSquared();
+                    if (DistSquared < BestDistSquared)
+                    {
+                        Best = v;
+                        BestDistSquared = DistSquared;
+                    }
+                }
+            }
+            FVector Point;
+            if (Best != INDEX_NONE && BestDistSquared < 0.01f)
+                Point = (Model->Points[Model->Verts[Best].pVertex] - Prepivot) * 0.02f;
+            else
+                Point = (Vertex - Prepivot) * 0.02f;
+            KAddUniqueVertex(Elem.VertexData, Point);
+        }
+    }
+    // keep it only when it has volume: four points, not on one line, not on one plane
+    if (Elem.VertexData.Num() >= 4)
+    {
+        const TArray<FVector>& V = Elem.VertexData;
+        const FVector Dir1 = (V[1] - V[0]).SafeNormal();
+        FVector Dir2(0.f, 0.f, 0.f);
+        UBOOL bFound = 0;
+        for (INT i = 2; i < V.Num() && !bFound; i++)
+        {
+            Dir2 = (V[i] - V[0]).SafeNormal();
+            if ((Dir2 | Dir1) < 0.99f)
+                bFound = 1;
+        }
+        if (bFound)
+        {
+            const FVector PlaneNormal = (Dir1 ^ Dir2).SafeNormal();
+            // only points in front of the plane count
+            for (INT i = 2; i < V.Num(); i++)
+            {
+                if ((V[i] | PlaneNormal) - (V[0] | PlaneNormal) > 0.01f)
+                    return;
+            }
+        }
+    }
+    Geom->ConvexElems.Remove(ElemIndex);
+}
+
+// 0x0008b90e. name invented. walks the bsp keeping a stack of the planes passed, adding a hull at each solid leaf.
+static void KModelToHullsNode(FKAggregateGeom* Geom, UModel* Model, INT iNode, UBOOL Outside, TArray<FPlane>& Planes, const FVector& Prepivot)
+{
+    const FBspNode& Node = Model->Nodes[iNode];
+    if (Node.iChild[0] != INDEX_NONE)
+    {
+        Planes.AddItem(Node.Plane);
+        KModelToHullsNode(Geom, Model, Node.iChild[0], Node.ChildOutside(0, Outside), Planes, Prepivot);
+        Planes.Remove(Planes.Num() - 1);
+    }
+    else if (!Node.ChildOutside(0, Outside))
+    {
+        Planes.AddItem(Node.Plane);
+        KAddLeafHull(Geom, Planes, Model, Prepivot);
+        Planes.Remove(Planes.Num() - 1);
+    }
+    const FPlane Flipped(-Node.Plane, 0.f - Node.Plane.W);
+    if (Node.iChild[1] != INDEX_NONE)
+    {
+        Planes.AddItem(Flipped);
+        KModelToHullsNode(Geom, Model, Node.iChild[1], Node.ChildOutside(1, Outside), Planes, Prepivot);
+        Planes.Remove(Planes.Num() - 1);
+    }
+    else if (!Node.ChildOutside(1, Outside))
+    {
+        Planes.AddItem(Flipped);
+        KAddLeafHull(Geom, Planes, Model, Prepivot);
+        Planes.Remove(Planes.Num() - 1);
+    }
+}
+
+// 0x0008bb57. CT's name. the convex hulls of a brush's solid leaves, for blocking volumes.
 void KModelToHulls(FKAggregateGeom* Geom, UModel* Model, const FVector& Prepivot)
 {
-    NOT_DECOMPILED(0x0008bb57);
+    Geom->ConvexElems.Empty();
+    TArray<FPlane> Planes;
+    KModelToHullsNode(Geom, Model, 0, Model->RootOutside, Planes, Prepivot);
 }
 
 // 0x0007f2f4. name invented.

@@ -2107,3 +2107,11 @@ address,class,name
 00038176,FBox,FBox
 000df8ab,AActor,execLinkMesh
 000df819,,SameSkeleton
+0008b90e,,KModelToHullsNode
+0008afd1,,KAddLeafHull
+00089095,,KAddUniqueVertex
+0009cce7,FPoly,Init
+0009d023,FPoly,SplitWithPlaneFast
+0009d34d,FPoly,Split
+0009cf7f,FPoly,operator=
+001352b7,FVector,FindBestAxisVectors
