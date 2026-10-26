@@ -1249,7 +1249,7 @@ void qh_mergecycle_all(facetT* facetlist, boolT* wasmerge)
     facetT *facet, *same, *prev, *horizon;
     facetT *samecycle = nullptr, *nextfacet, *nextsame;
     vertexT *apex, *vertex, **vertexp;
-    int cycles = 0, total = 0, facets, nummerge;
+    int cycles = 0, facets, nummerge;
     if (qh_qh.IStracing >= 2)
         fprintf(qh_qh.ferr, "qh_mergecycle_all: begin\n");
     for (facet = facetlist; facet && (nextfacet = facet->next); facet = nextfacet)
@@ -1306,7 +1306,6 @@ void qh_mergecycle_all(facetT* facetlist, boolT* wasmerge)
             else
                 horizon->nummerge = nummerge;
             zinc_(Zcyclehorizon);
-            total += facets;
             zadd_(Zcyclefacettot, facets);
             zmax_(Zcyclefacetmax, facets);
         }

@@ -93,6 +93,27 @@ void qh_memfree(void* object, int size)
     }
 }
 
+// 0x001d8640. frees the buffers and tables and clears qhmem; returns the count and size of the long allocations still out.
+void qh_memfreeshort(int* curlong, int* totlong)
+{
+    void *buffer, *nextbuffer;
+    *curlong = qhmem.cntlong - qhmem.freelong;
+    *totlong = qhmem.totlong;
+    for (buffer = qhmem.curbuffer; buffer; buffer = nextbuffer)
+    {
+        nextbuffer = *static_cast<void**>(buffer);
+        MeMemory.Destroy(buffer);
+    }
+    qhmem.curbuffer = nullptr;
+    if (qhmem.LASTsize)
+    {
+        MeMemory.Destroy(qhmem.indextable);
+        MeMemory.Destroy(qhmem.freelists);
+        MeMemory.Destroy(qhmem.sizetable);
+    }
+    memset(&qhmem, 0, sizeof(qhmem));
+}
+
 // 0x001d86d0
 void qh_meminit(FILE* ferr)
 {

@@ -435,27 +435,80 @@ namespace
     }
 
     // 0x0018b530
-    void McdConvexMeshDestroy(void*)
+    void McdConvexMeshDestroy(void* Geometry)
     {
-        NOT_DECOMPILED(0x0018b530);
+        McdConvexHullFree(&static_cast<McdConvexMesh*>(Geometry)->Hull);
+        McdGeometryDestroyDefault(Geometry);
+    }
+
+    // 0x0018b550. the box around the mesh under TM, from its furthest vertex along and against each world axis.
+    void McdConvexMeshTransformBox(const McdConvexMesh* Mesh, const FLOAT* TM, FLOAT* Min, FLOAT* Max)
+    {
+        for (INT i = 0; i < 3; i++)
+        {
+            FLOAT Axis[3] = { TM[i], TM[4 + i], TM[8 + i] };
+            INT Vertex;
+            Max[i] = McdConvexMeshSupport(Mesh, Axis, 0, FLT_MAX, &Vertex);
+            for (INT k = 0; k < 3; k++)
+                Axis[k] *= -1.f;
+            Min[i] = McdConvexMeshSupport(Mesh, Axis, 0, FLT_MAX, &Vertex);
+        }
+        for (INT i = 0; i < 3; i++)
+        {
+            Min[i] = TM[12 + i] - Min[i] - Mesh->Fatness;
+            Max[i] = TM[12 + i] + Max[i] + Mesh->Fatness;
+        }
     }
 
     // 0x0018b660
-    void McdConvexMeshGetAABB(void*, void*, void*)
+    void McdConvexMeshGetAABB(void* InstancePtr, void* FinalTM, void*)
     {
-        NOT_DECOMPILED(0x0018b660);
+        McdGeometryInstance* Instance = static_cast<McdGeometryInstance*>(InstancePtr);
+        const McdConvexMesh* Mesh = reinterpret_cast<McdConvexMesh*>(Instance->Geometry);
+        McdConvexMeshTransformBox(Mesh, Instance->TM, Instance->Min, Instance->Max);
+        if (!FinalTM)
+            return;
+        FLOAT Min[3], Max[3];
+        McdConvexMeshTransformBox(Mesh, static_cast<FLOAT*>(FinalTM), Min, Max);
+        for (INT i = 0; i < 3; i++)
+        {
+            Instance->Min[i] = Instance->Min[i] < Min[i] ? Instance->Min[i] : Min[i];
+            Instance->Max[i] = Instance->Max[i] > Max[i] ? Instance->Max[i] : Max[i];
+        }
     }
 
     // 0x0018b760
-    void McdConvexMeshGetBSphere(void*, void*, void*)
+    void McdConvexMeshGetBSphere(void* Geometry, void* Center, void* Radius)
     {
-        NOT_DECOMPILED(0x0018b760);
+        const McdConvexMesh* Mesh = static_cast<McdConvexMesh*>(Geometry);
+        FLOAT* C = static_cast<FLOAT*>(Center);
+        C[0] = Mesh->BoundCenter[0];
+        C[1] = Mesh->BoundCenter[1];
+        C[2] = Mesh->BoundCenter[2];
+        *static_cast<FLOAT*>(Radius) = Mesh->BoundRadius;
+    }
+
+    // 0x001b2820. the mesh's vertex furthest along a world direction, in world space.
+    void McdConvexMeshSupportPoint(McdGeometryInstance* Instance, const FLOAT* Dir, FLOAT* Out)
+    {
+        const McdConvexMesh* Mesh = reinterpret_cast<McdConvexMesh*>(Instance->Geometry);
+        const FLOAT* TM = Instance->TM;
+        const FLOAT Local[3] = {
+            TM[1] * Dir[1] + Dir[2] * TM[2] + TM[0] * Dir[0],
+            TM[6] * Dir[2] + TM[5] * Dir[1] + TM[4] * Dir[0],
+            TM[9] * Dir[1] + Dir[0] * TM[8] + TM[10] * Dir[2],
+        };
+        INT Vertex;
+        McdConvexMeshSupport(Mesh, Local, 0, FLT_MAX, &Vertex);
+        const FLOAT* P = Mesh->Hull.Vertices[Vertex].Position;
+        for (INT i = 0; i < 3; i++)
+            Out[i] = P[2] * TM[8 + i] + P[1] * TM[4 + i] + TM[i] * P[0] + TM[12 + i];
     }
 
     // 0x0018b790
-    void McdConvexMeshMaximumPoint(void*, void*, void*)
+    void McdConvexMeshMaximumPoint(void* Instance, void* Dir, void* Out)
     {
-        NOT_DECOMPILED(0x0018b790);
+        McdConvexMeshSupportPoint(static_cast<McdGeometryInstance*>(Instance), static_cast<FLOAT*>(Dir), static_cast<FLOAT*>(Out));
     }
 
     // 0x00196a20
@@ -518,10 +571,27 @@ namespace
         NOT_DECOMPILED(0x00196dd0);
     }
 
-    // 0x001b3110
-    SWORD McdConvexMeshGetMassProperties(void*, void*, void*, void*)
+    // 0x001b3110. the centre of mass from the volume integrals, and the inertia of a unit mass about it.
+    SWORD McdConvexMeshGetMassProperties(void* GeometryPtr, void* TMPtr, void* InertiaPtr, void* MassPtr)
     {
-        NOT_DECOMPILED(0x001b3110);
+        FLOAT* TM = static_cast<FLOAT*>(TMPtr);
+        FLOAT* J = static_cast<FLOAT*>(InertiaPtr);
+        FLOAT Moments[3], Second[3], Products[3];
+        const FLOAT Volume = McdConvexHullVolumeIntegrals(&static_cast<McdConvexMesh*>(GeometryPtr)->Hull, Moments, Second, Products);
+        *static_cast<FLOAT*>(MassPtr) = Volume;
+        const FLOAT Inv = 1.f / Volume;
+        for (INT i = 0; i < 16; i++)
+            TM[i] = i % 5 == 0 ? 1.f : 0.f;
+        TM[12] = Moments[0] * Inv;
+        TM[13] = Moments[1] * Inv;
+        TM[14] = Moments[2] * Inv;
+        const FLOAT* R = &TM[12];
+        J[0] = (Second[2] + Second[1]) * Inv - (R[2] * R[2] + R[1] * R[1]);
+        J[4] = (Second[0] + Second[2]) * Inv - (R[2] * R[2] + R[0] * R[0]);
+        J[8] = (Second[0] + Second[1]) * Inv - (R[1] * R[1] + R[0] * R[0]);
+        J[1] = J[3] = R[0] * R[1] + -(Products[0] * Inv);
+        J[5] = J[7] = R[1] * R[2] + -(Products[1] * Inv);
+        J[2] = J[6] = R[0] * R[2] + -(Products[2] * Inv);
         return 0;
     }
 

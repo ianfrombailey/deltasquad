@@ -555,6 +555,15 @@ void qh_settempfree(setT** set)
     qh_setfree(set);
 }
 
+// 0x001d3700. frees every set on the temporary stack, then the stack.
+void qh_settempfree_all()
+{
+    setT *set, **setp;
+    for (setp = qh_setelems<setT>(qhmem.tempstack); (set = *setp++);)
+        qh_setfree(&set);
+    qh_setfree(&qhmem.tempstack);
+}
+
 // 0x001d3770
 setT* qh_settemppop()
 {
