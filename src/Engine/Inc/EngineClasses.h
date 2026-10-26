@@ -1424,6 +1424,8 @@ public:
 
     DECLARE_FUNCTION(execAddReflexAnimGoal)
     DECLARE_FUNCTION(execAddReflexSleepGoal)
+
+#include "CppText/AAIController.h"
 };
 
 class AAIScript : public AActor
@@ -2011,6 +2013,8 @@ public:
     DECLARE_FUNCTION(execSetBlocked)
     DECLARE_FUNCTION(execReserveNode)
     DECLARE_FUNCTION(execReleaseNode)
+
+#include "CppText/ANavigationPoint.h"
 };
 
 class ADoor : public ANavigationPoint
@@ -2171,6 +2175,8 @@ public:
     DECLARE_FUNCTION(execSpawnParticle)
     DECLARE_FUNCTION(execTrigger)
     DECLARE_FUNCTION(execSetStartLocationRange)
+
+#include "CppText/UParticleEmitter.h"
 };
 
 class UBeamEmitter : public UParticleEmitter
@@ -4192,7 +4198,7 @@ class AKConstraint : public AKActor
 {
     DECLARE_CLASS(AKConstraint, AKActor, 0x0, UObject)
 public:
-    INT KConstraintData;
+    MdtConstraint* KConstraintData;
     AActor* KConstraintActor1;
     AActor* KConstraintActor2;
     FName KConstraintBone1;
@@ -4236,6 +4242,8 @@ public:
     FLOAT KHalfAngle;
     FLOAT KStiffness;
     FLOAT KDamping;
+
+#include "CppText/AKConeLimit.h"
 };
 
 class AKFixedPathJoint : public AKConstraint
@@ -4258,6 +4266,8 @@ public:
     FLOAT KAltDesiredAngle;
     BITFIELD KUseAltDesired : 1;
     FLOAT KCurrentAngle;
+
+#include "CppText/AKHinge.h"
 };
 
 class AKRPROJoint : public AKConstraint
@@ -4283,8 +4293,8 @@ class UKarmaParams : public UKarmaParamsCollision
 {
     DECLARE_CLASS(UKarmaParams, UKarmaParamsCollision, 0x0, UObject)
 public:
-    INT KAng3;
-    INT KTriList;
+    MdtConstraint* KAng3;
+    KarmaTriListData* KTriList;
     FLOAT KLastVel;
     FLOAT KMass;
     FLOAT KLinearDamping;
@@ -5399,7 +5409,7 @@ public:
     FPlane FrustumPlanes[6];
     FVector FrustumVertices[8];
     FBox Box;
-    FProjectorRenderInfoPtr RenderInfo;
+    FProjectorRenderInfo* RenderInfo;
     UTexture* GradientTexture;
     FMatrix GradientMatrix;
     FMatrix Matrix;
@@ -5472,6 +5482,8 @@ public:
     BITFIELD bJump : 1;
     BITFIELD bPerch : 1;
     BITFIELD bFly : 1;
+
+#include "CppText/UReachSpec.h"
 };
 
 class URibbonEmitter : public UParticleEmitter
@@ -5583,6 +5595,8 @@ public:
     FVector DollyOffset;
 
     DECLARE_FUNCTION(execGetTotalSceneTime)
+
+#include "CppText/ASceneManager.h"
 };
 
 class AScout : public APawn
@@ -5867,6 +5881,8 @@ public:
     DECLARE_FUNCTION(execPlayerShootingGhosts)
     DECLARE_FUNCTION(execCountAliveMembers)
     DECLARE_FUNCTION(execGetClosestMemberWithViewOf)
+
+#include "CppText/ASquad.h"
 };
 
 class ASquadMarker : public AMarkerIconActor
@@ -6011,6 +6027,8 @@ public:
     FLOAT Time;
 
     DECLARE_FUNCTION(execGroup)
+
+#include "CppText/UStimulus.h"
 };
 
 class AStimulusVis : public AActor
@@ -6099,6 +6117,8 @@ public:
     UClass* DefaultPlayerClass;
     FStringNoInit ColorNames[2];
     UMaterial* TeamIcon;
+
+#include "CppText/ATeamInfo.h"
 };
 
 class ATeleporter : public ANavigationPoint
@@ -6632,6 +6652,8 @@ public:
     INT HudArmsShaderIndex[2];
 
     DECLARE_FUNCTION(execPlayOwnedSoundOnQueue)
+
+#include "CppText/AWeapon.h"
 };
 
 class AWeaponAttachment : public AInventoryAttachment

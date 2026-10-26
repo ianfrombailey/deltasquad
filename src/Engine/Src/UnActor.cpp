@@ -1,6 +1,9 @@
 #include "EngineClasses.h"
+#include "UnEngineGlobals.h"
+#include "Karma.h"
 
 void KSetActorListed(AActor* Actor, UBOOL bListed);
+void KCloseActorPairs(AActor* Actor);
 
 UPrimitive* AActor::GetPrimitive()
 {
@@ -69,6 +72,22 @@ void AActor::ClearRenderData()
         for (INT i = 0; i < Leaves.Num(); i++)
             XLevel->Unknown1100[XLevel->Model->UnknownA4[Leaves[i]].Unknown0].RemoveItem(this);
     }
+}
+
+// 0x000dfe18
+void AActor::execClearRenderData(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    ClearRenderData();
+}
+
+// 0x000dfce2
+void AActor::execSetStaticMesh(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(UStaticMesh, NewStaticMesh);
+    P_FINISH;
+    if (StaticMesh != NewStaticMesh)
+        SetStaticMesh(NewStaticMesh);
 }
 
 void AActor::UpdateRelativeRotation()
@@ -156,12 +175,12 @@ UPrimitive* ATerrainInfo::GetPrimitive()
     return Primitive;
 }
 
-FLOAT UPawnAudioTable::Unknown431EC0[193];
+FLOAT UPawnAudioTable::LastCueTimes[193];
 
 void UPawnAudioTable::Reset()
 {
     for (INT i = 0; i < 193; i++)
-        Unknown431EC0[i] = -10000.f;
+        LastCueTimes[i] = -10000.f;
 }
 
 namespace
@@ -484,8 +503,18 @@ UBOOL AVolume::ShouldTrace(AActor* SourceActor, DWORD TraceFlags)
 
 UBOOL AVolume::Encompasses(FVector Point)
 {
-    NOT_DECOMPILED(0x0011213e);
-    return 0;
+    if (!Brush)
+        return 0;
+    FCheckResult Hit(1.f);
+    return Brush->PointCheck(Hit, this, Point, FVector(0.f, 0.f, 0.f), 0) == 0;
+}
+
+// 0x000e49d9
+void AVolume::execEncompasses(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(AActor, Other);
+    P_FINISH;
+    *static_cast<UBOOL*>(Result) = Encompasses(Other->Location);
 }
 
 APawn* APawn::GetPlayerPawn() const
@@ -493,6 +522,55 @@ APawn* APawn::GetPlayerPawn() const
     if (Controller && Controller->IsAPlayerController() && static_cast<APlayerController*>(Controller)->Player)
         return const_cast<APawn*>(this);
     return nullptr;
+}
+
+UBOOL APawn::IsDead() const
+{
+    return Health <= 0.f && !bIncapacitated && !bIncapacitatedOnTurret;
+}
+
+INT APawn::GetTeamIndex() const
+{
+    if (!PlayerReplicationInfo)
+        return TeamIndex;
+    if (PlayerReplicationInfo->Team)
+        return PlayerReplicationInfo->Team->TeamIndex;
+    return 255;
+}
+
+BYTE APawn::GetRelationTowards(INT OtherTeam) const
+{
+    if (OtherTeam == 255 || GetTeamIndex() == 255)
+        return 0;
+    if (ATeamInfo* Team = Level->GRI->Teams[GetTeamIndex()])
+        return Team->GetRelationTowards(OtherTeam);
+    return 0;
+}
+
+BYTE APawn::GetRelationTowards(const APawn* Other) const
+{
+    if (!Other)
+        return 1;
+    return GetRelationTowards(Other->GetTeamIndex());
+}
+
+USound* APawn::GetSoundFromCue(BYTE Cue, FLOAT MinInterval, UBOOL bMarkPlayed)
+{
+    const FLOAT Time = Level->TimeSeconds;
+    if (Time < MinInterval + UPawnAudioTable::LastCueTimes[Cue] || !GAudioSubsystem)
+        return nullptr;
+    // while the xbox audio subsystem's +0x100 is set only the first 8 cues play
+    if (Cue > 7)
+        NOT_DECOMPILED(0x000ed5c3);
+    if (!AudioTable)
+        return nullptr;
+    UPawnAudioTable* Table = static_cast<UPawnAudioTable*>(AudioTable->GetDefaultObject());
+    if (Cue >= Table->Table.Num())
+        return nullptr;
+    USound* Sound = Table->Table[Cue];
+    if (Sound && bMarkPlayed)
+        UPawnAudioTable::LastCueTimes[Cue] = Time;
+    return Sound;
 }
 
 UBOOL APawn::ShouldTrace(AActor* SourceActor, DWORD TraceFlags)
@@ -821,7 +899,11 @@ void AActor::SetBase(AActor* NewBase, const FVector& NewFloor, UBOOL bNotifyActo
 
 void AActor::FindBase()
 {
-    NOT_DECOMPILED(0x00110e8e);
+    FCheckResult Hit(1.f);
+    XLevel->SingleLineCheck(Hit, this, Location - FVector(0.f, 0.f, 8.f), Location, 0xdf,
+        FVector(CollisionRadius, CollisionRadius, CollisionHeight));
+    if (Base != Hit.Actor)
+        SetBase(Hit.Actor, Hit.Normal, 1);
 }
 
 APhysicsVolume* ALevelInfo::GetPhysicsVolume(const FVector& Loc, AActor* A, UBOOL bUseTouch)
@@ -914,6 +996,135 @@ void ALevelInfo::execIsDemoBuild(FFrame& Stack, RESULT_DECL)
     *static_cast<DWORD*>(Result) = 0;
 }
 
+UReachSpec* UReachSpec::GetReturnLink() const
+{
+    for (INT i = 0; i < End->PathList.Num(); i++)
+        if (End->PathList[i]->End == Start)
+            return End->PathList[i];
+    return nullptr;
+}
+
+namespace
+{
+    // 0x000f4958. gives every node a region number in its CCRegions[Index], flooding along links that leave
+    // unblocked nodes and have an unblocked way back. returns the number of regions; the links left out are
+    // collected in Boundaries, and one way links are marked with reachFlags 0x1000.
+    INT GenerateRegions(ANavigationPoint* List, TArray<UReachSpec*>& Boundaries, INT Index)
+    {
+        INT NumRegions = 0;
+        Boundaries.Empty(200);
+        for (ANavigationPoint* Nav = List; Nav; Nav = Nav->nextNavigationPoint)
+        {
+            if (Nav->CCRegions[Index])
+                continue;
+            TArray<ANavigationPoint*> Open;
+            Open.AddItem(Nav);
+            Nav->CCRegions[Index] = static_cast<BYTE>(++NumRegions);
+            while (Open.Num())
+            {
+                ANavigationPoint* Current = Open.Pop();
+                for (INT i = 0; i < Current->PathList.Num(); i++)
+                {
+                    UReachSpec* Spec = Current->PathList[i];
+                    if (Spec->Start->bBlocked)
+                        continue;
+                    UReachSpec* Return = Spec->GetReturnLink();
+                    if (!Return)
+                    {
+                        Spec->reachFlags |= 0x1000;
+                        Boundaries.AddItem(Spec);
+                    }
+                    else if (Return->Start->bBlocked)
+                    {
+                        Boundaries.AddItem(Spec);
+                    }
+                    else if (!Spec->End->CCRegions[Index])
+                    {
+                        Spec->End->CCRegions[Index] = static_cast<BYTE>(NumRegions);
+                        Open.AddItem(Spec->End);
+                    }
+                }
+            }
+        }
+        return NumRegions;
+    }
+
+    // 0x000f40bf. every region that reaches From now also reaches whatever To reaches.
+    void ConnectRegions(UBitArray2D* Matrix, INT From, INT To)
+    {
+        const INT Size = Matrix->NumColumns;
+        for (INT Row = 0; Row < Size; Row++)
+        {
+            if (!Matrix->Get(Row, From))
+                continue;
+            for (INT Column = 0; Column < Size; Column++)
+                if (Matrix->Get(To, Column))
+                    Matrix->Set(Row, Column, 1);
+        }
+    }
+
+    // 0x000f413f. each region reaches itself (region 0 is unused), then the boundary links join regions one at a
+    // time, so a chain is only followed in the order its links come.
+    void BuildRegionMatrix(TArray<UReachSpec*>& Boundaries, UBitArray2D* Matrix, INT Index)
+    {
+        Matrix->Clear();
+        for (INT i = 1; i < Matrix->NumColumns; i++)
+            Matrix->Set(i, i, 1);
+        for (INT i = 0; i < Boundaries.Num(); i++)
+            ConnectRegions(Matrix, Boundaries[i]->Start->CCRegions[Index], Boundaries[i]->End->CCRegions[Index]);
+    }
+}
+
+void ALevelInfo::RegenerateBlockedRegions()
+{
+    if (bDisableBlockedRegionRecompute)
+        return;
+    const DOUBLE StartTime = appSeconds();
+    TArray<UReachSpec*> Boundaries;
+    delete RegionConnection[6];
+    for (ANavigationPoint* Nav = NavigationPointList; Nav; Nav = Nav->nextNavigationPoint)
+        Nav->CCRegions[6] = 0;
+    const INT NumRegions = GenerateRegions(NavigationPointList, Boundaries, 6);
+    RegionConnection[6] = new(GetOuter()) UBitArray2D(NumRegions + 1, NumRegions + 1);
+    BuildRegionMatrix(Boundaries, RegionConnection[6], 6);
+    GLog->Logf(TEXT("ALevelInfo::RegenerateBlockedRegions:  Time = %f ms"), (appSeconds() - StartTime) * 1000.0);
+}
+
+// 0x0002c0e3
+void ALevelInfo::execRegenerateBlockedRegions(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    RegenerateBlockedRegions();
+}
+
+void ANavigationPoint::SetBlocked(UBOOL bNewBlocked)
+{
+    if (bBlocked == bNewBlocked)
+        return;
+    if (bBlocked && !bNewBlocked)
+    {
+        if (UBitArray2D* Matrix = Level->RegionConnection[6])
+        {
+            for (INT i = 0; i < PathList.Num(); i++)
+                ConnectRegions(Matrix, CCRegions[6], PathList[i]->End->CCRegions[6]);
+        }
+        bBlocked = 0;
+    }
+    else
+    {
+        bBlocked = bNewBlocked;
+        Level->RegenerateBlockedRegions();
+    }
+}
+
+// 0x0002c14d
+void ANavigationPoint::execSetBlocked(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_UBOOL(bNewBlocked);
+    P_FINISH;
+    SetBlocked(bNewBlocked);
+}
+
 APhysicsVolume* ALevelInfo::GetDefaultPhysicsVolume()
 {
     if (!CurrentPhysicsVolume)
@@ -972,6 +1183,46 @@ void AActor::execAllActors(FFrame& Stack, RESULT_DECL)
         POST_ITERATOR;
     }
     END_ITERATOR;
+}
+
+// 0x000e434b. the actors of BaseClass whose collision box centre is within Radius of Loc, which defaults to this
+// actor's location.
+void AActor::execCollidingActors(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(UClass, BaseClass);
+    P_GET_OBJECT_REF(AActor, OutActor);
+    P_GET_FLOAT(Radius);
+    FVector Loc = Location;
+    Stack.Step(Stack.Object, &Loc);
+    P_FINISH;
+
+    if (!BaseClass)
+        BaseClass = AActor::StaticClass();
+    FMemMark Mark(GMem);
+    FCheckResult* Link = XLevel->Hash->ActorRadiusCheck(GMem, Loc, Radius, 0, BaseClass);
+    PRE_ITERATOR;
+    for (;;)
+    {
+        *OutActor = nullptr;
+        while (Link && (!Link->Actor || Link->Actor->bDeleteMe))
+            Link = Link->GetNext();
+        if (!Link)
+        {
+            END_ITERATOR;
+            break;
+        }
+        *OutActor = Link->Actor;
+        Link = Link->GetNext();
+        // POST_ITERATOR without its return, so the mark is popped after a break too
+        BYTE IterToken;
+        while ((IterToken = *Stack.Code) != EX_IteratorPop && IterToken != EX_IteratorNext)
+            Stack.Step(Stack.Object, IterBuffer);
+        if (*Stack.Code++ == EX_IteratorNext)
+            Stack.Code = StartCode;
+        if (IterToken == EX_IteratorPop)
+            break;
+    }
+    Mark.Pop();
 }
 
 // the actors after the static ones whose tag or hidden tag matches
@@ -1256,7 +1507,151 @@ void AActor::performPhysics(FLOAT DeltaSeconds)
 
 void AActor::physFalling(FLOAT DeltaTime, INT Iterations)
 {
-    NOT_DECOMPILED(0x00114ea1);
+    FLOAT KillZ = Region.Zone->KillZ;
+    if (Region.Zone->bSoftKillZ)
+        KillZ -= 2500.f;
+    if (KillZ > Location.Z)
+    {
+        eventFellOutOfWorld(Region.Zone->KillZType);
+        return;
+    }
+    if (!Region.ZoneNumber && !bIgnoreOutOfWorld)
+    {
+        // ROLE_Authority
+        if (Role == 4 && IsA(APickup::StaticClass()))
+            GLog->Logf(TEXT("%s fell out of the world at %f %f %f!"), GetFullName(), Location.X, Location.Y, Location.Z);
+        eventFellOutOfWorld(0);
+        return;
+    }
+
+    const FVector OldAcceleration = Acceleration;
+    FCheckResult Hit(1.f);
+    INT NumBounces = 0;
+    FLOAT RemainingTime = DeltaTime;
+    while (RemainingTime > 0.f && Iterations < 8)
+    {
+        Iterations++;
+        FLOAT TimeTick = RemainingTime;
+        if (RemainingTime > 0.05f)
+            TimeTick = Min(0.05f, RemainingTime * 0.5f);
+        RemainingTime -= TimeTick;
+        bJustTeleported = 0;
+        const FVector OldLocation = Location;
+        FVector OldVelocity = Velocity;
+        FLOAT NetBuoyancy = 0.f;
+        FLOAT NetFluidFriction = 0.f;
+        GetNetBuoyancy(NetBuoyancy, NetFluidFriction);
+        APhysicsVolume* Volume = CurrentPhysicsVolume;
+        Velocity = OldVelocity * (1.f - NetFluidFriction * TimeTick)
+            + (Acceleration + Volume->Gravity * (1.f - NetBuoyancy / Mass)) * TimeTick;
+        FVector Adjusted = (Volume->ZoneVelocity + Velocity) * TimeTick;
+        XLevel->MoveActor(this, Adjusted, Rotation, Hit);
+        if (bDeleteMe)
+            return;
+        if (Hit.Time < 1.f)
+        {
+            if (ShrinkCollision(Hit.Actor))
+            {
+                TimeTick = (1.f - Hit.Time) * TimeTick;
+                Adjusted = (Velocity + CurrentPhysicsVolume->ZoneVelocity) * TimeTick;
+                XLevel->MoveActor(this, Adjusted, Rotation, Hit);
+            }
+        }
+        if (Hit.Time < 1.f)
+        {
+            if (bBounce)
+            {
+                eventHitWall(Hit.Normal, Hit.Actor, Hit.TypeOfMaterial);
+                // PHYS_None
+                if (Physics == 0)
+                    return;
+                if (NumBounces < 2)
+                    RemainingTime += (1.f - Hit.Time) * TimeTick;
+                NumBounces++;
+            }
+            else if (Hit.Normal.Z >= 0.7)
+            {
+                RemainingTime += (1.f - Hit.Time) * TimeTick;
+                if (!bJustTeleported && Hit.Time > 0.1f && Hit.Time * TimeTick > 0.003f)
+                    Velocity = (Location - OldLocation) / (Hit.Time * TimeTick);
+                processLanded(Hit.Normal, Hit.Actor, RemainingTime, Iterations);
+                return;
+            }
+            else
+            {
+                processHitWall(Hit.Normal, Hit.Actor, Hit.TypeOfMaterial);
+                const FVector OldHitNormal = Hit.Normal;
+                FVector Delta = (Adjusted - Hit.Normal * (Adjusted | Hit.Normal)) * (1.f - Hit.Time);
+                if ((Delta | Adjusted) >= 0.f)
+                {
+                    if (Delta.Z > 0.f)
+                        Delta = Delta * 0.5f;
+                    XLevel->MoveActor(this, Delta, Rotation, Hit);
+                    if (Hit.Time < 1.f)
+                    {
+                        if (Hit.Normal.Z >= 0.7)
+                        {
+                            processLanded(Hit.Normal, Hit.Actor, 0.f, Iterations);
+                            return;
+                        }
+                        processHitWall(Hit.Normal, Hit.Actor, Hit.TypeOfMaterial);
+                        TwoWallAdjust(Adjusted.SafeNormal(), Delta, Hit.Normal, OldHitNormal, Hit.Time);
+                        // stuck between two slopes
+                        const UBOOL bDitch = OldHitNormal.Z > 0.f && Hit.Normal.Z > 0.f && Delta.Z == 0.f
+                            && (OldHitNormal | Hit.Normal) < 0.f;
+                        XLevel->MoveActor(this, Delta, Rotation, Hit);
+                        if (bDitch || Hit.Normal.Z >= 0.7)
+                        {
+                            processLanded(Hit.Normal, Hit.Actor, 0.f, Iterations);
+                            return;
+                        }
+                    }
+                }
+                // only the horizontal part is taken from the move
+                OldVelocity.X = (Location.X - OldLocation.X) / TimeTick;
+                OldVelocity.Y = (Location.Y - OldLocation.Y) / TimeTick;
+            }
+        }
+        if (!bJustTeleported && !bBounce)
+        {
+            Velocity = (Location - OldLocation) / TimeTick - CurrentPhysicsVolume->ZoneVelocity;
+            if (OldVelocity.Z > Velocity.Z || OldVelocity.Z >= 0.f)
+                Velocity = Velocity * 2.f - OldVelocity;
+            const FLOAT TerminalVelocity = CurrentPhysicsVolume->TerminalVelocity;
+            if (Velocity.SizeSquared() > TerminalVelocity * TerminalVelocity)
+                Velocity = Velocity.SafeNormal() * CurrentPhysicsVolume->TerminalVelocity;
+        }
+    }
+    Acceleration = OldAcceleration;
+}
+
+void AActor::GetNetBuoyancy(FLOAT& NetBuoyancy, FLOAT& NetFluidFriction)
+{
+    APhysicsVolume* Volume = CurrentPhysicsVolume;
+    if (Volume->bWaterVolume)
+    {
+        // the part of the actor's height below the surface
+        FLOAT Submerged = 1.f;
+        if (CollisionHeight != 0.f && Buoyancy != 0.f)
+        {
+            FCheckResult Hit(1.f);
+            if (Volume->Brush)
+            {
+                Volume->Brush->LineCheck(Hit, Volume, Location - FVector(0.f, 0.f, CollisionHeight),
+                    Location + FVector(0.f, 0.f, CollisionHeight), FVector(0.f, 0.f, 0.f), 0, 0);
+                if (Hit.Time != 1.f)
+                    Submerged = 1.f - Hit.Time;
+            }
+        }
+        NetBuoyancy = Buoyancy * Submerged;
+        NetFluidFriction = Volume->FluidFriction * Submerged;
+        return;
+    }
+    if (Volume->Gravity.Z != Level->GetDefaultPhysicsVolume()->Gravity.Z)
+    {
+        NetBuoyancy = Buoyancy * 0.5f;
+        NetFluidFriction = CurrentPhysicsVolume->FluidFriction * 0.5f;
+    }
 }
 
 UBOOL AActor::physRootMotion(FLOAT DeltaTime)
@@ -1269,24 +1664,149 @@ UBOOL AActor::physRootMotion(FLOAT DeltaTime)
     return 1;
 }
 
-void AActor::physKarma(FLOAT DeltaTime)
-{
-    NOT_DECOMPILED(0x000871bc);
-}
-
 void AActor::physProjectile(FLOAT DeltaTime, INT Iterations)
 {
-    NOT_DECOMPILED(0x00116259);
+    FLOAT KillZ = Region.Zone->KillZ;
+    if (Region.Zone->bSoftKillZ)
+        KillZ -= 2500.f;
+    if (KillZ > Location.Z)
+    {
+        eventFellOutOfWorld(Region.Zone->KillZType);
+        return;
+    }
+    FLOAT RemainingTime = DeltaTime;
+    INT NumBounces = 0;
+    if (!Region.ZoneNumber && !bIgnoreOutOfWorld)
+    {
+        XLevel->DestroyActor(this);
+        return;
+    }
+    bJustTeleported = 0;
+    FCheckResult Hit(1.f);
+    // a projectile that shrank against an actor gets its size back once it no longer touches it
+    if (bCollideActors)
+    {
+        AProjectile* Proj = Cast<AProjectile>(this);
+        INT Index;
+        if (Proj && Proj->ZeroCollider && !Touching.FindItem(Proj->ZeroCollider, Index))
+        {
+            Proj->ZeroCollider = nullptr;
+            AActor* Default = static_cast<AActor*>(GetClass()->GetDefaultObject());
+            SetCollisionSize(Default->CollisionRadius, Default->CollisionHeight);
+        }
+    }
+    if (!(DeltaTime > 0.f))
+        return;
+    // the move covers the whole DeltaTime on each pass
+    do
+    {
+        Iterations++;
+        if (Acceleration.X != 0.f || Acceleration.Y != 0.f || Acceleration.Z != 0.f)
+        {
+            Velocity = Velocity + Acceleration * RemainingTime;
+            BoundProjectileVelocity();
+        }
+        const FLOAT TimeTick = RemainingTime;
+        RemainingTime = 0.f;
+        const FVector Adjusted = Velocity * DeltaTime;
+        Hit.Time = 1.f;
+        XLevel->MoveActor(this, Adjusted, Rotation, Hit, 0, 0, 0, 0, 0x1000);
+        if (Hit.Time >= 1.f || bDeleteMe || bJustTeleported)
+            return;
+        if (ShrinkCollision(Hit.Actor))
+        {
+            RemainingTime = (1.f - Hit.Time) * TimeTick;
+        }
+        else
+        {
+            eventHitWall(Hit.Normal, Hit.Actor, Hit.TypeOfMaterial);
+            if (!bBounce)
+                return;
+            if (NumBounces < 2)
+                RemainingTime = (1.f - Hit.Time) * TimeTick;
+            NumBounces++;
+            // PHYS_Falling
+            if (Physics == 2)
+                physFalling(RemainingTime, Iterations);
+        }
+    } while (RemainingTime > 0.f);
 }
 
+void AActor::BoundProjectileVelocity()
+{
+    if ((Acceleration.X != 0.f || Acceleration.Y != 0.f || Acceleration.Z != 0.f)
+        && Velocity.SizeSquared() > Acceleration.SizeSquared())
+    {
+        Velocity = Velocity.SafeNormal();
+        Velocity = Velocity * Acceleration.Size();
+    }
+}
+
+void AProjectile::BoundProjectileVelocity()
+{
+    if (Velocity.SizeSquared() > MaxSpeed * MaxSpeed)
+    {
+        Velocity = Velocity.SafeNormal();
+        Velocity = Velocity * MaxSpeed;
+    }
+}
+
+UBOOL AProjectile::ShrinkCollision(AActor* HitActor)
+{
+    if (!bSwitchToZeroCollision || (CollisionHeight == 0.f && CollisionRadius == 0.f))
+        return 0;
+    if (HitActor->bBlockZeroExtentTraces)
+    {
+        AStaticMeshActor* MeshActor = Cast<AStaticMeshActor>(HitActor);
+        if (!MeshActor || !MeshActor->bExactProjectileCollision)
+            return 0;
+    }
+    SetCollisionSize(0.f, 0.f);
+    ZeroCollider = HitActor;
+    return 1;
+}
+
+void AActor::SetCollisionSize(FLOAT NewRadius, FLOAT NewHeight)
+{
+    if (bCollideActors && XLevel && XLevel->Hash)
+        XLevel->Hash->RemoveActor(this);
+    CollisionRadius = NewRadius;
+    CollisionHeight = NewHeight;
+    if (bCollideActors && XLevel && XLevel->Hash)
+        XLevel->Hash->AddActor(this);
+    bNetDirty = 1;
+}
+
+// follows the owner while it has no base. a sprite can sit at its PrePivot from the owner or Mass behind it; anything
+// else takes the owner's rotation or faces against its velocity.
 void AActor::physTrailer(FLOAT DeltaTime)
 {
-    NOT_DECOMPILED(0x001129d0);
-}
-
-void AActor::physKarmaRagDoll(FLOAT DeltaTime)
-{
-    NOT_DECOMPILED(0x0008d209);
+    if (!Owner || Base)
+        return;
+    // DT_Sprite
+    if (DrawType == 1)
+    {
+        if (bTrailerPrePivot)
+            XLevel->FarMoveActor(this, Owner->Location + PrePivot, 0, 1, 0);
+        else if (bTrailerSameRotation)
+            XLevel->FarMoveActor(this, Owner->Location - Owner->Rotation.Vector() * Mass, 0, 1, 0);
+        else
+            XLevel->FarMoveActor(this, Owner->Location, 0, 1, 0);
+        return;
+    }
+    XLevel->FarMoveActor(this, Owner->Location, 0, 1, 0);
+    FCheckResult Hit(1.f);
+    if (bTrailerAllowRotation)
+        return;
+    FRotator NewRotation;
+    if (bTrailerSameRotation)
+        NewRotation = Owner->Rotation;
+    else if (fabsf(Owner->Velocity.X) < 0.0001f && fabsf(Owner->Velocity.Y) < 0.0001f
+        && fabsf(Owner->Velocity.Z) < 0.0001f)
+        NewRotation = FRotator(16384, 0, 0);
+    else
+        NewRotation = (-Owner->Velocity).Rotation();
+    XLevel->MoveActor(this, FVector(0.f, 0.f, 0.f), NewRotation, Hit);
 }
 
 void AActor::physicsRotation(FLOAT DeltaTime)
@@ -1359,20 +1879,876 @@ INT AActor::fixedTurn(INT Current, INT Desired, INT DeltaRate)
     return Result & 0xffff;
 }
 
+// 0x001101ce. CT's name. slides Delta along the second wall hit, or along the crease of both walls when they face apart.
+void AActor::TwoWallAdjust(const FVector& DesiredDir, FVector& Delta, const FVector& HitNormal, const FVector& OldHitNormal, FLOAT HitTime)
+{
+    if ((OldHitNormal | HitNormal) > 0.f)
+    {
+        Delta = (Delta - HitNormal * (Delta | HitNormal)) * (1.f - HitTime);
+        if ((Delta | DesiredDir) <= 0.f)
+            Delta = FVector(0.f, 0.f, 0.f);
+    }
+    else
+    {
+        const FVector DesiredDirection = (HitNormal ^ OldHitNormal).SafeNormal();
+        Delta = DesiredDirection * ((Delta | DesiredDirection) * (1.f - HitTime));
+        if ((Delta | DesiredDir) < 0.f)
+            Delta = Delta * -1.f;
+    }
+}
+
+void APawn::UpdateSphyll()
+{
+    if (McdModel* Model = getKModel())
+    {
+        if (!McdModelGetBody(Model))
+        {
+            KU2METransform(McdModelGetTransformPtr(Model), Location, Rotation);
+            if (static_cast<BYTE>(McdModelGetGeometry(Model)->TypeId))
+                McdModelUpdate(Model);
+        }
+    }
+}
+
+void AActor::processHitWall(const FVector& HitNormal, AActor* HitActor, BYTE Unknown)
+{
+    NOT_DECOMPILED(0x001147f4);
+}
+
+// a bouncing volume throws the actor back up; otherwise a falling actor stops
+void AActor::processLanded(const FVector& HitNormal, AActor* HitActor, FLOAT RemainingTime, INT Iterations)
+{
+    if (Level->KillZ > Location.Z)
+        eventFellOutOfWorld(Level->KillZType);
+    if (bDeleteMe)
+        return;
+    if (CurrentPhysicsVolume->bBounceVelocity && !CurrentPhysicsVolume->ZoneVelocity.IsZero())
+    {
+        Velocity = CurrentPhysicsVolume->ZoneVelocity + FVector(0.f, 0.f, 80.f);
+        return;
+    }
+    eventLanded(HitNormal);
+    // PHYS_Falling
+    if (Physics == 2)
+    {
+        setPhysics(0, HitActor, HitNormal);
+        Velocity = FVector(0.f, 0.f, 0.f);
+    }
+    if (bOrientOnSlope && Physics == 0)
+    {
+        FCheckResult Hit(1.f);
+        XLevel->MoveActor(this, FVector(0.f, 0.f, 0.f), FindSlopeRotation(HitNormal, Rotation), Hit);
+    }
+}
+
+void APawn::processHitWall(const FVector& HitNormal, AActor* HitActor, BYTE Unknown)
+{
+    NOT_DECOMPILED(0x0011481c);
+}
+
+// a pawn with no ground under its middle is moved to a free spot nearby and pushed a little sideways
+void APawn::processLanded(const FVector& HitNormal, AActor* HitActor, FLOAT RemainingTime, INT Iterations)
+{
+    FCheckResult Hit(1.f);
+    XLevel->SingleLineCheck(Hit, this, Location - FVector(0.f, 0.f, CollisionHeight * 0.2f + 8.f), Location, 0x297,
+        FVector(CollisionRadius * 0.9f, CollisionRadius * 0.9f, CollisionHeight * 0.9f));
+    const BYTE TypeOfMaterial = Hit.TypeOfMaterial;
+    if (Hit.Time == 1.f)
+    {
+        FVector Spot = Location;
+        if (XLevel->FindSpot(FVector(CollisionRadius * 1.1f, CollisionRadius * 1.1f, CollisionHeight * 1.1f), Spot) &&
+            Spot != Location)
+        {
+            XLevel->FarMoveActor(this, Spot, 0, 0, 0);
+            Velocity.X += appRand() * (60.f / 32767.f) - 30.f;
+            Velocity.Y += appRand() * (60.f / 32767.f) - 30.f;
+            return;
+        }
+    }
+
+    Floor = HitNormal;
+    if (!Controller || !Controller->eventNotifyLanded(HitNormal))
+        eventLanded(HitNormal);
+    // PHYS_Falling
+    if (Physics == 2)
+    {
+        // root motion starts again from here
+        USkeletalMeshInstance* Instance = Cast<USkeletalMeshInstance>(MeshInstance);
+        if (Instance && Instance->GetMoveCoords(&Instance->MoveStart, 0))
+            Instance->MoveStart = Instance->MoveStart.Inverse() * LocalToWorld();
+        setPhysics(1, HitActor, HitNormal);
+        PlayOwnedFootstepSound(TypeOfMaterial, 9, nullptr);
+    }
+    // PHYS_Walking
+    if (Physics == 1)
+        Acceleration = Acceleration.SafeNormal();
+    startNewPhysics(RemainingTime, Iterations);
+    if (!Controller && Physics == 0)
+    {
+        FCheckResult SlopeHit(1.f);
+        XLevel->MoveActor(this, FVector(0.f, 0.f, 0.f), FindSlopeRotation(HitNormal, Rotation), SlopeHit);
+    }
+}
+
+void APawn::startSwimming(FVector OldLocation, FVector OldVelocity, FLOAT TimeTick, FLOAT RemainingTime, INT Iterations)
+{
+    NOT_DECOMPILED(0x00118f43);
+}
+
+// air control steers within limits: a slow fall may speed up to 10 units, a fast one keeps its 2D speed
 void APawn::physFalling(FLOAT DeltaTime, INT Iterations)
 {
-    NOT_DECOMPILED(0x0011a057);
+    FLOAT CurrentAirControl = AirControl;
+    FVector OldAcceleration = Acceleration;
+    FCheckResult Hit(1.f);
+    FLOAT MaxSpeed2D = 0.f;
+    Acceleration.Z = 0.f;
+    if (CurrentAirControl > 0.05f)
+    {
+        // no air control when it would steer into something
+        const FVector AccelDir = Acceleration.SafeNormal();
+        const FVector Extent(CollisionRadius, CollisionRadius, CollisionHeight);
+        FVector TestWalk = Location;
+        TestWalk.X += (Velocity.X + AccelDir.X * AccelRate * CurrentAirControl) * DeltaTime;
+        TestWalk.Y += (Velocity.Y + AccelDir.Y * AccelRate * CurrentAirControl) * DeltaTime;
+        XLevel->SingleLineCheck(Hit, this, TestWalk, Location, 0x286, Extent);
+        if (Hit.Actor)
+            CurrentAirControl = 0.f;
+    }
+    FLOAT MaxAccel = CurrentAirControl * AccelRate;
+    const FLOAT Speed2D = Velocity.Size2D();
+    if (Speed2D < 10.f && CurrentAirControl > 0.f)
+    {
+        MaxAccel = (10.f - Speed2D) / DeltaTime + MaxAccel;
+    }
+    else if (Speed2D >= GroundSpeed)
+    {
+        if (CurrentAirControl > 0.05f)
+            MaxSpeed2D = Speed2D;
+        else
+            MaxAccel = 1.f;
+    }
+    if (Acceleration.SizeSquared() > MaxAccel * MaxAccel)
+        Acceleration = Acceleration.SafeNormal() * MaxAccel;
+
+    FLOAT RemainingTime = DeltaTime;
+    FVector OldLocation = Location;
+    while (RemainingTime > 0.f && Iterations < 8)
+    {
+        Iterations++;
+        FLOAT TimeTick = RemainingTime;
+        if (RemainingTime > 0.05f)
+            TimeTick = Min(0.05f, RemainingTime * 0.5f);
+        bJustTeleported = 0;
+        OldLocation = Location;
+        const FVector OldVelocity = Velocity;
+        RemainingTime -= TimeTick;
+        Velocity = OldVelocity + (CurrentPhysicsVolume->Gravity + Acceleration) * TimeTick;
+        eventModifyVelocity(TimeTick, OldVelocity);
+        if (Controller && Controller->bNotifyApex && Velocity.Z <= 0.f)
+        {
+            bJustTeleported = 1;
+            Controller->bNotifyApex = 0;
+            Controller->eventNotifyJumpApex();
+            Controller->bJumpOverWall = 0;
+        }
+        if (MaxSpeed2D != 0.f && Velocity.X * Velocity.X + Velocity.Y * Velocity.Y > MaxSpeed2D * MaxSpeed2D)
+        {
+            const FVector Velocity2D = FVector(Velocity.X, Velocity.Y, 0.f).SafeNormal() * MaxSpeed2D;
+            Velocity.X = Velocity2D.X;
+            Velocity.Y = Velocity2D.Y;
+        }
+
+        const FVector Adjusted = (Velocity + CurrentPhysicsVolume->ZoneVelocity) * TimeTick;
+        XLevel->MoveActor(this, Adjusted, Rotation, Hit);
+        if (bDeleteMe)
+            return;
+        // PHYS_Swimming
+        if (Physics == 3)
+        {
+            startSwimming(OldLocation, OldVelocity, TimeTick, RemainingTime + TimeTick * (1.f - Hit.Time), Iterations);
+            return;
+        }
+        if (Hit.Time < 1.f)
+        {
+            if (Hit.Normal.Z >= 0.7f)
+            {
+                RemainingTime += TimeTick * (1.f - Hit.Time);
+                if (!bJustTeleported && Hit.Time > 0.1f && Hit.Time * TimeTick > 0.003f)
+                    Velocity = (Location - OldLocation) * (1.f / (Hit.Time * TimeTick));
+                processLanded(Hit.Normal, Hit.Actor, RemainingTime, Iterations);
+                return;
+            }
+            // a bot falling straight down keeps pushing the way it moves
+            if (OldAcceleration.X == 0.f && OldAcceleration.Y == 0.f && OldAcceleration.Z == 0.f && Cast<AAIController>(Controller))
+            {
+                Acceleration = Velocity;
+                Acceleration.Z = 0.f;
+                Acceleration = Acceleration.SafeNormal() * AccelRate;
+                OldAcceleration = Acceleration;
+            }
+            else
+            {
+                processHitWall(Hit.Normal, Hit.Actor, Hit.TypeOfMaterial);
+            }
+            const FVector OldHitNormal = Hit.Normal;
+            FVector Delta = (Adjusted - Hit.Normal * (Adjusted | Hit.Normal)) * (1.f - Hit.Time);
+            if ((Delta | Adjusted) >= 0.f)
+            {
+                XLevel->MoveActor(this, Delta, Rotation, Hit);
+                if (Hit.Time < 1.f)
+                {
+                    if (Hit.Normal.Z < 0.7f)
+                    {
+                        processHitWall(Hit.Normal, Hit.Actor, Hit.TypeOfMaterial);
+                        TwoWallAdjust(Adjusted.SafeNormal(), Delta, Hit.Normal, OldHitNormal, Hit.Time);
+                        // stuck between two slopes
+                        const UBOOL bDitch = OldHitNormal.Z > 0.f && Hit.Normal.Z > 0.f && Delta.Z == 0.f && (OldHitNormal | Hit.Normal) < 0.f;
+                        XLevel->MoveActor(this, Delta, Rotation, Hit);
+                        if (!bDitch && Hit.Normal.Z < 0.7f)
+                            goto Limit;
+                    }
+                    processLanded(Hit.Normal, Hit.Actor, 0.f, Iterations);
+                    return;
+                }
+            }
+        }
+    Limit:
+        if (!bJustTeleported && Velocity.SizeSquared() > CurrentPhysicsVolume->TerminalVelocity * CurrentPhysicsVolume->TerminalVelocity)
+            Velocity = Velocity.SafeNormal() * CurrentPhysicsVolume->TerminalVelocity;
+    }
+    Acceleration = OldAcceleration;
+    if (Location != OldLocation)
+        UpdateSphyll();
 }
 
 UBOOL APawn::physRootMotion(FLOAT DeltaTime)
 {
-    NOT_DECOMPILED(0x00112cfd);
+    const UBOOL bMoved = AActor::physRootMotion(DeltaTime);
+    if (bMoved)
+        UpdateSphyll();
+    return bMoved;
+}
+
+// without a base the constraint actor follows its karma position; with one the second frame is set again from
+// KPos2 and the axes after PostEditMove.
+void AKConstraint::physKarma(FLOAT DeltaTime)
+{
+    MdtConstraint* Constraint = getKConstraint();
+    if (!Constraint)
+        return;
+    FCheckResult Hit(1.f);
+    if (!Base)
+    {
+        FLOAT Position[3];
+        MdtConstraintGetPosition(Constraint, Position);
+        const FVector Delta(Position[0] * K_ME2UScale - Location.X, Position[1] * K_ME2UScale - Location.Y,
+            Position[2] * K_ME2UScale - Location.Z);
+        XLevel->MoveActor(this, Delta, FRotator(0, 0, 0), Hit);
+    }
+    else
+    {
+        PostEditMove();
+        MdtConstraintBodySetAxesRel(Constraint, 1, KPriAxis2.X, KPriAxis2.Y, KPriAxis2.Z, KSecAxis2.X, KSecAxis2.Y, KSecAxis2.Z);
+        MdtConstraintBodySetPositionRel(Constraint, 1, KPos2.X, KPos2.Y, KPos2.Z);
+    }
+    if (IsA(AKFixedPathJoint::StaticClass()))
+    {
+        const FVector Velocity = Base ? Base->Velocity * 0.02f : FVector(0.f, 0.f, 0.f);
+        MdtFixedPathSetVelocity(MdtConstraintDCastFixedPath(Constraint), 1, Velocity.X, Velocity.Y, Velocity.Z);
+    }
+    static FName NAME_KForceExceed(TEXT("KForceExceed"));
+    if (!IsProbing(NAME_KForceExceed))
+        return;
+    FLOAT Force[3];
+    MdtConstraintGetForce(Constraint, 0, Force);
+    const FLOAT ForceMag = appSqrt(Force[0] * Force[0] + Force[1] * Force[1] + Force[2] * Force[2]);
+    if (ForceMag > KForceThreshold)
+        eventKForceExceed(ForceMag);
+}
+
+void AActor::PostEditMove()
+{
+    NOT_DECOMPILED(0x0010b263);
+}
+
+// 0x0007f3d9. stores the constraint's position and axes in each actor's karma frame; with one actor the second
+// frame is the world.
+void AKConstraint::PostEditMove()
+{
+    AActor* Actor1 = KConstraintActor1;
+    AActor* Actor2 = KConstraintActor2;
+    if (!Actor1)
+    {
+        if (!Actor2)
+            return;
+        Actor1 = Actor2;
+        Actor2 = nullptr;
+    }
+    FMatrix TM1, TM2;
+    KU2METransform(&TM1.M[0][0], Actor1->Location, Actor1->Rotation);
+    if (Actor2)
+        KU2METransform(&TM2.M[0][0], Actor2->Location, Actor2->Rotation);
+    else
+        TM2 = FMatrix::Identity;
+
+    const FMatrix R = FRotationTranslationMatrix(Rotation, FVector(0.f, 0.f, 0.f));
+    const FVector PriAxis(R.M[0][0], R.M[0][1], R.M[0][2]);
+    const FVector SecAxis(R.M[1][0], R.M[1][1], R.M[1][2]);
+    const FVector Pos = Location * 0.02f;
+
+    // world to body frame: the rotation rows are the body's axes
+    auto ToBody = [](const FMatrix& TM, const FVector& V)
+    {
+        return FVector(TM.M[0][0] * V.X + TM.M[0][1] * V.Y + TM.M[0][2] * V.Z,
+                       TM.M[1][0] * V.X + TM.M[1][1] * V.Y + TM.M[1][2] * V.Z,
+                       TM.M[2][0] * V.X + TM.M[2][1] * V.Y + TM.M[2][2] * V.Z);
+    };
+    KPos1 = ToBody(TM1, Pos - FVector(TM1.M[3][0], TM1.M[3][1], TM1.M[3][2]));
+    KPriAxis1 = ToBody(TM1, PriAxis);
+    KSecAxis1 = ToBody(TM1, SecAxis);
+    KPos2 = ToBody(TM2, Pos - FVector(TM2.M[3][0], TM2.M[3][1], TM2.M[3][2]));
+    KPriAxis2 = ToBody(TM2, PriAxis);
+    KSecAxis2 = ToBody(TM2, SecAxis);
+}
+
+void KTermActorDynamics(AActor* Actor);
+void KTermActorKarma(AActor* Actor);
+void KTermConstraintKarma(AKConstraint* Constraint);
+void KInitActorKarma(AActor* Actor);
+void KInitConstraintKarma(AKConstraint* Constraint);
+
+void AActor::setPhysics(BYTE NewPhysics, AActor* NewFloor, const FVector& NewFloorV)
+{
+    if (Physics == NewPhysics)
+        return;
+    const BYTE OldPhysics = Physics;
+    Physics = NewPhysics;
+
+    // PHYS_Karma, PHYS_KarmaRagDoll
+    if (OldPhysics == 13)
+    {
+        if (AKConstraint* Constraint = Cast<AKConstraint>(this))
+            KTermConstraintKarma(Constraint);
+        else
+            KTermActorDynamics(this);
+    }
+    else if (OldPhysics == 14)
+    {
+        KTermActorKarma(this);
+    }
+    if (Physics == 13 || Physics == 14)
+    {
+        if (IsA(AKConstraint::StaticClass()))
+            PostEditMove();
+        KInitActorKarma(this);
+        // constraints on the actor are made again
+        if (XLevel)
+        {
+            for (INT i = 0; i < XLevel->Actors.Num(); i++)
+            {
+                AKConstraint* Constraint = Cast<AKConstraint>(XLevel->Actors[i]);
+                if (Constraint && (Constraint->KConstraintActor1 == this || Constraint->KConstraintActor2 == this))
+                    KInitConstraintKarma(Constraint);
+            }
+        }
+    }
+
+    // PHYS_Walking, PHYS_None, PHYS_Rotating and PHYS_Spider keep a base
+    if (Physics == 1 || Physics == 0 || Physics == 5 || Physics == 9)
+    {
+        if (!NewFloor)
+            FindBase();
+        else if (Base != NewFloor)
+            SetBase(NewFloor, NewFloorV, 1);
+    }
+    else if (Base)
+    {
+        SetBase(nullptr, FVector(0.f, 0.f, 1.f), 1);
+    }
+    // PHYS_None, PHYS_Rotating, PHYS_RootMotion
+    if (Physics == 0 || Physics == 5 || Physics == 12)
+    {
+        Velocity = FVector(0.f, 0.f, 0.f);
+        Acceleration = FVector(0.f, 0.f, 0.f);
+    }
+    if (CurrentPhysicsVolume)
+        CurrentPhysicsVolume->eventPhysicsChangedFor(this);
+}
+
+FRotator AActor::FindSlopeRotation(const FVector& FloorNormal, const FRotator& NewRotation)
+{
+    // the compare is in double
+    if (!(FloorNormal.Z < 0.95) || (Abs(FloorNormal.X) < 0.0001f && Abs(FloorNormal.Y) < 0.0001f && Abs(FloorNormal.Z) < 0.0001f))
+        return FRotator(0, NewRotation.Yaw, 0);
+
+    const FVector YawDir = FRotator(0, NewRotation.Yaw, NewRotation.Roll).Vector();
+    const FVector SlopeDir = YawDir - FloorNormal * (FloorNormal | YawDir);
+    FRotator Result = NewRotation;
+    Result.Pitch = SlopeDir.Rotation().Pitch;
+    Result.Roll = (SlopeDir ^ FloorNormal).Rotation().Pitch;
+    return Result;
+}
+
+FRotator APawn::FindSlopeRotation(const FVector& FloorNormal, const FRotator& NewRotation)
+{
+    // PHYS_Spider
+    if (Physics == 9 && Controller)
+        return FCoords(FVector(0.f, 0.f, 0.f), Controller->ViewY ^ Floor, Controller->ViewY, Floor).OrthoRotation();
+    return AActor::FindSlopeRotation(FloorNormal, NewRotation);
+}
+
+UBOOL APawn::IsHumanControlled() const
+{
+    return Controller && Controller->IsAPlayerController();
+}
+
+void APawn::startNewPhysics(FLOAT DeltaTime, INT Iterations)
+{
+    if (DeltaTime < 0.00001f)
+        return;
+    switch (Physics)
+    {
+    case 2:
+        physFalling(DeltaTime, Iterations);
+        break;
+    case 13:
+        physKarma(DeltaTime);
+        break;
+    case 14:
+        physKarmaRagDoll(DeltaTime);
+        break;
+    default:
+        if (physRootMotion(DeltaTime))
+            return;
+        switch (Physics)
+        {
+        case 1:
+            physWalking(DeltaTime, Iterations);
+            break;
+        case 3:
+            physSwimming(DeltaTime, Iterations);
+            break;
+        case 4:
+            physFlying(DeltaTime, Iterations);
+            break;
+        case 9:
+            physSpider(DeltaTime, Iterations);
+            break;
+        }
+        // a bot that faces the enemy it focuses on has acquired it
+        if (Controller && !IsHumanControlled() && Controller->Enemy && Controller->Focus == Controller->Enemy &&
+            Abs(static_cast<SWORD>(Rotation.Yaw - DesiredRotation.Yaw)) < 0x800)
+            Controller->bEnemyAcquired = 1;
+        break;
+    }
+}
+
+// moves in steps of at most 0.05 seconds, stepping up what blocks it and keeping to the floor. without a walkable floor
+// the pawn falls, or goes back when it may not.
+void APawn::physWalking(FLOAT DeltaTime, INT Iterations)
+{
+    if (!Controller)
+        return;
+    if (bUseAnalogSpeed || GroundSpeed > MaximumDesiredSpeed)
+    {
+        const UBOOL bNewIsWalking = !(MaximumDesiredSpeed > WalkSpeedRatio * GroundSpeed * 1.33f);
+        if (bNewIsWalking != bIsWalking)
+            eventSetWalking(bNewIsWalking);
+    }
+
+    Velocity.Z = 0.f;
+    Acceleration.Z = 0.f;
+    const FVector AccelDir = Acceleration.SafeNormal();
+    calcVelocity(AccelDir, DeltaTime, GroundSpeed, CurrentPhysicsVolume->GroundFriction, 0, 1, 0);
+
+    FVector DesiredMove = Velocity;
+    const FVector& ZoneVelocity = CurrentPhysicsVolume->ZoneVelocity;
+    if (ZoneVelocity.SizeSquared() > 0.f && (IsHumanControlled() || ZoneVelocity.SizeSquared() > 10000.f))
+        DesiredMove = DesiredMove + ZoneVelocity * 25.f * DeltaTime;
+
+    const FVector GravDir(0.f, 0.f, CurrentPhysicsVolume->Gravity.Z > 0.f ? 1.f : -1.f);
+    const FVector Down = GravDir * 37.f;
+    FCheckResult Hit(1.f);
+    AActor* OldBase = Base;
+    bJustTeleported = 0;
+    const FVector OldLocation = Location;
+    const FVector OldFloor = Floor;
+    INT bCheckedFall = 0;
+    INT bMustJump = 0;
+    FLOAT RemainingTime = DeltaTime;
+    FLOAT TimeTick = 0.f;
+    FVector Delta(0.f, 0.f, 0.f);
+    FVector OldLoc(0.f, 0.f, 0.f);
+
+    while (RemainingTime > 0.00001f)
+    {
+        if (Iterations >= 8 || !Controller)
+            break;
+        Iterations++;
+        TimeTick = RemainingTime > 0.05f ? Min(0.05f, RemainingTime * 0.5f) : RemainingTime;
+        RemainingTime -= TimeTick;
+        OldLoc = Location;
+        Delta = FVector(DesiredMove.X, DesiredMove.Y, 0.f) * TimeTick;
+
+        // standing still only checks the floor, and only on a mover or with no base
+        const UBOOL bZeroDelta = Abs(Delta.X) < 0.0001f && Abs(Delta.Y) < 0.0001f && Abs(Delta.Z) < 0.0001f;
+        UBOOL bMove = !bZeroDelta;
+        if (!bZeroDelta && Controller->WantsLedgeCheck())
+        {
+            Delta = CheckForLedges(AccelDir, Delta, GravDir, bCheckedFall, bMustJump);
+            if (Controller->MoveTimer == -1.f)
+            {
+                RemainingTime = 0.f;
+                if (Base && !Base->IsA(AMover::StaticClass()))
+                    break;
+            }
+        }
+        else if (bZeroDelta)
+        {
+            RemainingTime = 0.f;
+            if (Base && !Base->IsA(AMover::StaticClass()))
+                break;
+        }
+
+        if (bMove)
+        {
+            XLevel->MoveActor(this, Delta, Rotation, Hit);
+            if (Hit.Time < 1.f)
+            {
+                const FLOAT DeltaSize = Delta.Size();
+                const FVector DesiredDir = Delta * (1.f / DeltaSize);
+                stepUp(GravDir, DesiredDir, Delta * (1.f - Hit.Time), Hit);
+                // PHYS_Falling
+                if (Physics == 2)
+                {
+                    const FLOAT ActualDist = (Location - OldLoc).Size2D();
+                    RemainingTime += TimeTick * (1.f - Min(1.f, ActualDist / DeltaSize));
+                    eventFalling();
+                    // PHYS_Flying
+                    if (Physics == 4)
+                    {
+                        Velocity = FVector(0.f, 0.f, AirSpeed);
+                        Acceleration = FVector(0.f, 0.f, AccelRate);
+                    }
+                    startNewPhysics(RemainingTime, Iterations);
+                    return;
+                }
+            }
+            // PHYS_Swimming
+            if (Physics == 3)
+            {
+                startSwimming(OldLocation, Velocity, TimeTick, RemainingTime, Iterations);
+                return;
+            }
+        }
+
+        // find the floor; the compares with 37 and 0.7 are in double
+        XLevel->SingleLineCheck(Hit, this, Location + Down, Location, 0x9f, FVector(CollisionRadius, CollisionRadius, CollisionHeight));
+        const FLOAT FloorDist = static_cast<FLOAT>(Hit.Time * 37.0);
+        Floor = Hit.Normal;
+        LastTouchedMaterialType = Hit.TypeOfMaterial;
+        const UBOOL bNearlyZero = Abs(Delta.X) < 0.0001f && Abs(Delta.Y) < 0.0001f && Abs(Delta.Z) < 0.0001f;
+        if (0.7 > Hit.Normal.Z && !bNearlyZero && (Delta | Hit.Normal) < 0.f)
+        {
+            // slide down a slope that is too steep
+            const FVector Up(0.f, 0.f, 35.f);
+            XLevel->MoveActor(this, (Up - Hit.Normal * (Hit.Normal | Up)) * -1.f, Rotation, Hit);
+            if (Hit.Actor != Base && Physics == 1)
+                SetBase(Hit.Actor, Hit.Normal, 1);
+        }
+        else if (Hit.Time < 1.f && (Hit.Actor != Base || FloorDist > 2.4f))
+        {
+            XLevel->MoveActor(this, Down, Rotation, Hit);
+            if (Hit.Actor != Base && Physics == 1)
+                SetBase(Hit.Actor, Hit.Normal, 1);
+        }
+        else if (FloorDist < 1.9f)
+        {
+            const FVector SavedNormal = Hit.Normal;
+            XLevel->MoveActor(this, FVector(0.f, 0.f, 2.15f - FloorDist), Rotation, Hit);
+            Hit.Time = 0.f;
+            Hit.Normal = SavedNormal;
+        }
+
+        // PHYS_Swimming
+        if (Physics == 3)
+        {
+            startSwimming(OldLocation, Velocity, TimeTick, RemainingTime, Iterations);
+            return;
+        }
+        if (!bMustJump)
+        {
+            if (Hit.Time < 1.f && Hit.Normal.Z >= 0.7)
+            {
+                // gravity pulls along a slope the ground's friction cannot hold
+                if (Hit.Normal.Z < 1.f && Hit.Normal.Z * CurrentPhysicsVolume->GroundFriction < 3.3f)
+                {
+                    const FLOAT Scale = 1.f / (Max(CurrentPhysicsVolume->GroundFriction, 0.5f) * 2.f);
+                    const FVector Slide = CurrentPhysicsVolume->Gravity * DeltaTime * Scale * DeltaTime;
+                    const FVector SlideAlong = Slide - Hit.Normal * (Slide | Hit.Normal);
+                    Delta = SlideAlong;
+                    if ((Slide | SlideAlong) >= 0.f)
+                        XLevel->MoveActor(this, SlideAlong, Rotation, Hit);
+                    // PHYS_Swimming
+                    if (Physics == 3)
+                    {
+                        startSwimming(OldLocation, Velocity, TimeTick, RemainingTime, Iterations);
+                        return;
+                    }
+                }
+                continue;
+            }
+            if (bCanLedgeFall && !bCheckedFall && Controller)
+                Controller->eventMayFall();
+        }
+
+        // no floor: go back when the pawn may not fall, else fall for the rest of the time
+        if (!bJustTeleported && !bMustJump && (!bCanLedgeFall || (!bCanWalkOffLedges && bIsWalking)))
+        {
+            Velocity = FVector(0.f, 0.f, 0.f);
+            Acceleration = FVector(0.f, 0.f, 0.f);
+            XLevel->FarMoveActor(this, OldLocation, 0, 0, 0);
+            if (OldBase && (OldBase->bWorldGeometry || OldBase->bStatic || !OldBase->bMovable))
+                SetBase(OldBase, OldFloor, 1);
+            if (Controller)
+                Controller->MoveTimer = -1.f;
+            return;
+        }
+        const FLOAT DeltaSize = Delta.Size();
+        const FLOAT ActualDist = (Location - OldLoc).Size2D();
+        if (DeltaSize == 0.f)
+            RemainingTime = 0.f;
+        else
+            RemainingTime += TimeTick * (1.f - Min(1.f, ActualDist / DeltaSize));
+        Velocity.Z = 0.f;
+        eventFalling();
+        // PHYS_Walking
+        if (Physics == 1)
+            setPhysics(2, nullptr, FVector(0.f, 0.f, 1.f));
+        startNewPhysics(RemainingTime, Iterations);
+        return;
+    }
+
+    if (!bJustTeleported && !bNoVelocityUpdate)
+        Velocity = (Location - OldLocation) * (1.f / DeltaTime);
+    bNoVelocityUpdate = 0;
+    Velocity.Z = 0.f;
+    if (Location != OldLocation)
+        UpdateSphyll();
+}
+
+// a wall or walkable slope is climbed by moving up a step height first; a pawn that is not walking slides up other
+// slopes. what still blocks is a wall to slide along, and the pawn steps back down at the end.
+void APawn::stepUp(const FVector& GravDir, const FVector& DesiredDir, const FVector& Delta, FCheckResult& Hit)
+{
+    const FVector Down = GravDir * 35.f;
+    FVector Move = Delta;
+    // the 0.7 compare is in double
+    if (0.08f > Abs(Hit.Normal.Z) || Hit.Normal.Z >= 0.7)
+    {
+        XLevel->MoveActor(this, Down * -1.f, Rotation, Hit);
+        XLevel->MoveActor(this, Delta, Rotation, Hit);
+    }
+    // PHYS_Walking
+    else if (Physics != 1)
+    {
+        XLevel->MoveActor(this, FVector(Delta.X, Delta.Y, Delta.Size() * Hit.Normal.Z + Delta.Z), Rotation, Hit);
+    }
+
+    if (Hit.Time < 1.f)
+    {
+        if (0.08f > Abs(Hit.Normal.Z) && Delta.SizeSquared() * Hit.Time > 144.f)
+        {
+            // another step
+            XLevel->MoveActor(this, Down, Rotation, Hit);
+            stepUp(GravDir, DesiredDir, Delta * (1.f - Hit.Time), Hit);
+            return;
+        }
+        processHitWall(Hit.Normal, Hit.Actor, Hit.TypeOfMaterial);
+        // PHYS_Falling
+        if (Physics == 2)
+            return;
+        Hit.Normal.Z = 0.f;
+        Hit.Normal = Hit.Normal.SafeNormal();
+        const FVector OldHitNormal = Hit.Normal;
+        Move = (Delta - Hit.Normal * (Delta | Hit.Normal)) * (1.f - Hit.Time);
+        if ((Move | Delta) >= 0.f)
+        {
+            XLevel->MoveActor(this, Move, Rotation, Hit);
+            if (Hit.Time < 1.f)
+            {
+                processHitWall(Hit.Normal, Hit.Actor, Hit.TypeOfMaterial);
+                if (Physics == 2)
+                    return;
+                TwoWallAdjust(DesiredDir, Move, Hit.Normal, OldHitNormal, Hit.Time);
+                XLevel->MoveActor(this, Move, Rotation, Hit);
+            }
+        }
+    }
+    XLevel->MoveActor(this, Down, Rotation, Hit);
+}
+
+void AActor::stepUp(const FVector& GravDir, const FVector& DesiredDir, const FVector& Delta, FCheckResult& Hit)
+{
+    NOT_DECOMPILED(0x001118cf);
+}
+
+// with no acceleration a braking pawn slows by an eighth of gravity times friction; otherwise friction turns the velocity
+// towards AccelDir
+void APawn::calcVelocity(const FVector& AccelDir, FLOAT DeltaTime, FLOAT MaxSpeed, FLOAT Friction, INT bFluid, INT bBrake,
+    INT bBuoyant)
+{
+    const FVector OldVelocity = Velocity;
+    if (bBrake && Acceleration.IsZero())
+    {
+        const FLOAT Speed = Velocity.Size();
+        if (Speed > 0.f)
+        {
+            FLOAT Scale = (Speed - CurrentPhysicsVolume->Gravity.Size() * DeltaTime * Friction * 0.125f) / Speed;
+            if (!(Scale >= 0.f))
+                Scale = 0.f;
+            Velocity = Velocity * Scale;
+        }
+    }
+    else
+    {
+        const FLOAT MaxAccel = SpeedFactor(AccelDir) * AccelRate;
+        if (Acceleration.SizeSquared() > MaxAccel * MaxAccel)
+            Acceleration = AccelDir * MaxAccel;
+        const FLOAT Speed = Velocity.Size();
+        Velocity = Velocity - (Velocity - AccelDir * Speed) * DeltaTime * Friction;
+    }
+    Velocity = Velocity * (1.f - bFluid * DeltaTime * Friction) + Acceleration * DeltaTime;
+
+    MaxSpeed = SpeedFactor(Velocity) * MaxSpeed;
+    if (bUseAnalogSpeed)
+        MaxSpeed = MaxAnalogOverdriveRatio * MaxSpeed;
+    if (!(MaximumDesiredSpeed >= MaxSpeed))
+        MaxSpeed = MaximumDesiredSpeed;
+    if (bBuoyant)
+        Velocity = Velocity + CurrentPhysicsVolume->Gravity * DeltaTime * (1.f - Buoyancy / Mass);
+    eventModifyVelocity(DeltaTime, OldVelocity);
+    if (Velocity.SizeSquared() > MaxSpeed * MaxSpeed)
+        Velocity = Velocity * (MaxSpeed / Velocity.Size());
+}
+
+FLOAT APawn::SpeedFactor(const FVector& Dir) const
+{
+    FLOAT Factor = 1.f;
+    if (bIsCrouched)
+        Factor = CrouchSpeedRatio;
+    else if (UseWoundedAnims())
+        Factor = bIsWalking ? WalkSpeedRatio * WoundedSpeedRatio : WoundedSpeedRatio;
+    else if (bIsWalking)
+        Factor = WalkSpeedRatio;
+    Factor = GetWeaponSpeedModifier() * Factor;
+
+    FVector LocalDir = WorldToLocal().TransformNormal(Dir).SafeNormal();
+    if (0.f > LocalDir.X)
+        LocalDir.X = BackSpeedRatio * LocalDir.X;
+    LocalDir.Y = SideSpeedRatio * LocalDir.Y;
+    return LocalDir.Size() * Factor;
+}
+
+FLOAT APawn::GetWeaponSpeedModifier() const
+{
+    return IsHumanControlled() && Weapon ? Weapon->PlayerSpeedModifier : 1.f;
+}
+
+// traces ahead and down for a floor. without one a pawn standing on nothing must jump, the controller may stop it, or it
+// is told once that it may fall. the 0.7 compares are in double.
+FVector APawn::CheckForLedges(const FVector& AccelDir, const FVector& Delta, const FVector& GravDir, INT& bCheckedFall,
+    INT& bMustJump)
+{
+    FCheckResult Hit(1.f);
+    const FVector Extent(CollisionRadius, CollisionRadius, CollisionHeight);
+    if (!Base)
+    {
+        XLevel->SingleLineCheck(Hit, this, Location - FVector(0.f, 0.f, 4.f), Location, 0x2df, Extent);
+        if (Hit.Time == 1.f)
+        {
+            bMustJump = 1;
+            return Delta;
+        }
+    }
+    FVector SideCheck = Delta + Location + AccelDir * CollisionRadius;
+    XLevel->SingleLineCheck(Hit, this, SideCheck, Location, 0x2df, FVector(0.f, 0.f, 0.f));
+    if (Hit.Time != 1.f)
+        return Delta;
+
+    const FLOAT DeltaSize = Delta.Size();
+    FLOAT TestDown = CollisionRadius + DeltaSize;
+    if (TestDown <= 35.f)
+        TestDown = 35.f;
+    TestDown = TestDown + CollisionHeight + 4.f;
+    XLevel->SingleLineCheck(Hit, this, GravDir * TestDown + SideCheck, SideCheck, 0xdf, FVector(0.f, 0.f, 0.f));
+    if (!bAvoidLedges)
+        SideCheck = Location + Delta;
+
+    UBOOL bRetrace = Hit.Time == 1.f || 0.7 > Hit.Normal.Z;
+    if (!bRetrace)
+    {
+        // a slope deeper than the pawn could reach is checked again with the full extent
+        FLOAT Height = (CollisionRadius + DeltaSize) / Hit.Normal.Z * appSqrt(1.f - Hit.Normal.Z * Hit.Normal.Z);
+        if (35.f <= Height)
+            Height = 35.f;
+        bRetrace = Height + CollisionHeight + 4.f < TestDown * Hit.Time;
+    }
+    if (bRetrace)
+    {
+        XLevel->SingleLineCheck(Hit, this, SideCheck, Location, 0x2df, Extent);
+        if (Hit.Time != 1.f)
+            return Delta;
+        XLevel->SingleLineCheck(Hit, this, GravDir * TestDown + SideCheck, SideCheck, 0xdf, Extent);
+    }
+
+    if (Hit.Time == 1.f || 0.7 > Hit.Normal.Z)
+    {
+        if (Controller && Controller->StopAtLedge())
+            return FVector(0.f, 0.f, 0.f);
+        if (!bCheckedFall && Controller && Controller->IsProbing(FName(NAME_MayFall)))
+        {
+            bCheckedFall = 1;
+            Controller->eventMayFall();
+            bMustJump = bCanLedgeFall;
+        }
+    }
+    return Delta;
+}
+
+UBOOL APlayerController::WantsLedgeCheck()
+{
+    return Pawn && (Pawn->bIsWalking || Pawn->bIsCrouched);
+}
+
+UBOOL AController::StopAtLedge()
+{
+    if (Pawn->bCanLedgeFall && !Pawn->bStopAtLedges)
+        return 0;
+    MoveTimer = -1.f;
+    return 1;
+}
+
+UBOOL AController::WantsLedgeCheck()
+{
+    NOT_DECOMPILED(0x000fdc2b);
     return 0;
 }
 
-void AKConstraint::physKarma(FLOAT DeltaTime)
+void APawn::physSwimming(FLOAT DeltaTime, INT Iterations)
 {
-    NOT_DECOMPILED(0x00086d0f);
+    NOT_DECOMPILED(0x00118446);
+}
+
+void APawn::physFlying(FLOAT DeltaTime, INT Iterations)
+{
+    NOT_DECOMPILED(0x00115895);
+}
+
+void APawn::physSpider(FLOAT DeltaTime, INT Iterations)
+{
+    NOT_DECOMPILED(0x0011943e);
 }
 
 APlayerController* AActor::GetTopPlayerController()
@@ -1428,6 +2804,32 @@ void AActor::execPollSleep(FFrame& Stack, RESULT_DECL)
         GetStateFrame()->LatentAction = 0;
 }
 IMPLEMENT_FUNCTION(AActor, EPOLL_Sleep, execPollSleep)
+
+// 0x000df6c3. physics clears bInterpolating at the end of the path.
+void AActor::execFinishInterpolation(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    GetStateFrame()->LatentAction = EPOLL_FinishInterpolation;
+}
+
+// 0x000df75d
+void AActor::execPollFinishInterpolation(FFrame& Stack, RESULT_DECL)
+{
+    if (!bInterpolating)
+        GetStateFrame()->LatentAction = 0;
+}
+IMPLEMENT_FUNCTION(AActor, EPOLL_FinishInterpolation, execPollFinishInterpolation)
+
+// 0x000e04ef. never active without the audio subsystem.
+void AActor::execIsSoundActive(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(USound, Sound);
+    P_FINISH;
+    UBOOL bActive = 0;
+    if (Sound && GAudioSubsystem)
+        NOT_DECOMPILED(0x00072be0);
+    *static_cast<UBOOL*>(Result) = bActive;
+}
 
 void AActor::execSetTimer(FFrame& Stack, RESULT_DECL)
 {
@@ -1491,7 +2893,7 @@ void AActor::SetCollision(UBOOL NewCollideActors, UBOOL NewBlockActors, UBOOL Ne
         else if (!bCollideActors && OldCollideActors)
         {
             KSetActorListed(this, 0);
-            NOT_DECOMPILED(0x00088f50);
+            KCloseActorPairs(this);
         }
     }
 }
@@ -1545,6 +2947,26 @@ void AController::execRemoveController(FFrame& Stack, RESULT_DECL)
     }
 }
 
+// 0x001022ae
+void AAIController::execAddReflexAnimGoal(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_NAME(AnimName);
+    P_GET_NAME_OPTX(BoneName, NAME_None);
+    P_GET_UBOOL_OPTX(Loop, 0);
+    P_GET_FLOAT_OPTX(MaxTime, 1e10f);
+    P_GET_INT_OPTX(Channel, 3);
+    P_FINISH;
+    AddReflexAnimGoal(AnimName, BoneName, Loop, MaxTime, Channel);
+}
+
+// 0x000ffe98
+void AAIController::execAddReflexSleepGoal(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_FLOAT(MaxTime);
+    P_FINISH;
+    AddReflexSleepGoal(MaxTime);
+}
+
 void AActor::execSetOwner(FFrame& Stack, RESULT_DECL)
 {
     P_GET_OBJECT(AActor, NewOwner);
@@ -1574,6 +2996,95 @@ void APawn::execUseWoundedAnims(FFrame& Stack, RESULT_DECL)
 {
     P_FINISH;
     *static_cast<DWORD*>(Result) = UseWoundedAnims();
+}
+
+BYTE APawn::CalcHealthLevel(FLOAT HealthRatio)
+{
+    if (!(HealthRatio > 0.f))
+        return 0;
+    if (HealthRatio < 0.5)
+        return 1;
+    if (HealthRatio < 0.91)
+        return 2;
+    return 3;
+}
+
+// 0x000ebd80
+void APawn::execCalcHealthLevel(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_FLOAT(HealthRatio);
+    P_FINISH;
+    *static_cast<BYTE*>(Result) = CalcHealthLevel(HealthRatio);
+}
+
+// 0x000eda0d
+void APawn::execGetSoundFromCue(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_BYTE(Cue);
+    P_GET_FLOAT_OPTX(MinInterval, -1.f);
+    P_FINISH;
+    *static_cast<USound**>(Result) = GetSoundFromCue(Cue, MinInterval, 1);
+}
+
+// 0x000ebcb0
+void APawn::execIsLocallyControlled(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    *static_cast<DWORD*>(Result) = IsLocallyControlled();
+}
+
+// 0x000e8781. scales the damage by the variance's multiplier for the damage type (the actor's MyDamageVariance
+// unless one is passed); an excluded type does no damage.
+void AActor::execCalculateDamageFrom(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(UClass, DamType);
+    P_GET_FLOAT(DamGiven);
+    P_GET_OBJECT(UClass, DamVariance);
+    P_FINISH;
+    FLOAT Scale = 1.f;
+    if ((MyDamageVariance || DamVariance) && DamType)
+    {
+        UClass* VarianceClass = DamVariance ? DamVariance : MyDamageVariance;
+        if (UDamageVariance* Variance = Cast<UDamageVariance>(VarianceClass->GetDefaultObject()))
+        {
+            UObject* DamDefault = DamType->GetDefaultObject();
+            UBOOL bFound = 0;
+            for (INT i = 0; i < Variance->IncludeTypes.Num() && !bFound; i++)
+            {
+                UClass* Type = Variance->IncludeTypes[i].DamageTypeClass;
+                if (DamDefault->IsA(Type) || !Type)
+                {
+                    Scale = Variance->IncludeTypes[i].Multiplier;
+                    bFound = 1;
+                }
+            }
+            for (INT i = 0; i < Variance->ExcludeTypes.Num() && !bFound; i++)
+            {
+                UClass* Type = Variance->ExcludeTypes[i];
+                if (DamDefault->IsA(Type) || !Type)
+                {
+                    Scale = 0.f;
+                    bFound = 1;
+                }
+            }
+        }
+    }
+    *static_cast<FLOAT*>(Result) = Scale * DamGiven;
+}
+
+FLOAT ASceneManager::GetTotalSceneTime()
+{
+    FLOAT Total = 0.f;
+    for (INT i = 0; i < Actions.Num(); i++)
+        Total += Actions[i]->Duration;
+    return Total;
+}
+
+// 0x000fb1b6
+void ASceneManager::execGetTotalSceneTime(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    *static_cast<FLOAT*>(Result) = GetTotalSceneTime();
 }
 
 // takes the actor out of the collision hash while the flag changes
@@ -1699,6 +3210,43 @@ void AActor::execGetBoneRotation(FFrame& Stack, RESULT_DECL)
 }
 
 // 0x0010c1bd
+void AActor::SetDrawType(BYTE NewDrawType)
+{
+    if (bCollideActors && XLevel->Hash)
+        XLevel->Hash->RemoveActor(this);
+    DrawType = NewDrawType;
+    if (bCollideActors && XLevel->Hash)
+        XLevel->Hash->AddActor(this);
+    bNetDirty = 1;
+    ClearRenderData();
+}
+
+// 0x000dfd3b
+void AActor::execSetDrawType(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_BYTE(NewDrawType);
+    P_FINISH;
+    SetDrawType(NewDrawType);
+}
+
+// 0x000dfbf6
+void AActor::execSetBase(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(AActor, NewBase);
+    FVector NewFloor(0.f, 0.f, 1.f);
+    Stack.Step(Stack.Object, &NewFloor);
+    P_FINISH;
+    SetBase(NewBase, NewFloor, 1);
+}
+
+// 0x0011089a
+void AActor::execSetPhysics(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_BYTE(NewPhysics);
+    P_FINISH;
+    setPhysics(NewPhysics, nullptr, FVector(0.f, 0.f, 1.f));
+}
+
 void AActor::SetDrawScale(FLOAT NewScale)
 {
     if (bCollideActors && XLevel->Hash)
@@ -1720,6 +3268,125 @@ void AActor::SetDrawScale3D(const FVector& NewScale3D)
         XLevel->Hash->AddActor(this);
     bNetDirty = 1;
     ClearRenderData();
+}
+
+void AActor::SetStaticMesh(UStaticMesh* NewStaticMesh)
+{
+    if (bCollideActors && XLevel->Hash)
+        XLevel->Hash->RemoveActor(this);
+    KTermActorKarma(this);
+    StaticMesh = NewStaticMesh;
+    KInitActorKarma(this);
+    if (bCollideActors && XLevel->Hash)
+        XLevel->Hash->AddActor(this);
+    bNetDirty = 1;
+    ClearRenderData();
+}
+
+// a client plays it through its own viewports; otherwise every player but the locally controlled owner pawn hears it
+void AActor::PlayOwnedSound(USound* Sound, INT Flags)
+{
+    if (!Sound)
+        return;
+    // NM_Client
+    if (Level->NetMode == 3)
+    {
+        if (UClient* Client = XLevel->Engine->Client)
+        {
+            for (INT i = 0; i < Client->Viewports.Num(); i++)
+            {
+                APlayerController* Actor = Client->Viewports[i]->Actor;
+                if (Actor && Actor->XLevel == XLevel)
+                    Actor->CheckHearSound(this, Sound, Flags);
+            }
+        }
+        return;
+    }
+    APawn* OwnerPawn = nullptr;
+    // NM_Standalone
+    if (Level->NetMode != 0)
+    {
+        APawn* P = nullptr;
+        if (IsAPawn())
+            P = Cast<APawn>(this);
+        else if (Owner && Owner->IsAPawn())
+            P = Cast<APawn>(Owner);
+        if (P && !P->IsLocallyControlled())
+            OwnerPawn = P;
+    }
+    for (AController* C = Level->ControllerList; C; C = C->nextController)
+        if (C->bIsPlayer && C->Pawn != OwnerPawn)
+            C->CheckHearSound(this, Sound, Flags);
+}
+
+// 0x000e066c. only Sound, Attenuate and the sound's Looping are used: 0x100 marks a sound without attenuation and 2 a
+// looping one. a client, or a simulated function, plays it through the local viewports; otherwise every player hears it.
+void AActor::execPlaySound(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(USound, Sound);
+    P_GET_BYTE_OPTX(Slot, 1);
+    P_GET_FLOAT_OPTX(Volume, 1.f);
+    P_GET_UBOOL_OPTX(bNoOverride, 0);
+    P_GET_FLOAT_OPTX(Radius, 300.f);
+    P_GET_FLOAT_OPTX(Pitch, 1.f);
+    P_GET_UBOOL_OPTX(Attenuate, 1);
+    P_FINISH;
+    if (!Sound)
+        return;
+    INT Flags = Attenuate ? 0 : 0x100;
+    if (Sound->Looping)
+        Flags |= 2;
+    UFunction* Function = Cast<UFunction>(Stack.Node);
+    // NM_Client
+    if (Level->NetMode == 3 || (Function && (Function->FunctionFlags & FUNC_Simulated)))
+    {
+        if (UClient* Client = XLevel->Engine->Client)
+        {
+            for (INT i = 0; i < Client->Viewports.Num(); i++)
+            {
+                APlayerController* Actor = Client->Viewports[i]->Actor;
+                if (Actor && Actor->XLevel == XLevel)
+                    Actor->CheckHearSound(this, Sound, Flags);
+            }
+        }
+        return;
+    }
+    for (AController* C = Level->ControllerList; C; C = C->nextController)
+        if (C->bIsPlayer)
+            C->CheckHearSound(this, Sound, Flags);
+}
+
+// 0x000e085e. 2 marks a looping sound and 0x2000 one played without bNoOverride; Slot, Volume and Attenuate are unused.
+void AActor::execPlayOwnedSound(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(USound, Sound);
+    P_GET_BYTE_OPTX(Slot, 1);
+    P_GET_FLOAT_OPTX(Volume, 1.f);
+    P_GET_UBOOL_OPTX(bNoOverride, 0);
+    P_GET_UBOOL_OPTX(Attenuate, 0);
+    P_FINISH;
+    if (!Sound)
+        return;
+    INT Flags = Sound->Looping ? 2 : 0;
+    if (!bNoOverride)
+        Flags |= 0x2000;
+    PlayOwnedSound(Sound, Flags);
+}
+
+UBOOL APawn::IsLocallyControlled() const
+{
+    return Controller && Controller->LocalPlayerController();
+}
+
+void APlayerController::CheckHearSound(AActor* SoundMaker, USound* Sound, INT Flags)
+{
+    NOT_DECOMPILED(0x000e903b);
+}
+
+ANavigationPoint* APawn::GetAnchor()
+{
+    NOT_DECOMPILED(0x00143359);
+    return nullptr;
 }
 
 // 0x000dfc87
@@ -1812,4 +3479,302 @@ void AActor::execSetRelativeRotation(FFrame& Stack, RESULT_DECL)
     }
     FCheckResult Hit(1.f);
     *static_cast<DWORD*>(Result) = XLevel->MoveActor(this, FVector(0.f, 0.f, 0.f), NewRotation, Hit);
+}
+
+// 0x001090be
+UMaterial* AActor::GetSkin(INT Index)
+{
+    if (Index < Skins.Num())
+        return Skins[Index];
+    return nullptr;
+}
+
+// 0x0010bfb9. Skins grows by the mesh's material count every call, but only its first entries are overwritten.
+void AActor::execCopyMaterialsToSkins(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    // DT_Mesh
+    if (DrawType == 2 && Mesh)
+    {
+        ULodMesh* LodMesh = static_cast<ULodMesh*>(Mesh);
+        Skins.AddZeroed(LodMesh->Materials.Num());
+        for (INT i = 0; i < LodMesh->Materials.Num(); i++)
+            Skins[i] = LodMesh->Materials[i];
+    }
+    // DT_StaticMesh
+    else if (DrawType == 8 && StaticMesh)
+    {
+        Skins.AddZeroed(StaticMesh->Materials.Num());
+        for (INT i = 0; i < StaticMesh->Materials.Num(); i++)
+        {
+            UMaterial* Material = GetSkin(i);
+            if (!Material)
+                Material = StaticMesh->Materials[i].Material;
+            if (!Material)
+                Material = static_cast<UMaterial*>(UMaterial::StaticClass()->GetDefaultObject())->DefaultMaterial;
+            Skins[i] = Material;
+        }
+    }
+}
+
+// 0x0010bacb
+void AActor::execCopyMaterialsToPrecacheMaterials(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    // DT_Mesh
+    if (DrawType == 2 && Mesh)
+    {
+        ULodMesh* LodMesh = static_cast<ULodMesh*>(Mesh);
+        for (INT i = 0; i < LodMesh->Materials.Num(); i++)
+            Level->PrecacheMaterials.AddItem(LodMesh->Materials[i]);
+    }
+    // DT_StaticMesh
+    else if (DrawType == 8 && StaticMesh)
+    {
+        for (INT i = 0; i < StaticMesh->Materials.Num(); i++)
+        {
+            UMaterial* Material = GetSkin(i);
+            if (!Material)
+                Material = StaticMesh->Materials[i].Material;
+            if (!Material)
+                Material = static_cast<UMaterial*>(UMaterial::StaticClass()->GetDefaultObject())->DefaultMaterial;
+            Level->PrecacheMaterials.AddItem(Material);
+        }
+    }
+}
+
+void AActor::AddToSquadInterest()
+{
+    NextSquadInterestActor = Level->SquadInterestList;
+    Level->SquadInterestList = this;
+    bOfSquadInterest = 1;
+}
+
+void AActor::RemoveFromSquadInterest()
+{
+    bOfSquadInterest = 0;
+    if (Level->SquadInterestList == this)
+    {
+        Level->SquadInterestList = NextSquadInterestActor;
+        return;
+    }
+    for (AActor* A = Level->SquadInterestList; A; A = A->NextSquadInterestActor)
+    {
+        if (A->NextSquadInterestActor == this)
+        {
+            A->NextSquadInterestActor = NextSquadInterestActor;
+            return;
+        }
+    }
+}
+
+void AActor::AddToTargetList()
+{
+    NextTargetActor = Level->AdditionalTargetsList;
+    Level->AdditionalTargetsList = this;
+    bAdditionalTarget = 1;
+}
+
+void AActor::RemoveFromTargetList()
+{
+    bAdditionalTarget = 0;
+    if (Level->AdditionalTargetsList == this)
+    {
+        Level->AdditionalTargetsList = NextTargetActor;
+        return;
+    }
+    for (AActor* A = Level->AdditionalTargetsList; A; A = A->NextTargetActor)
+    {
+        if (A->NextTargetActor == this)
+        {
+            A->NextTargetActor = NextTargetActor;
+            return;
+        }
+    }
+}
+
+// 0x0002b77e
+void AActor::execAddToSquadInterest(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    AddToSquadInterest();
+}
+
+// 0x0002b7ab
+void AActor::execRemoveFromSquadInterest(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    RemoveFromSquadInterest();
+}
+
+// 0x0002b7d8
+void AActor::execAddToTargetList(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    AddToTargetList();
+}
+
+// 0x0002b805
+void AActor::execRemoveFromTargetList(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    RemoveFromTargetList();
+}
+
+UBOOL AProjector::ExcludeActor(AActor* Actor)
+{
+    for (INT i = 0; i < 4; i++)
+    {
+        if (!ExclusionList[i])
+        {
+            ExclusionList[i] = Actor;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+UBOOL AProjector::IsActorExcluded(AActor* Actor)
+{
+    for (INT i = 0; i < 4; i++)
+        if (ExclusionList[i] == Actor)
+            return 1;
+    return 0;
+}
+
+namespace
+{
+    void ReleaseRenderInfo(FProjectorRenderInfo* Info)
+    {
+        if (--Info->ReferenceCount == 0)
+            delete Info;
+    }
+}
+
+void AProjector::Detach(UBOOL Force)
+{
+    if (!RenderInfo)
+        return;
+    RenderInfo->Projector = nullptr;
+    // a time of 0 would mean never; -1 has already passed
+    RenderInfo->Expires = Level->TimeSeconds != 0.f ? Level->TimeSeconds : -1.f;
+    if (Force)
+        RenderInfo->Unknown8 = 0.0;
+    ReleaseRenderInfo(RenderInfo);
+    RenderInfo = nullptr;
+}
+
+void AProjector::Abandon()
+{
+    if (!RenderInfo)
+        return;
+    RenderInfo->Projector = nullptr;
+    ReleaseRenderInfo(RenderInfo);
+    RenderInfo = nullptr;
+}
+
+// 0x000fdb3f
+void AProjector::execDetachProjector(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_UBOOL_OPTX(Force, 0);
+    P_FINISH;
+    Detach(Force);
+}
+
+// 0x0007676b. a LifeTime keeps the projection for that many seconds.
+void AProjector::execAbandonProjector(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_FLOAT_OPTX(LifeTime, 0.f);
+    P_FINISH;
+    if (RenderInfo && LifeTime != 0.f)
+        RenderInfo->Expires = LifeTime + Level->TimeSeconds;
+    Abandon();
+}
+
+// 0x000767f0
+void AProjector::execExcludeActor(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(AActor, Actor);
+    P_FINISH;
+    *static_cast<UBOOL*>(Result) = ExcludeActor(Actor);
+}
+
+// 0x00076848
+void AProjector::execIsActorExcluded(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(AActor, Actor);
+    P_FINISH;
+    *static_cast<UBOOL*>(Result) = IsActorExcluded(Actor);
+}
+
+void ANavigationPoint::ReleaseNode(APawn* P)
+{
+    ExtraCost -= 200000;
+    // the occupant is only forgotten when it leaves or nobody is left
+    if (--referenceCount == 0 || P == MostRecentOccupant)
+        MostRecentOccupant = nullptr;
+}
+
+// 0x000f679f
+void ANavigationPoint::execReserveNode(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(APawn, P);
+    P_FINISH;
+    ReserveNode(P);
+}
+
+// 0x000f6801
+void ANavigationPoint::execReleaseNode(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(APawn, P);
+    P_FINISH;
+    ReleaseNode(P);
+}
+
+void ASquadMarker::RemoveParticipant(INT Index)
+{
+    APawn* Member = Participants[Index].Member;
+    Member->bDisallowPainAnims = 0;
+    Member->bBlockActors = 1;
+    Member->SquadMarker = nullptr;
+}
+
+UBOOL ASquadMarker::FinishMarker()
+{
+    bMarkerActive = 0;
+    MarkerStage = 0;
+    MarkerGoals = 0;
+    for (INT i = 0; i < TotalParticipants; i++)
+    {
+        if (Participants[i].Member)
+        {
+            RemoveParticipant(i);
+            Participants[i].Member = nullptr;
+        }
+    }
+    return 1;
+}
+
+void UParticleEmitter::Reset()
+{
+    AllParticlesDead = 0;
+    WarmedUp = 0;
+    ActiveParticles = 0;
+    ParticleIndex = 0;
+    OtherIndex = 0;
+    Owner = nullptr;
+    InitialDelay = InitialDelayRange.GetRand();
+    TimeTillReset = AutoResetTimeRange.GetRand();
+    CurrentLocationRange = StartLocationRange;
+    LocationSpentTime = 0.f;
+}
+
+// 0x000c56aa. toggles an emitter that triggering can disable, and resets one that resets on trigger.
+void UParticleEmitter::execTrigger(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    if (TriggerDisabled)
+        Disabled = !Disabled;
+    if (ResetOnTrigger)
+        Reset();
 }

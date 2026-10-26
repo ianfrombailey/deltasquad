@@ -33,7 +33,7 @@ McdFramework* McdInit(INT GeometryTypeMaxCount, INT ModelCount, INT Unknown3, FL
     const INT InteractionCount = Framework->GeometryTypeCount * Framework->GeometryTypeCount;
     Framework->Interactions = static_cast<McdInteraction*>(MeMemory.Create(InteractionCount * sizeof(McdInteraction)));
     memset(Framework->Interactions, 0, InteractionCount * sizeof(McdInteraction));
-    Framework->Unknown40 = 0;
+    Framework->PairHello = nullptr;
     Framework->Unknown24 = 0;
     Framework->Unknown84 = static_cast<INT*>(MeMemory.Create(2 * sizeof(INT)));
     Framework->Unknown84[0] = 4;
@@ -100,4 +100,24 @@ void McdFrameworkAddHook(McdFramework* Framework, void (*Fn)())
 INT* McdFrameworkGetDefaultRequestPtr(McdFramework* Framework)
 {
     return Framework->DefaultRequest;
+}
+
+// 0x0018cc10
+const char* McdFrameworkGetTypeName(McdFramework* Framework, INT TypeId)
+{
+    if (TypeId < 0 || TypeId >= Framework->GeometryTypeCount || !Framework->Types[TypeId].Registered)
+        return "UnregisteredGeometryType";
+    return Framework->Types[TypeId].Name;
+}
+
+// 0x0018cd80
+UBOOL McdFrameworkGetInteractionWarned(McdFramework* Framework, INT TypeA, INT TypeB)
+{
+    return Framework->Interactions[Framework->GeometryTypeCount * TypeB + TypeA].Warned;
+}
+
+// 0x0018cda0
+void McdFrameworkSetInteractionWarned(McdFramework* Framework, INT TypeA, INT TypeB, UBOOL Warned)
+{
+    Framework->Interactions[Framework->GeometryTypeCount * TypeB + TypeA].Warned = Warned;
 }

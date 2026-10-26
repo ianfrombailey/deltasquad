@@ -238,9 +238,27 @@ python3 tools/gen_layouts.py layouts.json generate Core Engine Gameplay CTGame C
 - Karma collision data before version 113 reads the sphere array twice. The second read replaces the first.
 - The game's aligned allocator for Karma rounds the size up to the alignment but returns an unaligned block.
 - The game's Karma message handler sends info, warning and debug messages to the info output, and checks them all against the info level.
+- `AController::CanHear` treats a noise past its full-volume range as `(distance - range) * loudness / (max range - range)`, which grows with distance up to the max range.
+- `AController::CanHear` tests adjacent zones with a 32-bit `1 << zone` sign-extended to 64 bits. Zones 32 to 63 test the bits of zones 0 to 31, and zone 31 sets all of the upper half.
+- `PlaySound` uses only the sound, `Attenuate` and the sound's `Looping` flag. `Slot`, `Volume`, `bNoOverride`, `Radius` and `Pitch` are read and ignored. `PlayOwnedSound` ignores `Slot`, `Volume` and `Attenuate`, and sets flag `0x2000` from `bNoOverride`.
 - `UdpLink.BindPort` sets the socket to 0 when binding fails. Later calls then see a socket and fail with "already bound".
 - `UVisionMode`'s V size returns the U size of its shader's first texture. Both vtable slots point at the same function.
 - `LoadMap`'s timer keeps a second double next to the time that is never set, so the second value of each lap is garbage. The logs only print the first, and the port leaves the second out.
+- When an actor stops blocking karma, the ragdoll branch closes the collision pairs of every part except the one on the last bone.
+- A ragdoll's self-collision pairs run the inner loop up to `KSkelLastBone` without clamping it to the joint count, unlike the other loops over the parts.
+- Karma's sphere against triangle list test stops at 200 contacts but never checks the room left in the contact buffer it was given, which holds 256 contacts shared by every pair in the round.
+- The level's triangle generator returns every triangle in its list and ignores the most the collision asked for.
+- The collision batch stores a transform for each aggregate part it tests without checking that its table of 1000 has room.
+- The box against triangle list test stops at 400 contacts, also without checking the room left in the buffer.
+- The capsule against triangle test adds a second contact for a capsule lying over a face. It builds that point from the centre in the triangle list's frame plus the axis already turned into world space, then turns the sum into world space again. The point is only right while the list's transform has no rotation.
+- In the same test, when the contact normal's dot product with the axis is exactly 0.00025, the bits of an integer flag (1) are read as the float parameter of the second contact.
+- The Karma contact parameter function at `0x18ad70` sets both friction coefficients, but its warning text names `MdtContactParamsSetPrimarySlip`.
+- `KPerContactCB` reads the velocity of the contact's first body without checking that it has one.
+- `ACTBot.AddScriptedGotoGoal` sends the bot to its own `MoveTarget` when the target actor is not a pawn and has no anchor, and does not check `MoveTarget` for null.
+- `UParticleEmitter::Reset`, which `Trigger` calls on emitters set to reset on trigger, clears the emitter's `Owner`.
+- `USoundMultiple::GetDuration` returns the first sound's duration without checking that the list has one.
+- `AActor::physProjectile` moves the projectile by its velocity times the whole frame time on every pass of its loop, including the passes for the time left after a bounce.
+- `ULevel::MultiPointCheck` replaces the level and terrain hits it has collected with the actor hash's result whenever actors are checked. `EncroachingWorldGeometry`, and through it `FindSpot` and `CheckSlice`, only see world geometry actors.
 
 ## Other port deviations
 
@@ -257,3 +275,9 @@ python3 tools/gen_layouts.py layouts.json generate Core Engine Gameplay CTGame C
 - `ALevelInfo::IsSplitScreen` returns 0 when there is no client. The Xbox reads the client's viewports without a null check.
 - `AProjector::Attach` first checks a render global at `0x460af0`. The port has no render device, so it treats the global as null.
 - `MdtPartitionOutputCreateInChunk` puts the body and constraint pointer arrays before the integer arrays so they stay aligned with 8 byte pointers. The Xbox order is body starts, body sizes, bodies, constraint starts, constraint sizes, partition info, constraints.
+- `ASquad::AddVoiceLine` with a sound leaves the line's `TriggerInterval` unset on the Xbox. The port sets it to 0.
+- The BSP line trace reads the crossed node's plane before checking that a node was crossed. The port checks first.
+- `KAng3` (stay-upright constraint) and `KConstraintData` are script ints that hold pointers on the Xbox. The port types them as `MdtConstraint*`, like `KarmaData`.
+- `KTriList` is a script int that holds a pointer to the ragdoll's triangle lists on the Xbox. The port types it as `KarmaTriListData*`.
+- `UAnimNotify_Effect::Notify` stores the owner in the spawned effect's `SkeletalMeshActor` field without checking that the effect is an emitter. The port only writes it after `Cast<AEmitter>`.
+- Karma's contact handling, contact culling and triangle list tests allocate their buffers on the stack on the Xbox. The port uses `TArray`s.

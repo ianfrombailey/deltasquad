@@ -85,7 +85,7 @@ MdtWorld* MdtWorldCreate(INT MaxBodies, INT MaxConstraints, FLOAT LengthScale, F
     MeChunkInit(&World->Unknown134, 0);
     World->BodyDisableCB = nullptr;
     World->BodyEnableCB = nullptr;
-    World->Unknown1D4 = nullptr;
+    World->ContactGroupDestroyCB = nullptr;
     MdtWorldResetParameters(World);
     World->Unknown1D8 = McdGetVersion();
     return World;
@@ -95,6 +95,12 @@ MdtWorld* MdtWorldCreate(INT MaxBodies, INT MaxConstraints, FLOAT LengthScale, F
 void MdtWorldSetEpsilon(MdtWorld* World, FLOAT Epsilon)
 {
     World->Epsilon = Epsilon;
+}
+
+// 0x001923e0
+FLOAT MdtWorldGetEpsilon(MdtWorld* World)
+{
+    return World->Epsilon;
 }
 
 // 0x00192480
@@ -187,13 +193,13 @@ void MdtContactParamsReset(MdtContactParams* Params)
     Params->Restitution = 0.f;
     Params->VelocityThreshold = 0.001f;
     Params->Softness = 0.f;
-    Params->Unknown1C = 0.f;
+    Params->MaxAdhesiveForce = 0.f;
     Params->PrimaryFriction = FLT_MAX;
+    Params->PrimaryFrictionCoefficient = 0.f;
     Params->PrimarySlip = 0.f;
-    Params->Unknown28 = 0.f;
     Params->SecondaryFriction = FLT_MAX;
+    Params->SecondaryFrictionCoefficient = 0.f;
     Params->SecondarySlip = 0.f;
-    Params->Unknown34 = 0.f;
     Params->Unknown38 = 0.f;
     Params->Unknown3C = 0.f;
 }
@@ -220,6 +226,21 @@ void MdtContactParamsSetFrictionModel(MdtContactParams* Params, INT Model)
     if (Model != 0 && Model != 1)
         MeWarning(12, "Unknown Friction Model, defaulting to box friction.");
     Params->SecondaryFrictionModel = Model == 1 ? 1 : 0;
+}
+
+// 0x0018ab50
+void MdtContactParamsSetRestitution(MdtContactParams* Params, FLOAT Restitution)
+{
+    if (Restitution < 0.f)
+    {
+        MeWarning(12, "MdtContactParamsSetRestitution: Negative restitution not valid - setting to zero.");
+        Restitution = 0.f;
+    }
+    Params->Restitution = Restitution;
+    if (fabsf(Restitution) >= 1e-6f)
+        Params->Options |= 2;
+    else
+        Params->Options &= ~2;
 }
 
 // 0x0018abb0
@@ -249,14 +270,61 @@ void MdtContactParamsSetFriction(MdtContactParams* Params, FLOAT Friction)
     Params->SecondaryFriction = Friction;
 }
 
-// 0x0018ad70. sets both slips despite the name in its warning.
+// 0x0018ad70. name invented: sets both friction coefficients, though its warning names SetPrimarySlip.
+void MdtContactParamsSetFrictionCoefficient(MdtContactParams* Params, FLOAT Coefficient)
+{
+    if (Coefficient < 0.f)
+    {
+        MeWarning(12, "MdtContactParamsSetPrimarySlip: Negative friction not valid - setting to zero.");
+        Coefficient = 0.f;
+    }
+    Params->PrimaryFrictionCoefficient = Coefficient;
+    Params->SecondaryFrictionCoefficient = Coefficient;
+}
+
+// 0x0018ac10
+void MdtContactParamsSetMaxAdhesiveForce(MdtContactParams* Params, FLOAT Force)
+{
+    Params->MaxAdhesiveForce = Force;
+    if (fabsf(Force) >= 1e-6f)
+        Params->Options |= 8;
+    else
+        Params->Options &= ~8;
+}
+
+// 0x0018ac50
 void MdtContactParamsSetPrimarySlip(MdtContactParams* Params, FLOAT Slip)
 {
     if (Slip < 0.f)
     {
-        MeWarning(12, "MdtContactParamsSetPrimarySlip: Negative friction not valid - setting to zero.");
+        MeWarning(12, "MdtContactParamsSetPrimarySlip: Negative slip not valid - setting to zero.");
         Slip = 0.f;
     }
     Params->PrimarySlip = Slip;
+    if (fabsf(Slip) >= 1e-6f)
+        Params->Options |= 0x10;
+    else
+        Params->Options &= ~0x10;
+}
+
+// 0x0018acb0
+void MdtContactParamsSetSecondarySlip(MdtContactParams* Params, FLOAT Slip)
+{
+    if (Slip < 0.f)
+    {
+        MeWarning(12, "MdtContactParamsSetSecondarySlip: Negative slip not valid - setting to zero.");
+        Slip = 0.f;
+    }
     Params->SecondarySlip = Slip;
+    if (fabsf(Slip) >= 1e-6f)
+        Params->Options |= 0x20;
+    else
+        Params->Options &= ~0x20;
+}
+
+// 0x0018ad10
+void MdtContactParamsSetSlip(MdtContactParams* Params, FLOAT Slip)
+{
+    MdtContactParamsSetPrimarySlip(Params, Slip);
+    MdtContactParamsSetSecondarySlip(Params, Slip);
 }

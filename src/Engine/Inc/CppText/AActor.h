@@ -19,12 +19,79 @@
     virtual UBOOL PlayerControlled() { return 0; }
     // 0x00116acc
     virtual void performPhysics(FLOAT DeltaSeconds);
+    // 0x001104a9. CT's name. keeps the velocity no faster than the acceleration.
+    virtual void BoundProjectileVelocity();
+    // 0x00070cb0, which the xbox shares with UModel::UseCylinderCollision. CT's name.
+    virtual UBOOL ShrinkCollision(AActor* HitActor) { return 0; }
+    // 0x00111f6e. CT's name. in water both scale with how much of the actor is under the surface; a volume with
+    // other gravity gives half of each, and normal gravity leaves them alone.
+    void GetNetBuoyancy(FLOAT& NetBuoyancy, FLOAT& NetFluidFriction);
+    // 0x00109301. CT's name.
+    void SetCollisionSize(FLOAT NewRadius, FLOAT NewHeight);
+    // 0x001132aa
+    void eventHitWall(FVector HitNormal, AActor* Wall, BYTE MaterialHit)
+    {
+        if (IsProbing(FName(NAME_HitWall)))
+        {
+            struct { FVector HitNormal; AActor* Wall; BYTE MaterialHit; } Parms{HitNormal, Wall, MaterialHit};
+            ProcessEvent(FindFunctionChecked(FName(NAME_HitWall)), &Parms);
+        }
+    }
+    // 0x001147f4. CT's name.
+    virtual void processHitWall(const FVector& HitNormal, AActor* HitActor, BYTE Unknown);
+    // 0x00114cf8. CT's name.
+    virtual void processLanded(const FVector& HitNormal, AActor* HitActor, FLOAT RemainingTime, INT Iterations);
     // 0x00114ea1
     virtual void physFalling(FLOAT DeltaTime, INT Iterations);
+    // 0x001138ae. CT's name. karma is set up or torn down around the change, and the actor finds a new base.
+    virtual void setPhysics(BYTE NewPhysics, AActor* NewFloor = nullptr, const FVector& NewFloorV = FVector(0.f, 0.f, 1.f));
+    // 0x00112d7d. CT's name. the rotation that lies the actor flat on the floor, keeping its yaw.
+    virtual FRotator FindSlopeRotation(const FVector& FloorNormal, const FRotator& NewRotation);
+    // 0x0010b263. CT's name.
+    virtual void PostEditMove();
+    // 0x00011074. CT's name. does nothing.
+    virtual void PlayFootstepSound(BYTE SurfaceType, BYTE FootstepType, USound* DefaultSound) {}
+    // 0x00011074. CT's name. does nothing.
+    virtual void PlayOwnedFootstepSound(BYTE SurfaceType, BYTE FootstepType, USound* DefaultSound) {}
+    // 0x001118cf. CT's name. moves up a step, or along the wall, after Delta was blocked.
+    virtual void stepUp(const FVector& GravDir, const FVector& DesiredDir, const FVector& Delta, FCheckResult& Hit);
+    // 0x00113338
+    void eventFalling()
+    {
+        if (IsProbing(FName(NAME_Falling)))
+            ProcessEvent(FindFunctionChecked(FName(NAME_Falling)), nullptr);
+    }
+    // 0x001133a2
+    void eventLanded(FVector HitNormal)
+    {
+        if (IsProbing(FName(NAME_Landed)))
+        {
+            struct { FVector HitNormal; } Parms{HitNormal};
+            ProcessEvent(FindFunctionChecked(FName(NAME_Landed)), &Parms);
+        }
+    }
+    // 0x001107f7
+    void eventFellOutOfWorld(BYTE KillType)
+    {
+        static FName NAME_FellOutOfWorld(TEXT("FellOutOfWorld"), FNAME_Intrinsic);
+        struct { BYTE KillType; } Parms{KillType};
+        ProcessEvent(FindFunctionChecked(NAME_FellOutOfWorld), &Parms);
+    }
     // 0x00112c63. follows the mesh's root bone; 0 when there is no root motion.
     virtual UBOOL physRootMotion(FLOAT DeltaTime);
     // 0x000871bc
     virtual void physKarma(FLOAT DeltaTime);
+    // 0x00084e26. called on each karma actor before its contacts are found.
+    virtual void preContactUpdate();
+    // 0x000861d1
+    UBOOL eventKUpdateState(FKRigidBodyState& NewState)
+    {
+        static FName NAME_KUpdateState(TEXT("KUpdateState"), FNAME_Intrinsic);
+        struct { FKRigidBodyState NewState; UBOOL ReturnValue; } Parms{NewState, 0};
+        ProcessEvent(FindFunctionChecked(NAME_KUpdateState), &Parms);
+        NewState = Parms.NewState;
+        return Parms.ReturnValue;
+    }
     // 0x00116259
     void physProjectile(FLOAT DeltaTime, INT Iterations);
     // 0x001129d0
@@ -54,6 +121,8 @@
     virtual APlayerController* GetTopPlayerController();
     // 0x000df6f2. the latent half of Sleep: counts LatentFloat down.
     DECLARE_FUNCTION(execPollSleep)
+    // 0x000df75d. waits for bInterpolating to clear.
+    DECLARE_FUNCTION(execPollFinishInterpolation)
     // 0x001327bf. counts TimerCounter up to TimerRate and sends Timer.
     void UpdateTimers(FLOAT DeltaSeconds);
     // 0x001321c8
@@ -73,6 +142,21 @@
     }
     // 0x00052bf0. CT's name; called by DestroyActor after the Destroyed event.
     virtual void PostScriptDestroyed() {}
+    // 0x0010542e. CT's name. nothing is posted by a client or when the game makes the AI deaf; a stimulus nobody kept
+    // is deleted.
+    UStimulus* PostStimulusToWorld(BYTE Type, const FVector& InLocation);
+    // 0x001054e4. CT's name. pushes this actor on the level's SquadInterestList.
+    void AddToSquadInterest();
+    // 0x00105501. CT's name.
+    void RemoveFromSquadInterest();
+    // 0x00105541. CT's name. pushes this actor on the level's AdditionalTargetsList.
+    void AddToTargetList();
+    // 0x0010555e. CT's name.
+    void RemoveFromTargetList();
+    // 0x0010a738. CT's name. the instigator makes it, with its team.
+    virtual UStimulus* GenerateStimulus(BYTE Type, const FVector& InLocation);
+    // 0x0005ec28. CT's name. does nothing.
+    virtual void ReceiveStimulus(UStimulus* Stimulus) {}
     // 0x0012962d
     void eventDestroyed()
     {
@@ -133,6 +217,14 @@
             struct { AActor* Other; } Parms{Other};
             ProcessEvent(FindFunctionChecked(FName(NAME_UnTouch)), &Parms);
         }
+    }
+    // 0x000842ea. the caller checks IsProbing.
+    void eventKImpact(AActor* Other, FVector Pos, FVector ImpactVel, FVector ImpactNorm, BYTE MaterialHit)
+    {
+        static FName NAME_KImpact(TEXT("KImpact"), FNAME_Intrinsic);
+        struct { AActor* Other; FVector Pos; FVector ImpactVel; FVector ImpactNorm; BYTE MaterialHit; } Parms{Other, Pos,
+            ImpactVel, ImpactNorm, MaterialHit};
+        ProcessEvent(FindFunctionChecked(NAME_KImpact), &Parms);
     }
     // 0x0010b52d
     void eventBaseChange()
@@ -241,10 +333,31 @@
     UBOOL Move(const FVector& Delta);
     // 0x0010c1bd
     void SetDrawScale(FLOAT NewScale);
+    // 0x0010c27c. CT's name.
+    void SetDrawType(BYTE NewDrawType);
     // 0x0010c2d2
     void SetDrawScale3D(const FVector& NewScale3D);
+    // 0x001101ce. CT's name.
+    static void TwoWallAdjust(const FVector& DesiredDir, FVector& Delta, const FVector& HitNormal, const FVector& OldHitNormal, FLOAT HitTime);
+    // 0x0010c21a. CT's name. karma and the collision hash are set up again around the change.
+    void SetStaticMesh(UStaticMesh* NewStaticMesh);
+    // 0x000fd652. CT's name.
+    UBOOL IsValidEnemy() const { return bValidEnemy && !bDeleteMe; }
+    // 0x00070cad. CT's name. the navigation point the actor is at or moving from.
+    virtual ANavigationPoint* GetAnchor() { return nullptr; }
+    // 0x0010b128. CT's name. a sound that every player but the one owning the actor hears.
+    virtual void PlayOwnedSound(USound* Sound, INT Flags);
+    // 0x000f869c
+    void eventTriggerEvent(FName EventName, AActor* Other, APawn* EventInstigator)
+    {
+        static FName NAME_TriggerEvent(TEXT("TriggerEvent"), FNAME_Intrinsic);
+        struct { FName EventName; AActor* Other; APawn* EventInstigator; } Parms{EventName, Other, EventInstigator};
+        ProcessEvent(FindFunctionChecked(NAME_TriggerEvent), &Parms);
+    }
     // 0x0010cafb
     UBOOL AttachToBone(AActor* Attachment, FName BoneName);
+    // 0x001090be. null past the end of Skins.
+    virtual UMaterial* GetSkin(INT Index);
     // 0x000e0dbf
     UBOOL SetLocation(const FVector& NewLocation, UBOOL bNoCheck = 0);
     // 0x000e0e56

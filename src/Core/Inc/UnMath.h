@@ -103,6 +103,7 @@ struct FPlane : public FVector
 struct FSphere : public FPlane
 {
     FSphere() = default;
+    constexpr FSphere(const FVector& V, FLOAT InW) : FPlane(V, InW) {}
 };
 
 // a bounding box; IsValid is 0 for an empty box
@@ -184,6 +185,9 @@ struct FRange
 {
     FLOAT Min;
     FLOAT Max;
+
+    // 0x0007d609 (name invented)
+    FLOAT GetRand() const { return (Min - Max) * appRand() * (1.f / 32767.f) + Max; }
 };
 
 struct FRangeVector

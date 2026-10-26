@@ -1,4 +1,5 @@
 #include <cfloat>
+#include <cmath>
 
 #include "Core.h"
 #include "Karma.h"
@@ -101,10 +102,10 @@ void MdtBodyReset(MdtBody* Body)
         Body->UnknownC0[i] = 0.f;
         Body->UnknownD0[i] = 0.f;
         Body->FastSpinAxis[i] = 0.f;
-        Body->Unknown170[i] = 0.f;
-        Body->Unknown180[i] = 0.f;
+        Body->Impulse[i] = 0.f;
+        Body->AngularImpulse[i] = 0.f;
     }
-    Body->Unknown1A0 = 0;
+    Body->HasImpulse = 0;
     Body->Quaternion[0] = 1.f;
     const FLOAT Inertia = World->MassScale * 0.4f;
     Body->Inertia[2][2] = Inertia;
@@ -157,6 +158,16 @@ void MdtBodyDestroy(MdtBody* Body)
     MePools.PutStruct(&World->BodyPool, Body);
 }
 
+// 0x00185bc0. the centre of mass in the world.
+void MdtBodyGetCenterOfMassPosition(MdtBody* Body, FLOAT* Position)
+{
+    const FLOAT* TM = Body->TM;
+    const FLOAT* C = Body->ComOffset;
+    Position[0] = TM[0] * C[0] + TM[4] * C[1] + TM[8] * C[2] + TM[12];
+    Position[1] = TM[5] * C[1] + TM[9] * C[2] + TM[1] * C[0] + TM[13];
+    Position[2] = TM[6] * C[1] + TM[10] * C[2] + TM[2] * C[0] + TM[14];
+}
+
 // 0x00186200
 void MdtBodyEnable(MdtBody* Body)
 {
@@ -200,10 +211,24 @@ void MdtBodySetTransform(MdtBody* Body, const FLOAT* TM)
     MdtBodyUpdateComTM(Body);
 }
 
+// 0x001859e0. the copy is 0x0018d050.
+void MdtBodyGetTransform(MdtBody* Body, FLOAT* TM)
+{
+    memcpy(TM, Body->TM, sizeof(Body->TM));
+}
+
 // 0x001859d0
 FLOAT* MdtBodyGetTransformPtr(MdtBody* Body)
 {
     return Body->TM;
+}
+
+// 0x00185a90
+void MdtBodyGetLinearVelocity(MdtBody* Body, FLOAT* Velocity)
+{
+    Velocity[0] = Body->LinearVelocity[0];
+    Velocity[1] = Body->LinearVelocity[1];
+    Velocity[2] = Body->LinearVelocity[2];
 }
 
 // 0x00185ac0
@@ -216,6 +241,20 @@ FLOAT* MdtBodyGetLinearVelocityPtr(MdtBody* Body)
 FLOAT* MdtBodyGetAngularVelocityPtr(MdtBody* Body)
 {
     return Body->AngularVelocity;
+}
+
+// 0x00185b10. the velocity of a world point moving with the body.
+void MdtBodyGetVelocityAtPoint(MdtBody* Body, const FLOAT* Point, FLOAT* Velocity)
+{
+    const FLOAT X = Point[0] - Body->ComTM[12];
+    const FLOAT Y = Point[1] - Body->ComTM[13];
+    const FLOAT Z = Point[2] - Body->ComTM[14];
+    const FLOAT* W = Body->AngularVelocity;
+    const FLOAT CX = Z * W[1] - Y * W[2];
+    const FLOAT CY = X * W[2] - Z * W[0];
+    Velocity[0] = CX + Body->LinearVelocity[0];
+    Velocity[1] = CY + Body->LinearVelocity[1];
+    Velocity[2] = Y * W[0] - X * W[1] + Body->LinearVelocity[2];
 }
 
 // 0x0007f0c6, an LTCG copy of the library's. kept within a factor of 100 of the world's mass unit.
@@ -277,6 +316,65 @@ void MdtBodySetLinearVelocityDamping(MdtBody* Body, FLOAT Damping)
 void MdtBodySetAngularVelocityDamping(MdtBody* Body, FLOAT Damping)
 {
     Body->AngularDamping = Damping;
+}
+
+// 0x00188350
+void MdtBodyGetPosition(MdtBody* Body, FLOAT* Pos)
+{
+    Pos[0] = Body->TM[12];
+    Pos[1] = Body->TM[13];
+    Pos[2] = Body->TM[14];
+}
+
+// 0x00185c90
+void MdtBodySetPosition(MdtBody* Body, FLOAT X, FLOAT Y, FLOAT Z)
+{
+    Body->TM[12] = X;
+    Body->TM[13] = Y;
+    Body->TM[14] = Z;
+    MdtBodyUpdateComTM(Body);
+}
+
+// 0x00185cc0. a quaternion that is not nearly zero or already unit length is normalized first.
+void MdtBodySetQuaternion(MdtBody* Body, FLOAT W, FLOAT X, FLOAT Y, FLOAT Z)
+{
+    FLOAT Q[4] = { W, X, Y, Z };
+    const FLOAT Mag = W * W + X * X + Y * Y + Z * Z;
+    if (!(fabsf(Mag) < 0.001f) && !(fabsf(Mag - 1.f) < 0.001f))
+    {
+        const FLOAT Scale = static_cast<FLOAT>(1.0 / sqrt(Mag));
+        Q[0] = W * Scale;
+        Q[1] = X * Scale;
+        Q[2] = Y * Scale;
+        Q[3] = Z * Scale;
+    }
+    MeQuaternionToTM(Body->TM, Q);
+    MdtBodyUpdateComTM(Body);
+}
+
+// 0x00185d90
+void MdtBodySetLinearVelocity(MdtBody* Body, FLOAT X, FLOAT Y, FLOAT Z)
+{
+    Body->LinearVelocity[0] = X;
+    Body->LinearVelocity[1] = Y;
+    Body->LinearVelocity[2] = Z;
+}
+
+// 0x00185dc0
+void MdtBodySetAngularVelocity(MdtBody* Body, FLOAT X, FLOAT Y, FLOAT Z)
+{
+    Body->AngularVelocity[0] = X;
+    Body->AngularVelocity[1] = Y;
+    Body->AngularVelocity[2] = Z;
+}
+
+// 0x001863b0
+void MdtBodyAddImpulse(MdtBody* Body, FLOAT X, FLOAT Y, FLOAT Z)
+{
+    Body->HasImpulse = 1;
+    Body->Impulse[0] += X;
+    Body->Impulse[1] += Y;
+    Body->Impulse[2] += Z;
 }
 
 // 0x00185e30
@@ -343,28 +441,25 @@ void MdtConvertVector(MdtBody* From, const FLOAT* V, MdtBody* To, FLOAT* Out)
     Out[2] = W[0] * TM[8] + W[1] * TM[9] + W[2] * TM[10];
 }
 
-namespace
+// 0x00184fd0
+void MdtConvertPoint(MdtBody* From, const FLOAT* V, MdtBody* To, FLOAT* Out)
 {
-    // 0x00184fd0. moves a point between frames, ignoring the centers of mass.
-    void MdtConvertPoint(MdtBody* From, const FLOAT* V, MdtBody* To, FLOAT* Out)
+    FLOAT W[3];
+    if (From)
+        MeMatrix4TMTransform(W, From->TM, V);
+    else
     {
-        FLOAT W[3];
-        if (From)
-            MeMatrix4TMTransform(W, From->TM, V);
-        else
-        {
-            W[0] = V[0];
-            W[1] = V[1];
-            W[2] = V[2];
-        }
-        if (To)
-            MeMatrix4TMInverseTransform(Out, To->TM, W);
-        else
-        {
-            Out[0] = W[0];
-            Out[1] = W[1];
-            Out[2] = W[2];
-        }
+        W[0] = V[0];
+        W[1] = V[1];
+        W[2] = V[2];
+    }
+    if (To)
+        MeMatrix4TMInverseTransform(Out, To->TM, W);
+    else
+    {
+        Out[0] = W[0];
+        Out[1] = W[1];
+        Out[2] = W[2];
     }
 }
 

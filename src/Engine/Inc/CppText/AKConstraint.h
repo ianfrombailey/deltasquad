@@ -2,3 +2,16 @@
     McdModel* getKModel() const override { return nullptr; }
     // 0x00086d0f
     void physKarma(FLOAT DeltaTime) override;
+    // 0x0007f3d9
+    void PostEditMove() override;
+    // 0x0007d6dd
+    virtual MdtConstraint* getKConstraint() const { return KConstraintData; }
+    // 0x0007f218
+    void eventKForceExceed(FLOAT ForceMag)
+    {
+        static FName NAME_KForceExceed(TEXT("KForceExceed"), FNAME_Intrinsic);
+        struct { FLOAT ForceMag; } Parms{ForceMag};
+        ProcessEvent(FindFunctionChecked(NAME_KForceExceed), &Parms);
+    }
+    // 0x00052bf0. CT's name. pushes the joint's settings to its MdtConstraint.
+    virtual void KUpdateConstraintParams() {}

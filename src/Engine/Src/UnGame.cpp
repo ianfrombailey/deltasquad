@@ -4,6 +4,7 @@
 #include "UnEngineGlobals.h"
 
 void KInitGameKarma();
+void KTermActorDynamics(AActor* Actor);
 
 FEngineStats GEngineStats;
 
@@ -877,9 +878,9 @@ ULevel* UGameEngine::LoadMap(const FURL& URL, UPendingLevel* Pending, const TMap
                 continue;
             UKarmaParams* KParams = Cast<UKarmaParams>(Actor->KParams);
             if (Info->PhysicsDetailLevel < 2 && KParams->bHighDetailOnly)
-                NOT_DECOMPILED(0x00089546);
+                KTermActorDynamics(Actor);
             if (Info->NetMode == 1 && (KParams->bHighDetailOnly || KParams->bClientOnly))
-                NOT_DECOMPILED(0x00089546);
+                KTermActorDynamics(Actor);
         }
         Info->bStartup = 0;
     }

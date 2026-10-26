@@ -14,13 +14,26 @@
     // the ragdoll's collision model and joint of each bone, from KInitSkeletonKarma (names invented)
     TArray<struct McdModel*>      KSkelModels;
     TArray<struct MdtConstraint*> KSkelJoints;
+    BYTE                 Unknown178;
     // cleared once a pose is built
     BYTE                 Unknown179;
+    BYTE                 Unknown17A;
+    // used as the collision box while Unknown17A is set, or Unknown178 with ragdoll models
+    FBox                 Unknown180;
+    TArray<FKBoneLifter> KBoneLifters;
     // the first and last bones with a model
     INT                  KSkelFirstBone;
     INT                  KSkelLastBone;
     // pairs of the ragdoll's models that do not collide
     TMap<FKModelPair, INT> KSkelDisabledPairs;
+    // zeroed when the ragdoll starts
+    FLOAT                Unknown1BC;
+    // when the joints are put back to full strength after a convulsion
+    FLOAT                Unknown1C0;
+    // set while a convulsion has the joints weakened
+    INT                  Unknown1C4;
+    // when the ragdoll next convulses, from KConvulseSpacing
+    FLOAT                Unknown1C8;
 
     // 0x0004aa9c
     void SetMesh(UMesh* InMesh) override;

@@ -1,8 +1,9 @@
 #pragma once
 
 #include "Core.h"
+#include "Karma.h"
 
-struct McdModel;
+class UMaterial;
 
 // karma works in metres; one is 50 unreal units
 const FLOAT K_ME2UScale = 50.f;
@@ -22,6 +23,36 @@ inline void KU2METransform(FLOAT* TM, const FVector& Position, const FRotator& R
 inline FVector KME2UPosition(const FLOAT* V)
 {
     return FVector(V[0] * K_ME2UScale, V[1] * K_ME2UScale, V[2] * K_ME2UScale);
+}
+
+// what each triangle's contacts point at (name invented)
+struct FKTriangleData
+{
+    // scale the touching actor's KFriction and KRestitution (names invented)
+    FLOAT      Friction;
+    FLOAT      Restitution;
+    UMaterial* Material;
+};
+
+// level triangles for karma to collide with (PC name _KarmaTriListData): a ragdoll keeps its own, everything else
+// shares one filled for each test
+struct KarmaTriListData
+{
+    McdUserTriangle Triangles[1024];
+    INT             TriangleCount;
+    FVector         Vertices[3072];
+    INT             VertexCount;
+    FVector         Normals[1024];
+    FKTriangleData  Data[1024];
+    INT             NormalCount;
+};
+
+// inlined. empties the lists.
+inline void KarmaTriListDataInit(KarmaTriListData* Data)
+{
+    Data->TriangleCount = 0;
+    Data->VertexCount = 0;
+    Data->NormalCount = 0;
 }
 
 struct FKSphereElem

@@ -2,6 +2,8 @@
 
 #include "UnRenderResource.h"
 
+class AActor;
+
 // ---------------------------------------------------------------------------------------------- bsp
 
 struct FBspNode
@@ -56,10 +58,11 @@ struct FBspSurf
     INT         vTextureU;
     INT         vTextureV;
     INT         Unknown18;
-    UObject*    Unknown1C;
+    // the brush that made the surface
+    AActor*     Actor;
     // only counted, never serialized
     TArray<INT> Unknown20;
-    FPlane      Unknown28;
+    FPlane      Plane;
     FLOAT       Unknown38;
 };
 

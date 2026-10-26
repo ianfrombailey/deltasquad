@@ -1,15 +1,96 @@
+#include <cfloat>
 #include <cmath>
+#include <cstring>
 
 #include "Core.h"
 #include "Karma.h"
 
+// 0x00186e70
+FLOAT McdSphereGetRadius(McdSphere* Sphere)
+{
+    return Sphere->Radius;
+}
+
 // collision routines not decompiled yet. each is fatal if reached.
 namespace
 {
-    // 0x00186ea0
-    void McdCylinderGetAABB(void*, void*, void*)
+    // 0x001bdf40
+    void McdMatrix4Copy(FLOAT* Out, const FLOAT* In)
     {
-        NOT_DECOMPILED(0x00186ea0);
+        for (INT i = 0; i < 16; i++)
+            Out[i] = In[i];
+    }
+
+    // 0x00187590. a point through the transform.
+    void McdTransformPoint(const FLOAT* TM, const FLOAT* In, FLOAT* Out)
+    {
+        Out[0] = TM[4] * In[1] + TM[8] * In[2] + In[0] * TM[0] + TM[12];
+        Out[1] = TM[1] * In[0] + TM[5] * In[1] + TM[9] * In[2] + TM[13];
+        Out[2] = TM[2] * In[0] + TM[6] * In[1] + TM[10] * In[2] + TM[14];
+    }
+
+    // 0x001b57b0. a direction through the transform's rotation.
+    void McdTransformVector(const FLOAT* TM, const FLOAT* In, FLOAT* Out)
+    {
+        Out[0] = TM[4] * In[1] + TM[8] * In[2] + In[0] * TM[0];
+        Out[1] = TM[1] * In[0] + TM[5] * In[1] + TM[9] * In[2];
+        Out[2] = TM[2] * In[0] + TM[6] * In[1] + TM[10] * In[2];
+    }
+
+    // 0x001baba0. name invented. A's transform in B's frame.
+    void McdMatrix4RelativeTransform(FLOAT* Out, const FLOAT* A, const FLOAT* B)
+    {
+        for (INT i = 0; i < 3; i++)
+            for (INT j = 0; j < 3; j++)
+                Out[i * 4 + j] = A[i * 4] * B[j * 4] + A[i * 4 + 1] * B[j * 4 + 1] + A[i * 4 + 2] * B[j * 4 + 2];
+        const FLOAT D[3] = { A[12] - B[12], A[13] - B[13], A[14] - B[14] };
+        for (INT j = 0; j < 3; j++)
+            Out[12 + j] = D[2] * B[j * 4 + 2] + D[0] * B[j * 4] + D[1] * B[j * 4 + 1];
+    }
+
+    // 0x00187620
+    const FLOAT* McdBoxGetRadii(McdBox* Box)
+    {
+        return Box->Radii;
+    }
+
+    // the box around a shape with these extents about the transform's origin, grown by the one at FinalTM if given
+    // (name invented; inlined in each type's box function)
+    template<typename ExtentFn>
+    void McdPrimitiveGetAABB(McdGeometryInstance* Instance, const FLOAT* FinalTM, ExtentFn Extent)
+    {
+        FLOAT E[3];
+        Extent(Instance->TM, E);
+        for (INT i = 0; i < 3; i++)
+        {
+            Instance->Min[i] = Instance->TM[12 + i] - E[i];
+            Instance->Max[i] = E[i] + Instance->TM[12 + i];
+        }
+        if (!FinalTM)
+            return;
+        Extent(FinalTM, E);
+        for (INT i = 0; i < 3; i++)
+        {
+            const FLOAT Min = FinalTM[12 + i] - E[i];
+            const FLOAT Max = E[i] + FinalTM[12 + i];
+            Instance->Min[i] = Instance->Min[i] < Min ? Instance->Min[i] : Min;
+            Instance->Max[i] = Max < Instance->Max[i] ? Instance->Max[i] : Max;
+        }
+    }
+
+    // 0x00186ea0. the cylinder's axis is the transform's z.
+    void McdCylinderGetAABB(void* InstancePtr, void* FinalTM, void*)
+    {
+        McdGeometryInstance* Instance = static_cast<McdGeometryInstance*>(InstancePtr);
+        const McdCylinder* Cylinder = reinterpret_cast<McdCylinder*>(Instance->Geometry);
+        McdPrimitiveGetAABB(Instance, static_cast<FLOAT*>(FinalTM), [Cylinder](const FLOAT* TM, FLOAT* E) {
+            for (INT i = 0; i < 3; i++)
+            {
+                const FLOAT Axis = TM[8 + i];
+                const FLOAT Across = 1.f - Axis * Axis;
+                E[i] = (Across > 0.f ? sqrtf(Across) : 0.f) * Cylinder->Radius + fabsf(Axis) * Cylinder->HalfHeight;
+            }
+        });
     }
 
     // 0x001871b0
@@ -38,15 +119,24 @@ namespace
     }
 
     // 0x00187630
-    void McdBoxGetAABB(void*, void*, void*)
+    void McdBoxGetAABB(void* InstancePtr, void* FinalTM, void*)
     {
-        NOT_DECOMPILED(0x00187630);
+        McdGeometryInstance* Instance = static_cast<McdGeometryInstance*>(InstancePtr);
+        const McdBox* Box = reinterpret_cast<McdBox*>(Instance->Geometry);
+        McdPrimitiveGetAABB(Instance, static_cast<FLOAT*>(FinalTM), [Box](const FLOAT* TM, FLOAT* E) {
+            for (INT i = 0; i < 3; i++)
+                E[i] = fabsf(TM[i]) * Box->Radii[0] + fabsf(TM[4 + i]) * Box->Radii[1] + fabsf(TM[8 + i]) * Box->Radii[2];
+        });
     }
 
-    // 0x00187840
-    void McdBoxGetBSphere(void*, void*, void*)
+    // 0x00187840. the sphere is centred on the box.
+    void McdBoxGetBSphere(void* Geometry, void* Center, void* Radius)
     {
-        NOT_DECOMPILED(0x00187840);
+        FLOAT* C = static_cast<FLOAT*>(Center);
+        C[2] = 0.f;
+        C[1] = 0.f;
+        C[0] = 0.f;
+        *static_cast<FLOAT*>(Radius) = static_cast<McdBox*>(Geometry)->BoundRadius;
     }
 
     // 0x00187860
@@ -68,10 +158,24 @@ namespace
         NOT_DECOMPILED(0x00187a80);
     }
 
-    // 0x00187c90
-    void McdSphereGetAABB(void*, void*, void*)
+    // 0x00187c90. the centres' box first, then grown by the radius.
+    void McdSphereGetAABB(void* InstancePtr, void* FinalTMPtr, void*)
     {
-        NOT_DECOMPILED(0x00187c90);
+        McdGeometryInstance* Instance = static_cast<McdGeometryInstance*>(InstancePtr);
+        const FLOAT Radius = reinterpret_cast<McdSphere*>(Instance->Geometry)->Radius;
+        const FLOAT* FinalTM = static_cast<FLOAT*>(FinalTMPtr);
+        for (INT i = 0; i < 3; i++)
+        {
+            Instance->Min[i] = Instance->TM[12 + i];
+            Instance->Max[i] = Instance->TM[12 + i];
+            if (FinalTM)
+            {
+                Instance->Min[i] = FinalTM[12 + i] <= Instance->Min[i] ? FinalTM[12 + i] : Instance->Min[i];
+                Instance->Max[i] = Instance->Max[i] <= FinalTM[12 + i] ? FinalTM[12 + i] : Instance->Max[i];
+            }
+            Instance->Min[i] -= Radius;
+            Instance->Max[i] += Radius;
+        }
     }
 
     // 0x00187db0
@@ -113,10 +217,43 @@ namespace
         McdGeometryDestroyDefault(Aggregate);
     }
 
-    // 0x00189950
-    void McdAggregateGetAABB(void*, void*, void*)
+    // 0x00189950. the box around the parts' boxes; each part's child instance is placed by the part's transform.
+    void McdAggregateGetAABB(void* InstancePtr, void* FinalTM, void* Unknown3)
     {
-        NOT_DECOMPILED(0x00189950);
+        McdGeometryInstance* Instance = static_cast<McdGeometryInstance*>(InstancePtr);
+        const McdAggregate* Aggregate = reinterpret_cast<McdAggregate*>(Instance->Geometry);
+        for (INT i = 0; i < 3; i++)
+        {
+            Instance->Min[i] = FLT_MAX;
+            Instance->Max[i] = -FLT_MAX;
+        }
+        McdGeometryInstance* Child = Instance->Child;
+        FLOAT ChildFinalTM[16];
+        FLOAT* ChildFinal = nullptr;
+        for (INT i = 0; i < Aggregate->ElementCount; i++, Child = Child->Next)
+        {
+            const McdAggregateElement& Element = Aggregate->Elements[i];
+            if (!Element.Geometry)
+                continue;
+            // a child without a transform borrows one for the call
+            FLOAT TempTM[16];
+            if (!Child->TM)
+                Child->TM = TempTM;
+            MeMatrix4MultiplyMatrix(Child->TM, Element.TM, Instance->TM);
+            if (FinalTM)
+            {
+                ChildFinal = ChildFinalTM;
+                MeMatrix4MultiplyMatrix(ChildFinalTM, Element.TM, static_cast<FLOAT*>(FinalTM));
+            }
+            McdGeometryInstanceUpdateAABB(Child, ChildFinal, Unknown3);
+            for (INT j = 0; j < 3; j++)
+            {
+                Instance->Min[j] = Child->Min[j] <= Instance->Min[j] ? Child->Min[j] : Instance->Min[j];
+                Instance->Max[j] = Instance->Max[j] <= Child->Max[j] ? Child->Max[j] : Instance->Max[j];
+            }
+            if (Child->TM == TempTM)
+                Child->TM = nullptr;
+        }
     }
 
     // 0x0018a040
@@ -132,10 +269,15 @@ namespace
         NOT_DECOMPILED(0x0018a810);
     }
 
-    // 0x0018adb0
-    void McdSphylGetAABB(void*, void*, void*)
+    // 0x0018adb0. the sphyl's axis is the transform's z.
+    void McdSphylGetAABB(void* InstancePtr, void* FinalTM, void*)
     {
-        NOT_DECOMPILED(0x0018adb0);
+        McdGeometryInstance* Instance = static_cast<McdGeometryInstance*>(InstancePtr);
+        const McdSphyl* Sphyl = reinterpret_cast<McdSphyl*>(Instance->Geometry);
+        McdPrimitiveGetAABB(Instance, static_cast<FLOAT*>(FinalTM), [Sphyl](const FLOAT* TM, FLOAT* E) {
+            for (INT i = 0; i < 3; i++)
+                E[i] = fabsf(TM[8 + i]) * Sphyl->HalfHeight + Sphyl->Radius;
+        });
     }
 
     // 0x0018af30
@@ -280,9 +422,10 @@ namespace
     }
 
     // 0x0018a350
-    void McdAggregateUnknown8()
+    INT McdAggregateIntersect(McdModelPair*, McdIntersectResult*)
     {
         NOT_DECOMPILED(0x0018a350);
+        return 0;
     }
 
     // 0x0018a640
@@ -292,27 +435,29 @@ namespace
     }
 
     // 0x001b3d80
-    void McdConvexUnknown0()
+    void McdConvexHello(McdModelPair*)
     {
         NOT_DECOMPILED(0x001b3d80);
     }
 
     // 0x001b3dd0
-    void McdConvexUnknown4()
+    void McdConvexGoodbye(McdModelPair*)
     {
         NOT_DECOMPILED(0x001b3dd0);
     }
 
     // 0x001b5440
-    void McdConvexUnknown8()
+    INT McdConvexIntersect(McdModelPair*, McdIntersectResult*)
     {
         NOT_DECOMPILED(0x001b5440);
+        return 0;
     }
 
     // 0x001b5460
-    void McdSphylConvexMeshUnknown8()
+    INT McdSphylConvexMeshIntersect(McdModelPair*, McdIntersectResult*)
     {
         NOT_DECOMPILED(0x001b5460);
+        return 0;
     }
 
     // 0x001b5810
@@ -322,45 +467,996 @@ namespace
     }
 
     // 0x001b66e0
-    void McdConvexMeshTriangleListUnknown8()
+    INT McdConvexMeshTriangleListIntersect(McdModelPair*, McdIntersectResult*)
     {
         NOT_DECOMPILED(0x001b66e0);
+        return 0;
     }
 
     // 0x001b7e00
-    void McdSphylPlaneUnknown8()
+    INT McdSphylPlaneIntersect(McdModelPair*, McdIntersectResult*)
     {
         NOT_DECOMPILED(0x001b7e00);
-    }
-
-    // 0x001b8180
-    void McdSphylSphereUnknown8()
-    {
-        NOT_DECOMPILED(0x001b8180);
-    }
-
-    // 0x001b8420
-    void McdSphylSphylUnknown8()
-    {
-        NOT_DECOMPILED(0x001b8420);
-    }
-
-    // 0x001b8750
-    void McdSphylBoxUnknown8()
-    {
-        NOT_DECOMPILED(0x001b8750);
+        return 0;
     }
 
     // 0x001b92e0
-    void McdSphylCylinderUnknown8()
+    INT McdSphylCylinderIntersect(McdModelPair*, McdIntersectResult*)
     {
         NOT_DECOMPILED(0x001b92e0);
+        return 0;
     }
 
-    // 0x001ba310
-    void McdSphylTriangleListUnknown8()
+    // 0x001e6a60. name invented. stores Lo or Hi in Out and returns true when Numerator / Denominator falls
+    // below or above them.
+    UBOOL McdClampParameter(FLOAT* Out, FLOAT Numerator, FLOAT Denominator, FLOAT Lo, FLOAT Hi)
     {
-        NOT_DECOMPILED(0x001ba310);
+        if (Denominator * Lo > Numerator)
+        {
+            *Out = Lo;
+            return 1;
+        }
+        if (Denominator * Hi < Numerator)
+        {
+            *Out = Hi;
+            return 1;
+        }
+        return 0;
+    }
+
+    // 0x001e6b00. name invented. the closest points of the segments P1 + s * D1 (D1 a unit vector, s in Lo1..Hi1)
+    // and P2 + t * D2 (t in Lo2..Hi2). for parallel segments it returns false, with the length of s the two share
+    // in Overlap.
+    UBOOL McdSegmentSegmentClosest(const FLOAT* P1, const FLOAT* D1, FLOAT Lo1, FLOAT Hi1, const FLOAT* P2,
+        const FLOAT* D2, FLOAT Lo2, FLOAT Hi2, FLOAT* S, FLOAT* T, FLOAT* Overlap)
+    {
+        const FLOAT Delta[3] = { P2[0] - P1[0], P2[1] - P1[1], P2[2] - P1[2] };
+        const FLOAT B = D2[0] * D2[0] + D2[1] * D2[1] + D2[2] * D2[2];
+        const FLOAT Dot = D2[2] * D1[2] + D2[1] * D1[1] + D2[0] * D1[0];
+        const FLOAT Det = B - Dot * Dot;
+        const FLOAT DA = Delta[0] * D1[0] + Delta[2] * D1[2] + Delta[1] * D1[1];
+        const FLOAT DB = Delta[0] * D2[0] + Delta[2] * D2[2] + Delta[1] * D2[1];
+        const auto Clamp1 = [Lo1, Hi1](FLOAT X) {
+            const FLOAT Low = X < Hi1 ? X : Hi1;
+            return Low < Lo1 ? Lo1 : Low;
+        };
+        if (B * 0.00025f < Det)
+        {
+            const FLOAT Num1 = DA * B - DB * Dot;
+            FLOAT Clamped;
+            if (Det * Lo1 > Num1)
+                Clamped = Lo1;
+            else if (Det * Hi1 < Num1)
+                Clamped = Hi1;
+            else
+            {
+                const FLOAT Num2 = DA * Dot - DB;
+                if (McdClampParameter(T, Num2, Det, Lo2, Hi2))
+                    *S = Clamp1(Dot * *T + DA);
+                else
+                {
+                    const FLOAT Inverse = 1.f / Det;
+                    *S = Num1 * Inverse;
+                    *T = Inverse * Num2;
+                }
+                *Overlap = 0.f;
+                return 1;
+            }
+            *S = Clamped;
+            const FLOAT Num2 = Dot * *S - DB;
+            if (McdClampParameter(T, Num2, B, Lo2, Hi2))
+                *S = Clamp1(Dot * *T + DA);
+            else
+                *T = Num2 / B;
+            *Overlap = 0.f;
+            return 1;
+        }
+        const FLOAT Near = Dot > 0.f ? Lo2 : Hi2;
+        const FLOAT Far = Dot > 0.f ? Hi2 : Lo2;
+        const FLOAT NearS = Near * Dot + DA;
+        const FLOAT FarS = Dot * Far + DA;
+        if (FarS <= Lo1)
+        {
+            *S = Lo1;
+            *Overlap = 0.f;
+            *T = Far;
+            return 0;
+        }
+        if (!(NearS < Hi1))
+        {
+            *S = Hi1;
+            *T = Near;
+            *Overlap = 0.f;
+            return 0;
+        }
+        *S = Lo1 < NearS ? NearS : Lo1;
+        const FLOAT End = Hi1 < FarS ? Hi1 : FarS;
+        *Overlap = End - *S;
+        *T = (Dot * *S - DB) / B;
+        return 0;
+    }
+
+    // 0x001b6dc0. name invented. adds a contact to the result, and a second one Length along Direction when both
+    // are given. Position and Normal go through TM when it is given; Direction is used as it is.
+    void McdResultAddContact(const FLOAT* Position, const FLOAT* Normal, FLOAT Separation, INT Dims1, INT Dims2,
+        const FLOAT* Direction, FLOAT Length, const FLOAT* TM, McdIntersectResult* Result)
+    {
+        Result->Touch = 1;
+        const _WORD Dims = static_cast<_WORD>((Dims2 << 8) | Dims1);
+        FLOAT N[3];
+        if (TM)
+        {
+            N[0] = TM[8] * Normal[2] + TM[4] * Normal[1] + TM[0] * Normal[0];
+            N[1] = TM[9] * Normal[2] + TM[5] * Normal[1] + TM[1] * Normal[0];
+            N[2] = TM[10] * Normal[2] + TM[6] * Normal[1] + TM[2] * Normal[0];
+        }
+        else
+        {
+            N[0] = Normal[0];
+            N[1] = Normal[1];
+            N[2] = Normal[2];
+        }
+        Result->Normal[0] += N[0];
+        Result->Normal[1] += N[1];
+        Result->Normal[2] += N[2];
+        if (Result->ContactCount >= Result->ContactMaxCount)
+            return;
+        McdContact* Contact = &Result->Contacts[Result->ContactCount];
+        if (TM)
+            MeMatrix4TMTransform(Contact->Position, TM, Position);
+        else
+        {
+            Contact->Position[0] = Position[0];
+            Contact->Position[1] = Position[1];
+            Contact->Position[2] = Position[2];
+        }
+        Contact->Normal[0] = N[0];
+        Contact->Normal[1] = N[1];
+        Contact->Normal[2] = N[2];
+        Contact->Separation = Separation;
+        Contact->Dims = Dims;
+        Result->ContactCount++;
+        if (Length == 0.f || !Direction || Result->ContactCount >= Result->ContactMaxCount)
+            return;
+        McdContact* Second = Contact + 1;
+        Second->Position[0] = Length * Direction[0] + Contact->Position[0];
+        Second->Position[1] = Length * Direction[1] + Contact->Position[1];
+        Second->Position[2] = Length * Direction[2] + Contact->Position[2];
+        Second->Normal[0] = Contact->Normal[0];
+        Second->Normal[1] = Contact->Normal[1];
+        Second->Normal[2] = Contact->Normal[2];
+        Second->Separation = Separation;
+        Second->Dims = Dims;
+        Result->ContactCount++;
+    }
+
+    // 0x001e6ab0. name invented. clamps Value into Lo..Hi through Out; true when it had to.
+    UBOOL McdClampValue(FLOAT* Out, FLOAT Value, FLOAT Lo, FLOAT Hi)
+    {
+        if (Value < Lo)
+        {
+            *Out = Lo;
+            return 1;
+        }
+        if (Hi < Value)
+        {
+            *Out = Hi;
+            return 1;
+        }
+        *Out = Value;
+        return 0;
+    }
+
+    // 0x001e6e50. name invented. McdSegmentSegmentClosest for two unit directions.
+    UBOOL McdUnitSegmentSegmentClosest(const FLOAT* P1, const FLOAT* D1, FLOAT Lo1, FLOAT Hi1, const FLOAT* P2,
+        const FLOAT* D2, FLOAT Lo2, FLOAT Hi2, FLOAT* S, FLOAT* T, FLOAT* Overlap)
+    {
+        const FLOAT Delta[3] = { P2[0] - P1[0], P2[1] - P1[1], P2[2] - P1[2] };
+        const FLOAT Dot = D1[2] * D2[2] + D2[1] * D1[1] + D2[0] * D1[0];
+        const FLOAT Det = 1.f - Dot * Dot;
+        const FLOAT DA = Delta[2] * D1[2] + Delta[1] * D1[1] + Delta[0] * D1[0];
+        const FLOAT DB = Delta[0] * D2[0] + Delta[1] * D2[1] + Delta[2] * D2[2];
+        const auto Clamp1 = [Lo1, Hi1](FLOAT X) {
+            const FLOAT Low = X < Hi1 ? X : Hi1;
+            return Low < Lo1 ? Lo1 : Low;
+        };
+        if (Det > 0.00025f)
+        {
+            const FLOAT Num1 = DA - DB * Dot;
+            FLOAT Clamped;
+            if (Det * Lo1 > Num1)
+                Clamped = Lo1;
+            else if (Det * Hi1 < Num1)
+                Clamped = Hi1;
+            else
+            {
+                const FLOAT Num2 = DA * Dot - DB;
+                if (McdClampParameter(T, Num2, Det, Lo2, Hi2))
+                    *S = Clamp1(Dot * *T + DA);
+                else
+                {
+                    const FLOAT Inverse = 1.f / Det;
+                    *S = Num1 * Inverse;
+                    *T = Inverse * Num2;
+                }
+                *Overlap = 0.f;
+                return 1;
+            }
+            *S = Clamped;
+            if (McdClampValue(T, Dot * *S - DB, Lo2, Hi2))
+                *S = Clamp1(Dot * *T + DA);
+            *Overlap = 0.f;
+            return 1;
+        }
+        const FLOAT Near = Dot > 0.f ? Lo2 : Hi2;
+        const FLOAT Far = Dot > 0.f ? Hi2 : Lo2;
+        const FLOAT NearS = Near * Dot + DA;
+        const FLOAT FarS = Dot * Far + DA;
+        if (FarS <= Lo1)
+        {
+            *S = Lo1;
+            *Overlap = 0.f;
+            *T = Far;
+            return 0;
+        }
+        if (!(NearS < Hi1))
+        {
+            *S = Hi1;
+            *Overlap = 0.f;
+            *T = Near;
+            return 0;
+        }
+        *S = Lo1 < NearS ? NearS : Lo1;
+        const FLOAT End = Hi1 < FarS ? Hi1 : FarS;
+        *Overlap = End - *S;
+        *T = Dot * *S - DB;
+        return 0;
+    }
+
+    // 0x001b6cd0. name invented. the index of the smallest of three values.
+    INT McdVector3MinIndex(const FLOAT* V)
+    {
+        if (V[0] <= V[1] && V[0] <= V[2])
+            return 0;
+        return V[1] <= V[2] ? 1 : 2;
+    }
+
+    // 0x001b6d30. name invented. the point of the segment Center + t * Axis (t in -HalfHeight..HalfHeight) nearest
+    // to Point.
+    void McdSegmentClosestPoint(const FLOAT* Center, const FLOAT* Axis, FLOAT HalfHeight, const FLOAT* Point, FLOAT* Out)
+    {
+        FLOAT T = (Point[2] - Center[2]) * Axis[2] + (Point[1] - Center[1]) * Axis[1] + (Point[0] - Center[0]) * Axis[0];
+        const FLOAT Low = T < HalfHeight ? T : HalfHeight;
+        if (Low < -HalfHeight)
+            T = -HalfHeight;
+        else if (!(T < HalfHeight))
+            T = HalfHeight;
+        Out[0] = T * Axis[0] + Center[0];
+        Out[1] = T * Axis[1] + Center[1];
+        Out[2] = T * Axis[2] + Center[2];
+    }
+
+    // 0x001b8180. the sphere against the nearest point of the capsule's segment.
+    INT McdSphylSphereIntersect(McdModelPair* Pair, McdIntersectResult* Result)
+    {
+        const FLOAT* TM1 = McdModelGetTransformPtr(Pair->Model1);
+        const FLOAT* TM2 = McdModelGetTransformPtr(Pair->Model2);
+        const FLOAT Padding1 = McdModelGetPadding(Pair->Model1);
+        const FLOAT Padding2 = McdModelGetPadding(Pair->Model2);
+        const McdSphyl* Sphyl = reinterpret_cast<McdSphyl*>(McdModelGetGeometry(Pair->Model1));
+        const McdSphere* Sphere = reinterpret_cast<McdSphere*>(McdModelGetGeometry(Pair->Model2));
+        const FLOAT Scale = Pair->Model1->Framework->Scale;
+        Result->ContactCount = 0;
+        Result->Touch = 0;
+        const FLOAT* Axis = TM1 + 8;
+        FLOAT Closest[3];
+        McdSegmentClosestPoint(TM1 + 12, Axis, Sphyl->HalfHeight, TM2 + 12, Closest);
+        FLOAT Normal[3] = { Closest[0] - TM2[12], Closest[1] - TM2[13], Closest[2] - TM2[14] };
+        FLOAT Dist = Normal[0] * Normal[0] + Normal[1] * Normal[1] + Normal[2] * Normal[2];
+        if (Dist <= Scale * Scale * 6.25e-8f)
+        {
+            // the centre is on the segment: any direction across the axis
+            const FLOAT Squares[3] = { Axis[0] * Axis[0], Axis[1] * Axis[1], Axis[2] * Axis[2] };
+            FLOAT E[3] = { 0.f, 0.f, 0.f };
+            E[McdVector3MinIndex(Squares)] = 1.f;
+            Normal[0] = E[2] * Axis[1] - E[1] * Axis[2];
+            Normal[1] = E[0] * Axis[2] - E[2] * Axis[0];
+            Normal[2] = E[1] * Axis[0] - E[0] * Axis[1];
+            MeVector3Normalize(Normal);
+            Dist = 0.f;
+        }
+        else
+        {
+            const FLOAT Inverse = 1.f / sqrtf(Dist);
+            Normal[0] *= Inverse;
+            Normal[1] *= Inverse;
+            Normal[2] *= Inverse;
+            Dist = Inverse * Dist;
+        }
+        const FLOAT Separation = Dist - (Sphere->Radius + Sphyl->Radius);
+        if (Separation < Padding2 + Padding1)
+        {
+            const FLOAT Offset = -Sphyl->Radius - Separation;
+            const FLOAT Position[3] = {
+                Normal[0] * Offset + Closest[0],
+                Normal[1] * Offset + Closest[1],
+                Normal[2] * Offset + Closest[2],
+            };
+            Result->Normal[0] = 0.f;
+            Result->Normal[1] = 0.f;
+            Result->Normal[2] = 0.f;
+            McdResultAddContact(Position, Normal, Separation, 3, 3, Axis, 0.f, nullptr, Result);
+        }
+        return Result->Touch;
+    }
+
+    // 0x001b8420. the closest points of the two segments; parallel capsules that overlap get a second contact along
+    // the first one's axis.
+    INT McdSphylSphylIntersect(McdModelPair* Pair, McdIntersectResult* Result)
+    {
+        const FLOAT* TM1 = McdModelGetTransformPtr(Pair->Model1);
+        const FLOAT* TM2 = McdModelGetTransformPtr(Pair->Model2);
+        const FLOAT Padding = McdModelGetPadding(Pair->Model2) + McdModelGetPadding(Pair->Model1);
+        const McdSphyl* Sphyl1 = reinterpret_cast<McdSphyl*>(McdModelGetGeometry(Pair->Model1));
+        const McdSphyl* Sphyl2 = reinterpret_cast<McdSphyl*>(McdModelGetGeometry(Pair->Model2));
+        Result->ContactCount = 0;
+        Result->Touch = 0;
+        const FLOAT* Axis1 = TM1 + 8;
+        const FLOAT* Axis2 = TM2 + 8;
+        FLOAT S, T, Overlap;
+        const UBOOL Skew = McdUnitSegmentSegmentClosest(TM1 + 12, Axis1, -Sphyl1->HalfHeight, Sphyl1->HalfHeight, TM2 + 12,
+            Axis2, -Sphyl2->HalfHeight, Sphyl2->HalfHeight, &S, &T, &Overlap);
+        const FLOAT Point2[3] = { T * Axis2[0] + TM2[12], T * Axis2[1] + TM2[13], T * Axis2[2] + TM2[14] };
+        FLOAT Normal[3] = {
+            S * Axis1[0] + TM1[12] - Point2[0],
+            S * Axis1[1] + TM1[13] - Point2[1],
+            S * Axis1[2] + TM1[14] - Point2[2],
+        };
+        const FLOAT DistSquared = Normal[0] * Normal[0] + Normal[1] * Normal[1] + Normal[2] * Normal[2];
+        FLOAT Dist;
+        if (DistSquared <= 6.25e-8f)
+        {
+            // the segments touch: the normal is across both axes, or across the first and its least used world axis
+            Dist = 0.f;
+            if (Skew)
+            {
+                Normal[0] = Axis1[1] * Axis2[2] - Axis2[1] * Axis1[2];
+                Normal[1] = Axis2[0] * Axis1[2] - Axis1[0] * Axis2[2];
+                Normal[2] = Axis2[1] * Axis1[0] - Axis2[0] * Axis1[1];
+            }
+            else
+            {
+                const FLOAT Squares[3] = { Axis1[0] * Axis1[0], Axis1[1] * Axis1[1], Axis1[2] * Axis1[2] };
+                FLOAT E[3] = { 0.f, 0.f, 0.f };
+                E[McdVector3MinIndex(Squares)] = 1.f;
+                Normal[0] = E[2] * Axis1[1] - E[1] * Axis1[2];
+                Normal[1] = E[0] * Axis1[2] - E[2] * Axis1[0];
+                Normal[2] = E[1] * Axis1[0] - E[0] * Axis1[1];
+            }
+            MeVector3Normalize(Normal);
+        }
+        else
+        {
+            const FLOAT Inverse = 1.f / sqrtf(DistSquared);
+            Dist = DistSquared * Inverse;
+            Normal[0] *= Inverse;
+            Normal[1] *= Inverse;
+            Normal[2] *= Inverse;
+        }
+        const FLOAT Separation = Dist - (Sphyl1->Radius + Sphyl2->Radius);
+        if (Separation < Padding)
+        {
+            const FLOAT Position[3] = {
+                Normal[0] * Sphyl2->Radius + Point2[0],
+                Normal[1] * Sphyl2->Radius + Point2[1],
+                Normal[2] * Sphyl2->Radius + Point2[2],
+            };
+            Result->Normal[0] = 0.f;
+            Result->Normal[1] = 0.f;
+            Result->Normal[2] = 0.f;
+            McdResultAddContact(Position, Normal, Separation, 3, 3, Axis1, Overlap, nullptr, Result);
+        }
+        return Result->Touch;
+    }
+
+    // 0x001b8750. walks the capsule's segment through the box's regions, in the box's frame: the six slab planes
+    // sorted along the segment split it into pieces that are each nearest to one box feature (a vertex, an edge, a
+    // face or the inside). stops at the first piece with a closest point. a segment inside the box separates along
+    // the face or axis cross that needs the least push.
+    INT McdSphylBoxIntersect(McdModelPair* Pair, McdIntersectResult* Result)
+    {
+        const FLOAT* TM1 = McdModelGetTransformPtr(Pair->Model1);
+        const FLOAT* TM2 = McdModelGetTransformPtr(Pair->Model2);
+        const FLOAT Padding = McdModelGetPadding(Pair->Model1) + McdModelGetPadding(Pair->Model2);
+        const McdSphyl* Sphyl = reinterpret_cast<McdSphyl*>(McdModelGetGeometry(Pair->Model1));
+        const McdBox* Box = reinterpret_cast<McdBox*>(McdModelGetGeometry(Pair->Model2));
+        Result->ContactCount = 0;
+        Result->Touch = 0;
+        const FLOAT* WorldAxis = TM1 + 8;
+        const FLOAT* R = Box->Radii;
+        const FLOAT HalfHeight = Sphyl->HalfHeight;
+
+        // the capsule's axis and centre in the box's frame
+        FLOAT A[3], C[3];
+        const FLOAT Delta[3] = { TM1[12] - TM2[12], TM1[13] - TM2[13], TM1[14] - TM2[14] };
+        for (INT i = 0; i < 3; i++)
+        {
+            const FLOAT* Row = TM2 + i * 4;
+            A[i] = WorldAxis[2] * Row[2] + Row[0] * WorldAxis[0] + WorldAxis[1] * Row[1];
+            C[i] = Delta[1] * Row[1] + Delta[2] * Row[2] + Delta[0] * Row[0];
+        }
+
+        // each axis's slab as a range of t on the segment, and the feature nearest its start: coordinates outside a
+        // slab are fixed at that side, the ones inside are free. with one free axis it is the edge's axis, with two
+        // the face's.
+        FLOAT Slab[7];
+        FLOAT Feature[3];
+        INT   FreeCount = 0;
+        INT   FeatureAxis = 0;
+        INT   NegativeAxes = 0;
+        for (INT i = 0; i < 3; i++)
+        {
+            const FLOAT Start = A[i] * -HalfHeight + C[i];
+            if (fabsf(A[i]) <= 0.00025f)
+            {
+                Slab[i * 2] = -FLT_MAX;
+                Slab[i * 2 + 1] = FLT_MAX;
+            }
+            else
+            {
+                const FLOAT Inverse = 1.f / A[i];
+                Slab[i * 2] = (-R[i] - C[i]) * Inverse;
+                Slab[i * 2 + 1] = (R[i] - C[i]) * Inverse;
+                if (A[i] < 0.f)
+                    NegativeAxes |= 1 << i;
+            }
+            if (-R[i] > Start)
+                Feature[i] = -R[i];
+            else if (Start > R[i])
+                Feature[i] = R[i];
+            else
+            {
+                FreeCount++;
+                if (FreeCount == 1)
+                    FeatureAxis = i;
+                else if (FreeCount == 2)
+                    FeatureAxis = 3 - i - FeatureAxis;
+                Feature[i] = 0.f;
+            }
+        }
+
+        // the planes in the order the segment crosses them (each axis's near side first), then an end marker. those
+        // at or before the start are already accounted for.
+        INT   Events[7];
+        INT   Crossed = 0;
+        INT   First = 0;
+        FLOAT Previous = -FLT_MAX;
+        for (INT k = 0; k < 6; k++)
+        {
+            const INT Sides = Crossed ^ NegativeAxes;
+            FLOAT Best = FLT_MAX;
+            INT   BestEvent = 0;
+            for (INT i = 2; i >= 0; i--)
+            {
+                const INT Event = ((Sides >> i) & 1) + i * 2;
+                if (!(Best < Slab[Event]) && !(Slab[Event] < Previous))
+                {
+                    Best = Slab[Event];
+                    BestEvent = Event;
+                }
+            }
+            Previous = Best;
+            Events[k] = BestEvent;
+            Crossed ^= 1 << (BestEvent >> 1);
+            if (Best <= -HalfHeight)
+                First++;
+        }
+        Events[6] = 6;
+        Slab[6] = FLT_MAX;
+
+        FLOAT T = -HalfHeight;
+        FLOAT Normal[3] = { 0.f, 0.f, 0.f };
+        INT   Dims = 0;
+        FLOAT Length = 0.f;
+        const auto PointAt = [&](FLOAT At, FLOAT* Out) {
+            Out[0] = A[0] * At + C[0];
+            Out[1] = A[1] * At + C[1];
+            Out[2] = A[2] * At + C[2];
+        };
+        const auto ClampT = [HalfHeight](FLOAT X) {
+            const FLOAT Low = X < HalfHeight ? X : HalfHeight;
+            if (Low < -HalfHeight)
+                return -HalfHeight;
+            return X < HalfHeight ? X : HalfHeight;
+        };
+        UBOOL bFound = 0;
+        for (INT k = First; k < 7; k++)
+        {
+            const INT Event = Events[k];
+            const FLOAT Diff[3] = { C[0] - Feature[0], C[1] - Feature[1], C[2] - Feature[2] };
+            if (!(FreeCount & 2))
+            {
+                const FLOAT Along = Diff[0] * A[0] + Diff[2] * A[2] + Diff[1] * A[1];
+                if (FreeCount == 0)
+                {
+                    // a vertex: the nearest point of the line to it
+                    const FLOAT At = ClampT(-Along);
+                    if (At < Slab[Event] - 0.00025f)
+                    {
+                        Dims = 0;
+                        PointAt(At, Normal);
+                        Normal[0] -= Feature[0];
+                        Normal[1] -= Feature[1];
+                        Normal[2] -= Feature[2];
+                        bFound = 1;
+                    }
+                }
+                else
+                {
+                    // an edge: the nearest points of the two lines, or the whole piece when they are parallel
+                    const FLOAT Det = 1.f - A[FeatureAxis] * A[FeatureAxis];
+                    if (Det <= 0.00025f)
+                    {
+                        PointAt(T, Normal);
+                        Feature[FeatureAxis] = Normal[FeatureAxis];
+                        Normal[0] -= Feature[0];
+                        Normal[1] -= Feature[1];
+                        Normal[2] -= Feature[2];
+                        Normal[FeatureAxis] = 0.f;
+                        Dims = 1;
+                        Length = (Slab[Event] < HalfHeight ? Slab[Event] : HalfHeight) - T;
+                        bFound = 1;
+                    }
+                    else
+                    {
+                        const FLOAT At = ClampT((Diff[FeatureAxis] * A[FeatureAxis] - Along) * (1.f / Det));
+                        if (At < Slab[Event] - 0.00025f)
+                        {
+                            Dims = 1;
+                            PointAt(At, Normal);
+                            Feature[FeatureAxis] = Normal[FeatureAxis];
+                            Normal[0] -= Feature[0];
+                            Normal[1] -= Feature[1];
+                            Normal[2] -= Feature[2];
+                            Normal[FeatureAxis] = 0.f;
+                            bFound = 1;
+                        }
+                    }
+                }
+            }
+            else if (!(FreeCount & 1))
+            {
+                // a face: parallel, moving away (nearest here), or moving closer (nearest at the end of the segment
+                // when it ends before the next plane)
+                const FLOAT Toward = Feature[FeatureAxis] * A[FeatureAxis];
+                if (fabsf(Toward) < 0.00025f)
+                {
+                    Normal[0] = Normal[1] = Normal[2] = 0.f;
+                    Normal[FeatureAxis] = C[FeatureAxis] - Feature[FeatureAxis];
+                    FLOAT P[3];
+                    PointAt(T, P);
+                    Feature[0] = P[0] - Normal[0];
+                    Feature[1] = P[1] - Normal[1];
+                    Feature[2] = P[2] - Normal[2];
+                    Dims = 2;
+                    Length = (Slab[Event] < HalfHeight ? Slab[Event] : HalfHeight) - T;
+                    bFound = 1;
+                }
+                else if (Toward > 0.f || HalfHeight < Slab[Event])
+                {
+                    FLOAT P[3];
+                    PointAt(Toward > 0.f ? T : HalfHeight, P);
+                    const FLOAT Fixed = Feature[FeatureAxis];
+                    Feature[0] = P[0];
+                    Feature[1] = P[1];
+                    Feature[2] = P[2];
+                    Feature[FeatureAxis] = Fixed;
+                    Normal[0] = P[0] - Feature[0];
+                    Normal[1] = P[1] - Feature[1];
+                    Normal[2] = P[2] - Feature[2];
+                    Dims = 2;
+                    bFound = 1;
+                }
+            }
+            else
+            {
+                // inside the box
+                PointAt(T, Feature);
+                Length = (Slab[Event] < HalfHeight ? Slab[Event] : HalfHeight) - T;
+                bFound = 1;
+            }
+            if (bFound)
+                break;
+
+            // cross the plane: entering a slab frees its axis, leaving fixes it at that side
+            T = Slab[Event];
+            const INT Axis = Event >> 1;
+            const INT Side = Event & 1;
+            if (Side == ((NegativeAxes >> Axis) & 1))
+            {
+                FreeCount++;
+                Feature[Axis] = 0.f;
+                if (FreeCount == 1)
+                    FeatureAxis = Axis;
+                else if (FreeCount == 2)
+                    FeatureAxis = 3 - Axis - FeatureAxis;
+            }
+            else
+            {
+                Feature[Axis] = (FLOAT)(Side * 2 - 1) * R[Axis];
+                FreeCount--;
+                if (FreeCount == 1)
+                    FeatureAxis = 3 - Axis - FeatureAxis;
+                else if (FreeCount == 2)
+                    FeatureAxis = Axis;
+            }
+        }
+        if (!bFound)
+            return 0;
+
+        FLOAT Separation;
+        const FLOAT DistSquared = Normal[2] * Normal[2] + Normal[1] * Normal[1] + Normal[0] * Normal[0];
+        if (DistSquared > 6.25e-8f)
+        {
+            const FLOAT Inverse = 1.f / sqrtf(DistSquared);
+            Normal[0] *= Inverse;
+            Normal[1] *= Inverse;
+            Normal[2] *= Inverse;
+            Separation = Inverse * DistSquared - Sphyl->Radius;
+        }
+        else
+        {
+            // the segment touches the box: the box's faces and the crosses of its axes with the capsule's
+            FLOAT Best = -FLT_MAX;
+            INT   BestAxis = 0;
+            FLOAT Sign = 1.f;
+            for (INT i = 0; i < 3; i++)
+            {
+                const FLOAT Gap = fabsf(C[i]) - (fabsf(A[i]) * HalfHeight + R[i]);
+                if (Gap > Best)
+                {
+                    Best = Gap;
+                    BestAxis = i;
+                    Sign = C[i] > 0.f ? 1.f : -1.f;
+                }
+            }
+            for (INT i = 0; i < 3; i++)
+            {
+                const INT J = (1 << i) & 3;
+                const INT K = (1 << J) & 3;
+                FLOAT Cross[3];
+                Cross[i] = 0.f;
+                Cross[J] = A[K];
+                Cross[K] = -A[J];
+                const FLOAT CrossSquared = Cross[2] * Cross[2] + Cross[1] * Cross[1] + Cross[0] * Cross[0];
+                if (CrossSquared <= 6.25e-8f)
+                    continue;
+                const FLOAT Inverse = 1.f / sqrtf(CrossSquared);
+                Cross[0] *= Inverse;
+                Cross[1] *= Inverse;
+                Cross[2] *= Inverse;
+                const FLOAT Dist = C[1] * Cross[1] + C[0] * Cross[0] + C[2] * Cross[2];
+                const FLOAT Gap = fabsf(Dist) - (fabsf(Cross[2]) * R[2] + fabsf(Cross[1]) * R[1] + fabsf(Cross[0]) * R[0]);
+                if (Gap > Best)
+                {
+                    Best = Gap;
+                    BestAxis = i + 3;
+                    Normal[0] = Cross[0];
+                    Normal[1] = Cross[1];
+                    Normal[2] = Cross[2];
+                    if (Dist < 0.f)
+                    {
+                        Normal[0] = Cross[0] * -1.f;
+                        Normal[1] = Cross[1] * -1.f;
+                        Normal[2] = Cross[2] * -1.f;
+                    }
+                }
+            }
+            // a face only sets its own component
+            if (BestAxis < 3)
+                Normal[BestAxis] = Sign;
+            Separation = Best - Sphyl->Radius;
+        }
+        if (Separation < Padding)
+        {
+            Result->Normal[0] = 0.f;
+            Result->Normal[1] = 0.f;
+            Result->Normal[2] = 0.f;
+            McdResultAddContact(Feature, Normal, Separation, 3, Dims, WorldAxis, Length, TM2, Result);
+        }
+        return Result->Touch;
+    }
+
+    // 0x001b6f90. name invented. a capsule (Center, unit Axis, HalfHeight, Radius) against a triangle, both in the
+    // list's frame; the contacts go through TM into Result. finds the nearest points of the capsule's segment and
+    // the triangle: an end over the face, or the closest points to an edge.
+    void McdSphylTriangleIntersect(const FLOAT* Center, const FLOAT* Axis, const McdUserTriangle* Triangle,
+        FLOAT HalfHeight, FLOAT Radius, const FLOAT* TM, FLOAT Padding, McdIntersectResult* Result)
+    {
+        FLOAT* const* V = Triangle->Vertices;
+        FLOAT Edges[3][3];
+        for (INT k = 0; k < 3; k++)
+        {
+            Edges[0][k] = V[1][k] - V[0][k];
+            Edges[1][k] = V[2][k] - V[1][k];
+            Edges[2][k] = V[0][k] - V[2][k];
+        }
+        FLOAT N[3];
+        N[0] = Edges[1][2] * Edges[0][1] - Edges[1][1] * Edges[0][2];
+        N[1] = Edges[1][0] * Edges[0][2] - Edges[1][2] * Edges[0][0];
+        N[2] = Edges[1][1] * Edges[0][0] - Edges[1][0] * Edges[0][1];
+        const FLOAT NN = N[0] * N[0] + N[2] * N[2] + N[1] * N[1];
+        // each edge crossed with the normal, pointing out of the triangle
+        FLOAT Out[3][3];
+        FLOAT EdgeDistance[3];
+        FLOAT EdgeAxis[3];
+        for (INT i = 0; i < 3; i++)
+        {
+            const FLOAT* E = Edges[i];
+            Out[i][0] = N[2] * E[1] - N[1] * E[2];
+            Out[i][1] = E[2] * N[0] - N[2] * E[0];
+            Out[i][2] = N[1] * E[0] - E[1] * N[0];
+            EdgeDistance[i] = (Out[i][0] * Center[0] + Out[i][2] * Center[2] + Out[i][1] * Center[1])
+                - (Out[i][2] * V[i][2] + Out[i][1] * V[i][1] + Out[i][0] * V[i][0]);
+            EdgeAxis[i] = Out[i][2] * Axis[2] + Out[i][1] * Axis[1] + Out[i][0] * Axis[0];
+        }
+        const FLOAT Distance = (N[0] * Center[0] + N[2] * Center[2] + N[1] * Center[1])
+            - (N[2] * V[0][2] + N[1] * V[0][1] + N[0] * V[0][0]);
+        const FLOAT NormalAxis = N[2] * Axis[2] + N[1] * Axis[1] + N[0] * Axis[0];
+        const UBOOL Behind = !(Triangle->Flags & 2) && Distance < 0.f;
+
+        FLOAT Dir[3] = { 0.f, 0.f, 0.f };
+        FLOAT T = 0.f;
+        // the length of a second contact along the axis
+        FLOAT Extra = 0.f;
+        INT BestEdge = -1;
+        INT Dims = 2;
+        FLOAT TriPoint[3];
+        FLOAT Best;
+        // whether each end of the segment lies over the face
+        UBOOL LowInside = 1;
+        UBOOL HighInside = 1;
+        for (INT i = 0; i < 3; i++)
+        {
+            const FLOAT Reach = EdgeAxis[i] * HalfHeight;
+            LowInside = LowInside && EdgeDistance[i] <= Reach;
+            HighInside = HighInside && -Reach >= EdgeDistance[i];
+        }
+        const UBOOL BothInside = LowInside && HighInside;
+        if (LowInside || HighInside)
+        {
+            if (BothInside)
+            {
+                const FLOAT H = NormalAxis * HalfHeight;
+                if (!(NN * 6.25e-8f <= NormalAxis * NormalAxis))
+                {
+                    // the segment lies along the face
+                    if (!(H * H > Distance * Distance))
+                    {
+                        T = -HalfHeight;
+                        Extra = HalfHeight + HalfHeight;
+                    }
+                }
+                else
+                {
+                    const FLOAT Low = Distance - H;
+                    const FLOAT High = H + Distance;
+                    T = High * High > Low * Low ? -HalfHeight : HalfHeight;
+                }
+            }
+            else
+                T = LowInside ? -HalfHeight : HalfHeight;
+            // the end projected onto the face
+            const FLOAT P[3] = { T * Axis[0] + Center[0], T * Axis[1] + Center[1], T * Axis[2] + Center[2] };
+            const FLOAT Dot = N[2] * (P[2] - V[0][2]) + N[1] * (P[1] - V[0][1]) + N[0] * (P[0] - V[0][0]);
+            const FLOAT K = 1.f / NN * Dot;
+            for (INT k = 0; k < 3; k++)
+            {
+                Dir[k] = N[k] * K;
+                TriPoint[k] = P[k] - Dir[k];
+            }
+            Best = K * Dot;
+        }
+        else
+            Best = FLT_MAX;
+        // the segment does not reach the face's plane
+        const FLOAT NormalAxisSquared = NormalAxis * NormalAxis;
+        const UBOOL NoCross = NormalAxisSquared < 6.25e-8f || NormalAxisSquared * HalfHeight * HalfHeight < Distance * Distance;
+
+        UBOOL Skew = 0;
+        if (!BothInside)
+        {
+            for (INT i = 0; i < 3; i++)
+            {
+                FLOAT S, U, Overlap;
+                const UBOOL EdgeSkew = McdSegmentSegmentClosest(Center, Axis, -HalfHeight, HalfHeight, V[i], Edges[i], 0.f,
+                    1.f, &S, &U, &Overlap);
+                FLOAT D[3];
+                FLOAT EdgePoint[3];
+                for (INT k = 0; k < 3; k++)
+                {
+                    EdgePoint[k] = U * Edges[i][k] + V[i][k];
+                    D[k] = (S * Axis[k] + Center[k]) - EdgePoint[k];
+                }
+                const FLOAT DistanceSquared = D[0] * D[0] + D[2] * D[2] + D[1] * D[1];
+                const FLOAT Diff = DistanceSquared - Best;
+                const UBOOL Close = Diff * Diff < DistanceSquared * DistanceSquared * 2.5e-7f;
+                if ((Close ? Overlap != 0.f : Diff < 0.f) || Best == FLT_MAX)
+                {
+                    Dir[0] = D[0];
+                    Dir[1] = D[1];
+                    Dir[2] = D[2];
+                    TriPoint[0] = EdgePoint[0];
+                    TriPoint[1] = EdgePoint[1];
+                    TriPoint[2] = EdgePoint[2];
+                    Best = DistanceSquared;
+                    T = S;
+                    Extra = Overlap;
+                    BestEdge = i;
+                    Skew = EdgeSkew;
+                    Dims = U * U == U && Overlap == 0.f ? 0 : 1;
+                }
+                else if (Close && Extra == 0.f && NoCross)
+                {
+                    // as near as the face point but elsewhere along the segment: the segment lies on the face
+                    Extra = S - T;
+                    if (Extra * Extra > 6.25e-8f)
+                    {
+                        BestEdge = -1;
+                        Dims = 2;
+                    }
+                }
+            }
+            if (BestEdge >= 0 && !((Triangle->Flags >> (BestEdge + 2)) & 1))
+                return;
+        }
+
+        FLOAT Length;
+        const FLOAT LengthSquared = Dir[2] * Dir[2] + Dir[1] * Dir[1] + Dir[0] * Dir[0];
+        if (LengthSquared > 6.25e-8f)
+        {
+            const FLOAT Inverse = 1.f / sqrtf(LengthSquared);
+            Length = LengthSquared * Inverse;
+            Dir[0] *= Inverse;
+            Dir[1] *= Inverse;
+            Dir[2] *= Inverse;
+            if (!NoCross)
+            {
+                // where the axis meets the plane lies inside the triangle: the capsule passes through it
+                const FLOAT R = Distance / NormalAxis;
+                if (EdgeAxis[0] * R >= EdgeDistance[0] && EdgeAxis[1] * R >= EdgeDistance[1] && EdgeDistance[2] <= EdgeAxis[2] * R)
+                {
+                    Dir[0] = -Dir[0];
+                    Dir[1] = -Dir[1];
+                    Dir[2] = -Dir[2];
+                    Length = -Length;
+                }
+            }
+            if (Behind && BestEdge < 0 && Length - Radius < Padding)
+            {
+                Dir[0] = -Dir[0];
+                Dir[1] = -Dir[1];
+                Dir[2] = -Dir[2];
+                Length = -Length - (fabsf(NormalAxis) * HalfHeight + fabsf(NormalAxis) * HalfHeight);
+            }
+        }
+        else
+        {
+            Length = 0.f;
+            if (BestEdge < 0)
+            {
+                const FLOAT Sign = Distance < 0.f ? -1.f : 1.f;
+                Dir[0] = Sign * N[0];
+                Dir[1] = Sign * N[1];
+                Dir[2] = Sign * N[2];
+            }
+            else if (Skew)
+            {
+                const FLOAT* E = Edges[BestEdge];
+                Dir[0] = E[1] * Axis[2] - E[2] * Axis[1];
+                Dir[1] = E[2] * Axis[0] - Axis[2] * E[0];
+                Dir[2] = Axis[1] * E[0] - E[1] * Axis[0];
+                if (NormalAxis < 0.f)
+                {
+                    Dir[0] = -Dir[0];
+                    Dir[1] = -Dir[1];
+                    Dir[2] = -Dir[2];
+                }
+            }
+            else
+            {
+                Dir[0] = Out[BestEdge][0];
+                Dir[1] = Out[BestEdge][1];
+                Dir[2] = Out[BestEdge][2];
+            }
+            MeVector3Normalize(Dir);
+        }
+
+        const FLOAT Separation = Length - Radius;
+        if (!(Separation < Padding))
+            return;
+        const INT First = Result->ContactCount;
+        FLOAT WorldAxis[3];
+        McdTransformVector(TM, Axis, WorldAxis);
+        McdResultAddContact(TriPoint, Dir, Separation, 3, Dims, WorldAxis, Extra, TM, Result);
+        if (Extra == 0.f && BothInside)
+        {
+            // a second contact at the other end when it is also within reach of the face
+            const FLOAT Room = Radius - ((Dir[2] * Center[2] + Dir[1] * Center[1] + Dir[0] * Center[0])
+                - (Dir[2] * V[0][2] + Dir[1] * V[0][1] + Dir[0] * V[0][0]));
+            const FLOAT DA = Dir[0] * Axis[0] + Dir[2] * Axis[2] + Dir[1] * Axis[1];
+            FLOAT Other;
+            if (DA > 0.00025f || DA < 0.00025f)
+            {
+                const FLOAT Scaled = DA > 0.00025f ? DA * HalfHeight : -(DA * HalfHeight);
+                if (!(Scaled > Room))
+                    Other = HalfHeight;
+                else if (!(DA * DA * HalfHeight > Room - DA * T))
+                    Other = Room / DA;
+                else
+                    Other = T;
+            }
+            else
+            {
+                // exactly at the threshold the xbox reads the BothInside flag's bits as the parameter
+                const INT Bits = 1;
+                memcpy(&Other, &Bits, sizeof(Other));
+            }
+            if (Other != T)
+            {
+                // the xbox adds the world axis to a point in the list's frame
+                FLOAT Point[3];
+                for (INT k = 0; k < 3; k++)
+                    Point[k] = WorldAxis[k] * Other + (Dir[k] * -Radius + Center[k]);
+                McdResultAddContact(Point, Dir, Separation, 3, 2, nullptr, 0.f, TM, Result);
+            }
+        }
+        for (INT i = First; i < Result->ContactCount; i++)
+            Result->Contacts[i].Element2 = Triangle->Data;
+    }
+
+    // 0x001ba310. the capsule against each triangle the list hands out near it.
+    INT McdSphylTriangleListIntersect(McdModelPair* Pair, McdIntersectResult* Result)
+    {
+        const FLOAT* SphylTM = McdModelGetTransformPtr(Pair->Model1);
+        const FLOAT* ListTM = McdModelGetTransformPtr(Pair->Model2);
+        const FLOAT Padding = McdModelGetPadding(Pair->Model2) + McdModelGetPadding(Pair->Model1);
+        McdSphyl* Sphyl = reinterpret_cast<McdSphyl*>(McdModelGetGeometry(Pair->Model1));
+        McdTriangleList* List = reinterpret_cast<McdTriangleList*>(McdModelGetGeometry(Pair->Model2));
+        Result->ContactCount = 0;
+        Result->Touch = 0;
+        // the capsule's axis and centre in the list's frame
+        FLOAT Axis[3];
+        Axis[0] = SphylTM[8] * ListTM[0] + SphylTM[10] * ListTM[2] + ListTM[1] * SphylTM[9];
+        Axis[1] = SphylTM[10] * ListTM[6] + SphylTM[9] * ListTM[5] + SphylTM[8] * ListTM[4];
+        Axis[2] = SphylTM[10] * ListTM[10] + SphylTM[9] * ListTM[9] + SphylTM[8] * ListTM[8];
+        const FLOAT D[3] = { SphylTM[12] - ListTM[12], SphylTM[13] - ListTM[13], SphylTM[14] - ListTM[14] };
+        FLOAT Center[3];
+        Center[0] = D[1] * ListTM[1] + D[0] * ListTM[0] + D[2] * ListTM[2];
+        Center[1] = D[0] * ListTM[4] + D[2] * ListTM[6] + D[1] * ListTM[5];
+        Center[2] = D[0] * ListTM[8] + D[2] * ListTM[10] + D[1] * ListTM[9];
+        // the xbox allocates the triangles on the stack
+        TArray<McdUserTriangle> Triangles;
+        Triangles.Add(List->MaxTriangles);
+        List->Triangles = &Triangles[0];
+        const INT Count = List->Generator(Pair, List->Triangles, Center, Sphyl->HalfHeight + Sphyl->Radius + Padding,
+            List->MaxTriangles);
+        if (!Count)
+            return 0;
+        Result->Normal[0] = Result->Normal[1] = Result->Normal[2] = 0.f;
+        for (INT i = 0; i < Count; i++)
+            McdSphylTriangleIntersect(Center, Axis, &List->Triangles[i], Sphyl->HalfHeight, Sphyl->Radius, ListTM,
+                Padding, Result);
+        FLOAT* RN = Result->Normal;
+        const FLOAT LengthSquared = RN[2] * RN[2] + RN[1] * RN[1] + RN[0] * RN[0];
+        if (LengthSquared > 1.44e-14f)
+        {
+            const FLOAT Scale = 1.f / sqrtf(LengthSquared);
+            RN[0] *= Scale;
+            RN[1] *= Scale;
+            RN[2] *= Scale;
+        }
+        return Result->Touch;
     }
 
     // 0x001ba6b0
@@ -370,21 +1466,584 @@ namespace
     }
 
     // 0x001bc130
-    void McdCylinderTriangleListUnknown8()
+    INT McdCylinderTriangleListIntersect(McdModelPair*, McdIntersectResult*)
     {
         NOT_DECOMPILED(0x001bc130);
+        return 0;
     }
 
-    // 0x001bd930
-    void McdBoxTriangleListUnknown8()
+    // the next axis after I, wrapping from z to x
+    inline INT McdNextAxis(INT I)
     {
-        NOT_DECOMPILED(0x001bd930);
+        return (1 << I) & 3;
     }
 
-    // 0x001be320
-    void McdSphereTriangleListUnknown8()
+    // 0x001bc710. name invented. clips the segment Start + t * Edge to the box of these half extents, narrowing
+    // TMin and TMax; InvEdge holds 1 / Edge (0 where Edge is 0). false when nothing is left.
+    UBOOL McdBoxClipSegment(const FLOAT* Radii, const FLOAT* InvEdge, const FLOAT* Edge, FLOAT* TMin, FLOAT* TMax,
+        const FLOAT* Start, FLOAT Epsilon)
     {
-        NOT_DECOMPILED(0x001be320);
+        for (INT i = 0; i < 3; i++)
+        {
+            if (fabsf(Edge[i]) < Epsilon)
+            {
+                if (fabsf(Start[i]) > Radii[i])
+                    return 0;
+                continue;
+            }
+            const FLOAT Center = -(Start[i] * InvEdge[i]);
+            const FLOAT Width = fabsf(InvEdge[i]) * Radii[i];
+            const FLOAT Low = Center - Width;
+            const FLOAT High = Center + Width;
+            if (Low > *TMin)
+                *TMin = Low;
+            if (High < *TMax)
+                *TMax = High;
+            if (*TMax < *TMin)
+                return 0;
+        }
+        return 1;
+    }
+
+    // 0x001bc7c0. name invented. adds where a triangle edge enters and leaves the box.
+    void McdBoxEdgePoints(const FLOAT* InvEdge, const FLOAT* Radii, FLOAT Epsilon, const FLOAT* Edge, const FLOAT* Start,
+        FLOAT** Cursor)
+    {
+        FLOAT TMin = 0.f;
+        FLOAT TMax = 1.f;
+        if (!McdBoxClipSegment(Radii, InvEdge, Edge, &TMin, &TMax, Start, Epsilon))
+            return;
+        FLOAT* P = *Cursor;
+        *Cursor += 3;
+        P[0] = TMin * Edge[0] + Start[0];
+        P[1] = TMin * Edge[1] + Start[1];
+        P[2] = TMin * Edge[2] + Start[2];
+        if (TMax < 1.f)
+        {
+            P = *Cursor;
+            *Cursor += 3;
+            P[0] = TMax * Edge[0] + Start[0];
+            P[1] = TMax * Edge[1] + Start[1];
+            P[2] = TMax * Edge[2] + Start[2];
+        }
+    }
+
+    // 0x001bc8a0. name invented. adds where the four box edges along axis K pass through the triangle. Cross holds
+    // V0 x V1, V1 x V2 and V2 x V0, PlaneDistance is N . V0.
+    void McdBoxEdgesThroughTriangle(FLOAT** Cursor, INT K, const FLOAT (*Edges)[3], const FLOAT (*Cross)[3],
+        FLOAT PlaneDistance, const McdUserTriangle* Triangle, const FLOAT* Radii)
+    {
+        const INT A = McdNextAxis(K);
+        const INT B = McdNextAxis(A);
+        const FLOAT* N = Triangle->Normal;
+        const FLOAT Limit = Radii[K];
+        const FLOAT Inverse = N[K] != 0.f ? 1.f / N[K] : 0.f;
+        const UBOOL Negative = N[K] < 0.f;
+        // each edge crossed with axis K, scaled by the box
+        FLOAT P[3][3];
+        for (INT j = 0; j < 3; j++)
+        {
+            P[j][A] = Edges[j][B] * Radii[A];
+            P[j][B] = -Edges[j][A] * Radii[B];
+        }
+        const FLOAT QA = N[A] * Radii[A];
+        const FLOAT QB = N[B] * Radii[B];
+        static const FLOAT Corners[4][2] = { { 1.f, 1.f }, { 1.f, -1.f }, { -1.f, -1.f }, { -1.f, 1.f } };
+        for (INT c = 0; c < 4; c++)
+        {
+            const FLOAT SA = Corners[c][0];
+            const FLOAT SB = Corners[c][1];
+            UBOOL Inside = 1;
+            for (INT j = 0; j < 3 && Inside; j++)
+                Inside = ((Cross[j][K] - SA * P[j][A] - SB * P[j][B]) < 0.f) == Negative;
+            if (!Inside)
+                continue;
+            const FLOAT T = (PlaneDistance - SA * QA - SB * QB) * Inverse;
+            if (!(T >= -Limit && T <= Limit))
+                continue;
+            FLOAT* Point = *Cursor;
+            Point[K] = T;
+            Point[A] = SA * Radii[A];
+            Point[B] = SB * Radii[B];
+            *Cursor += 3;
+        }
+    }
+
+    // 0x001bcdb0. name invented. the contact points of a box and a triangle: the enabled triangle edges (flags 4, 8
+    // and 0x10) clipped to the box, then the box edges through the triangle.
+    void McdBoxTrianglePoints(FLOAT** Cursor, const FLOAT* Radii, const McdUserTriangle* Triangle,
+        const FLOAT (*Edges)[3], FLOAT Scale)
+    {
+        for (INT i = 0; i < 3; i++)
+        {
+            if (!(Triangle->Flags & (4 << i)))
+                continue;
+            FLOAT Inverse[3];
+            for (INT j = 0; j < 3; j++)
+                Inverse[j] = Edges[i][j] != 0.f ? 1.f / Edges[i][j] : 0.f;
+            McdBoxEdgePoints(Inverse, Radii, Scale * 1e-6f, Edges[i], Triangle->Vertices[i], Cursor);
+        }
+        FLOAT Cross[3][3];
+        for (INT i = 0; i < 3; i++)
+        {
+            const FLOAT* U = Triangle->Vertices[i];
+            const FLOAT* V = Triangle->Vertices[McdNextAxis(i)];
+            Cross[i][0] = U[1] * V[2] - U[2] * V[1];
+            Cross[i][1] = U[2] * V[0] - U[0] * V[2];
+            Cross[i][2] = U[0] * V[1] - V[0] * U[1];
+        }
+        const FLOAT* N = Triangle->Normal;
+        const FLOAT* V0 = Triangle->Vertices[0];
+        const FLOAT PlaneDistance = N[2] * V0[2] + N[1] * V0[1] + V0[0] * N[0];
+        for (INT k = 0; k < 3; k++)
+            if (N[k] != 0.f)
+                McdBoxEdgesThroughTriangle(Cursor, k, Edges, Cross, PlaneDistance, Triangle, Radii);
+    }
+
+    // 0x001bd130. name invented. a box of these half extents at the origin against a triangle; Edges holds V1 - V0,
+    // V2 - V1 and V0 - V2. tests the triangle normal, the box axes and each box axis crossed with each edge, and
+    // keeps the one the shapes are furthest apart on. true when contact points were found. triangle flag 1 takes
+    // the normal from that axis, otherwise it is always the triangle's.
+    UBOOL McdBoxTriangleIntersect(FLOAT* Separation, FLOAT* Normal, FLOAT* Depth, FLOAT** Cursor, _WORD* Dims,
+        FLOAT Padding, const FLOAT* Radii, const McdUserTriangle* Triangle, const FLOAT (*Edges)[3], FLOAT Scale)
+    {
+        const FLOAT Pad = Padding < 0.f ? 0.f : Padding;
+        const FLOAT PadSquared = Pad * Pad;
+        FLOAT BestScale = 1.f;
+        const FLOAT* N = Triangle->Normal;
+        const FLOAT* V0 = Triangle->Vertices[0];
+        const FLOAT AbsN[3] = { fabsf(N[0]), fabsf(N[1]), fabsf(N[2]) };
+        const FLOAT Extent = AbsN[2] * Radii[2] + AbsN[1] * Radii[1] + AbsN[0] * Radii[0];
+        const FLOAT Distance = N[2] * V0[2] + N[1] * V0[1] + N[0] * V0[0];
+        FLOAT Best = fabsf(Distance) - Extent;
+        FLOAT BestDepth = -fabsf(Distance);
+        FLOAT Sign = Distance > 0.f ? -1.f : 1.f;
+        // 3 is the triangle normal, 0xc | i box axis i, i << 2 | j box axis j crossed with edge i
+        BYTE Axis = 3;
+        if (Best > Padding)
+            return 0;
+        if (!(Triangle->Flags & 2) && Sign < 0.f)
+        {
+            // behind a one sided triangle: pushed out through its front
+            Sign = 1.f;
+            Best = -Best - (Extent + Extent);
+        }
+        Normal[0] = Sign * N[0];
+        Normal[1] = Sign * N[1];
+        Normal[2] = Sign * N[2];
+        *Depth = Normal[2] * V0[2] + Normal[1] * V0[1] + Normal[0] * V0[0];
+        *Dims = static_cast<_WORD>(((AbsN[2] < 0.0001f) + (AbsN[1] < 0.0001f) + (AbsN[0] < 0.0001f)) | 0x200);
+
+        // box axes not already close to the normal
+        const FLOAT Limit = 1.f - Padding;
+        FLOAT Min[3];
+        for (INT i = 0; i < 3; i++)
+        {
+            if (fabsf(N[i]) > Limit)
+                continue;
+            Min[i] = V0[i];
+            FLOAT Max = V0[i];
+            for (INT v = 1; v < 3; v++)
+            {
+                const FLOAT X = Triangle->Vertices[v][i];
+                if (X < Min[i])
+                    Min[i] = X;
+                if (Max < X)
+                    Max = X;
+            }
+            const FLOAT Mid = (Max + Min[i]) * 0.5f;
+            const FLOAT Gap = fabsf(Mid) - ((Max - Min[i]) * 0.5f + Radii[i]);
+            if (Gap > Best)
+            {
+                Best = Gap;
+                BestDepth = -Radii[i] - Gap;
+                Sign = Mid > 0.f ? -1.f : 1.f;
+                Axis = static_cast<BYTE>(i | 0xc);
+                if (Gap > Padding)
+                    return 0;
+            }
+        }
+
+        // box axes crossed with the edges
+        FLOAT AbsE[3][3];
+        FLOAT LengthSquared[3];
+        for (INT i = 0; i < 3; i++)
+        {
+            for (INT j = 0; j < 3; j++)
+                AbsE[i][j] = fabsf(Edges[i][j]);
+            LengthSquared[i] = Edges[i][0] * Edges[i][0] + Edges[i][1] * Edges[i][1] + Edges[i][2] * Edges[i][2];
+        }
+        for (INT i = 0; i < 3; i++)
+        {
+            const FLOAT* E = Edges[i];
+            const FLOAT* Other = Edges[McdNextAxis(i)];
+            const FLOAT* V = Triangle->Vertices[i];
+            const FLOAT MinSquared = PadSquared * LengthSquared[i];
+            for (INT j = 0; j < 3; j++)
+            {
+                const INT A = McdNextAxis(j);
+                const INT B = McdNextAxis(A);
+                const FLOAT Half = (Other[A] * E[B] - Other[B] * E[A]) * 0.5f;
+                const FLOAT AbsHalf = fabsf(Half);
+                const FLOAT Reach = Radii[B] * AbsE[i][A] + Radii[A] * AbsE[i][B] + AbsHalf;
+                const FLOAT Center = V[A] * E[B] - V[B] * E[A] + Half;
+                const FLOAT AxisSquared = LengthSquared[i] - AbsE[i][j] * AbsE[i][j];
+                if (!(AxisSquared > MinSquared))
+                    continue;
+                const FLOAT Length = sqrtf(AxisSquared);
+                const FLOAT Inverse = Length == 0.f ? 0.f : 1.f / Length;
+                const FLOAT Projected = fabsf(Center) * Inverse;
+                const FLOAT Gap = Projected - Inverse * Reach;
+                if (!(Gap - Best > Pad))
+                    continue;
+                Best = Gap;
+                BestDepth = Inverse * AbsHalf - Projected;
+                Sign = Center > 0.f ? -1.f : 1.f;
+                Axis = static_cast<BYTE>((i << 2) | j);
+                BestScale = Inverse;
+                if (Gap > Padding)
+                    return 0;
+            }
+        }
+
+        *Separation = Best;
+        if (Triangle->Flags & 1)
+        {
+            if ((Axis & 0xc) == 0xc)
+            {
+                const INT K = Axis & 3;
+                Normal[0] = Normal[1] = Normal[2] = 0.f;
+                Normal[K] = Sign;
+                *Depth = -Radii[K] - Best;
+                // the triangle vertices touching the face
+                const INT Count = (V0[K] - Min[K] <= Pad) + (Triangle->Vertices[1][K] - Min[K] <= Pad)
+                    + (Triangle->Vertices[2][K] - Min[K] <= Pad);
+                *Dims = static_cast<_WORD>(((Count << 8) - 0x100) | 2);
+            }
+            else if (Axis != 3)
+            {
+                const FLOAT* E = Edges[(Axis >> 2) & 3];
+                const INT J = Axis & 3;
+                const INT A = McdNextAxis(J);
+                const INT B = McdNextAxis(A);
+                FLOAT Direction[3];
+                Direction[J] = 0.f;
+                if (Sign > 0.f)
+                {
+                    Direction[A] = E[B];
+                    Direction[B] = -E[A];
+                }
+                else
+                {
+                    Direction[A] = -E[B];
+                    Direction[B] = E[A];
+                }
+                Normal[0] = Direction[0];
+                Normal[1] = Direction[1];
+                Normal[2] = Direction[2];
+                *Depth = BestDepth;
+                *Dims = 0x101;
+                Normal[0] = BestScale * Normal[0];
+                Normal[1] = BestScale * Normal[1];
+                Normal[2] = BestScale * Normal[2];
+            }
+        }
+        if (Axis == 3)
+            *Depth -= Best;
+        FLOAT* const Start = *Cursor;
+        McdBoxTrianglePoints(Cursor, Radii, Triangle, Edges, Scale);
+        return *Cursor != Start;
+    }
+
+    // 0x001bd930. the box against each triangle the list hands out near it, at most 400 contacts.
+    INT McdBoxTriangleListIntersect(McdModelPair* Pair, McdIntersectResult* Result)
+    {
+        McdBox* Box = reinterpret_cast<McdBox*>(McdModelGetGeometry(Pair->Model1));
+        McdTriangleList* List = reinterpret_cast<McdTriangleList*>(McdModelGetGeometry(Pair->Model2));
+        const FLOAT Padding = McdModelGetPadding(Pair->Model2) + McdModelGetPadding(Pair->Model1);
+        const FLOAT* BoxTM = McdModelGetTransformPtr(Pair->Model1);
+        const FLOAT* ListTM = McdModelGetTransformPtr(Pair->Model2);
+        McdFramework* Framework = Pair->Model1->Framework;
+        Result->ContactCount = 0;
+        Result->Touch = 0;
+        const FLOAT* Radii = McdBoxGetRadii(Box);
+        const FLOAT D[3] = { BoxTM[12] - ListTM[12], BoxTM[13] - ListTM[13], BoxTM[14] - ListTM[14] };
+        FLOAT LocalCenter[3];
+        LocalCenter[0] = D[2] * ListTM[2] + D[1] * ListTM[1] + D[0] * ListTM[0];
+        LocalCenter[1] = D[2] * ListTM[6] + D[1] * ListTM[5] + D[0] * ListTM[4];
+        LocalCenter[2] = D[2] * ListTM[10] + D[1] * ListTM[9] + D[0] * ListTM[8];
+        FLOAT BoundCenter[3];
+        FLOAT BoundRadius;
+        McdBoxGetBSphere(Box, BoundCenter, &BoundRadius);
+        // the xbox allocates the triangles on the stack
+        TArray<McdUserTriangle> Triangles;
+        Triangles.Add(List->MaxTriangles);
+        List->Triangles = &Triangles[0];
+        const INT Count = List->Generator(Pair, List->Triangles, LocalCenter, BoundRadius + Padding, List->MaxTriangles);
+        Result->Normal[0] = Result->Normal[1] = Result->Normal[2] = 0.f;
+        if (!Count)
+            return 0;
+        McdContact* Contact = Result->Contacts;
+        // the list's transform in the box's frame
+        FLOAT TM[16];
+        McdMatrix4RelativeTransform(TM, ListTM, BoxTM);
+        for (INT i = 0; i < Count; i++)
+        {
+            const McdUserTriangle* Source = &List->Triangles[i];
+            FLOAT V[3][3];
+            for (INT j = 0; j < 3; j++)
+                McdTransformPoint(TM, Source->Vertices[j], V[j]);
+            FLOAT N[3];
+            McdTransformVector(TM, Source->Normal, N);
+            McdUserTriangle Triangle;
+            Triangle.Vertices[0] = V[0];
+            Triangle.Vertices[1] = V[1];
+            Triangle.Vertices[2] = V[2];
+            Triangle.Normal = N;
+            Triangle.Data = Source->Data;
+            Triangle.Flags = Source->Flags;
+            FLOAT Edges[3][3];
+            for (INT k = 0; k < 3; k++)
+            {
+                Edges[0][k] = V[1][k] - V[0][k];
+                Edges[1][k] = V[2][k] - V[1][k];
+                Edges[2][k] = V[0][k] - V[2][k];
+            }
+            // 6 edge points and 12 box edge points at most
+            FLOAT Points[18][3];
+            FLOAT* Cursor = Points[0];
+            FLOAT Separation;
+            FLOAT Normal[3];
+            FLOAT Depth;
+            _WORD Dims;
+            if (!McdBoxTriangleIntersect(&Separation, Normal, &Depth, &Cursor, &Dims, Padding, Radii, &Triangle, Edges,
+                    Framework->Scale))
+                continue;
+            FLOAT WorldNormal[3];
+            McdTransformVector(BoxTM, Normal, WorldNormal);
+            for (const FLOAT* P = Points[0]; P != Cursor && Result->ContactCount < 400; P += 3)
+            {
+                McdTransformPoint(BoxTM, P, Contact->Position);
+                Contact->Dims = Dims;
+                Contact->Separation = Separation;
+                Contact->Element2 = Source->Data;
+                Contact->Normal[0] = WorldNormal[0];
+                Contact->Normal[1] = WorldNormal[1];
+                Contact->Normal[2] = WorldNormal[2];
+                Contact++;
+                Result->ContactCount++;
+            }
+            Result->Normal[0] += WorldNormal[0];
+            Result->Normal[1] += WorldNormal[1];
+            Result->Normal[2] += WorldNormal[2];
+        }
+        if (Result->ContactCount > 0)
+        {
+            MeVector3Normalize(Result->Normal);
+            Result->Touch = 1;
+        }
+        else
+            Result->Touch = 0;
+        return Result->Touch;
+    }
+
+    // 0x001bde60. the point nearest the origin on the segment from Start along Edge, given ToOrigin = -Start. true
+    // when it lies inside the segment.
+    UBOOL McdClosestPointOnSegment(const FLOAT* ToOrigin, const FLOAT* Edge, const FLOAT* Start, FLOAT* Out)
+    {
+        const FLOAT Dot = Edge[1] * ToOrigin[1] + Edge[2] * ToOrigin[2] + ToOrigin[0] * Edge[0];
+        if (Dot <= 0.f)
+        {
+            Out[0] = Start[0];
+            Out[1] = Start[1];
+            Out[2] = Start[2];
+            return 0;
+        }
+        const FLOAT LengthSquared = Edge[0] * Edge[0] + Edge[1] * Edge[1] + Edge[2] * Edge[2];
+        if (!(Dot < LengthSquared))
+        {
+            Out[0] = Start[0] + Edge[0];
+            Out[1] = Start[1] + Edge[1];
+            Out[2] = Start[2] + Edge[2];
+            return 0;
+        }
+        const FLOAT T = Dot / LengthSquared;
+        Out[0] = T * Edge[0] + Start[0];
+        Out[1] = T * Edge[1] + Start[1];
+        Out[2] = T * Edge[2] + Start[2];
+        return 1;
+    }
+
+    // 0x001bdfb0. name invented. a sphere of Radius at the origin against a triangle; Edges holds V1 - V0, V2 - V1
+    // and V0 - V2. true on a contact, with the position, the normal towards the sphere, the separation and the
+    // dimensions of the touching features (3 for the sphere, then 2 face, 1 edge or 0 vertex).
+    UBOOL McdSphereTriangleIntersect(const McdUserTriangle* Triangle, FLOAT* Separation, FLOAT* Normal, FLOAT* Position,
+        _WORD* Dims, FLOAT Padding, FLOAT Radius, const FLOAT (*Edges)[3], FLOAT Scale)
+    {
+        const FLOAT Epsilon = Scale * 1e-6f;
+        const FLOAT* N = Triangle->Normal;
+        const FLOAT* V0 = Triangle->Vertices[0];
+        const FLOAT* V1 = Triangle->Vertices[1];
+        const FLOAT* V2 = Triangle->Vertices[2];
+        const FLOAT Distance = N[2] * V0[2] + N[1] * V0[1] + N[0] * V0[0];
+        const FLOAT Gap = fabsf(Distance) - Radius;
+        if (Gap > Padding)
+            return 0;
+        // which side of each edge the origin's projection is on
+        const FLOAT Side0 = (V1[0] * V0[2] - V1[2] * V0[0]) * N[1] + (V1[1] * V0[0] - V1[0] * V0[1]) * N[2]
+            + (V1[2] * V0[1] - V1[1] * V0[2]) * N[0];
+        const FLOAT Side1 = (V1[2] * V2[0] - V1[0] * V2[2]) * N[1] + (V1[0] * V2[1] - V1[1] * V2[0]) * N[2]
+            + (V1[1] * V2[2] - V1[2] * V2[1]) * N[0];
+        const FLOAT Side2 = (V0[0] * V2[2] - V2[0] * V0[2]) * N[1] + (V2[0] * V0[1] - V0[0] * V2[1]) * N[2]
+            + (V0[2] * V2[1] - V2[2] * V0[1]) * N[0];
+        if ((Side0 > -Epsilon && Side1 > -Epsilon && Side2 > -Epsilon) || (Side0 < Epsilon && Side1 < Epsilon && Side2 < Epsilon))
+        {
+            Position[0] = Distance * N[0];
+            Position[1] = Distance * N[1];
+            Position[2] = Distance * N[2];
+            *Dims = 0x203;
+            if (!(Triangle->Flags & 2))
+            {
+                Normal[0] = N[0];
+                Normal[1] = N[1];
+                Normal[2] = N[2];
+                *Separation = -Distance - Radius;
+                return 1;
+            }
+            // a two sided triangle pushes the sphere out the side it is on
+            const FLOAT Sign = Distance > 0.f ? -1.f : 1.f;
+            Normal[0] = Sign * N[0];
+            Normal[1] = Sign * N[1];
+            Normal[2] = Sign * N[2];
+            *Separation = Gap;
+            return 1;
+        }
+        FLOAT Best = FLT_MAX;
+        for (INT i = 0; i < 3; i++)
+        {
+            const FLOAT* V = Triangle->Vertices[i];
+            const FLOAT Start[3] = { V[0], V[1], V[2] };
+            const FLOAT ToOrigin[3] = { -Start[0], -Start[1], -Start[2] };
+            FLOAT Point[3];
+            const UBOOL OnEdge = McdClosestPointOnSegment(ToOrigin, Edges[i], Start, Point);
+            const FLOAT DistanceSquared = Point[2] * Point[2] + Point[1] * Point[1] + Point[0] * Point[0];
+            if (DistanceSquared < Best)
+            {
+                Best = DistanceSquared;
+                Position[0] = Point[0];
+                Position[1] = Point[1];
+                Position[2] = Point[2];
+                *Dims = static_cast<_WORD>((OnEdge << 8) | 3);
+            }
+        }
+        if (!(Radius * Radius >= Best))
+            return 0;
+        const FLOAT Length = sqrtf(Best);
+        const FLOAT Inverse = 1.f / Length;
+        Normal[0] = -Position[0] * Inverse;
+        Normal[1] = -Position[1] * Inverse;
+        Normal[2] = -Position[2] * Inverse;
+        *Separation = Length - Radius;
+        return 1;
+    }
+
+    // 0x001be320. the sphere against each triangle the list hands out near it, at most 200 contacts.
+    INT McdSphereTriangleListIntersect(McdModelPair* Pair, McdIntersectResult* Result)
+    {
+        McdSphere* Sphere = reinterpret_cast<McdSphere*>(McdModelGetGeometry(Pair->Model1));
+        McdTriangleList* List = reinterpret_cast<McdTriangleList*>(McdModelGetGeometry(Pair->Model2));
+        McdFramework* Framework = Pair->Model1->Framework;
+        const FLOAT Radius = McdSphereGetRadius(Sphere);
+        const FLOAT* Center = McdModelGetTransformPtr(Pair->Model1) + 12;
+        const FLOAT* ListTM = McdModelGetTransformPtr(Pair->Model2);
+        // the list's transform moved so the sphere is at the origin
+        FLOAT TM[16];
+        McdMatrix4Copy(TM, ListTM);
+        TM[12] -= Center[0];
+        TM[13] -= Center[1];
+        TM[14] -= Center[2];
+        const FLOAT Padding = McdModelGetPadding(Pair->Model2) + McdModelGetPadding(Pair->Model1);
+        // the xbox allocates the triangles on the stack
+        TArray<McdUserTriangle> Triangles;
+        Triangles.Add(List->MaxTriangles);
+        List->Triangles = &Triangles[0];
+        const FLOAT D[3] = { Center[0] - ListTM[12], Center[1] - ListTM[13], Center[2] - ListTM[14] };
+        FLOAT LocalCenter[3];
+        LocalCenter[0] = D[2] * ListTM[2] + D[1] * ListTM[1] + D[0] * ListTM[0];
+        LocalCenter[1] = D[2] * ListTM[6] + D[1] * ListTM[5] + D[0] * ListTM[4];
+        LocalCenter[2] = D[2] * ListTM[10] + D[1] * ListTM[9] + D[0] * ListTM[8];
+        const INT Count = List->Generator(Pair, List->Triangles, LocalCenter, Padding + Radius, List->MaxTriangles);
+        Result->ContactCount = 0;
+        Result->Touch = 0;
+        Result->Normal[0] = Result->Normal[1] = Result->Normal[2] = 0.f;
+        if (!Count)
+            return 0;
+        McdContact* Contact = Result->Contacts;
+        for (INT i = 0; i < Count && Result->ContactCount < 200; i++)
+        {
+            const McdUserTriangle* Source = &List->Triangles[i];
+            FLOAT V[3][3];
+            for (INT j = 0; j < 3; j++)
+            {
+                const FLOAT* P = Source->Vertices[j];
+                for (INT k = 0; k < 3; k++)
+                    V[j][k] = TM[k] * P[0] + TM[4 + k] * P[1] + TM[8 + k] * P[2] + TM[12 + k];
+            }
+            FLOAT N[3];
+            for (INT k = 0; k < 3; k++)
+                N[k] = TM[k] * Source->Normal[0] + TM[4 + k] * Source->Normal[1] + TM[8 + k] * Source->Normal[2];
+            McdUserTriangle Triangle;
+            Triangle.Vertices[0] = V[0];
+            Triangle.Vertices[1] = V[1];
+            Triangle.Vertices[2] = V[2];
+            Triangle.Normal = N;
+            Triangle.Data = Source->Data;
+            Triangle.Flags = Source->Flags;
+            FLOAT Edges[3][3];
+            for (INT k = 0; k < 3; k++)
+            {
+                Edges[0][k] = V[1][k] - V[0][k];
+                Edges[1][k] = V[2][k] - V[1][k];
+                Edges[2][k] = V[0][k] - V[2][k];
+            }
+            FLOAT Separation;
+            FLOAT Normal[3];
+            FLOAT Position[3];
+            _WORD Dims;
+            if (!McdSphereTriangleIntersect(&Triangle, &Separation, Normal, Position, &Dims, Padding, Radius, Edges, Framework->Scale))
+                continue;
+            Contact->Position[0] = Position[0] + Center[0];
+            Contact->Position[1] = Position[1] + Center[1];
+            Contact->Position[2] = Position[2] + Center[2];
+            Contact->Dims = Dims;
+            Contact->Normal[0] = Normal[0];
+            Contact->Normal[1] = Normal[1];
+            Contact->Normal[2] = Normal[2];
+            Contact->Separation = Separation;
+            Result->Normal[0] += Normal[0];
+            Result->Normal[1] += Normal[1];
+            Result->Normal[2] += Normal[2];
+            Contact->Element2 = Source->Data;
+            Contact++;
+            Result->ContactCount++;
+        }
+        FLOAT* RN = Result->Normal;
+        const FLOAT LengthSquared = RN[0] * RN[0] + RN[1] * RN[1] + RN[2] * RN[2];
+        if (LengthSquared > 0.f)
+        {
+            const FLOAT Scale = 1.f / sqrtf(LengthSquared);
+            RN[0] *= Scale;
+            RN[1] *= Scale;
+            RN[2] *= Scale;
+        }
+        else
+        {
+            RN[0] = 1.f;
+            RN[1] = 0.f;
+            RN[2] = 0.f;
+        }
+        Result->Touch = Result->ContactCount > 0;
+        return Result->Touch;
     }
 
     // 0x001be800
@@ -400,9 +2059,10 @@ namespace
     }
 
     // 0x001c1960
-    void McdCylinderCylinderUnknown8()
+    INT McdCylinderCylinderIntersect(McdModelPair*, McdIntersectResult*)
     {
         NOT_DECOMPILED(0x001c1960);
+        return 0;
     }
 
     // 0x001c1e80
@@ -412,15 +2072,17 @@ namespace
     }
 
     // 0x001c1fa0
-    void McdCylinderSphereUnknown8()
+    INT McdCylinderSphereIntersect(McdModelPair*, McdIntersectResult*)
     {
         NOT_DECOMPILED(0x001c1fa0);
+        return 0;
     }
 
     // 0x001c2810
-    void McdCylinderPlaneUnknown8()
+    INT McdCylinderPlaneIntersect(McdModelPair*, McdIntersectResult*)
     {
         NOT_DECOMPILED(0x001c2810);
+        return 0;
     }
 
     // 0x001c3090
@@ -430,9 +2092,10 @@ namespace
     }
 
     // 0x001c4410
-    void McdBoxCylinderUnknown8()
+    INT McdBoxCylinderIntersect(McdModelPair*, McdIntersectResult*)
     {
         NOT_DECOMPILED(0x001c4410);
+        return 0;
     }
 
     // 0x001c4990
@@ -460,9 +2123,10 @@ namespace
     }
 
     // 0x001e9330
-    void McdSpherePlaneUnknown8()
+    INT McdSpherePlaneIntersect(McdModelPair*, McdIntersectResult*)
     {
         NOT_DECOMPILED(0x001e9330);
+        return 0;
     }
 
     // 0x001e97a0
@@ -471,10 +2135,106 @@ namespace
         NOT_DECOMPILED(0x001e97a0);
     }
 
-    // 0x001e9890
-    void McdBoxSphereUnknown8()
+    // 0x001e9500. name invented. a sphere at Center in the box's frame against a box of these half extents. Normal
+    // points from the sphere to the box; a centre inside the box, or within Padding of it, is pushed out through the
+    // nearest face.
+    UBOOL McdBoxSphereContact(FLOAT* Normal, const FLOAT* Center, const FLOAT* Radii, FLOAT* Separation, FLOAT* Position,
+        _WORD* Dims, FLOAT Padding, FLOAT Radius)
     {
-        NOT_DECOMPILED(0x001e9890);
+        Normal[0] = Normal[1] = Normal[2] = 0.f;
+        FLOAT DistanceSquared = 0.f;
+        INT Outside = 0;
+        for (INT i = 0; i < 3; i++)
+        {
+            if (Center[i] > Radii[i])
+                Normal[i] = Radii[i] - Center[i];
+            else if (-Radii[i] > Center[i])
+                Normal[i] = -Radii[i] - Center[i];
+            else
+                continue;
+            Outside++;
+            DistanceSquared += Normal[i] * Normal[i];
+        }
+        const FLOAT Reach = Padding + Radius;
+        if (DistanceSquared > Reach * Reach)
+            return 0;
+        if (DistanceSquared > Padding * Padding)
+        {
+            *Dims = static_cast<_WORD>((3 - Outside) | 0x300);
+            const FLOAT Distance = sqrtf(Normal[0] * Normal[0] + Normal[1] * Normal[1] + Normal[2] * Normal[2]);
+            const FLOAT Inverse = 1.f / Distance;
+            Normal[0] *= Inverse;
+            Normal[1] *= Inverse;
+            Normal[2] *= Inverse;
+            Position[0] = Normal[0] * Radius + Center[0];
+            Position[1] = Normal[1] * Radius + Center[1];
+            Position[2] = Normal[2] * Radius + Center[2];
+            *Separation = Distance - Radius;
+            return 1;
+        }
+        FLOAT Nearest = FLT_MAX;
+        INT Axis = 0;
+        FLOAT Sign = 0.f;
+        for (INT i = 0; i < 3; i++)
+        {
+            const FLOAT ToPositive = fabsf(Radii[i] - Center[i]);
+            if (ToPositive < Nearest)
+            {
+                Axis = i;
+                Nearest = ToPositive;
+                Sign = -1.f;
+            }
+            const FLOAT ToNegative = fabsf(Radii[i] + Center[i]);
+            if (ToNegative < Nearest)
+            {
+                Axis = i;
+                Nearest = ToNegative;
+                Sign = 1.f;
+            }
+        }
+        Normal[Axis] = Sign;
+        *Separation = fabsf(Center[Axis]) - Radii[Axis] - Radius;
+        Position[0] = Radius * Normal[0] + Center[0];
+        Position[1] = Radius * Normal[1] + Center[1];
+        Position[2] = Radius * Normal[2] + Center[2];
+        *Dims = 0x302;
+        return 1;
+    }
+
+    // 0x001e9890. one contact at most.
+    INT McdBoxSphereIntersect(McdModelPair* Pair, McdIntersectResult* Result)
+    {
+        const FLOAT* BoxTM = McdModelGetTransformPtr(Pair->Model1);
+        const FLOAT* SphereTM = McdModelGetTransformPtr(Pair->Model2);
+        const FLOAT Padding = McdModelGetPadding(Pair->Model1) + McdModelGetPadding(Pair->Model2);
+        McdBox* Box = reinterpret_cast<McdBox*>(McdModelGetGeometry(Pair->Model1));
+        McdSphere* Sphere = reinterpret_cast<McdSphere*>(McdModelGetGeometry(Pair->Model2));
+        const FLOAT* Radii = McdBoxGetRadii(Box);
+        const FLOAT Radius = McdSphereGetRadius(Sphere);
+        Result->ContactCount = 0;
+        Result->Touch = 0;
+        FLOAT Relative[16];
+        McdMatrix4RelativeTransform(Relative, SphereTM, BoxTM);
+        FLOAT Normal[3];
+        FLOAT Position[3];
+        FLOAT Separation;
+        _WORD Dims;
+        if (!McdBoxSphereContact(Normal, Relative + 12, Radii, &Separation, Position, &Dims, Padding, Radius))
+            return 0;
+        if (Result->ContactMaxCount > 0)
+        {
+            McdTransformVector(BoxTM, Normal, Result->Normal);
+            McdContact* Contact = Result->Contacts;
+            Contact->Dims = Dims;
+            Contact->Separation = Separation;
+            McdTransformPoint(BoxTM, Position, Contact->Position);
+            Contact->Normal[0] = Result->Normal[0];
+            Contact->Normal[1] = Result->Normal[1];
+            Contact->Normal[2] = Result->Normal[2];
+            Result->ContactCount = 1;
+        }
+        Result->Touch = 1;
+        return 1;
     }
 
     // 0x001ea0c0
@@ -484,9 +2244,10 @@ namespace
     }
 
     // 0x001ea200
-    void McdBoxPlaneUnknown8()
+    INT McdBoxPlaneIntersect(McdModelPair*, McdIntersectResult*)
     {
         NOT_DECOMPILED(0x001ea200);
+        return 0;
     }
 
     // 0x001eada0
@@ -496,15 +2257,17 @@ namespace
     }
 
     // 0x001eb990
-    void McdBoxBoxUnknown8()
+    INT McdBoxBoxIntersect(McdModelPair*, McdIntersectResult*)
     {
         NOT_DECOMPILED(0x001eb990);
+        return 0;
     }
 
     // 0x001ebca0
-    void McdSphereSphereUnknown8()
+    INT McdSphereSphereIntersect(McdModelPair*, McdIntersectResult*)
     {
         NOT_DECOMPILED(0x001ebca0);
+        return 0;
     }
 
     // 0x001ebee0
@@ -625,7 +2388,7 @@ void McdAggregateRegisterType(McdFramework* Framework)
 // 0x001ec080
 static UBOOL McdSphereSphereRegisterInteraction(McdFramework* Framework)
 {
-    const McdInteraction Interaction = { nullptr, nullptr, McdSphereSphereUnknown8, McdSphereSphereUnknownC, 0, 0, 0 };
+    const McdInteraction Interaction = { nullptr, nullptr, McdSphereSphereIntersect, McdSphereSphereUnknownC, 0, 0, 0 };
     McdFrameworkSetInteraction(Framework, 1, 1, &Interaction);
     return 1;
 }
@@ -633,7 +2396,7 @@ static UBOOL McdSphereSphereRegisterInteraction(McdFramework* Framework)
 // 0x001ebc50
 static UBOOL McdBoxBoxRegisterInteraction(McdFramework* Framework)
 {
-    const McdInteraction Interaction = { nullptr, nullptr, McdBoxBoxUnknown8, McdBoxBoxUnknownC, 0, 1, 0 };
+    const McdInteraction Interaction = { nullptr, nullptr, McdBoxBoxIntersect, McdBoxBoxUnknownC, 0, 1, 0 };
     McdFrameworkSetInteraction(Framework, 2, 2, &Interaction);
     return 1;
 }
@@ -641,7 +2404,7 @@ static UBOOL McdBoxBoxRegisterInteraction(McdFramework* Framework)
 // 0x001ea370
 static UBOOL McdBoxPlaneRegisterInteraction(McdFramework* Framework)
 {
-    const McdInteraction Interaction = { nullptr, nullptr, McdBoxPlaneUnknown8, McdBoxPlaneUnknownC, 0, 1, 0 };
+    const McdInteraction Interaction = { nullptr, nullptr, McdBoxPlaneIntersect, McdBoxPlaneUnknownC, 0, 1, 0 };
     McdFrameworkSetInteraction(Framework, 2, 3, &Interaction);
     return 1;
 }
@@ -649,7 +2412,7 @@ static UBOOL McdBoxPlaneRegisterInteraction(McdFramework* Framework)
 // 0x001e99c0
 static UBOOL McdBoxSphereRegisterInteraction(McdFramework* Framework)
 {
-    const McdInteraction Interaction = { nullptr, nullptr, McdBoxSphereUnknown8, McdBoxSphereUnknownC, 0, 0, 0 };
+    const McdInteraction Interaction = { nullptr, nullptr, McdBoxSphereIntersect, McdBoxSphereUnknownC, 0, 0, 0 };
     McdFrameworkSetInteraction(Framework, 2, 1, &Interaction);
     return 1;
 }
@@ -657,7 +2420,7 @@ static UBOOL McdBoxSphereRegisterInteraction(McdFramework* Framework)
 // 0x001e94b0
 static UBOOL McdSpherePlaneRegisterInteraction(McdFramework* Framework)
 {
-    const McdInteraction Interaction = { nullptr, nullptr, McdSpherePlaneUnknown8, McdSpherePlaneUnknownC, 0, 0, 0 };
+    const McdInteraction Interaction = { nullptr, nullptr, McdSpherePlaneIntersect, McdSpherePlaneUnknownC, 0, 0, 0 };
     McdFrameworkSetInteraction(Framework, 1, 3, &Interaction);
     return 1;
 }
@@ -665,7 +2428,7 @@ static UBOOL McdSpherePlaneRegisterInteraction(McdFramework* Framework)
 // 0x001c4720
 static UBOOL McdBoxCylinderRegisterInteraction(McdFramework* Framework)
 {
-    const McdInteraction Interaction = { nullptr, nullptr, McdBoxCylinderUnknown8, McdBoxCylinderUnknownC, 0, 1, 0 };
+    const McdInteraction Interaction = { nullptr, nullptr, McdBoxCylinderIntersect, McdBoxCylinderUnknownC, 0, 1, 0 };
     McdFrameworkSetInteraction(Framework, 2, 4, &Interaction);
     return 1;
 }
@@ -673,7 +2436,7 @@ static UBOOL McdBoxCylinderRegisterInteraction(McdFramework* Framework)
 // 0x001c2a10
 static UBOOL McdCylinderPlaneRegisterInteraction(McdFramework* Framework)
 {
-    const McdInteraction Interaction = { nullptr, nullptr, McdCylinderPlaneUnknown8, nullptr, 0, 1, 0 };
+    const McdInteraction Interaction = { nullptr, nullptr, McdCylinderPlaneIntersect, nullptr, 0, 1, 0 };
     McdFrameworkSetInteraction(Framework, 4, 3, &Interaction);
     return 1;
 }
@@ -681,7 +2444,7 @@ static UBOOL McdCylinderPlaneRegisterInteraction(McdFramework* Framework)
 // 0x001c20f0
 static UBOOL McdCylinderSphereRegisterInteraction(McdFramework* Framework)
 {
-    const McdInteraction Interaction = { nullptr, nullptr, McdCylinderSphereUnknown8, McdCylinderSphereUnknownC, 0, 0, 0 };
+    const McdInteraction Interaction = { nullptr, nullptr, McdCylinderSphereIntersect, McdCylinderSphereUnknownC, 0, 0, 0 };
     McdFrameworkSetInteraction(Framework, 4, 1, &Interaction);
     return 1;
 }
@@ -689,7 +2452,7 @@ static UBOOL McdCylinderSphereRegisterInteraction(McdFramework* Framework)
 // 0x001c1bd0
 static UBOOL McdCylinderCylinderRegisterInteraction(McdFramework* Framework)
 {
-    const McdInteraction Interaction = { nullptr, nullptr, McdCylinderCylinderUnknown8, McdCylinderCylinderUnknownC, 0, 1, 0 };
+    const McdInteraction Interaction = { nullptr, nullptr, McdCylinderCylinderIntersect, McdCylinderCylinderUnknownC, 0, 1, 0 };
     McdFrameworkSetInteraction(Framework, 4, 4, &Interaction);
     return 1;
 }
@@ -697,7 +2460,7 @@ static UBOOL McdCylinderCylinderRegisterInteraction(McdFramework* Framework)
 // 0x001be7b0
 static UBOOL McdSphereTriangleListRegisterInteraction(McdFramework* Framework)
 {
-    const McdInteraction Interaction = { nullptr, nullptr, McdSphereTriangleListUnknown8, nullptr, 0, 1, 0 };
+    const McdInteraction Interaction = { nullptr, nullptr, McdSphereTriangleListIntersect, nullptr, 0, 1, 0 };
     McdFrameworkSetInteraction(Framework, 1, 6, &Interaction);
     return 1;
 }
@@ -705,7 +2468,7 @@ static UBOOL McdSphereTriangleListRegisterInteraction(McdFramework* Framework)
 // 0x001bde10
 static UBOOL McdBoxTriangleListRegisterInteraction(McdFramework* Framework)
 {
-    const McdInteraction Interaction = { nullptr, nullptr, McdBoxTriangleListUnknown8, nullptr, 0, 1, 0 };
+    const McdInteraction Interaction = { nullptr, nullptr, McdBoxTriangleListIntersect, nullptr, 0, 1, 0 };
     McdFrameworkSetInteraction(Framework, 2, 6, &Interaction);
     return 1;
 }
@@ -713,7 +2476,7 @@ static UBOOL McdBoxTriangleListRegisterInteraction(McdFramework* Framework)
 // 0x001bc6c0
 static UBOOL McdCylinderTriangleListRegisterInteraction(McdFramework* Framework)
 {
-    const McdInteraction Interaction = { nullptr, nullptr, McdCylinderTriangleListUnknown8, nullptr, 0, 1, 0 };
+    const McdInteraction Interaction = { nullptr, nullptr, McdCylinderTriangleListIntersect, nullptr, 0, 1, 0 };
     McdFrameworkSetInteraction(Framework, 4, 6, &Interaction);
     return 1;
 }
@@ -721,7 +2484,7 @@ static UBOOL McdCylinderTriangleListRegisterInteraction(McdFramework* Framework)
 // 0x001b8130
 static UBOOL McdSphylPlaneRegisterInteraction(McdFramework* Framework)
 {
-    const McdInteraction Interaction = { nullptr, nullptr, McdSphylPlaneUnknown8, nullptr, 0, 1, 0 };
+    const McdInteraction Interaction = { nullptr, nullptr, McdSphylPlaneIntersect, nullptr, 0, 1, 0 };
     McdFrameworkSetInteraction(Framework, 5, 3, &Interaction);
     return 1;
 }
@@ -729,7 +2492,7 @@ static UBOOL McdSphylPlaneRegisterInteraction(McdFramework* Framework)
 // 0x001b83d0
 static UBOOL McdSphylSphereRegisterInteraction(McdFramework* Framework)
 {
-    const McdInteraction Interaction = { nullptr, nullptr, McdSphylSphereUnknown8, nullptr, 0, 1, 0 };
+    const McdInteraction Interaction = { nullptr, nullptr, McdSphylSphereIntersect, nullptr, 0, 1, 0 };
     McdFrameworkSetInteraction(Framework, 5, 1, &Interaction);
     return 1;
 }
@@ -737,7 +2500,7 @@ static UBOOL McdSphylSphereRegisterInteraction(McdFramework* Framework)
 // 0x001b8700
 static UBOOL McdSphylSphylRegisterInteraction(McdFramework* Framework)
 {
-    const McdInteraction Interaction = { nullptr, nullptr, McdSphylSphylUnknown8, nullptr, 0, 1, 0 };
+    const McdInteraction Interaction = { nullptr, nullptr, McdSphylSphylIntersect, nullptr, 0, 1, 0 };
     McdFrameworkSetInteraction(Framework, 5, 5, &Interaction);
     return 1;
 }
@@ -745,7 +2508,7 @@ static UBOOL McdSphylSphylRegisterInteraction(McdFramework* Framework)
 // 0x001b9290
 static UBOOL McdSphylBoxRegisterInteraction(McdFramework* Framework)
 {
-    const McdInteraction Interaction = { nullptr, nullptr, McdSphylBoxUnknown8, nullptr, 0, 1, 0 };
+    const McdInteraction Interaction = { nullptr, nullptr, McdSphylBoxIntersect, nullptr, 0, 1, 0 };
     McdFrameworkSetInteraction(Framework, 5, 2, &Interaction);
     return 1;
 }
@@ -753,7 +2516,7 @@ static UBOOL McdSphylBoxRegisterInteraction(McdFramework* Framework)
 // 0x001ba2c0
 static UBOOL McdSphylCylinderRegisterInteraction(McdFramework* Framework)
 {
-    const McdInteraction Interaction = { nullptr, nullptr, McdSphylCylinderUnknown8, nullptr, 0, 1, 0 };
+    const McdInteraction Interaction = { nullptr, nullptr, McdSphylCylinderIntersect, nullptr, 0, 1, 0 };
     McdFrameworkSetInteraction(Framework, 5, 4, &Interaction);
     return 1;
 }
@@ -761,7 +2524,7 @@ static UBOOL McdSphylCylinderRegisterInteraction(McdFramework* Framework)
 // 0x001ba500
 static UBOOL McdSphylTriangleListRegisterInteraction(McdFramework* Framework)
 {
-    const McdInteraction Interaction = { nullptr, nullptr, McdSphylTriangleListUnknown8, nullptr, 0, 1, 0 };
+    const McdInteraction Interaction = { nullptr, nullptr, McdSphylTriangleListIntersect, nullptr, 0, 1, 0 };
     McdFrameworkSetInteraction(Framework, 5, 6, &Interaction);
     return 1;
 }
@@ -769,7 +2532,7 @@ static UBOOL McdSphylTriangleListRegisterInteraction(McdFramework* Framework)
 // 0x0018df20
 static UBOOL McdConvexMeshConvexMeshRegisterInteraction(McdFramework* Framework)
 {
-    const McdInteraction Interaction = { McdConvexUnknown0, McdConvexUnknown4, McdConvexUnknown8, nullptr, 0, 1, 0 };
+    const McdInteraction Interaction = { McdConvexHello, McdConvexGoodbye, McdConvexIntersect, nullptr, 0, 1, 0 };
     McdFrameworkSetInteraction(Framework, 7, 7, &Interaction);
     return 1;
 }
@@ -777,7 +2540,7 @@ static UBOOL McdConvexMeshConvexMeshRegisterInteraction(McdFramework* Framework)
 // 0x0018e0b0
 static UBOOL McdBoxConvexMeshRegisterInteraction(McdFramework* Framework)
 {
-    const McdInteraction Interaction = { McdConvexUnknown0, McdConvexUnknown4, McdConvexUnknown8, nullptr, 0, 1, 0 };
+    const McdInteraction Interaction = { McdConvexHello, McdConvexGoodbye, McdConvexIntersect, nullptr, 0, 1, 0 };
     McdFrameworkSetInteraction(Framework, 2, 7, &Interaction);
     return 1;
 }
@@ -785,7 +2548,7 @@ static UBOOL McdBoxConvexMeshRegisterInteraction(McdFramework* Framework)
 // 0x0018e010
 static UBOOL McdSphereConvexMeshRegisterInteraction(McdFramework* Framework)
 {
-    const McdInteraction Interaction = { McdConvexUnknown0, McdConvexUnknown4, McdConvexUnknown8, nullptr, 0, 1, 0 };
+    const McdInteraction Interaction = { McdConvexHello, McdConvexGoodbye, McdConvexIntersect, nullptr, 0, 1, 0 };
     McdFrameworkSetInteraction(Framework, 1, 7, &Interaction);
     return 1;
 }
@@ -793,7 +2556,7 @@ static UBOOL McdSphereConvexMeshRegisterInteraction(McdFramework* Framework)
 // 0x0018e060
 static UBOOL McdCylinderConvexMeshRegisterInteraction(McdFramework* Framework)
 {
-    const McdInteraction Interaction = { McdConvexUnknown0, McdConvexUnknown4, McdConvexUnknown8, nullptr, 0, 1, 0 };
+    const McdInteraction Interaction = { McdConvexHello, McdConvexGoodbye, McdConvexIntersect, nullptr, 0, 1, 0 };
     McdFrameworkSetInteraction(Framework, 4, 7, &Interaction);
     return 1;
 }
@@ -801,7 +2564,7 @@ static UBOOL McdCylinderConvexMeshRegisterInteraction(McdFramework* Framework)
 // 0x001b6c70
 static UBOOL McdConvexMeshTriangleListRegisterInteraction(McdFramework* Framework)
 {
-    const McdInteraction Interaction = { nullptr, nullptr, McdConvexMeshTriangleListUnknown8, nullptr, 0, 1, 0 };
+    const McdInteraction Interaction = { nullptr, nullptr, McdConvexMeshTriangleListIntersect, nullptr, 0, 1, 0 };
     McdFrameworkSetInteraction(Framework, 7, 6, &Interaction);
     McdFrameworkAddHook(Framework, McdConvexMeshTriangleListHook);
     return 1;
@@ -810,7 +2573,7 @@ static UBOOL McdConvexMeshTriangleListRegisterInteraction(McdFramework* Framewor
 // 0x0018df70
 static UBOOL McdConvexMeshPlaneRegisterInteraction(McdFramework* Framework)
 {
-    const McdInteraction Interaction = { McdConvexUnknown0, McdConvexUnknown4, McdConvexUnknown8, nullptr, 0, 1, 0 };
+    const McdInteraction Interaction = { McdConvexHello, McdConvexGoodbye, McdConvexIntersect, nullptr, 0, 1, 0 };
     McdFrameworkSetInteraction(Framework, 7, 3, &Interaction);
     return 1;
 }
@@ -818,7 +2581,7 @@ static UBOOL McdConvexMeshPlaneRegisterInteraction(McdFramework* Framework)
 // 0x0018dfc0
 static UBOOL McdSphylConvexMeshRegisterInteraction(McdFramework* Framework)
 {
-    const McdInteraction Interaction = { nullptr, nullptr, McdSphylConvexMeshUnknown8, nullptr, 0, 1, 0 };
+    const McdInteraction Interaction = { nullptr, nullptr, McdSphylConvexMeshIntersect, nullptr, 0, 1, 0 };
     McdFrameworkSetInteraction(Framework, 5, 7, &Interaction);
     return 1;
 }
@@ -903,7 +2666,7 @@ UBOOL McdConvexMeshRegisterInteractions(McdFramework* Framework)
 // 0x0018a7b0. an aggregate meets every type the same way.
 static UBOOL McdAggregateRegisterAllInteractions(McdFramework* Framework)
 {
-    const McdInteraction Interaction = { nullptr, nullptr, McdAggregateUnknown8, nullptr, 0, 1, 0 };
+    const McdInteraction Interaction = { nullptr, nullptr, McdAggregateIntersect, nullptr, 0, 1, 0 };
     for (INT i = 0; i < Framework->GeometryTypeCount; i++)
         McdFrameworkSetInteraction(Framework, 8, i, &Interaction);
     return 1;

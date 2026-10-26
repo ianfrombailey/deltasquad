@@ -202,6 +202,8 @@ public:
 
     DECLARE_FUNCTION(execIncrementRadiusTrapReferences)
     DECLARE_FUNCTION(execDecrementRadiusTrapReferences)
+
+#include "CppText/AActivateTrap.h"
 };
 
 class ABactaDispenser : public AActivateItem
@@ -361,6 +363,8 @@ public:
 
     DECLARE_FUNCTION(execMakeObsolete)
     DECLARE_FUNCTION(execMemberKilled)
+
+#include "CppText/ACTMarker.h"
 };
 
 class ACTPawn : public APawn
@@ -370,6 +374,8 @@ public:
     UClass* IdleInfoClass;
     FStringNoInit IdleInfoClassName;
     UClass* FootstepInfoClass;
+
+#include "CppText/ACTPawn.h"
 };
 
 class ACTPlayer : public APlayerController
@@ -431,6 +437,8 @@ public:
     DECLARE_FUNCTION(execRecall)
     DECLARE_FUNCTION(execToggleCautious)
     DECLARE_FUNCTION(execSetCommandedEnemy)
+
+#include "CppText/ACTSquadNative.h"
 };
 
 class ACTTeamInfo : public ATeamInfo
@@ -439,6 +447,8 @@ class ACTTeamInfo : public ATeamInfo
 public:
     alignas(4) BYTE RelationTowards[10];
     INT KillsBy[10];
+
+#include "CppText/ACTTeamInfo.h"
 };
 
 class AFactory : public AActor
@@ -490,6 +500,8 @@ public:
 
     DECLARE_FUNCTION(execClear)
     DECLARE_FUNCTION(execAddGoal)
+
+#include "CppText/UGoalQueue.h"
 };
 
 class UGoalObject : public UGoalQueue
@@ -502,6 +514,8 @@ public:
     BITFIELD : 0;
     BITFIELD TopLevel : 1;
     FLOAT Utility;
+
+#include "CppText/UGoalObject.h"
 };
 
 class UGOAL_ChangeAimTurn : public UGoalObject
@@ -595,6 +609,8 @@ public:
     FLOAT MaximumDistance;
     FVector PreviousLocation;
     FLOAT StuckTime;
+
+#include "CppText/UGOAL_Follow.h"
 };
 
 class UGOAL_FollowLink : public UGoalObject
@@ -638,6 +654,8 @@ public:
     BITFIELD bMatchOrientation : 1;
     BITFIELD bPathComplete : 1;
     BITFIELD bOverrideBlocked : 1;
+
+#include "CppText/UGOAL_Goto.h"
 };
 
 class UGOAL_GotoCautious : public UGoalObject
@@ -683,6 +701,8 @@ public:
     APawn* Other;
     INT Stage;
     BITFIELD bChangedCommandedEnemy : 1;
+
+#include "CppText/UGOAL_HealOther.h"
 };
 
 class UGOAL_JumpTo : public UGoalObject
@@ -745,6 +765,8 @@ public:
     BITFIELD bLoop : 1;
     BITFIELD DisableImpactAnims : 1;
     BITFIELD IsADodge : 1;
+
+#include "CppText/UGOAL_PlayAnim.h"
 };
 
 class UGOAL_PlaySound : public UGoalObject
@@ -773,6 +795,8 @@ class UGOAL_Sleep : public UGoalObject
     DECLARE_CLASS(UGOAL_Sleep, UGoalObject, 0x0, UObject)
 public:
     FLOAT Time;
+
+#include "CppText/UGOAL_Sleep.h"
 };
 
 class UGOAL_SquadFollow : public UGOAL_Follow

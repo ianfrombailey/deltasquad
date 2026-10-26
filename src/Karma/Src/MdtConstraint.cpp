@@ -29,6 +29,42 @@ namespace
         NOT_DECOMPILED(0x001ac5d0);
     }
 
+    // 0x001abbd0
+    void MdtFixedPathAddRows(void* Unknown1, MdtConstraint* Constraint, void* Unknown2)
+    {
+        NOT_DECOMPILED(0x001abbd0);
+    }
+
+    // 0x001ad970
+    void MdtAngular3AddRows(void* Unknown1, MdtConstraint* Constraint, void* Unknown2)
+    {
+        NOT_DECOMPILED(0x001ad970);
+    }
+
+    // 0x001af280
+    void MdtConeLimitAddRows(void* Unknown1, MdtConstraint* Constraint, void* Unknown2)
+    {
+        NOT_DECOMPILED(0x001af280);
+    }
+
+    // 0x001aff60
+    void MdtRPROJointAddRows(void* Unknown1, MdtConstraint* Constraint, void* Unknown2)
+    {
+        NOT_DECOMPILED(0x001aff60);
+    }
+
+    // 0x001a8330
+    void MdtContactAddRows(void* Unknown1, MdtConstraint* Constraint, void* Unknown2)
+    {
+        NOT_DECOMPILED(0x001a8330);
+    }
+
+    // 0x001a8b60
+    void MdtContactGroupAddRows(void* Unknown1, MdtConstraint* Constraint, void* Unknown2)
+    {
+        NOT_DECOMPILED(0x001a8b60);
+    }
+
     // 0x00165fe0. bodies only change while the constraint is disabled.
     void MdtConstraintSetBodiesDefault(MdtConstraint* Constraint, MdtBody* Body1, MdtBody* Body2)
     {
@@ -90,11 +126,11 @@ void MdtConstraintReset(MdtConstraint* Constraint)
     Constraint->UnknownB8 = -1;
     Constraint->UnknownB4 = -1;
     Constraint->Flags = 0;
-    Constraint->Unknown50 = 0;
+    Constraint->UserData = nullptr;
     for (INT i = 0; i < 4; i++)
     {
-        Constraint->Unknown68[i] = 0.f;
-        Constraint->Unknown78[i] = 0.f;
+        Constraint->Force[0][i] = 0.f;
+        Constraint->Force[1][i] = 0.f;
         Constraint->Unknown88[i] = 0.f;
         Constraint->Unknown98[i] = 0.f;
     }
@@ -166,8 +202,8 @@ void MdtConstraintDestroy(MdtConstraint* Constraint)
     if (Constraint->Flags & 1)
         MdtConstraintDisable(Constraint);
     MdtWorld* World = Constraint->World;
-    if (Constraint->Type == 5 && World->Unknown1D4)
-        World->Unknown1D4(Constraint);
+    if (Constraint->Type == 5 && World->ContactGroupDestroyCB)
+        World->ContactGroupDestroyCB(reinterpret_cast<MdtContactGroup*>(Constraint));
     Constraint->Type = -1;
     MePools.PutStruct(&World->ConstraintPool, Constraint);
 }
@@ -182,6 +218,20 @@ void MdtConstraintSetBodies(MdtConstraint* Constraint, MdtBody* Body1, MdtBody* 
 MdtBody* MdtConstraintGetBody(MdtConstraint* Constraint, INT Index)
 {
     return Constraint->Body[Index];
+}
+
+// 0x00165a10. body 1's frame position in the world.
+void MdtConstraintGetPosition(MdtConstraint* Constraint, FLOAT* Position)
+{
+    MdtConvertPositionVector(Constraint->Body[1], Constraint->Frame[1].Pos, nullptr, Position);
+}
+
+// 0x00165990
+void MdtConstraintGetForce(MdtConstraint* Constraint, INT Index, FLOAT* Force)
+{
+    Force[0] = Constraint->Force[Index][0];
+    Force[1] = Constraint->Force[Index][1];
+    Force[2] = Constraint->Force[Index][2];
 }
 
 // 0x00165bf0. a position in the body's frame, made relative to its center of mass.
@@ -307,10 +357,22 @@ void MdtSingleLimitSetStop(MdtSingleLimit* Limit, FLOAT Stop)
     Limit->Stop = Stop;
 }
 
+// 0x00184c10
+FLOAT MdtSingleLimitGetStop(MdtSingleLimit* Limit)
+{
+    return Limit->Stop;
+}
+
 // 0x00184c30
 void MdtSingleLimitSetStiffness(MdtSingleLimit* Limit, FLOAT Stiffness)
 {
     Limit->Stiffness = Stiffness >= 0.f ? Stiffness : -Stiffness;
+}
+
+// 0x00184c60
+void MdtSingleLimitSetDamping(MdtSingleLimit* Limit, FLOAT Damping)
+{
+    Limit->Damping = Damping >= 0.f ? Damping : -Damping;
 }
 
 // ---------------------------------------------------------------------------------------------- joint types
@@ -407,6 +469,18 @@ MdtSkeletal* MdtConstraintDCastSkeletal(MdtConstraint* Constraint)
     return Constraint->Type == 9 ? reinterpret_cast<MdtSkeletal*>(Constraint) : nullptr;
 }
 
+// 0x00188330. name guessed: the constraint if it is a contact (type 4).
+MdtConstraint* MdtConstraintDCastContact(MdtConstraint* Constraint)
+{
+    return Constraint->Type == 4 ? Constraint : nullptr;
+}
+
+// 0x00184610. name guessed: the constraint if it is a contact group (type 5).
+MdtConstraint* MdtConstraintDCastContactGroup(MdtConstraint* Constraint)
+{
+    return Constraint->Type == 5 ? Constraint : nullptr;
+}
+
 // 0x00184b90
 MdtLimit* MdtHingeGetLimit(MdtHinge* Hinge)
 {
@@ -423,6 +497,18 @@ void MdtSkeletalSetConeType(MdtSkeletal* Joint, INT Type)
 void MdtSkeletalSetTwistType(MdtSkeletal* Joint, INT Type)
 {
     Joint->TwistType = Type;
+}
+
+// 0x00184960
+FLOAT MdtSkeletalGetConeHalfAngleX(MdtSkeletal* Joint)
+{
+    return acosf(Joint->CosConeHalfAngleX) * 2.f;
+}
+
+// 0x00184980
+FLOAT MdtSkeletalGetConeHalfAngleY(MdtSkeletal* Joint)
+{
+    return acosf(Joint->CosConeHalfAngleY) * 2.f;
 }
 
 // 0x001849c0. angles are full angles; the joint keeps the cosine of half.
@@ -455,7 +541,7 @@ void MdtSkeletalSetConeDamping(MdtSkeletal* Joint, FLOAT Damping)
     Joint->ConeDamping = Damping;
 }
 
-// 0x00188560
+// 0x00188560, the same code as MdtContactSetPenetration
 void MdtSkeletalSetTwistStiffness(MdtSkeletal* Joint, FLOAT Stiffness)
 {
     Joint->TwistStiffness = Stiffness;
@@ -465,4 +551,417 @@ void MdtSkeletalSetTwistStiffness(MdtSkeletal* Joint, FLOAT Stiffness)
 void MdtSkeletalSetTwistDamping(MdtSkeletal* Joint, FLOAT Damping)
 {
     Joint->TwistDamping = Damping;
+}
+
+namespace
+{
+    // 0x0018e520
+    void MdtFixedPathReset(MdtFixedPath* Joint)
+    {
+        if (MdtConstraintIsEnabled(&Joint->Base))
+            MdtConstraintDisable(&Joint->Base);
+        for (INT i = 0; i < 3; i++)
+        {
+            Joint->Unknown160[i] = 0.f;
+            Joint->Unknown160[3 + i] = 0.f;
+            Joint->Velocity[0][i] = 0.f;
+            Joint->Velocity[1][i] = 0.f;
+        }
+        MdtConstraintReset(&Joint->Base);
+    }
+}
+
+// 0x0018e560
+MdtFixedPath* MdtFixedPathCreate(MdtWorld* World)
+{
+    MdtConstraint* Constraint = MdtConstraintCreate(World);
+    if (!Constraint)
+        return nullptr;
+    Constraint->Type = 6;
+    Constraint->AddRows = MdtFixedPathAddRows;
+    Constraint->MaxRows = 3;
+    Constraint->SetBodies = MdtConstraintSetBodiesDefault;
+    Constraint->SetAxis = MdtConstraintSetAxisDefault;
+    MdtFixedPath* Joint = reinterpret_cast<MdtFixedPath*>(Constraint);
+    MdtFixedPathReset(Joint);
+    return Joint;
+}
+
+namespace
+{
+    // 0x0018d740. the default, then the primary axis is the first body's x axis.
+    void MdtAngular3SetBodies(MdtConstraint* Constraint, MdtBody* Body1, MdtBody* Body2)
+    {
+        MdtConstraintSetBodiesDefault(Constraint, Body1, Body2);
+        FLOAT TM[16];
+        MdtBodyGetTransform(Body1, TM);
+        // 0x00165c60 calls the constraint's SetAxis; the xbox passes null for a constraint of another type
+        Constraint->SetAxis(Constraint, TM[0], TM[1], TM[2]);
+    }
+
+    // 0x0018d800
+    void MdtAngular3Reset(MdtAngular3* Joint)
+    {
+        if (MdtConstraintIsEnabled(&Joint->Base))
+            MdtConstraintDisable(&Joint->Base);
+        Joint->Base.UnknownB8 = 0;
+        Joint->Base.UnknownB4 = 0;
+        Joint->Unknown160 = 0;
+        Joint->Unknown164 = FLT_MAX;
+        Joint->Unknown168 = FLT_MAX;
+        MdtConstraintReset(&Joint->Base);
+    }
+
+    // 0x00185350
+    void MdtConeLimitReset(MdtConeLimit* Joint)
+    {
+        if (MdtConstraintIsEnabled(&Joint->Base))
+            MdtConstraintDisable(&Joint->Base);
+        Joint->Unknown160 = 3.14159265f;
+        Joint->Unknown164 = -1.f;
+        Joint->Unknown168 = FLT_MAX;
+        Joint->Unknown16C = FLT_MAX;
+        MdtConstraintReset(&Joint->Base);
+    }
+
+    // 0x00197c70
+    void MdtRPROJointReset(MdtRPROJoint* Joint)
+    {
+        if (MdtConstraintIsEnabled(&Joint->Base))
+            MdtConstraintDisable(&Joint->Base);
+        Joint->Unknown1A4[0] = 1.f;
+        Joint->Unknown174[0] = 1.f;
+        Joint->Unknown160[0] = 1.f;
+        Joint->Unknown184 = 0.f;
+        Joint->Unknown170 = 0.f;
+        for (INT i = 0; i < 3; i++)
+        {
+            Joint->Unknown1A4[1 + i] = 0.f;
+            Joint->Unknown1B4[i] = 0.f;
+            Joint->Unknown174[1 + i] = 0.f;
+            Joint->Unknown160[1 + i] = 0.f;
+            Joint->Unknown188[i] = 0.f;
+            Joint->Unknown198[i] = 0.f;
+        }
+        for (INT i = 0; i < 6; i++)
+            Joint->Unknown1C0[i] = FLT_MAX;
+        MdtConstraintReset(&Joint->Base);
+    }
+}
+
+// 0x0018d850
+MdtAngular3* MdtAngular3Create(MdtWorld* World)
+{
+    MdtConstraint* Constraint = MdtConstraintCreate(World);
+    if (!Constraint)
+        return nullptr;
+    Constraint->Type = 12;
+    Constraint->AddRows = MdtAngular3AddRows;
+    Constraint->MaxRows = 3;
+    Constraint->SetBodies = MdtAngular3SetBodies;
+    Constraint->SetAxis = MdtConstraintSetAxisDefault;
+    MdtAngular3* Joint = reinterpret_cast<MdtAngular3*>(Constraint);
+    MdtAngular3Reset(Joint);
+    return Joint;
+}
+
+// 0x001853a0
+MdtConeLimit* MdtConeLimitCreate(MdtWorld* World)
+{
+    MdtConstraint* Constraint = MdtConstraintCreate(World);
+    if (!Constraint)
+        return nullptr;
+    Constraint->Type = 15;
+    Constraint->AddRows = MdtConeLimitAddRows;
+    Constraint->MaxRows = 1;
+    Constraint->SetBodies = MdtConstraintSetBodiesDefault;
+    Constraint->SetAxis = MdtConstraintSetAxisDefault;
+    MdtConeLimit* Joint = reinterpret_cast<MdtConeLimit*>(Constraint);
+    MdtConeLimitReset(Joint);
+    return Joint;
+}
+
+// 0x00197d00
+MdtRPROJoint* MdtRPROJointCreate(MdtWorld* World)
+{
+    MdtConstraint* Constraint = MdtConstraintCreate(World);
+    if (!Constraint)
+        return nullptr;
+    Constraint->Type = 7;
+    Constraint->AddRows = MdtRPROJointAddRows;
+    Constraint->MaxRows = 6;
+    Constraint->SetBodies = MdtConstraintSetBodiesDefault;
+    Constraint->SetAxis = MdtConstraintSetAxisDefault;
+    MdtRPROJoint* Joint = reinterpret_cast<MdtRPROJoint*>(Constraint);
+    MdtRPROJointReset(Joint);
+    return Joint;
+}
+
+// 0x0018e4d0
+MdtFixedPath* MdtConstraintDCastFixedPath(MdtConstraint* Constraint)
+{
+    return Constraint->Type == 6 ? reinterpret_cast<MdtFixedPath*>(Constraint) : nullptr;
+}
+
+// 0x0018e4f0
+void MdtFixedPathSetVelocity(MdtFixedPath* Joint, INT Index, FLOAT X, FLOAT Y, FLOAT Z)
+{
+    FLOAT* Velocity = Joint->Velocity[Index ? 1 : 0];
+    Velocity[0] = X;
+    Velocity[1] = Y;
+    Velocity[2] = Z;
+}
+
+// ---------------------------------------------------------------------------------------------- contacts
+
+// 0x00165fc0. the key only changes while the constraint is disabled.
+void MdtConstraintSetSortKey(MdtConstraint* Constraint, INT Key)
+{
+    if (!(Constraint->Flags & 1))
+        Constraint->Key = Key;
+}
+
+namespace
+{
+    // 0x00188620
+    void MdtContactReset(MdtContact* Contact)
+    {
+        if (MdtConstraintIsEnabled(&Contact->Base))
+            MdtConstraintDisable(&Contact->Base);
+        Contact->Penetration = 0.f;
+        for (INT i = 0; i < 3; i++)
+        {
+            Contact->Position[i] = 0.f;
+            Contact->Normal[i] = 0.f;
+            Contact->Direction[i] = 0.f;
+            Contact->Velocity[i] = 0.f;
+        }
+        Contact->Direction[0] = 1.f;
+        Contact->Normal[1] = 1.f;
+        Contact->Next = nullptr;
+        Contact->Prev = nullptr;
+        Contact->Group = nullptr;
+        Contact->Unknown1E8 = FLT_MAX;
+        MdtContactParamsReset(&Contact->Params);
+        MdtConstraintReset(&Contact->Base);
+    }
+
+    // 0x00184680. adds the contact to the end of the group's list.
+    void MdtContactGroupAppendContact(MdtContactGroup* Group, MdtContact* Contact)
+    {
+        if (!Group->First)
+        {
+            Group->Last = Contact;
+            Group->First = Contact;
+            Contact->Prev = nullptr;
+            Contact->Next = nullptr;
+        }
+        else
+        {
+            Contact->Prev = Group->Last;
+            Group->Last->Next = Contact;
+            Group->Last = Contact;
+        }
+        Contact->Group = Group;
+        Group->Count++;
+    }
+
+    // 0x001846f0
+    void MdtContactGroupRemoveContact(MdtContactGroup* Group, MdtContact* Contact)
+    {
+        if (Group->First == Contact)
+            Group->First = Contact->Next;
+        else
+            Contact->Prev->Next = Contact->Next;
+        if (Group->Last == Contact)
+            Group->Last = Contact->Prev;
+        else
+            Contact->Next->Prev = Contact->Prev;
+        Contact->Prev = nullptr;
+        Contact->Next = nullptr;
+        Contact->Group = nullptr;
+        Group->Count--;
+    }
+}
+
+// 0x001886a0
+MdtContact* MdtContactCreate(MdtWorld* World)
+{
+    MdtConstraint* Constraint = MdtConstraintCreate(World);
+    if (!Constraint)
+        return nullptr;
+    MdtContact* Contact = reinterpret_cast<MdtContact*>(Constraint);
+    Constraint->Type = 4;
+    Constraint->AddRows = MdtContactAddRows;
+    Constraint->MaxRows = 3;
+    Contact->Next = nullptr;
+    Contact->Prev = nullptr;
+    Constraint->SetBodies = MdtConstraintSetBodiesDefault;
+    Constraint->SetAxis = MdtConstraintSetAxisDefault;
+    MdtContactReset(Contact);
+    return Contact;
+}
+
+// 0x00188350, shared with MdtBodyGetPosition
+void MdtContactGetPosition(MdtContact* Contact, FLOAT* Position)
+{
+    Position[0] = Contact->Position[0];
+    Position[1] = Contact->Position[1];
+    Position[2] = Contact->Position[2];
+}
+
+// 0x00188380
+void MdtContactGetNormal(MdtContact* Contact, FLOAT* Normal)
+{
+    Normal[0] = Contact->Normal[0];
+    Normal[1] = Contact->Normal[1];
+    Normal[2] = Contact->Normal[2];
+}
+
+// 0x001883b0
+FLOAT MdtContactGetPenetration(MdtContact* Contact)
+{
+    return Contact->Penetration;
+}
+
+// 0x001883f0
+MdtContactParams* MdtContactGetParams(MdtContact* Contact)
+{
+    return &Contact->Params;
+}
+
+// 0x001885a0
+void MdtContactSetVelocity(MdtContact* Contact, FLOAT X, FLOAT Y, FLOAT Z)
+{
+    Contact->Velocity[0] = X;
+    Contact->Velocity[2] = Z;
+    Contact->Velocity[1] = Y;
+    if (Contact->Velocity[2] * Contact->Velocity[2] + Contact->Velocity[1] * Contact->Velocity[1]
+        + Contact->Velocity[0] * Contact->Velocity[0] > 1e-12f)
+        Contact->Params.Options |= 0x100;
+    else
+        Contact->Params.Options &= ~0x100;
+}
+
+// 0x00188530
+void MdtContactSetNormal(MdtContact* Contact, FLOAT X, FLOAT Y, FLOAT Z)
+{
+    Contact->Normal[0] = X;
+    Contact->Normal[1] = Y;
+    Contact->Normal[2] = Z;
+}
+
+// 0x00188500
+void MdtContactSetPosition(MdtContact* Contact, FLOAT X, FLOAT Y, FLOAT Z)
+{
+    Contact->Position[0] = X;
+    Contact->Position[1] = Y;
+    Contact->Position[2] = Z;
+}
+
+// 0x00188560
+void MdtContactSetPenetration(MdtContact* Contact, FLOAT Penetration)
+{
+    Contact->Penetration = Penetration;
+}
+
+// 0x00188580
+void MdtContactSetParams(MdtContact* Contact, const MdtContactParams* Params)
+{
+    Contact->Params = *Params;
+}
+
+// 0x00188400
+MdtContact* MdtContactGetNext(MdtContact* Contact)
+{
+    return Contact->Next;
+}
+
+// 0x00184830. destroys every contact.
+void MdtContactGroupReset(MdtContactGroup* Group)
+{
+    if (MdtConstraintIsEnabled(&Group->Base))
+        MdtConstraintDisable(&Group->Base);
+    for (MdtContact* Contact = Group->First; Contact;)
+    {
+        if (MdtConstraintIsEnabled(&Contact->Base))
+            MdtConstraintDisable(&Contact->Base);
+        MdtContact* Next = MdtContactGetNext(Contact);
+        MdtConstraintDestroy(&Contact->Base);
+        Contact = Next;
+    }
+    MdtConstraintReset(&Group->Base);
+    Group->First = nullptr;
+    Group->Last = nullptr;
+    Group->Count = 0;
+    Group->Swapped = 0;
+    Group->Unknown170 = 0;
+    Group->Pair = nullptr;
+}
+
+// 0x001848d0
+MdtContactGroup* MdtContactGroupCreate(MdtWorld* World)
+{
+    MdtConstraint* Constraint = MdtConstraintCreate(World);
+    if (!Constraint)
+        return nullptr;
+    MdtContactGroup* Group = reinterpret_cast<MdtContactGroup*>(Constraint);
+    Constraint->Type = 5;
+    Constraint->AddRows = MdtContactGroupAddRows;
+    Constraint->MaxRows = 0;
+    Constraint->SetBodies = MdtConstraintSetBodiesDefault;
+    Constraint->SetAxis = MdtConstraintSetAxisDefault;
+    Group->First = nullptr;
+    Group->Last = nullptr;
+    MdtContactGroupReset(Group);
+    return Group;
+}
+
+// 0x00184660
+INT MdtContactGroupGetCount(MdtContactGroup* Group)
+{
+    return Group->Count;
+}
+
+// 0x00184630
+MdtContact* MdtContactGroupGetFirstContact(MdtContactGroup* Group)
+{
+    return Group->First;
+}
+
+// 0x00184670
+MdtContact* MdtContactGroupGetNextContact(MdtContactGroup* Group, MdtContact* Contact)
+{
+    return Contact->Next;
+}
+
+// 0x00184650. name guessed.
+UBOOL MdtContactGroupIsSwapped(MdtContactGroup* Group)
+{
+    return Group->Swapped;
+}
+
+// 0x001845f0. name guessed.
+void MdtContactGroupSetPair(MdtContactGroup* Group, McdModelPair* Pair)
+{
+    Group->Pair = Pair;
+}
+
+// 0x00184780. a new contact between the group's bodies at the end of its list.
+MdtContact* MdtContactGroupCreateContact(MdtContactGroup* Group)
+{
+    MdtContact* Contact = MdtContactCreate(Group->Base.World);
+    if (Contact)
+    {
+        MdtContactGroupAppendContact(Group, Contact);
+        MdtConstraintSetBodies(&Contact->Base, Group->Base.Body[0], Group->Base.Body[1]);
+    }
+    return Contact;
+}
+
+// 0x001847c0
+void MdtContactGroupDestroyContact(MdtContactGroup* Group, MdtContact* Contact)
+{
+    MdtContactGroupRemoveContact(Group, Contact);
+    MdtConstraintDestroy(&Contact->Base);
 }

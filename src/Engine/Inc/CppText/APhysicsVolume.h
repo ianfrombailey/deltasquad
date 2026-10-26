@@ -1,3 +1,12 @@
+    // 0x00113506
+    void eventPhysicsChangedFor(AActor* ChangedActor)
+    {
+        if (IsProbing(FName(NAME_PhysicsChangedFor)))
+        {
+            struct { AActor* ChangedActor; } Parms{ChangedActor};
+            ProcessEvent(FindFunctionChecked(FName(NAME_PhysicsChangedFor)), &Parms);
+        }
+    }
     // 0x00129884
     void eventActorEnteredVolume(AActor* Other)
     {

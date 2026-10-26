@@ -147,12 +147,15 @@ CPP_MEMBER_TYPES = {('Texture', 'Mips'): 'TArrayNoInit<FMipmap>', ('Sound', 'Dat
                     ('Actor', 'OctreeNodes'): 'TArrayNoInit<FOctreeNode*>',
                     ('Actor', 'Projectors'): 'TArrayNoInit<FProjectorRenderInfo*>',
                     ('Actor', 'StaticMeshProjectors'): 'TArrayNoInit<FStaticMeshProjectorRenderInfo*>',
+                    ('Projector', 'RenderInfo'): 'FProjectorRenderInfo*',
                     ('Actor', 'ActorRenderData'): 'FActorRenderData*', ('Actor', 'LightRenderData'): 'FLightRenderData*',
                     ('TerrainInfo', 'SelectedVertices'): 'TArrayNoInit<FSelectedTerrainVertex>',
                     ('TerrainInfo', 'RenderCombinations'): 'TArrayNoInit<FTerrainRenderCombination>',
                     ('TerrainInfo', 'VertexStreams'): 'TArrayNoInit<FTerrainVertexStream>',
                     ('TerrainInfo', 'OldHeightmap'): 'TArrayNoInit<_WORD>',
-                    ('KarmaParamsCollision', 'KarmaData'): 'McdModel*'}
+                    ('KarmaParamsCollision', 'KarmaData'): 'McdModel*', ('KarmaParams', 'KAng3'): 'MdtConstraint*',
+                    ('KarmaParams', 'KTriList'): 'KarmaTriListData*',
+                    ('KConstraint', 'KConstraintData'): 'MdtConstraint*'}
 
 # hand-written headers with the C++ types those members use, by package
 CPP_TYPE_HEADERS = {'Engine': ['UnTex.h', 'UnFont.h', 'UnStaticMesh.h', 'UnSkeletalMesh.h', 'UnModel.h', 'UnKarma.h', 'UnURL.h',

@@ -5,6 +5,7 @@
 
 class UEngine;
 class UCubemapManager;
+class UAudioSubsystem;
 class UGlobalTempObjects;
 
 // a value of the second map in FStatGraph; its fields are not known yet
@@ -171,6 +172,8 @@ extern FMemCache           GCache;
 extern UEngine*            GEngine;
 // 0x0046211c
 extern UCubemapManager*    GCubemapManager;
+// 0x00461950. name invented. set by the xbox audio subsystem; null on the server.
+extern UAudioSubsystem*    GAudioSubsystem;
 // 0x004ab4b4
 extern FStatGraph*         GStatGraph;
 // 0x0049f8c8

@@ -3,18 +3,6 @@
 
 #include "CTGameClasses.h"
 
-// 0x001ff5d0
-void AActivateTrap::execIncrementRadiusTrapReferences(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x001ff5d0);
-}
-
-// 0x001ff5fd
-void AActivateTrap::execDecrementRadiusTrapReferences(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x001ff5fd);
-}
-
 // 0x001ff62a
 void ACTBot::execMaxAimError(FFrame& Stack, RESULT_DECL)
 {
@@ -25,18 +13,6 @@ void ACTBot::execMaxAimError(FFrame& Stack, RESULT_DECL)
 void ACTBot::execAssignToSquad(FFrame& Stack, RESULT_DECL)
 {
     NOT_DECOMPILED(0x00207632);
-}
-
-// 0x0020f8b9
-void ACTBot::execForceState(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x0020f8b9);
-}
-
-// 0x002076a6
-void ACTBot::execUnForceState(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x002076a6);
 }
 
 // 0x001ff65d
@@ -57,12 +33,6 @@ void ACTBot::execSuggestEnemy(FFrame& Stack, RESULT_DECL)
     NOT_DECOMPILED(0x001ff6e9);
 }
 
-// 0x0020cef2
-void ACTBot::execAddScriptedGotoGoal(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x0020cef2);
-}
-
 // 0x0020d07c
 void ACTBot::execAddScriptedShootGoal(FFrame& Stack, RESULT_DECL)
 {
@@ -79,12 +49,6 @@ void ACTBot::execBeginPawnRevive(FFrame& Stack, RESULT_DECL)
 void ACTBot::execAdjustAim(FFrame& Stack, RESULT_DECL)
 {
     NOT_DECOMPILED(0x00208276);
-}
-
-// 0x001ffa66
-void ACTMarker::execMakeObsolete(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x001ffa66);
 }
 
 // 0x00202273
@@ -109,18 +73,6 @@ void ACTPlayer::execSelectTargetType(FFrame& Stack, RESULT_DECL)
 void ACTSquadNative::execCompleteWaitFor(FFrame& Stack, RESULT_DECL)
 {
     NOT_DECOMPILED(0x00205471);
-}
-
-// 0x00205a59
-void ACTSquadNative::execUpdate(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x00205a59);
-}
-
-// 0x001ff7bc
-void ACTSquadNative::execUpdateVoice(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x001ff7bc);
 }
 
 // 0x001ff80e

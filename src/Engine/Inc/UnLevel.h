@@ -26,8 +26,9 @@ enum ELevelTick
 // the latent actions a state frame can wait in; each is the index of the native that polls it
 enum EPollSlotType
 {
-    EPOLL_Sleep      = 384,
-    EPOLL_FinishAnim = 385,
+    EPOLL_FinishInterpolation = 302,
+    EPOLL_Sleep               = 384,
+    EPOLL_FinishAnim          = 385,
 };
 
 // the net code's callbacks into a level or pending level
@@ -55,11 +56,12 @@ struct FCheckResult
     FLOAT         Time;
     INT           Item;
     UMaterial*    Material;
-    BYTE          Unknown30;
+    // the surface type that was hit: the actor's, its static mesh's, the material's or the zone's
+    BYTE          TypeOfMaterial;
 
     explicit FCheckResult(FLOAT InTime = 1.f)
         : Next(nullptr), Actor(nullptr), Location(0.f, 0.f, 0.f), Normal(0.f, 0.f, 0.f), Primitive(nullptr), Time(InTime),
-          Item(INDEX_NONE), Material(nullptr), Unknown30(0) {}
+          Item(INDEX_NONE), Material(nullptr), TypeOfMaterial(0) {}
 
     FCheckResult* GetNext() const { return Next; }
 };
@@ -72,13 +74,13 @@ public:
     virtual void Tick() = 0;
     virtual void AddActor(AActor* Actor) = 0;
     virtual void RemoveActor(AActor* Actor) = 0;
-    virtual FCheckResult* ActorLineCheck() = 0;
+    virtual FCheckResult* ActorLineCheck(FMemStack& Mem, const FVector& End, const FVector& Start, const FVector& Extent, DWORD TraceFlags, DWORD ExtraNodeFlags, AActor* SourceActor) = 0;
     virtual FCheckResult* ActorPointCheck(FMemStack& Mem, const FVector& Location, const FVector& Extent, DWORD TraceFlags,
         DWORD ExtraNodeFlags, UBOOL bSingleResult) = 0;
-    virtual FCheckResult* ActorRadiusCheck() = 0;
+    virtual FCheckResult* ActorRadiusCheck(FMemStack& Mem, const FVector& Location, FLOAT Radius, DWORD ExtraNodeFlags, UClass* Class) = 0;
     virtual FCheckResult* ActorEncroachmentCheck(FMemStack& Mem, AActor* Actor, const FVector& Location, const FRotator& Rotation,
         DWORD TraceFlags, DWORD ExtraNodeFlags) = 0;
-    virtual FCheckResult* ActorOverlapCheck() = 0;
+    virtual FCheckResult* ActorOverlapCheck(FMemStack& Mem, AActor* Actor, const FBox* Box, UBOOL bBlockKarma) = 0;
     virtual void CheckActorNotReferenced(AActor* Actor) = 0;
     virtual void CheckIsEmpty() = 0;
     virtual void CheckActorLocations(ULevel* Level) = 0;
@@ -115,8 +117,17 @@ public:
     void Serialize(FArchive& Ar);
     // 0x001d0e6b
     void ActorPointCheck(FCollisionOctree* Octree, const FPlane* Bounds);
+    // 0x001d1137
+    void ActorRadiusCheck(FCollisionOctree* Octree, const FPlane* Bounds, UClass* Class);
     // 0x001d0b64
     void ActorEncroachmentCheck(FCollisionOctree* Octree, const FPlane* Bounds);
+    // 0x001d13e6
+    void ActorOverlapCheck(FCollisionOctree* Octree, const FPlane* Bounds);
+    // 0x001d005b. walks the ray through the children in hit order, using each node's entry and exit times per axis.
+    void ActorZeroExtentLineCheck(FCollisionOctree* Octree, FLOAT tx0, FLOAT ty0, FLOAT tz0, FLOAT tx1, FLOAT ty1, FLOAT tz1,
+        const FPlane* Bounds);
+    // 0x001d07a4. walks every child the swept box touches.
+    void ActorNonZeroExtentLineCheck(FCollisionOctree* Octree, const FPlane* Bounds);
 
 private:
     // 0x001d2618. a full node splits into children and filters its actors again.
@@ -133,16 +144,28 @@ public:
     // the current check's state; parts only other checks use are not known yet
     FCheckResult* ChkResult;
     FMemStack*    ChkMem;
-    INT           Unknown14[3];
-    FVector       ChkLocation;
-    INT           Unknown2C[9];
+    FVector       ChkEnd;
+    // the line check's start, or the point check's location
+    FVector       ChkStart;
+    INT           Unknown2C[3];
+    FVector       ChkDir;
+    FVector       ChkOneOverDir;
     FVector       ChkExtent;
     DWORD         ChkTraceFlags;
     DWORD         ChkExtraNodeFlags;
     AActor*       ChkActor;
-    INT           Unknown68;
+    // the radius check's radius squared
+    FLOAT         ChkRadiusSquared;
     FBox          ChkBox;
-    INT           Unknown88[7];
+    // an overlap check only finds actors that block karma
+    UBOOL         ChkBlockKarma;
+    // the zero extent line check's nearest hit so far
+    FCheckResult* ChkFirstResult;
+    // the ray start mirrored so every direction component is positive, the axes the ray is parallel to
+    // and the mirrored axes (4 X, 2 Y, 1 Z)
+    FVector       RayOrigin;
+    INT           ParallelAxes;
+    INT           NodeTransform;
     INT           UnknownA4[27];
 
     // 0x001d1957
@@ -156,15 +179,18 @@ public:
     void AddActor(AActor* Actor) override;
     // 0x001d2042
     void RemoveActor(AActor* Actor) override;
-    FCheckResult* ActorLineCheck() override;
+    // 0x001d1a75
+    FCheckResult* ActorLineCheck(FMemStack& Mem, const FVector& End, const FVector& Start, const FVector& Extent, DWORD TraceFlags, DWORD ExtraNodeFlags, AActor* SourceActor) override;
     // 0x001d161c
     FCheckResult* ActorPointCheck(FMemStack& Mem, const FVector& Location, const FVector& Extent, DWORD TraceFlags,
         DWORD ExtraNodeFlags, UBOOL bSingleResult) override;
-    FCheckResult* ActorRadiusCheck() override;
+    // 0x001d16f4. the actors of Class whose box centre is within Radius of Location.
+    FCheckResult* ActorRadiusCheck(FMemStack& Mem, const FVector& Location, FLOAT Radius, DWORD ExtraNodeFlags, UClass* Class) override;
     // 0x001d17ba. the actors that Actor would overlap at Location and Rotation.
     FCheckResult* ActorEncroachmentCheck(FMemStack& Mem, AActor* Actor, const FVector& Location, const FRotator& Rotation,
         DWORD TraceFlags, DWORD ExtraNodeFlags) override;
-    FCheckResult* ActorOverlapCheck() override;
+    // 0x001d186c. the actors whose boxes overlap Box, other than Actor.
+    FCheckResult* ActorOverlapCheck(FMemStack& Mem, AActor* Actor, const FBox* Box, UBOOL bBlockKarma) override;
     // 0x0005ec28
     void CheckActorNotReferenced(AActor* Actor) override {}
     // 0x001d1f4d

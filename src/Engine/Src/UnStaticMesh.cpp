@@ -58,6 +58,120 @@ UBOOL UPrimitive::PointCheck(FCheckResult& Result, AActor* Owner, const FVector&
     return 0;
 }
 
+// the line is clipped against the cylinder's top and bottom, then its side
+UBOOL UPrimitive::LineCheck(FCheckResult& Result, AActor* Owner, const FVector& End, const FVector& Start, const FVector& Extent, DWORD ExtraNodeFlags, DWORD TraceFlags)
+{
+    Result.Time = 1.f;
+    if (!Owner)
+        return 1;
+    const FLOAT RadiusX = Extent.X + Owner->CollisionRadius;
+    const FLOAT RadiusY = Extent.Y + Owner->CollisionRadius;
+    const FLOAT Height = Extent.Z + Owner->CollisionHeight;
+    const FVector& Center = Owner->Location;
+    // both ends past the same side of the box miss
+    if ((Start.X > Center.X + RadiusX && End.X > Center.X + RadiusX) || (Start.X < Center.X - RadiusX && End.X < Center.X - RadiusX)
+        || (Start.Y > Center.Y + RadiusY && End.Y > Center.Y + RadiusY) || (Start.Y < Center.Y - RadiusY && End.Y < Center.Y - RadiusY))
+        return 1;
+    const FLOAT Top = Center.Z + Height;
+    const FLOAT Bottom = Center.Z - Height;
+    if ((Start.Z > Top && End.Z > Top) || (Start.Z < Bottom && End.Z < Bottom))
+        return 1;
+
+    FLOAT T0 = 0.f;
+    FLOAT T1 = 1.f;
+    if (Start.Z <= Top || End.Z >= Top)
+    {
+        if (Start.Z < Top && Top < End.Z)
+        {
+            const FLOAT T = (Top - Start.Z) / (End.Z - Start.Z);
+            if (T < T1)
+                T1 = T;
+        }
+    }
+    else
+    {
+        const FLOAT T = (Top - Start.Z) / (End.Z - Start.Z);
+        if (T > 0.f)
+        {
+            T0 = T;
+            Result.Normal = FVector(0.f, 0.f, 1.f);
+        }
+    }
+    if (Bottom <= Start.Z || End.Z <= Bottom)
+    {
+        if (Bottom < Start.Z && End.Z < Bottom)
+        {
+            const FLOAT T = (Bottom - Start.Z) / (End.Z - Start.Z);
+            if (T < T1)
+                T1 = T;
+        }
+    }
+    else
+    {
+        const FLOAT T = (Bottom - Start.Z) / (End.Z - Start.Z);
+        if (T > T0)
+        {
+            T0 = T;
+            Result.Normal = FVector(0.f, 0.f, -1.f);
+        }
+    }
+    if (T0 >= T1)
+        return 1;
+
+    // the side: solve |Start + Dir * T - Center| = RadiusX in 2D
+    const FLOAT DirX = End.X - Start.X;
+    const FLOAT DirY = End.Y - Start.Y;
+    const FLOAT DX = Start.X - Center.X;
+    const FLOAT DY = Start.Y - Center.Y;
+    const FLOAT B = (DirY * DY + DirX * DX) * 2.f;
+    const FLOAT C = (DY * DY + DX * DX) - RadiusX * RadiusX;
+    const FLOAT A = DirY * DirY + DirX * DirX;
+    const FLOAT Discriminant = B * B - C * A * 4.f;
+    if (C < 1.f && Start.Z > Bottom && Start.Z < Top)
+    {
+        // starting inside counts when the line heads into the cylinder
+        if ((End.Z - Start.Z) * 0.f * (Start.Z - Center.Z) + DirY * DY + DirX * DX < -0.1f)
+        {
+            Result.Time = 0.f;
+            Result.Location = Start;
+            Result.Normal = FVector(DX, DY, (Start.Z - Center.Z) * 0.f).SafeNormal();
+            Result.Item = 0;
+            Result.Actor = Owner;
+            Result.Material = Owner->Skins.Num() ? Owner->Skins[0] : nullptr;
+            return 0;
+        }
+        return 1;
+    }
+    if (Discriminant < 0.f)
+        return 1;
+    if (A >= 1e-8f)
+    {
+        const FLOAT Root = appSqrt(Discriminant);
+        const FLOAT Exit = (Root - B) * static_cast<FLOAT>(0.5 / A);
+        if (Exit < T1)
+            T1 = Exit;
+        const FLOAT Entry = 0.f - (Root + B) * static_cast<FLOAT>(0.5 / A);
+        if (Entry > T0)
+        {
+            T0 = Entry;
+            Result.Normal = Start + (End - Start) * Entry - Center;
+            Result.Normal.Z = 0.f;
+            Result.Normal = Result.Normal.SafeNormal();
+        }
+        if (T1 <= T0)
+            return 1;
+    }
+    else if (C > 0.f)
+    {
+        return 1;
+    }
+    Result.Time = Clamp(T0 - 0.001f, 0.f, 1.f);
+    Result.Item = 0;
+    Result.Location = Start + (End - Start) * Result.Time;
+    Result.Actor = Owner;
+    return 0;
+}
+
 FVector UPrimitive::GetEncroachExtent(AActor* Owner)
 {
     return FVector(Owner->CollisionRadius, Owner->CollisionRadius, Owner->CollisionHeight);
@@ -66,12 +180,6 @@ FVector UPrimitive::GetEncroachExtent(AActor* Owner)
 FVector UPrimitive::GetEncroachCenter(AActor* Owner)
 {
     return Owner->Location;
-}
-
-UBOOL UStaticMesh::PointCheck(FCheckResult& Result, AActor* Owner, const FVector& Location, const FVector& Extent, DWORD ExtraNodeFlags)
-{
-    NOT_DECOMPILED(0x001960bf);
-    return 1;
 }
 
 void UConvexVolume::Serialize(FArchive& Ar)
@@ -124,8 +232,7 @@ UBOOL UProjectorPrimitive::PointCheck(FCheckResult& Result, AActor* Owner, const
 
 UBOOL UTerrainPrimitive::PointCheck(FCheckResult& Result, AActor* Owner, const FVector& Location, const FVector& Extent, DWORD ExtraNodeFlags)
 {
-    NOT_DECOMPILED(0x00069648);
-    return 1;
+    return Info->PointCheck(Result, Location, Extent, 0);
 }
 
 FBox UFluidSurfacePrimitive::GetCollisionBoundingBox(const AActor* Owner) const
@@ -550,4 +657,108 @@ void UStaticMeshInstance::Serialize(FArchive& Ar)
         Ar << Unknown28;
     if (Ar.Ver() >= 147)
         Ar << Unknown48;
+}
+
+namespace
+{
+    // 0x00192bb7 builds the check, 0x00195518 walks the collision tree from node 0
+    UBOOL LineCheckCollisionTree(FCheckResult& Result, AActor* Owner, UStaticMesh* Mesh, const FVector& Start, const FVector& End)
+    {
+        NOT_DECOMPILED(0x00195518);
+        return 0;
+    }
+
+    // 0x001936a5 builds the check, 0x00194db7 walks the collision tree from node 0
+    UBOOL BoxCheckCollisionTree(FCheckResult& Result, AActor* Owner, UStaticMesh* Mesh, const FVector& Start, const FVector& End,
+        const FVector& Extent)
+    {
+        NOT_DECOMPILED(0x00194db7);
+        return 0;
+    }
+
+    // 0x00193328 builds the check, 0x00194a08 walks the collision tree from node 0
+    UBOOL PointCheckCollisionTree(FCheckResult& Result, AActor* Owner, UStaticMesh* Mesh, const FVector& Location,
+        const FVector& Extent)
+    {
+        NOT_DECOMPILED(0x00194a08);
+        return 0;
+    }
+}
+
+UBOOL UStaticMesh::LineCheck(FCheckResult& Result, AActor* Owner, const FVector& End, const FVector& Start, const FVector& Extent, DWORD ExtraNodeFlags, DWORD TraceFlags)
+{
+    const UBOOL bZeroExtent = Extent == FVector(0.f, 0.f, 0.f);
+    UBOOL bHit = 0;
+    // 0x100 asks for the triangles even when the mesh has simple collision
+    const UBOOL bSimple = bZeroExtent ? UseSimpleLineCollision : UseSimpleBoxCollision;
+    if (Owner->bUseCylinderCollision)
+    {
+        bHit = UPrimitive::LineCheck(Result, Owner, End, Start, Extent, ExtraNodeFlags, TraceFlags) == 0;
+    }
+    else if (CollisionModel && bSimple && !(TraceFlags & 0x100))
+    {
+        bHit = CollisionModel->LineCheck(Result, Owner, End, Start, Extent, ExtraNodeFlags, TraceFlags) == 0;
+    }
+    else
+    {
+        // simple collision without a collision model never hits
+        if (!CollisionNodes.Num() || (bSimple && !(TraceFlags & 0x100)))
+            return 1;
+        Result.Time = 1.f;
+        if (bZeroExtent)
+            bHit = LineCheckCollisionTree(Result, Owner, this, Start, End);
+        else
+            bHit = BoxCheckCollisionTree(Result, Owner, this, Start, End, Extent);
+        if (!bHit)
+            return 1;
+
+        Result.Actor = Owner;
+        Result.Primitive = this;
+        // pull the hit back along the line by 0.1 units
+        const FLOAT Length = (End - Start).Size();
+        FLOAT PullBack = 0.1f / Length;
+        if (PullBack <= 0.1f)
+            PullBack = 1.f / Length > 0.1f ? 0.1f : 1.f / Length;
+        const FLOAT Time = Result.Time - PullBack;
+        Result.Time = Time < 0.f ? 0.f : (Time < 1.f ? Time : 1.f);
+        Result.Location = Start + (End - Start) * Result.Time;
+        if (Result.Normal.SizeSquared() != 0.f)
+            Result.Normal = Result.Normal * (1.f / Result.Normal.Size());
+    }
+    if (bHit)
+        Result.Material = Materials.Num() > 0 ? Materials[0].Material : nullptr;
+    return !bHit;
+}
+
+UBOOL UFluidSurfacePrimitive::LineCheck(FCheckResult& Result, AActor* Owner, const FVector& End, const FVector& Start, const FVector& Extent, DWORD ExtraNodeFlags, DWORD TraceFlags)
+{
+    NOT_DECOMPILED(0x000a1d81);
+    return 1;
+}
+
+UBOOL UProjectorPrimitive::LineCheck(FCheckResult& Result, AActor* Owner, const FVector& End, const FVector& Start, const FVector& Extent, DWORD ExtraNodeFlags, DWORD TraceFlags)
+{
+    NOT_DECOMPILED(0x00076f9b);
+    return 1;
+}
+
+UBOOL UTerrainPrimitive::LineCheck(FCheckResult& Result, AActor* Owner, const FVector& End, const FVector& Start, const FVector& Extent, DWORD ExtraNodeFlags, DWORD TraceFlags)
+{
+    return Info->LineCheck(Result, End, Start, Extent, TraceFlags, 0);
+}
+
+// 0x001960bf. like LineCheck without the 0x100 flag, so simple box collision always wins when there is a model.
+UBOOL UStaticMesh::PointCheck(FCheckResult& Result, AActor* Owner, const FVector& Location, const FVector& Extent, DWORD ExtraNodeFlags)
+{
+    if (Owner->bUseCylinderCollision)
+        return UPrimitive::PointCheck(Result, Owner, Location, Extent, ExtraNodeFlags);
+    if (CollisionModel && UseSimpleBoxCollision)
+        return CollisionModel->PointCheck(Result, Owner, Location, Extent, ExtraNodeFlags);
+    if (!CollisionNodes.Num() || !PointCheckCollisionTree(Result, Owner, this, Location, Extent))
+        return 1;
+    Result.Actor = Owner;
+    Result.Primitive = this;
+    if (Result.Normal.SizeSquared() != 0.f)
+        Result.Normal = Result.Normal * (1.f / Result.Normal.Size());
+    return 0;
 }

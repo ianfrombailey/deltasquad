@@ -416,7 +416,7 @@ void ULodMesh::Serialize(FArchive& Ar)
         TArray<FLodMeshLegacyFace> OldFaces;
         Ar << OldFaces;
     }
-    Ar << Unknown68;
+    Ar << Materials;
     Ar << Scale << Origin << RotOrigin;
     if (LodMeshVersion < 2)
     {
@@ -427,7 +427,7 @@ void ULodMesh::Serialize(FArchive& Ar)
     Ar << Faces;
     Ar << UnknownA4;
     Ar << Wedges;
-    Ar << Materials;
+    Ar << MeshMaterials;
     Ar << UnknownBC << UnknownD0 << UnknownC0 << UnknownC4 << UnknownC8 << UnknownCC;
     if (LodMeshVersion > 2)
         Ar << UnknownE4 << UnknownE8;
@@ -663,21 +663,39 @@ void USkeletalMesh::Serialize(FArchive& Ar)
 
 FBox USkeletalMesh::GetCollisionBoundingBox(const AActor* Owner) const
 {
-    // a skeletal instance can keep its own box at +0x180 (the flags at +0x178/+0x17a and an array at +0x168 decide)
+    // a skeletal instance can keep its own box
     if (Owner->MeshInstance && Owner->MeshInstance->IsA(USkeletalMeshInstance::StaticClass()))
-        NOT_DECOMPILED(0x00168373);
+    {
+        const USkeletalMeshInstance* Instance = static_cast<const USkeletalMeshInstance*>(Owner->MeshInstance);
+        if (Instance->Unknown17A || (Instance->KSkelModels.Num() && Instance->Unknown178))
+            return Instance->Unknown180;
+    }
     return UPrimitive::GetCollisionBoundingBox(Owner);
 }
 
 UBOOL USkeletalMesh::PointCheck(FCheckResult& Result, AActor* Owner, const FVector& Location, const FVector& Extent, DWORD ExtraNodeFlags)
 {
-    NOT_DECOMPILED(0x00168308);
-    return 1;
+    // the instance is fetched and cast but not used
+    MeshGetInstance(Owner);
+    return UPrimitive::PointCheck(Result, Owner, Location, Extent, ExtraNodeFlags);
 }
 
+// 0x00048cfe. moves each actor attached to a bone to the bone, offset by its relative location and rotation. only
+// critical attachments move while the owner has not been rendered for half a second.
 void USkeletalMeshInstance::UpdateAttachments()
 {
-    NOT_DECOMPILED(0x00048cfe);
+    AActor* Owner = Actor;
+    for (INT i = 0; i < Owner->Attached.Num(); i++)
+    {
+        AActor* Other = Owner->Attached[i];
+        if (!Other || Other->AttachmentBone == NAME_None)
+            continue;
+        if (!Other->bCriticalAttachment && !(Owner->Level->TimeSeconds - Owner->LastRenderTime < 0.5f))
+            continue;
+        const FMatrix World = FRotationTranslationMatrix(Other->RelativeRotation, Other->RelativeLocation) * GetBoneCoords(Other->AttachmentBone, 0);
+        Other->XLevel->FarMoveActor(Other, FVector(World.M[3][0], World.M[3][1], World.M[3][2]), 0, 1, 1);
+        Other->SetRotation(World.Rotator());
+    }
 }
 
 // ---------------------------------------------------------------------------------------------- mesh instances
@@ -1518,8 +1536,12 @@ FMatrix ULodMeshInstance::MeshToWorld()
 
 UBOOL UMeshInstance::PointCheck(FCheckResult& Result, AActor* Owner, const FVector& Location, const FVector& Extent, DWORD ExtraNodeFlags)
 {
-    NOT_DECOMPILED(0x0003831d);
-    return 1;
+    return Mesh->PointCheck(Result, Owner, Location, Extent, ExtraNodeFlags);
+}
+
+UBOOL UMeshInstance::LineCheck(FCheckResult& Result, AActor* Owner, const FVector& End, const FVector& Start, const FVector& Extent, DWORD ExtraNodeFlags, DWORD TraceFlags)
+{
+    return Mesh->LineCheck(Result, Owner, End, Start, Extent, ExtraNodeFlags, TraceFlags);
 }
 
 FBox UMeshInstance::GetCollisionBoundingBox(const AActor* Owner) const
@@ -1886,14 +1908,51 @@ void UAnimNotify_DestroyEffect::Notify(UMeshInstance* Instance, AActor* Owner)
     NOT_DECOMPILED(0x00046bdf);
 }
 
+// spawns EffectClass at the bone, or at the owner without one, and can attach it
 void UAnimNotify_Effect::Notify(UMeshInstance* Instance, AActor* Owner)
 {
-    NOT_DECOMPILED(0x00049173);
+    if (!EffectClass)
+        return;
+    USkeletalMeshInstance* SkelInst = Cast<USkeletalMeshInstance>(Instance);
+    FVector SpawnLocation;
+    FRotator SpawnRotation;
+    if (Bone == NAME_None || !SkelInst)
+    {
+        SpawnLocation = Owner->Location;
+        SpawnRotation = Owner->Rotation;
+    }
+    else
+    {
+        const FMatrix M = SkelInst->GetBoneCoords(Bone, 0);
+        SpawnRotation = M.Rotator() - OffsetRotation;
+        SpawnLocation = FVector(OffsetLocation.X * M.M[0][0] + OffsetLocation.Y * M.M[1][0] + OffsetLocation.Z * M.M[2][0] + M.M[3][0],
+                                OffsetLocation.X * M.M[0][1] + OffsetLocation.Y * M.M[1][1] + OffsetLocation.Z * M.M[2][1] + M.M[3][1],
+                                OffsetLocation.X * M.M[0][2] + OffsetLocation.Y * M.M[1][2] + OffsetLocation.Z * M.M[2][2] + M.M[3][2]);
+    }
+    AActor* Effect = Owner->XLevel->SpawnActor(EffectClass, NAME_None, SpawnLocation, SpawnRotation, nullptr, 0, 0, Owner);
+    if (!Effect)
+        return;
+    if (Tag != NAME_None)
+        Effect->Tag = Tag;
+    Effect->DrawScale = DrawScale;
+    Effect->DrawScale3D = DrawScale3D;
+    if (!Attach || !SkelInst)
+        return;
+    if (Bone != NAME_None)
+        Owner->AttachToBone(Effect, Bone);
+    else
+        Effect->SetBase(Owner, FVector(0.f, 0.f, 1.f), 1);
+    Effect->RelativeLocation = OffsetLocation;
+    Effect->RelativeRotation = OffsetRotation;
+    // the xbox stores this without checking the effect is an emitter
+    if (AEmitter* Emitter = Cast<AEmitter>(Effect))
+        Emitter->SkeletalMeshActor = Owner;
 }
 
 void UAnimNotify_Footstep::Notify(UMeshInstance* Instance, AActor* Owner)
 {
-    NOT_DECOMPILED(0x00044685);
+    if (Owner)
+        Owner->PlayFootstepSound(Owner->LastTouchedMaterialType, TypeOfWalk, DefaultSound);
 }
 
 void UAnimNotify_GoRagdoll::Notify(UMeshInstance* Instance, AActor* Owner)
@@ -1906,9 +1965,15 @@ void UAnimNotify_HolsterAttachment::Notify(UMeshInstance* Instance, AActor* Owne
     NOT_DECOMPILED(0x00044600);
 }
 
+// only a player's weapon loads its attachment
 void UAnimNotify_LoadAttachment::Notify(UMeshInstance* Instance, AActor* Owner)
 {
-    NOT_DECOMPILED(0x000445a0);
+    AWeapon* Weapon = Cast<AWeapon>(Owner);
+    if (!Weapon)
+        return;
+    APawn* P = Cast<APawn>(Weapon->Owner);
+    if (P && Cast<APlayerController>(P->Controller))
+        Weapon->eventLoadAttachment();
 }
 
 void UAnimNotify_MatSubAction::Notify(UMeshInstance* Instance, AActor* Owner)
@@ -1936,9 +2001,11 @@ void UAnimNotify_Scripted::Notify(UMeshInstance* Instance, AActor* Owner)
     NOT_DECOMPILED(0x00046d03);
 }
 
+// played by the audio subsystem, so a server without one hears nothing
 void UAnimNotify_Sound::Notify(UMeshInstance* Instance, AActor* Owner)
 {
-    NOT_DECOMPILED(0x00046c61);
+    if (Sound && Owner && Owner->XLevel->Engine->Audio)
+        NOT_DECOMPILED(0x00072a93);
 }
 
 void UAnimNotify_SoundCue::Notify(UMeshInstance* Instance, AActor* Owner)
@@ -1959,4 +2026,15 @@ void UAnimNotify_ToggleFlashlight::Notify(UMeshInstance* Instance, AActor* Owner
 void UAnimNotify_TurretFire::Notify(UMeshInstance* Instance, AActor* Owner)
 {
     NOT_DECOMPILED(0x00044660);
+}
+
+UBOOL USkeletalMesh::LineCheck(FCheckResult& Result, AActor* Owner, const FVector& End, const FVector& Start, const FVector& Extent, DWORD ExtraNodeFlags, DWORD TraceFlags)
+{
+    USkeletalMeshInstance* Instance = Cast<USkeletalMeshInstance>(MeshGetInstance(Owner));
+    if (!Instance)
+        return 1;
+    if (Extent != FVector(0.f, 0.f, 0.f) || !Instance->KSkelModels.Num())
+        return UPrimitive::LineCheck(Result, Owner, End, Start, Extent, ExtraNodeFlags, TraceFlags);
+    NOT_DECOMPILED(0x0016813e);
+    return 1;
 }

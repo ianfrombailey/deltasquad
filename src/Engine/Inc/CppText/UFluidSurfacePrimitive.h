@@ -5,5 +5,7 @@
     FBox GetCollisionBoundingBox(const AActor* Owner) const override;
     // 0x000a220b
     UBOOL PointCheck(FCheckResult& Result, AActor* Owner, const FVector& Location, const FVector& Extent, DWORD ExtraNodeFlags) override;
+    // 0x000a1d81
+    UBOOL LineCheck(FCheckResult& Result, AActor* Owner, const FVector& End, const FVector& Start, const FVector& Extent, DWORD ExtraNodeFlags, DWORD TraceFlags) override;
     // 0x00070cb0
     UBOOL UseCylinderCollision(const AActor* Owner) override { return 0; }

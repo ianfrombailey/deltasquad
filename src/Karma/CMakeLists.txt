@@ -1,4 +1,5 @@
 add_library(Karma STATIC
+    Src/McdBatch.cpp
     Src/McdFrame.cpp
     Src/McdModel.cpp
     Src/McdTypes.cpp

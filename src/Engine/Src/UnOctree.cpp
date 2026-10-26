@@ -1,3 +1,4 @@
+#include <cfloat>
 #include <cmath>
 
 #include "EngineClasses.h"
@@ -57,6 +58,92 @@ namespace
         return ((Child & 4) ? Box.Max.X > Bounds.X : Box.Min.X < Bounds.X)
             && ((Child & 2) ? Box.Max.Y > Bounds.Y : Box.Min.Y < Bounds.Y)
             && ((Child & 1) ? Box.Max.Z > Bounds.Z : Box.Min.Z < Bounds.Z);
+    }
+
+    // 0x001cfb37. the time a ray parallel to an axis takes to reach a plane Delta away.
+    FLOAT SignedInfinity(FLOAT Delta)
+    {
+        return Delta > 0.f ? FLT_MAX : -FLT_MAX;
+    }
+
+    // one axis of LineBoxIntersect: narrows the times the segment is inside the box's slab
+    UBOOL ClipSlab(FLOAT Offset, FLOAT Dir, FLOAT OneOverDir, FLOAT HalfSize, FLOAT& MinTime, FLOAT& MaxTime)
+    {
+        if (Dir == 0.f)
+            return Abs(Offset) <= HalfSize;
+        const FLOAT Mid = OneOverDir * Offset;
+        const FLOAT Half = Abs(OneOverDir) * HalfSize;
+        MinTime = Max(MinTime, -Mid - Half);
+        MaxTime = Min(MaxTime, Half - Mid);
+        return MinTime <= MaxTime;
+    }
+
+    // 0x001cfb51. whether the segment from Start along Dir (times 0 to 1) passes through the box.
+    UBOOL LineBoxIntersect(const FVector& Center, const FVector& Start, const FVector& Dir, const FVector& OneOverDir,
+        const FVector& HalfSize)
+    {
+        const FVector Offset = Start - Center;
+        FLOAT MinTime = 0.f;
+        FLOAT MaxTime = 1.f;
+        return ClipSlab(Offset.X, Dir.X, OneOverDir.X, HalfSize.X, MinTime, MaxTime)
+            && ClipSlab(Offset.Y, Dir.Y, OneOverDir.Y, HalfSize.Y, MinTime, MaxTime)
+            && ClipSlab(Offset.Z, Dir.Z, OneOverDir.Z, HalfSize.Z, MinTime, MaxTime);
+    }
+
+    // 0x001cfcf2. cuts the list down to its earliest hit.
+    FCheckResult* FindFirstResult(FCheckResult* Results)
+    {
+        FCheckResult* First = nullptr;
+        FLOAT FirstTime = FLT_MAX;
+        for (FCheckResult* Hit = Results; Hit; Hit = Hit->Next)
+        {
+            if (Hit->Time < FirstTime)
+            {
+                FirstTime = Hit->Time;
+                First = Hit;
+            }
+        }
+        if (First)
+            First->Next = nullptr;
+        return First;
+    }
+
+    // the child the ray goes into when it leaves through the nearest of three planes, 8 for none
+    INT NextChild(FLOAT X, INT XNext, FLOAT Y, INT YNext, FLOAT Z, INT ZNext)
+    {
+        if (X < Y)
+            return X < Z ? XNext : ZNext;
+        return Y < Z ? YNext : ZNext;
+    }
+
+    // whether a line check should test the actor. inlined in both line check walks.
+    UBOOL ShouldLineCheck(AActor* Actor, FCollisionOctree* Octree, UBOOL bZeroExtent)
+    {
+        if (Actor->CollisionTag == static_cast<INT>(Octree->CollisionTag))
+            return 0;
+        Actor->CollisionTag = Octree->CollisionTag;
+        if (!(bZeroExtent ? Actor->bBlockZeroExtentTraces : Actor->bBlockNonZeroExtentTraces))
+            return 0;
+        // the source actor and its owners are never hit
+        for (AActor* Owner = Octree->ChkActor; Owner; Owner = Owner->Owner)
+        {
+            if (Owner == Actor)
+                return 0;
+        }
+        return Actor->ShouldTrace(Octree->ChkActor, Octree->ChkTraceFlags);
+    }
+
+    // traces the actor's primitive and pushes a hit onto the results
+    FCheckResult* LineCheckActor(AActor* Actor, FCollisionOctree* Octree)
+    {
+        FCheckResult TestHit(0.f);
+        if (Actor->GetPrimitive()->LineCheck(TestHit, Actor, Octree->ChkEnd, Octree->ChkStart, Octree->ChkExtent,
+                Octree->ChkExtraNodeFlags, Octree->ChkTraceFlags) != 0)
+            return nullptr;
+        FCheckResult* NewResult = new (Octree->ChkMem->PushBytes(sizeof(FCheckResult), 16)) FCheckResult(TestHit);
+        NewResult->Next = Octree->ChkResult;
+        Octree->ChkResult = NewResult;
+        return NewResult;
     }
 }
 
@@ -196,7 +283,7 @@ void FOctreeNode::ActorPointCheck(FCollisionOctree* Octree, const FPlane* Bounds
         if (!BoxesIntersect(Actor->OctreeBox, Octree->ChkBox))
             continue;
         FCheckResult TestHit(1.f);
-        if (Actor->GetPrimitive()->PointCheck(TestHit, Actor, Octree->ChkLocation, Octree->ChkExtent, 0) == 0)
+        if (Actor->GetPrimitive()->PointCheck(TestHit, Actor, Octree->ChkStart, Octree->ChkExtent, 0) == 0)
         {
             FCheckResult* NewResult = new (Octree->ChkMem->PushBytes(sizeof(FCheckResult), 16)) FCheckResult(TestHit);
             NewResult->Next = Octree->ChkResult;
@@ -214,6 +301,67 @@ void FOctreeNode::ActorPointCheck(FCollisionOctree* Octree, const FPlane* Bounds
             {
                 const FPlane Sub = ChildBounds(*Bounds, Child);
                 Children[Child].ActorPointCheck(Octree, &Sub);
+            }
+        }
+    }
+}
+
+void FOctreeNode::ActorRadiusCheck(FCollisionOctree* Octree, const FPlane* Bounds, UClass* Class)
+{
+    for (INT i = 0; i < Actors.Num(); i++)
+    {
+        AActor* Actor = Actors[i];
+        if (Actor->CollisionTag == static_cast<INT>(Octree->CollisionTag) || (Class && !Actor->IsA(Class)))
+            continue;
+        Actor->CollisionTag = Octree->CollisionTag;
+        // only the box centre has to be in range
+        if ((Actor->OctreeBox.GetCenter() - Octree->ChkStart).SizeSquared() < Octree->ChkRadiusSquared)
+        {
+            FCheckResult* NewResult = new (Octree->ChkMem->PushBytes(sizeof(FCheckResult), 16)) FCheckResult();
+            NewResult->Actor = Actor;
+            NewResult->Next = Octree->ChkResult;
+            Octree->ChkResult = NewResult;
+        }
+    }
+    if (Children)
+    {
+        for (INT Child = 7; Child >= 0; Child--)
+        {
+            if (ChildOverlaps(*Bounds, Octree->ChkBox, Child))
+            {
+                const FPlane Sub = ChildBounds(*Bounds, Child);
+                Children[Child].ActorRadiusCheck(Octree, &Sub, Class);
+            }
+        }
+    }
+}
+
+void FOctreeNode::ActorOverlapCheck(FCollisionOctree* Octree, const FPlane* Bounds)
+{
+    for (INT i = 0; i < Actors.Num(); i++)
+    {
+        AActor* Actor = Actors[i];
+        if (Actor == Octree->ChkActor || Actor->CollisionTag == static_cast<INT>(Octree->CollisionTag))
+            continue;
+        Actor->CollisionTag = Octree->CollisionTag;
+        if (Octree->ChkBlockKarma && !Actor->bBlockKarma)
+            continue;
+        if (BoxesIntersect(Actor->OctreeBox, Octree->ChkBox))
+        {
+            FCheckResult* NewResult = new (Octree->ChkMem->PushBytes(sizeof(FCheckResult), 16)) FCheckResult();
+            NewResult->Actor = Actor;
+            NewResult->Next = Octree->ChkResult;
+            Octree->ChkResult = NewResult;
+        }
+    }
+    if (Children)
+    {
+        for (INT Child = 7; Child >= 0; Child--)
+        {
+            if (ChildOverlaps(*Bounds, Octree->ChkBox, Child))
+            {
+                const FPlane Sub = ChildBounds(*Bounds, Child);
+                Children[Child].ActorOverlapCheck(Octree, &Sub);
             }
         }
     }
@@ -253,6 +401,152 @@ void FOctreeNode::ActorEncroachmentCheck(FCollisionOctree* Octree, const FPlane*
                 Children[Child].ActorEncroachmentCheck(Octree, &Sub);
             }
         }
+    }
+}
+
+void FOctreeNode::ActorZeroExtentLineCheck(FCollisionOctree* Octree, FLOAT tx0, FLOAT ty0, FLOAT tz0, FLOAT tx1, FLOAT ty1,
+    FLOAT tz1, const FPlane* Bounds)
+{
+    // the node is behind the start, or after the end or the nearest hit when only that is wanted
+    if (tx1 < 0.f || ty1 < 0.f || tz1 < 0.f)
+        return;
+    FLOAT MaxTime = 1.f;
+    if ((Octree->ChkTraceFlags & 0x400) && Octree->ChkFirstResult)
+        MaxTime = Octree->ChkFirstResult->Time;
+    if (tx0 > MaxTime || ty0 > MaxTime || tz0 > MaxTime)
+        return;
+
+    for (INT i = 0; i < Actors.Num(); i++)
+    {
+        AActor* Actor = Actors[i];
+        if (!ShouldLineCheck(Actor, Octree, 1))
+            continue;
+        if (!LineBoxIntersect(Actor->OctreeBox.GetCenter(), Octree->ChkStart, Octree->ChkDir, Octree->ChkOneOverDir,
+                Actor->OctreeBox.GetExtent()))
+            continue;
+        FCheckResult* NewResult = LineCheckActor(Actor, Octree);
+        if (!NewResult)
+            continue;
+        if (!Octree->ChkFirstResult || NewResult->Time < Octree->ChkFirstResult->Time)
+            Octree->ChkFirstResult = NewResult;
+        if (Octree->ChkTraceFlags & 0x200)
+            return;
+    }
+    if (!Children)
+        return;
+
+    // the times the ray crosses this node's centre planes; a parallel ray crosses never, on one side or the other
+    FLOAT txm = (tx0 + tx1) * 0.5f;
+    FLOAT tym = (ty0 + ty1) * 0.5f;
+    FLOAT tzm = (tz0 + tz1) * 0.5f;
+    const INT Parallel = Octree->ParallelAxes;
+    if (Parallel)
+    {
+        if (Parallel & 4)
+            txm = Bounds->X > Octree->RayOrigin.X ? FLT_MAX : -FLT_MAX;
+        if (Parallel & 2)
+            tym = Bounds->Y > Octree->RayOrigin.Y ? FLT_MAX : -FLT_MAX;
+        if (Parallel & 1)
+            tzm = Bounds->Z > Octree->RayOrigin.Z ? FLT_MAX : -FLT_MAX;
+    }
+
+    // the first child is picked by the plane the ray entered through
+    INT Child = 0;
+    if (tx0 > ty0 && tx0 > tz0)
+    {
+        if (tx0 > tym)
+            Child = 2;
+        if (tx0 > tzm)
+            Child |= 1;
+    }
+    else if (tx0 <= ty0 && ty0 > tz0)
+    {
+        if (ty0 > txm)
+            Child = 4;
+        if (ty0 > tzm)
+            Child |= 1;
+    }
+    else
+    {
+        if (tz0 > txm)
+            Child = 4;
+        if (tz0 > tym)
+            Child |= 2;
+    }
+
+    // child numbers are in the mirrored space; NodeTransform turns them back
+    const INT Transform = Octree->NodeTransform;
+    while (Child < 8)
+    {
+        const INT Real = Transform ^ Child;
+        const FPlane Sub = ChildBounds(*Bounds, Real);
+        FOctreeNode& Node = Children[Real];
+        switch (Child)
+        {
+        case 0:
+            Node.ActorZeroExtentLineCheck(Octree, tx0, ty0, tz0, txm, tym, tzm, &Sub);
+            Child = NextChild(txm, 4, tym, 2, tzm, 1);
+            break;
+        case 1:
+            Node.ActorZeroExtentLineCheck(Octree, tx0, ty0, tzm, txm, tym, tz1, &Sub);
+            Child = NextChild(txm, 5, tym, 3, tz1, 8);
+            break;
+        case 2:
+            Node.ActorZeroExtentLineCheck(Octree, tx0, tym, tz0, txm, ty1, tzm, &Sub);
+            Child = NextChild(txm, 6, ty1, 8, tzm, 3);
+            break;
+        case 3:
+            Node.ActorZeroExtentLineCheck(Octree, tx0, tym, tzm, txm, ty1, tz1, &Sub);
+            Child = NextChild(txm, 7, ty1, 8, tz1, 8);
+            break;
+        case 4:
+            Node.ActorZeroExtentLineCheck(Octree, txm, ty0, tz0, tx1, tym, tzm, &Sub);
+            Child = NextChild(tx1, 8, tym, 6, tzm, 5);
+            break;
+        case 5:
+            Node.ActorZeroExtentLineCheck(Octree, txm, ty0, tzm, tx1, tym, tz1, &Sub);
+            Child = NextChild(tx1, 8, tym, 7, tz1, 8);
+            break;
+        case 6:
+            Node.ActorZeroExtentLineCheck(Octree, txm, tym, tz0, tx1, ty1, tzm, &Sub);
+            Child = NextChild(tx1, 8, ty1, 8, tzm, 7);
+            break;
+        case 7:
+            Node.ActorZeroExtentLineCheck(Octree, txm, tym, tzm, tx1, ty1, tz1, &Sub);
+            Child = 8;
+            break;
+        }
+    }
+}
+
+void FOctreeNode::ActorNonZeroExtentLineCheck(FCollisionOctree* Octree, const FPlane* Bounds)
+{
+    for (INT i = 0; i < Actors.Num(); i++)
+    {
+        AActor* Actor = Actors[i];
+        if (!ShouldLineCheck(Actor, Octree, 0))
+            continue;
+        // the actor's box grown by the extent, against the line
+        if (!LineBoxIntersect(Actor->OctreeBox.GetCenter(), Octree->ChkStart, Octree->ChkDir, Octree->ChkOneOverDir,
+                Actor->OctreeBox.GetExtent() + Octree->ChkExtent))
+            continue;
+        if (LineCheckActor(Actor, Octree) && (Octree->ChkTraceFlags & 0x200))
+            return;
+    }
+    if (!Children)
+        return;
+
+    for (INT Child = 7; Child >= 0; Child--)
+    {
+        if (!ChildOverlaps(*Bounds, Octree->ChkBox, Child))
+            continue;
+        const FPlane Sub = ChildBounds(*Bounds, Child);
+        const FVector HalfSize = Octree->ChkExtent + FVector(Sub.W, Sub.W, Sub.W);
+        if (!LineBoxIntersect(Sub, Octree->ChkStart, Octree->ChkDir, Octree->ChkOneOverDir, HalfSize))
+            continue;
+        Children[Child].ActorNonZeroExtentLineCheck(Octree, &Sub);
+        if (Octree->ChkResult && (Octree->ChkTraceFlags & 0x200))
+            return;
     }
 }
 
@@ -332,10 +626,109 @@ void FCollisionOctree::RemoveActor(AActor* Actor)
     Actor->OctreeNodes.Empty();
 }
 
-FCheckResult* FCollisionOctree::ActorLineCheck()
+FCheckResult* FCollisionOctree::ActorLineCheck(FMemStack& Mem, const FVector& End, const FVector& Start, const FVector& Extent, DWORD TraceFlags, DWORD ExtraNodeFlags, AActor* SourceActor)
 {
-    NOT_DECOMPILED(0x001d1a75);
-    return nullptr;
+    CollisionTag++;
+    ChkResult = nullptr;
+    ChkMem = &Mem;
+    ChkEnd = End;
+    ChkStart = Start;
+    ChkExtent = Extent;
+    ChkTraceFlags = TraceFlags;
+    ChkExtraNodeFlags = ExtraNodeFlags;
+    ChkActor = SourceActor;
+    ChkDir = End - Start;
+    ChkOneOverDir = FVector(1.f / ChkDir.X, 1.f / ChkDir.Y, 1.f / ChkDir.Z);
+    ChkFirstResult = nullptr;
+
+    if (Extent.X == 0.f && Extent.Y == 0.f && Extent.Z == 0.f)
+    {
+        // mirror the ray so it runs along +X, +Y and +Z, then walk it in order
+        FVector Dir = ChkDir;
+        RayOrigin = ChkStart;
+        NodeTransform = 0;
+        ParallelAxes = 0;
+        if (Dir.X < 0.f)
+        {
+            RayOrigin.X = -RayOrigin.X;
+            Dir.X = -Dir.X;
+            NodeTransform = 4;
+        }
+        if (Dir.Y < 0.f)
+        {
+            NodeTransform |= 2;
+            RayOrigin.Y = -RayOrigin.Y;
+            Dir.Y = -Dir.Y;
+        }
+        if (Dir.Z < 0.f)
+        {
+            NodeTransform |= 1;
+            RayOrigin.Z = -RayOrigin.Z;
+            Dir.Z = -Dir.Z;
+        }
+
+        // the times the ray enters and leaves the root on each axis
+        const FPlane& Root = RootNodeBounds;
+        FLOAT tx0, tx1, ty0, ty1, tz0, tz1;
+        if (Dir.X > 0.f)
+        {
+            tx0 = (Root.X - Root.W - RayOrigin.X) * (1.f / Dir.X);
+            tx1 = (Root.W + Root.X - RayOrigin.X) * (1.f / Dir.X);
+        }
+        else
+        {
+            tx0 = SignedInfinity(Root.X - Root.W - RayOrigin.X);
+            tx1 = SignedInfinity(Root.W + Root.X - RayOrigin.X);
+            ParallelAxes = 4;
+        }
+        if (Dir.Y > 0.f)
+        {
+            ty0 = (Root.Y - Root.W - RayOrigin.Y) * (1.f / Dir.Y);
+            ty1 = (Root.Y + Root.W - RayOrigin.Y) * (1.f / Dir.Y);
+        }
+        else
+        {
+            ty0 = SignedInfinity(Root.Y - Root.W - RayOrigin.Y);
+            ty1 = SignedInfinity(Root.Y + Root.W - RayOrigin.Y);
+            ParallelAxes |= 2;
+        }
+        if (Dir.Z > 0.f)
+        {
+            tz0 = (Root.Z - Root.W - RayOrigin.Z) * (1.f / Dir.Z);
+            tz1 = (Root.Z + Root.W - RayOrigin.Z) * (1.f / Dir.Z);
+        }
+        else
+        {
+            tz0 = SignedInfinity(Root.Z - Root.W - RayOrigin.Z);
+            tz1 = SignedInfinity(Root.Z + Root.W - RayOrigin.Z);
+            ParallelAxes |= 1;
+        }
+
+        // the Xbox takes the largest exit time, not the smallest
+        if (Max(Max(tx1, ty1), tz1) > Max(Max(tx0, ty0), tz0))
+            RootNode->ActorZeroExtentLineCheck(this, tx0, ty0, tz0, tx1, ty1, tz1, &RootNodeBounds);
+        // 0x400 asks for the nearest hit only
+        if (TraceFlags & 0x400)
+        {
+            ChkResult = ChkFirstResult;
+            if (ChkResult)
+                ChkResult->Next = nullptr;
+        }
+    }
+    else
+    {
+        ChkBox.Min = ChkBox.Max = FVector(0.f, 0.f, 0.f);
+        ChkBox.IsValid = 0;
+        ChkBox += Start;
+        ChkBox += End;
+        ChkBox.Min = ChkBox.Min - Extent;
+        ChkBox.Max = ChkBox.Max + Extent;
+        RootNode->ActorNonZeroExtentLineCheck(this, &RootNodeBounds);
+    }
+
+    if (ChkResult && (TraceFlags & 0x400))
+        return FindFirstResult(ChkResult);
+    return ChkResult;
 }
 
 FCheckResult* FCollisionOctree::ActorPointCheck(FMemStack& Mem, const FVector& Location, const FVector& Extent, DWORD TraceFlags,
@@ -344,23 +737,32 @@ FCheckResult* FCollisionOctree::ActorPointCheck(FMemStack& Mem, const FVector& L
     CollisionTag++;
     ChkResult = nullptr;
     ChkMem = &Mem;
-    ChkLocation = Location;
+    ChkStart = Location;
     ChkExtent = Extent;
     ChkTraceFlags = TraceFlags;
     ChkExtraNodeFlags = ExtraNodeFlags;
     if (bSingleResult)
         ChkTraceFlags |= 0x200;
-    ChkBox.Min = ChkLocation - ChkExtent;
-    ChkBox.Max = ChkExtent + ChkLocation;
+    ChkBox.Min = ChkStart - ChkExtent;
+    ChkBox.Max = ChkExtent + ChkStart;
     ChkBox.IsValid = 1;
     RootNode->ActorPointCheck(this, &RootNodeBounds);
     return ChkResult;
 }
 
-FCheckResult* FCollisionOctree::ActorRadiusCheck()
+FCheckResult* FCollisionOctree::ActorRadiusCheck(FMemStack& Mem, const FVector& Location, FLOAT Radius, DWORD ExtraNodeFlags, UClass* Class)
 {
-    NOT_DECOMPILED(0x001d16f4);
-    return nullptr;
+    CollisionTag++;
+    ChkResult = nullptr;
+    ChkMem = &Mem;
+    ChkStart = Location;
+    ChkExtraNodeFlags = ExtraNodeFlags;
+    ChkRadiusSquared = Radius * Radius;
+    ChkBox.Min = Location - FVector(Radius, Radius, Radius);
+    ChkBox.Max = Location + FVector(Radius, Radius, Radius);
+    ChkBox.IsValid = 1;
+    RootNode->ActorRadiusCheck(this, &RootNodeBounds, Class);
+    return ChkResult;
 }
 
 FCheckResult* FCollisionOctree::ActorEncroachmentCheck(FMemStack& Mem, AActor* Actor, const FVector& Location, const FRotator& Rotation,
@@ -386,10 +788,17 @@ FCheckResult* FCollisionOctree::ActorEncroachmentCheck(FMemStack& Mem, AActor* A
     return ChkResult;
 }
 
-FCheckResult* FCollisionOctree::ActorOverlapCheck()
+FCheckResult* FCollisionOctree::ActorOverlapCheck(FMemStack& Mem, AActor* Actor, const FBox* Box, UBOOL bBlockKarma)
 {
-    NOT_DECOMPILED(0x001d186c);
-    return nullptr;
+    CollisionTag++;
+    ChkResult = nullptr;
+    ChkBox = *Box;
+    ChkActor = Actor;
+    ChkMem = &Mem;
+    ChkBlockKarma = bBlockKarma;
+    if (ChkBox.IsValid)
+        RootNode->ActorOverlapCheck(this, &RootNodeBounds);
+    return ChkResult;
 }
 
 void FCollisionOctree::CheckActorLocations(ULevel* Level)

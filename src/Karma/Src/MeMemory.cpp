@@ -134,44 +134,57 @@ MeMemoryAPI MeMemory = { MallocCreate, MallocCreateZeroed, MallocCreateAligned, 
 MePoolAPI MePools = { FixedPoolInit, FixedPoolDestroy, FixedPoolReset, FixedPoolGetStruct, FixedPoolPutStruct, FixedPoolGetUsed, FixedPoolGetUnused };
 
 // 0x0018aa00
-MeUnknown1C* MeUnknown1CCreate(INT Max)
+McdModelPairContainer* McdModelPairContainerCreate(INT Size)
 {
-    MeUnknown1C* Array = static_cast<MeUnknown1C*>(MeMemory.Create(sizeof(MeUnknown1C)));
-    Array->Data = static_cast<void**>(MeMemory.Create(Max * static_cast<INT>(sizeof(void*))));
-    Array->Max = Max;
-    Array->Unknown10 = Max;
-    Array->Unknown14 = Max;
-    Array->Unknown18 = Max;
-    Array->Unknown8 = 0;
-    Array->UnknownC = 0;
-    return Array;
+    McdModelPairContainer* Container = static_cast<McdModelPairContainer*>(MeMemory.Create(sizeof(McdModelPairContainer)));
+    Container->Array = static_cast<McdModelPair**>(MeMemory.Create(Size * static_cast<INT>(sizeof(McdModelPair*))));
+    Container->Size = Size;
+    Container->HelloFirst = Size;
+    Container->HelloEnd = Size;
+    Container->StayingEnd = Size;
+    Container->GoodbyeFirst = 0;
+    Container->GoodbyeEnd = 0;
+    return Container;
 }
 
 // 0x0018a910
-void MeUnknown1CDestroy(MeUnknown1C* Array)
+void McdModelPairContainerDestroy(McdModelPairContainer* Container)
 {
-    MeMemory.Destroy(Array->Data);
-    MeMemory.Destroy(Array);
+    MeMemory.Destroy(Container->Array);
+    MeMemory.Destroy(Container);
 }
 
 // 0x0018a8f0
-void MeUnknown1CReset(MeUnknown1C* Array)
+void McdModelPairContainerReset(McdModelPairContainer* Container)
 {
-    Array->Unknown8 = 0;
-    Array->UnknownC = 0;
-    Array->Unknown10 = Array->Max;
-    Array->Unknown14 = Array->Max;
-    Array->Unknown18 = Array->Max;
+    Container->GoodbyeFirst = 0;
+    Container->GoodbyeEnd = 0;
+    Container->HelloFirst = Container->Size;
+    Container->HelloEnd = Container->Size;
+    Container->StayingEnd = Container->Size;
 }
 
 // 0x0018a930
-INT MeUnknown1CCount10(MeUnknown1C* Array)
+INT McdModelPairContainerGetHelloCount(McdModelPairContainer* Container)
 {
-    return Array->Unknown14 - Array->Unknown10;
+    return Container->HelloEnd - Container->HelloFirst;
 }
 
 // 0x0018a940
-INT MeUnknown1CCount14(MeUnknown1C* Array)
+INT McdModelPairContainerGetStayingCount(McdModelPairContainer* Container)
 {
-    return Array->Unknown18 - Array->Unknown14;
+    return Container->StayingEnd - Container->HelloEnd;
+}
+
+// 0x0018a950. the staying range grows down by one and the last hello pair moves to the front of its range. false
+// when the container is full.
+UBOOL McdModelPairContainerInsertStayingPair(McdModelPairContainer* Container, McdModelPair* Pair)
+{
+    if (Container->GoodbyeEnd == Container->HelloFirst)
+        return 0;
+    Container->HelloEnd--;
+    Container->HelloFirst--;
+    Container->Array[Container->HelloFirst] = Container->Array[Container->HelloEnd];
+    Container->Array[Container->HelloEnd] = Pair;
+    return 1;
 }

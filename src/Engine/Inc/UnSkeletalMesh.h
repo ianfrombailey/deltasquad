@@ -78,6 +78,18 @@ struct FKModelPair
     bool operator==(const FKModelPair& Other) const { return A == Other.A && B == Other.B; }
 };
 
+// a bone of a ragdoll held up by a contact with the world, from KAddBoneLifter (names invented)
+struct FKBoneLifter
+{
+    // the lift speed and contact softness over time
+    FInterpCurve LiftVel;
+    FInterpCurve Softness;
+    INT          Bone;
+    FLOAT        LateralFriction;
+    FLOAT        CurrentTime;
+    struct MdtContactGroup* LiftContact;
+};
+
 inline DWORD GetTypeHash(const FKModelPair& Pair)
 {
     return static_cast<DWORD>(reinterpret_cast<UPTRINT>(Pair.B)) * 23 + static_cast<DWORD>(reinterpret_cast<UPTRINT>(Pair.A));

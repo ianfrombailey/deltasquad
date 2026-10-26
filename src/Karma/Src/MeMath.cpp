@@ -85,6 +85,32 @@ void MeVector3PlaneSpace(const FLOAT* N, FLOAT* P, FLOAT* Q)
     Q[2] = N[0] * P[1];
 }
 
+// 0x001ea400. only the 3x3 rotation is written.
+void MeQuaternionToTM(FLOAT* TM, const FLOAT* Q)
+{
+    const FLOAT WW = Q[0] * Q[0];
+    const FLOAT XX = Q[1] * Q[1];
+    const FLOAT YY = Q[2] * Q[2];
+    const FLOAT ZZ = Q[3] * Q[3];
+    const FLOAT W2 = Q[0] + Q[0];
+    const FLOAT X2 = Q[1] + Q[1];
+    const FLOAT WX = W2 * Q[1];
+    const FLOAT WY = W2 * Q[2];
+    const FLOAT WZ = W2 * Q[3];
+    const FLOAT XY = X2 * Q[2];
+    const FLOAT XZ = X2 * Q[3];
+    const FLOAT YZ = (Q[3] * Q[2]) + (Q[3] * Q[2]);
+    TM[0] = XX + WW - YY - ZZ;
+    TM[4] = XY - WZ;
+    TM[8] = XZ + WY;
+    TM[1] = XY + WZ;
+    TM[5] = YY + (WW - XX) - ZZ;
+    TM[9] = YZ - WX;
+    TM[2] = XZ - WY;
+    TM[6] = YZ + WX;
+    TM[10] = WW - XX - YY + ZZ;
+}
+
 // 0x0018c3c0. with a negative trace the largest diagonal entry picks which part is solved first.
 void MeQuaternionFromTM(FLOAT* Q, const FLOAT* TM)
 {
