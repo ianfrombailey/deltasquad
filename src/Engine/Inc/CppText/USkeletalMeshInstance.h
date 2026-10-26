@@ -25,6 +25,10 @@
     INT                  KSkelLastBone;
     // pairs of the ragdoll's models that do not collide
     TMap<FKModelPair, INT> KSkelDisabledPairs;
+    // zeroed when the ragdoll starts
+    FLOAT                Unknown1BC;
+    // when the ragdoll next convulses, from KConvulseSpacing
+    FLOAT                Unknown1C8;
 
     // 0x0004aa9c
     void SetMesh(UMesh* InMesh) override;

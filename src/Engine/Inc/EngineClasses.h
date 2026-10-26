@@ -4290,7 +4290,7 @@ class UKarmaParams : public UKarmaParamsCollision
     DECLARE_CLASS(UKarmaParams, UKarmaParamsCollision, 0x0, UObject)
 public:
     MdtConstraint* KAng3;
-    INT KTriList;
+    KarmaTriListData* KTriList;
     FLOAT KLastVel;
     FLOAT KMass;
     FLOAT KLinearDamping;

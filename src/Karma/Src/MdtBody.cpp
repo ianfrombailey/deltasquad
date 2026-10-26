@@ -102,10 +102,10 @@ void MdtBodyReset(MdtBody* Body)
         Body->UnknownC0[i] = 0.f;
         Body->UnknownD0[i] = 0.f;
         Body->FastSpinAxis[i] = 0.f;
-        Body->Unknown170[i] = 0.f;
-        Body->Unknown180[i] = 0.f;
+        Body->Impulse[i] = 0.f;
+        Body->AngularImpulse[i] = 0.f;
     }
-    Body->Unknown1A0 = 0;
+    Body->HasImpulse = 0;
     Body->Quaternion[0] = 1.f;
     const FLOAT Inertia = World->MassScale * 0.4f;
     Body->Inertia[2][2] = Inertia;
@@ -334,6 +334,15 @@ void MdtBodySetAngularVelocity(MdtBody* Body, FLOAT X, FLOAT Y, FLOAT Z)
     Body->AngularVelocity[0] = X;
     Body->AngularVelocity[1] = Y;
     Body->AngularVelocity[2] = Z;
+}
+
+// 0x001863b0
+void MdtBodyAddImpulse(MdtBody* Body, FLOAT X, FLOAT Y, FLOAT Z)
+{
+    Body->HasImpulse = 1;
+    Body->Impulse[0] += X;
+    Body->Impulse[1] += Y;
+    Body->Impulse[2] += Z;
 }
 
 // 0x00185e30

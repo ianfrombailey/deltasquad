@@ -364,11 +364,11 @@ namespace
     // what a karma model's user data points at (name invented)
     struct KModelData
     {
-        AActor* Actor;
-        INT Unknown4;
-        INT Unknown8;
-        INT UnknownC;
-        INT Unknown10;
+        AActor* Actor = nullptr;
+        // the models this one has an open collision pair with (name invented)
+        TArray<McdModel*> PairedModels;
+        // during a contact update, the pairs not found touching yet; what is left is closed (name invented)
+        TArray<McdModel*> StalePairedModels;
     };
 
     // 0x0007ee4d (name invented)
@@ -549,11 +549,7 @@ void KInitLevelKarma(ULevel* Level)
     KGData->Unknown15034++;
     McdModelSetTransformPtr(Level->KarmaLevelModel, TM);
     McdModelUpdate(Level->KarmaLevelModel);
-    KModelData* Data = static_cast<KModelData*>(KMemCreate(sizeof(KModelData)));
-    Data->Unknown4 = 0;
-    Data->Unknown8 = 0;
-    Data->UnknownC = 0;
-    Data->Unknown10 = 0;
+    KModelData* Data = new(KMemCreate(sizeof(KModelData))) KModelData;
     Data->Actor = nullptr;
     McdModelSetUserData(Level->KarmaLevelModel, Data);
 
@@ -572,10 +568,253 @@ void KInitLevelKarma(ULevel* Level)
 
 namespace
 {
-    // 0x000905e9. refreshes the triangles a ragdoll collides with; the name is from its log lines.
+    // 0x000905e9. refreshes the level triangles a ragdoll collides with; the name is from its log lines. a ragdoll
+    // that does not collide with the world gets empty lists.
     void KUpdateRagdollTrilist(AActor* Actor)
     {
-        NOT_DECOMPILED(0x000905e9);
+        ULevel* Level = Actor->XLevel;
+        UKarmaParams* KParams = Cast<UKarmaParams>(Actor->KParams);
+        if (!KParams)
+        {
+            GLog->Logf(TEXT("(Karma:) UpdateRagdollTrilist: No KarmaParams."));
+            return;
+        }
+        USkeletalMeshInstance* Inst = nullptr;
+        // PHYS_KarmaRagDoll
+        if (Actor->Physics == 14)
+            if (USkeletalMesh* SkelMesh = Cast<USkeletalMesh>(Actor->Mesh))
+                Inst = Cast<USkeletalMeshInstance>(SkelMesh->MeshGetInstance(Actor));
+        if (!Level || !Inst || !Inst->Unknown178 || Actor->bDeleteMe)
+            return;
+        KarmaTriListData* TriList = KParams->KTriList;
+        if (!TriList)
+        {
+            GLog->Logf(TEXT("(Karma:) UpdateRagdollTrilist: No Tri-list found for ragdoll."));
+            return;
+        }
+        if (!Actor->bCollideWorld)
+        {
+            KarmaTriListDataInit(TriList);
+            return;
+        }
+        const FBox Box = Actor->GetPrimitive()->GetCollisionBoundingBox(Actor);
+        const DOUBLE WorldMax = 262144.0;
+        if (!Box.IsValid || Box.Max.X > WorldMax || Box.Min.X < -WorldMax || Box.Max.Y > WorldMax || Box.Min.Y < -WorldMax
+            || Box.Max.Z > WorldMax || Box.Min.Z < -WorldMax)
+        {
+            GLog->Logf(TEXT("(Karma:) Ragdoll Bounding Box invalid or outside world."));
+            return;
+        }
+        // 0x00136196 makes the sphere around the box's two corners, which 0x0008d6d4 fills the lists from
+        NOT_DECOMPILED(0x0008d6d4);
+    }
+
+    void KCloseModelPair(McdModel* Model1, McdModel* Model2, ULevel* Level);
+    void KGetActorModels(AActor* Actor, McdModel*& Model, USkeletalMeshInstance*& Inst);
+
+    // 0x00084631. CT's name (from its log line). finds the contacts of each pending pair and keeps its contact group
+    // up to date.
+    void KHandleCollisions(MeUnknown1C* Pending, ULevel* Level)
+    {
+        NOT_DECOMPILED(0x00084631);
+    }
+
+    // 0x0007dd91. name invented. whether karma should look for contacts between the two actors.
+    UBOOL KShouldCollide(AActor* Actor, AActor* Other)
+    {
+        // physics 14 is ragdoll, 13 is karma
+        if (Actor->Physics != 14 && Other->Physics != 14)
+            return (Actor->bBlockActors || Other->bWorldGeometry) && (Other->bBlockActors || Actor->bWorldGeometry);
+        if (Actor->Physics == 13 || Other->Physics == 13 || (Actor->Physics == 14 && Other->Physics == 14))
+            return 0;
+        // a skeletal mesh with its own karma collision is skipped when the actor uses the alternative one
+        USkeletalMesh* ActorMesh = static_cast<USkeletalMesh*>(Actor->Mesh);
+        if (ActorMesh && ActorMesh->Unknown298 && Actor->bUseAltKarmaPrim)
+            return 0;
+        USkeletalMesh* OtherMesh = static_cast<USkeletalMesh*>(Other->Mesh);
+        if (OtherMesh && OtherMesh->Unknown298 && Other->bUseAltKarmaPrim)
+            return 0;
+        if (Actor->bNoRagdollPawnCollision && Other->IsAPawn())
+            return 0;
+        if (Other->bNoRagdollPawnCollision && Actor->IsAPawn())
+            return 0;
+        return 1;
+    }
+
+    // 0x0007dd1e. name invented.
+    UBOOL KModelBoxesOverlap(McdModel* Model1, McdModel* Model2)
+    {
+        FVector Min1, Max1, Min2, Max2;
+        McdModelGetAABB(Model1, &Min1.X, &Max1.X);
+        McdModelGetAABB(Model2, &Min2.X, &Max2.X);
+        return !(Max1.X < Min2.X || Max2.X < Min1.X || Max1.Y < Min2.Y || Max2.Y < Min1.Y || Max1.Z < Min2.Z || Max2.Z < Min1.Z);
+    }
+
+    FKModelPair KMakeModelPair(McdModel* Model1, McdModel* Model2)
+    {
+        FKModelPair Pair;
+        Pair.A = Model1 < Model2 ? Model2 : Model1;
+        Pair.B = Model1 < Model2 ? Model1 : Model2;
+        return Pair;
+    }
+
+    // inlined. queues a pair of models to be checked for contacts.
+    void KAddModelPair(McdModel* Model1, McdModel* Model2, TArray<McdModel*>& Pairs1, TArray<McdModel*>& Pairs2)
+    {
+        Pairs1.AddItem(Model1);
+        Pairs2.AddItem(Model2);
+    }
+
+    // 0x00088ad0. name invented. queues the pairs of models between two actors, each a single model or a ragdoll's
+    // parts. pairs in DisabledPairs are left out, and bCheckBoxes leaves out parts whose boxes do not overlap.
+    void KAddActorModelPairs(McdModel* Model1, USkeletalMeshInstance* Inst1, McdModel* Model2, USkeletalMeshInstance* Inst2,
+        TArray<McdModel*>& Pairs1, TArray<McdModel*>& Pairs2, UBOOL bCheckBoxes, TMap<FKModelPair, INT>& DisabledPairs)
+    {
+        // a ragdoll against a single model is handled from the model's side
+        if (Inst1 && Model2)
+        {
+            Exchange(Model1, Model2);
+            Exchange(Inst1, Inst2);
+        }
+        if (Model1)
+        {
+            if (static_cast<BYTE>(McdModelGetGeometry(Model1)->TypeId) && Model2 && static_cast<BYTE>(McdModelGetGeometry(Model2)->TypeId))
+            {
+                // two single models skip the box check
+                if (!DisabledPairs.Find(KMakeModelPair(Model1, Model2)))
+                    KAddModelPair(Model1, Model2, Pairs1, Pairs2);
+                return;
+            }
+            if (static_cast<BYTE>(McdModelGetGeometry(Model1)->TypeId) && Inst2)
+            {
+                const INT First = Max(Inst2->KSkelFirstBone, 0);
+                const INT Last = Min(Inst2->KSkelLastBone, Inst2->KSkelJoints.Num() - 1);
+                for (INT i = First; i <= Last; i++)
+                {
+                    McdModel* Part = Inst2->KSkelModels[i];
+                    if (!Part || !static_cast<BYTE>(McdModelGetGeometry(Part)->TypeId))
+                        continue;
+                    if (!DisabledPairs.Find(KMakeModelPair(Model1, Part)) && (!bCheckBoxes || KModelBoxesOverlap(Model1, Part)))
+                        KAddModelPair(Model1, Part, Pairs1, Pairs2);
+                }
+                return;
+            }
+        }
+        if (!Inst1 || !Inst2)
+            return;
+        const INT First1 = Max(Inst1->KSkelFirstBone, 0);
+        const INT Last1 = Min(Inst1->KSkelLastBone, Inst1->KSkelJoints.Num() - 1);
+        for (INT i = First1; i <= Last1; i++)
+        {
+            McdModel* Part1 = Inst1->KSkelModels[i];
+            if (!Part1 || !static_cast<BYTE>(McdModelGetGeometry(Part1)->TypeId))
+                continue;
+            const INT First2 = Max(Inst2->KSkelFirstBone, 0);
+            const INT Last2 = Min(Inst2->KSkelLastBone, Inst2->KSkelJoints.Num() - 1);
+            for (INT j = First2; j <= Last2; j++)
+            {
+                McdModel* Part2 = Inst2->KSkelModels[j];
+                if (!Part2 || !static_cast<BYTE>(McdModelGetGeometry(Part2)->TypeId))
+                    continue;
+                if (!DisabledPairs.Find(KMakeModelPair(Part1, Part2)) && (!bCheckBoxes || KModelBoxesOverlap(Part1, Part2)))
+                    KAddModelPair(Part1, Part2, Pairs1, Pairs2);
+            }
+        }
+    }
+
+    // 0x00088984. name invented. queues the pairs of a ragdoll's own parts whose boxes overlap.
+    void KAddRagdollSelfPairs(USkeletalMeshInstance* Inst, TArray<McdModel*>& Pairs1, TArray<McdModel*>& Pairs2)
+    {
+        const INT First = Max(Inst->KSkelFirstBone, 0);
+        const INT Last = Min(Inst->KSkelLastBone, Inst->KSkelJoints.Num() - 1);
+        for (INT i = First; i <= Last - 1; i++)
+        {
+            McdModel* Part1 = Inst->KSkelModels[i];
+            if (!Part1 || !static_cast<BYTE>(McdModelGetGeometry(Part1)->TypeId))
+                continue;
+            // the inner loop runs to KSkelLastBone itself
+            for (INT j = i + 1; j <= Inst->KSkelLastBone; j++)
+            {
+                McdModel* Part2 = Inst->KSkelModels[j];
+                if (!Part2 || !static_cast<BYTE>(McdModelGetGeometry(Part2)->TypeId))
+                    continue;
+                if (!Inst->KSkelDisabledPairs.Find(KMakeModelPair(Part1, Part2)) && KModelBoxesOverlap(Part1, Part2))
+                    KAddModelPair(Part1, Part2, Pairs1, Pairs2);
+            }
+        }
+    }
+
+    // 0x0008a565. name invented. marks every open pair of the model, or of each part of the ragdoll, as stale.
+    void KMarkPairsStale(McdModel* Model, USkeletalMeshInstance* Inst)
+    {
+        if (Model)
+        {
+            KModelData* Data = static_cast<KModelData*>(McdModelGetUserData(Model));
+            Data->StalePairedModels.Empty();
+            Data->StalePairedModels = Data->PairedModels;
+            return;
+        }
+        const INT First = Max(Inst->KSkelFirstBone, 0);
+        const INT Last = Min(Inst->KSkelLastBone, Inst->KSkelJoints.Num() - 1);
+        for (INT i = First; i <= Last; i++)
+            if (Inst->KSkelModels[i])
+                KMarkPairsStale(Inst->KSkelModels[i], nullptr);
+    }
+
+    // 0x0008a5da. name invented. closes the pairs still marked stale.
+    void KCloseStalePairs(McdModel* Model, USkeletalMeshInstance* Inst, ULevel* Level)
+    {
+        if (Model)
+        {
+            KModelData* Data = static_cast<KModelData*>(McdModelGetUserData(Model));
+            for (INT i = 0; i < Data->StalePairedModels.Num(); i++)
+                KCloseModelPair(Model, Data->StalePairedModels[i], Level);
+            return;
+        }
+        const INT First = Max(Inst->KSkelFirstBone, 0);
+        const INT Last = Min(Inst->KSkelLastBone, Inst->KSkelJoints.Num() - 1);
+        for (INT i = First; i <= Last; i++)
+            if (Inst->KSkelModels[i])
+                KCloseStalePairs(Inst->KSkelModels[i], nullptr, Level);
+    }
+
+    // 0x0008c443. name invented. starts tracking a new pair: both models list each other and the level keeps it.
+    void KRegisterModelPair(McdModelPair* Pair, ULevel* Level)
+    {
+        const INT Key1 = static_cast<SWORD>(McdModelGetSortKey(Pair->Model1));
+        const INT Key2 = static_cast<SWORD>(McdModelGetSortKey(Pair->Model2));
+        if (static_cast<BYTE>(McdModelGetGeometry(Pair->Model1)->TypeId) == static_cast<BYTE>(McdModelGetGeometry(Pair->Model2)->TypeId)
+            && Key2 < Key1)
+            Exchange(Pair->Model1, Pair->Model2);
+        McdHello(Pair);
+        static_cast<KModelData*>(McdModelGetUserData(Pair->Model1))->PairedModels.AddItem(Pair->Model2);
+        static_cast<KModelData*>(McdModelGetUserData(Pair->Model2))->PairedModels.AddItem(Pair->Model1);
+        Level->Unknown1150.Set(KMakeModelPair(Pair->Model1, Pair->Model2), Pair);
+    }
+
+    // 0x0008f98a. name invented. each queued pair stays open, opening it first if it is new, and goes on the list
+    // KHandleCollisions works through. Seen stops a pair being listed twice in one update.
+    void KOpenModelPairs(TArray<McdModel*>& Pairs1, TArray<McdModel*>& Pairs2, TMap<FKModelPair, McdModelPair*>& Open,
+        TMap<FKModelPair, INT>& Seen, MeUnknown1C* Pending, ULevel* Level)
+    {
+        for (INT i = 0; i < Pairs1.Num(); i++)
+        {
+            static_cast<KModelData*>(McdModelGetUserData(Pairs1[i]))->StalePairedModels.RemoveItem(Pairs2[i]);
+            static_cast<KModelData*>(McdModelGetUserData(Pairs2[i]))->StalePairedModels.RemoveItem(Pairs1[i]);
+            const FKModelPair Key = KMakeModelPair(Pairs1[i], Pairs2[i]);
+            if (Seen.Find(Key))
+                continue;
+            McdModelPair* Pair;
+            if (McdModelPair** Found = Open.Find(Key))
+                Pair = *Found;
+            else
+            {
+                Pair = McdModelPairCreate(Pairs1[i], Pairs2[i]);
+                KRegisterModelPair(Pair, Level);
+            }
+            MeUnknown1CAdd14(Pending, Pair);
+            Seen.Set(Key, 0);
+        }
     }
 
     // 0x0008fa66. collides the listed actors with each other and the level (name invented).
@@ -584,13 +823,43 @@ namespace
         if (!Level->Hash)
             return;
         FMemMark Mark(GMem);
-        // the xbox also builds a TMap here that only the actor loop uses
+        TMap<FKModelPair, INT> Seen;
         MeUnknown1CReset(KGData->Unknown15054);
-        if (Actors.Num())
-            NOT_DECOMPILED(0x0008fac3);
+        for (INT i = 0; i < Actors.Num(); i++)
+        {
+            AActor* Actor = Actors[i];
+            // not checked for null
+            Cast<UKarmaParams>(Actor->KParams)->bContactingLevel = 0;
+            Actor->preContactUpdate();
+            McdModel* Model;
+            USkeletalMeshInstance* Inst;
+            KGetActorModels(Actor, Model, Inst);
+            if (!Model && !Inst)
+                continue;
+            KMarkPairsStale(Model, Inst);
+            const FBox Box = Actor->GetPrimitive()->GetCollisionBoundingBox(Actor);
+            TArray<McdModel*> Pairs1;
+            TArray<McdModel*> Pairs2;
+            for (FCheckResult* Hit = Level->Hash->ActorOverlapCheck(GMem, Actor, &Box, 1); Hit; Hit = Hit->Next)
+            {
+                AActor* Other = Hit->Actor;
+                if (Actor == Other || !KShouldCollide(Actor, Other))
+                    continue;
+                McdModel* OtherModel;
+                USkeletalMeshInstance* OtherInst;
+                KGetActorModels(Other, OtherModel, OtherInst);
+                if (OtherModel || OtherInst)
+                    KAddActorModelPairs(Model, Inst, OtherModel, OtherInst, Pairs1, Pairs2, 1, Level->Unknown1160);
+            }
+            KAddActorModelPairs(Model, Inst, Level->KarmaLevelModel, nullptr, Pairs1, Pairs2, 0, Level->Unknown1160);
+            if (Inst)
+                KAddRagdollSelfPairs(Inst, Pairs1, Pairs2);
+            KOpenModelPairs(Pairs1, Pairs2, Level->Unknown1150, Seen, KGData->Unknown15054, Level);
+            KCloseStalePairs(Model, Inst, Level);
+        }
         Mark.Pop();
         if (MeUnknown1CCount14(KGData->Unknown15054) + MeUnknown1CCount10(KGData->Unknown15054) > 0)
-            NOT_DECOMPILED(0x00084631);
+            KHandleCollisions(KGData->Unknown15054, Level);
     }
 
     // 0x00081efa. called after each partition is built; Karma's MdtAutoDisableLastPartition does the same.
@@ -861,6 +1130,8 @@ void KTermActorDynamics(AActor* Actor)
     Level->Unknown1148.RemoveItem(Actor);
 }
 
+void KTermActorCollision(AActor* Actor);
+
 // 0x000907b2. name invented. undoes KInitActorKarma.
 void KTermActorKarma(AActor* Actor)
 {
@@ -870,7 +1141,7 @@ void KTermActorKarma(AActor* Actor)
     {
         if (McdModelGetBody(Model))
             KTermActorDynamics(Actor);
-        NOT_DECOMPILED(0x0008964d);
+        KTermActorCollision(Actor);
     }
     if (Actor->MeshInstance && Actor->MeshInstance->IsA(USkeletalMeshInstance::StaticClass()))
     {
@@ -1075,11 +1346,7 @@ void KInitSkeletonKarma(USkeletalMeshInstance* Instance)
         if (!Model)
             continue;
         NumModels++;
-        KModelData* Data = static_cast<KModelData*>(KMemCreate(sizeof(KModelData)));
-        Data->Unknown4 = 0;
-        Data->Unknown8 = 0;
-        Data->UnknownC = 0;
-        Data->Unknown10 = 0;
+        KModelData* Data = new(KMemCreate(sizeof(KModelData))) KModelData;
         Data->Actor = Actor;
         McdModelSetUserData(Model, Data);
         if (Instance->KSkelFirstBone == -1)
@@ -1188,6 +1455,261 @@ namespace
         Level->Unknown1160.Set(Pair, 0);
         KCloseModelPair(Model1, Model2, Level);
     }
+
+    // 0x00088f24. name invented. closes every collision pair the model has open.
+    void KCloseModelPairs(McdModel* Model, ULevel* Level)
+    {
+        KModelData* Data = static_cast<KModelData*>(McdModelGetUserData(Model));
+        while (Data->PairedModels.Num() > 0)
+            KCloseModelPair(Model, Data->PairedModels[0], Level);
+    }
+
+    // 0x000827f8. name invented. the actor's karma model, or else the instance of its ragdoll once that has started.
+    void KGetActorModels(AActor* Actor, McdModel*& Model, USkeletalMeshInstance*& Inst)
+    {
+        Inst = nullptr;
+        Model = Actor->getKModel();
+        if (Model)
+            return;
+        if (USkeletalMesh* SkelMesh = Cast<USkeletalMesh>(Actor->Mesh))
+            Inst = Cast<USkeletalMeshInstance>(SkelMesh->MeshGetInstance(Actor));
+        if (Inst && !Inst->Unknown178)
+            Inst = nullptr;
+    }
+}
+
+// 0x00088f50. name invented. closes the collision pairs of the actor's model, or of each part of its ragdoll.
+void KCloseActorPairs(AActor* Actor)
+{
+    McdModel* Model;
+    USkeletalMeshInstance* Inst;
+    KGetActorModels(Actor, Model, Inst);
+    if (!Inst)
+    {
+        if (Model)
+            KCloseModelPairs(Model, Actor->XLevel);
+        return;
+    }
+    if (!Inst->Unknown178)
+        return;
+    const INT First = Max(Inst->KSkelFirstBone, 0);
+    const INT Last = Min(Inst->KSkelLastBone, Inst->KSkelJoints.Num() - 1);
+    // the last bone's part is left open, unlike the other loops over the parts
+    for (INT i = First; i < Last; i++)
+        if (Inst->KSkelModels[i])
+            KCloseModelPairs(Inst->KSkelModels[i], Actor->XLevel);
+}
+
+// 0x0008964d. CT's name (from its log lines). takes the actor's collision model away, and its body first if it has one.
+void KTermActorCollision(AActor* Actor)
+{
+    if (!KGData)
+        return;
+    if (!Actor->getKModel())
+    {
+        GLog->Logf(TEXT("(Karma): KTermActorCollision: Actor has no collision."));
+        return;
+    }
+    McdModel* Model = Actor->getKModel();
+    if (McdModelGetBody(Model))
+    {
+        GLog->Logf(TEXT("(Karma): KTermActorCollision: Actor still has dynamics. Automatic KTermActorDynamics."));
+        KTermActorDynamics(Actor);
+    }
+    KCloseModelPairs(Model, Actor->XLevel);
+    NOT_DECOMPILED(0x000894d8);
+    Actor->KParams->KarmaData = nullptr;
+}
+
+namespace
+{
+    // 0x0008c321. name invented. puts the actor's karma collision in line with bBlock: its model and level list
+    // entry are made or taken away.
+    void KSetBlockKarma(AActor* Actor, UBOOL bBlock)
+    {
+        if (Actor->IsA(AKConstraint::StaticClass()) || Actor->bDeleteMe)
+            return;
+        ULevel* Level = Actor->XLevel;
+        // physics 14 is ragdoll, 13 is karma
+        if (!bBlock)
+            Level->Unknown1148.RemoveItem(Actor);
+        else if (Actor->bCollideActors && (Actor->Physics == 14 || Actor->Physics == 13))
+            KSetActorListed(Actor, 1);
+        if (Actor->Physics == 14)
+        {
+            if (!bBlock)
+                KCloseActorPairs(Actor);
+            return;
+        }
+        McdModel* Model = Actor->getKModel();
+        if (!Model)
+        {
+            if (bBlock)
+                NOT_DECOMPILED(0x0008c235);
+            return;
+        }
+        if (!McdModelGetBody(Model) && !bBlock)
+        {
+            KTermActorCollision(Actor);
+            return;
+        }
+        McdGeometry* Geometry = McdModelGetGeometry(Model);
+        if (!static_cast<BYTE>(Geometry->TypeId))
+        {
+            // a body with null geometry gets the actor's real collision
+            if (bBlock)
+                NOT_DECOMPILED(0x0008bcab);
+            return;
+        }
+        if (bBlock)
+            return;
+        // a body that stops blocking keeps moving with null geometry
+        KCloseModelPairs(Model, Level);
+        McdModelSetGeometry(Model, KGData->AssetFactory->NullGeometry);
+        Model->Instance.Child = nullptr;
+        KGMDestroyGeometry(KGData->AssetFactory, Geometry);
+    }
+
+    // 0x00083151. name invented. Unknown180 becomes the box around the ragdoll's parts, in unreal units.
+    void KUpdateRagdollBox(USkeletalMeshInstance* Inst)
+    {
+        Inst->Unknown180.Min = FVector(0.f, 0.f, 0.f);
+        Inst->Unknown180.Max = FVector(0.f, 0.f, 0.f);
+        Inst->Unknown180.IsValid = 0;
+        const INT First = Max(Inst->KSkelFirstBone, 0);
+        const INT Last = Min(Inst->KSkelLastBone, Inst->KSkelJoints.Num() - 1);
+        for (INT i = First; i <= Last; i++)
+        {
+            McdModel* Model = Inst->KSkelModels[i];
+            if (!Model || !static_cast<BYTE>(McdModelGetGeometry(Model)->TypeId))
+                continue;
+            McdModelUpdate(Model);
+            FVector Min, Max;
+            McdModelGetAABB(Model, &Min.X, &Max.X);
+            Inst->Unknown180 += Min * K_ME2UScale;
+            Inst->Unknown180 += Max * K_ME2UScale;
+        }
+    }
+
+    // 0x0008326e. name invented. poses the bones, and the first time puts each part's body on its bone.
+    void KPlaceRagdollBodies(USkeletalMeshInstance* Inst)
+    {
+        INT LODRequest;
+        Inst->GetFrame(Inst->GetActor(), nullptr, nullptr, 0, LODRequest, 2);
+        if (Inst->Unknown179)
+            return;
+        const INT First = Max(Inst->KSkelFirstBone, 0);
+        const INT Last = Min(Inst->KSkelLastBone, Inst->KSkelJoints.Num() - 1);
+        for (INT i = First; i <= Last; i++)
+        {
+            if (!Inst->KSkelModels[i])
+                continue;
+            MdtBody* Body = McdModelGetBody(Inst->KSkelModels[i]);
+            if (!Body)
+                continue;
+            FMatrix TM = Inst->GetBoneCoords(i, 0);
+            TM.M[3][0] *= 1.f / K_ME2UScale;
+            TM.M[3][1] *= 1.f / K_ME2UScale;
+            TM.M[3][2] *= 1.f / K_ME2UScale;
+            TM.M[3][3] = 1.f;
+            MdtBodySetTransform(Body, &TM.M[0][0]);
+        }
+        KUpdateRagdollBox(Inst);
+        Inst->Unknown179 = 1;
+    }
+
+    // 0x00083384. name invented. starts each part of a started ragdoll moving.
+    void KSetRagdollVelocity(USkeletalMeshInstance* Inst, const FVector& LinVel, const FVector& AngVel)
+    {
+        // PHYS_KarmaRagDoll
+        if (Inst->GetActor()->Physics != 14 || !Inst->Unknown178)
+            return;
+        // unreal angle units to radians
+        const FVector Lin = LinVel * (1.f / K_ME2UScale);
+        const FVector Ang = AngVel * (3.14159265f / 32768.f);
+        const INT First = Max(Inst->KSkelFirstBone, 0);
+        const INT Last = Min(Inst->KSkelLastBone, Inst->KSkelJoints.Num() - 1);
+        for (INT i = First; i <= Last; i++)
+        {
+            if (!Inst->KSkelModels[i])
+                continue;
+            if (MdtBody* Body = McdModelGetBody(Inst->KSkelModels[i]))
+            {
+                MdtBodySetLinearVelocity(Body, Lin.X, Lin.Y, Lin.Z);
+                MdtBodySetAngularVelocity(Body, Ang.X, Ang.Y, Ang.Z);
+            }
+        }
+    }
+
+    // 0x0008ce3c. name invented. turns the actor's skeleton into a ragdoll: makes its parts, puts them on the bones
+    // and starts them moving, then applies the shot that killed it.
+    void KStartRagdoll(USkeletalMeshInstance* Inst)
+    {
+        Inst->Unknown17A = 0;
+        if (Inst->Unknown178)
+            return;
+        KInitSkeletonKarma(Inst);
+        AActor* Actor = Inst->GetActor();
+        Actor->SetCollision(0, 0, 0);
+        KPlaceRagdollBodies(Inst);
+        // not checked for null
+        UKarmaParamsSkel* KParams = Cast<UKarmaParamsSkel>(Actor->KParams);
+        KParams->KLastVel = FLT_MAX;
+        if (KParams->KStartEnabled)
+        {
+            const INT First = Max(Inst->KSkelFirstBone, 0);
+            const INT Last = Min(Inst->KSkelLastBone, Inst->KSkelJoints.Num() - 1);
+            for (INT i = First; i <= Last; i++)
+            {
+                if (!Inst->KSkelModels[i])
+                    continue;
+                if (MdtBody* Body = McdModelGetBody(Inst->KSkelModels[i]))
+                    MdtBodyEnable(Body);
+            }
+        }
+        Actor->SetCollision(1, 0, 0);
+        Actor->bCollideWorld = 0;
+        Actor->bProjTarget = 1;
+        KSetBlockKarma(Actor, Actor->bBlockKarma);
+        Actor->XLevel->Unknown1138.AddItem(Actor);
+        KParams->KTriList = nullptr;
+        KParams->KTriList = static_cast<KarmaTriListData*>(KMemCreate(sizeof(KarmaTriListData)));
+        KarmaTriListDataInit(KParams->KTriList);
+        Inst->Unknown178 = 1;
+        KSetRagdollVelocity(Inst, KParams->KStartLinVel, KParams->KStartAngVel);
+
+        if (KParams->KShotStrength > 0.f)
+        {
+            FCheckResult Hit;
+            UBOOL bMissed;
+            if (KParams->bKApplyToRoot)
+            {
+                Hit.Item = Inst->KSkelFirstBone;
+                bMissed = 0;
+            }
+            else
+            {
+                bMissed = Inst->LineCheck(Hit, Actor, KParams->KShotEnd, KParams->KShotStart, FVector(0.f, 0.f, 0.f), 0, 0);
+            }
+            if (!bMissed && Hit.Item != INDEX_NONE)
+            {
+                if (MdtBody* Body = McdModelGetBody(Inst->KSkelModels[Hit.Item]))
+                {
+                    FVector Dir = KParams->KShotEnd - KParams->KShotStart;
+                    const FLOAT SizeSquared = Dir.SizeSquared();
+                    if (SizeSquared != 0.f)
+                        Dir = Dir * (1.f / appSqrt(SizeSquared));
+                    const FVector Impulse = Dir * KParams->KShotStrength * (1.f / K_ME2UScale);
+                    MdtBodyAddImpulse(Body, Impulse.X, Impulse.Y, Impulse.Z);
+                    MdtBodyEnable(Body);
+                }
+            }
+        }
+        KParams->KShotStrength = 0.f;
+        Inst->Unknown1BC = 0.f;
+        if (KParams->bKDoConvulsions)
+            Inst->Unknown1C8 = KParams->KConvulseSpacing.GetRand() + Inst->Unknown1BC + 1.f;
+    }
 }
 
 // 0x000912a5. CT's name (from its log lines). joins the bodies of KConstraintActor1 and KConstraintActor2, or the
@@ -1256,13 +1778,13 @@ void KInitConstraintKarma(AKConstraint* Constraint)
     else if (Constraint->IsA(AKHinge::StaticClass()))
         MdtCon = reinterpret_cast<MdtConstraint*>(MdtHingeCreate(World));
     else if (Constraint->IsA(AKConeLimit::StaticClass()))
-        NOT_DECOMPILED(0x001853a0);
+        MdtCon = reinterpret_cast<MdtConstraint*>(MdtConeLimitCreate(World));
     else if (Constraint->IsA(AKRPROJoint::StaticClass()))
-        NOT_DECOMPILED(0x00197d00);
+        MdtCon = reinterpret_cast<MdtConstraint*>(MdtRPROJointCreate(World));
     else if (Constraint->IsA(AKAngularJoint::StaticClass()))
-        NOT_DECOMPILED(0x0018d850);
+        MdtCon = reinterpret_cast<MdtConstraint*>(MdtAngular3Create(World));
     else if (Constraint->IsA(AKFixedPathJoint::StaticClass()))
-        NOT_DECOMPILED(0x0018e560);
+        MdtCon = reinterpret_cast<MdtConstraint*>(MdtFixedPathCreate(World));
     if (!MdtCon)
     {
         GLog->Logf(TEXT("(Karma): KInitConstraintKarma: Could not create MdtConstraint."));
@@ -1325,7 +1847,7 @@ void KInitActorKarma(AActor* Actor)
     if (Actor->Physics == 14)
     {
         if (Actor->Mesh)
-            NOT_DECOMPILED(0x0008ce3c);
+            KStartRagdoll(Cast<USkeletalMeshInstance>(Actor->Mesh->MeshGetInstance(Actor)));
         return;
     }
     if (AKConstraint* Constraint = Cast<AKConstraint>(Actor))
@@ -1340,6 +1862,19 @@ void KInitActorKarma(AActor* Actor)
         NOT_DECOMPILED(0x0008c235);
     if (Actor->Physics == 13)
         NOT_DECOMPILED(0x00090c0f);
+}
+
+void AActor::preContactUpdate()
+{
+    // PHYS_Karma
+    if (Physics != 13)
+        return;
+    if (!KParams)
+    {
+        GLog->Logf(TEXT("preContactUpdate on Actor with no KParams"));
+        return;
+    }
+    // the xbox looks up the body and does nothing with it
 }
 
 // 0x000871bc. the simulation moves the body; this applies a state the script hands over in KUpdateState, easing the

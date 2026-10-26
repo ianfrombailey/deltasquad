@@ -1,3 +1,4 @@
+#include <cfloat>
 #include <cmath>
 
 #include "Core.h"
@@ -6,10 +7,43 @@
 // collision routines not decompiled yet. each is fatal if reached.
 namespace
 {
-    // 0x00186ea0
-    void McdCylinderGetAABB(void*, void*, void*)
+    // the box around a shape with these extents about the transform's origin, grown by the one at FinalTM if given
+    // (name invented; inlined in each type's box function)
+    template<typename ExtentFn>
+    void McdPrimitiveGetAABB(McdGeometryInstance* Instance, const FLOAT* FinalTM, ExtentFn Extent)
     {
-        NOT_DECOMPILED(0x00186ea0);
+        FLOAT E[3];
+        Extent(Instance->TM, E);
+        for (INT i = 0; i < 3; i++)
+        {
+            Instance->Min[i] = Instance->TM[12 + i] - E[i];
+            Instance->Max[i] = E[i] + Instance->TM[12 + i];
+        }
+        if (!FinalTM)
+            return;
+        Extent(FinalTM, E);
+        for (INT i = 0; i < 3; i++)
+        {
+            const FLOAT Min = FinalTM[12 + i] - E[i];
+            const FLOAT Max = E[i] + FinalTM[12 + i];
+            Instance->Min[i] = Instance->Min[i] < Min ? Instance->Min[i] : Min;
+            Instance->Max[i] = Max < Instance->Max[i] ? Instance->Max[i] : Max;
+        }
+    }
+
+    // 0x00186ea0. the cylinder's axis is the transform's z.
+    void McdCylinderGetAABB(void* InstancePtr, void* FinalTM, void*)
+    {
+        McdGeometryInstance* Instance = static_cast<McdGeometryInstance*>(InstancePtr);
+        const McdCylinder* Cylinder = reinterpret_cast<McdCylinder*>(Instance->Geometry);
+        McdPrimitiveGetAABB(Instance, static_cast<FLOAT*>(FinalTM), [Cylinder](const FLOAT* TM, FLOAT* E) {
+            for (INT i = 0; i < 3; i++)
+            {
+                const FLOAT Axis = TM[8 + i];
+                const FLOAT Across = 1.f - Axis * Axis;
+                E[i] = (Across > 0.f ? sqrtf(Across) : 0.f) * Cylinder->Radius + fabsf(Axis) * Cylinder->HalfHeight;
+            }
+        });
     }
 
     // 0x001871b0
@@ -38,9 +72,14 @@ namespace
     }
 
     // 0x00187630
-    void McdBoxGetAABB(void*, void*, void*)
+    void McdBoxGetAABB(void* InstancePtr, void* FinalTM, void*)
     {
-        NOT_DECOMPILED(0x00187630);
+        McdGeometryInstance* Instance = static_cast<McdGeometryInstance*>(InstancePtr);
+        const McdBox* Box = reinterpret_cast<McdBox*>(Instance->Geometry);
+        McdPrimitiveGetAABB(Instance, static_cast<FLOAT*>(FinalTM), [Box](const FLOAT* TM, FLOAT* E) {
+            for (INT i = 0; i < 3; i++)
+                E[i] = fabsf(TM[i]) * Box->Radii[0] + fabsf(TM[4 + i]) * Box->Radii[1] + fabsf(TM[8 + i]) * Box->Radii[2];
+        });
     }
 
     // 0x00187840
@@ -68,10 +107,24 @@ namespace
         NOT_DECOMPILED(0x00187a80);
     }
 
-    // 0x00187c90
-    void McdSphereGetAABB(void*, void*, void*)
+    // 0x00187c90. the centres' box first, then grown by the radius.
+    void McdSphereGetAABB(void* InstancePtr, void* FinalTMPtr, void*)
     {
-        NOT_DECOMPILED(0x00187c90);
+        McdGeometryInstance* Instance = static_cast<McdGeometryInstance*>(InstancePtr);
+        const FLOAT Radius = reinterpret_cast<McdSphere*>(Instance->Geometry)->Radius;
+        const FLOAT* FinalTM = static_cast<FLOAT*>(FinalTMPtr);
+        for (INT i = 0; i < 3; i++)
+        {
+            Instance->Min[i] = Instance->TM[12 + i];
+            Instance->Max[i] = Instance->TM[12 + i];
+            if (FinalTM)
+            {
+                Instance->Min[i] = FinalTM[12 + i] <= Instance->Min[i] ? FinalTM[12 + i] : Instance->Min[i];
+                Instance->Max[i] = Instance->Max[i] <= FinalTM[12 + i] ? FinalTM[12 + i] : Instance->Max[i];
+            }
+            Instance->Min[i] -= Radius;
+            Instance->Max[i] += Radius;
+        }
     }
 
     // 0x00187db0
@@ -113,10 +166,43 @@ namespace
         McdGeometryDestroyDefault(Aggregate);
     }
 
-    // 0x00189950
-    void McdAggregateGetAABB(void*, void*, void*)
+    // 0x00189950. the box around the parts' boxes; each part's child instance is placed by the part's transform.
+    void McdAggregateGetAABB(void* InstancePtr, void* FinalTM, void* Unknown3)
     {
-        NOT_DECOMPILED(0x00189950);
+        McdGeometryInstance* Instance = static_cast<McdGeometryInstance*>(InstancePtr);
+        const McdAggregate* Aggregate = reinterpret_cast<McdAggregate*>(Instance->Geometry);
+        for (INT i = 0; i < 3; i++)
+        {
+            Instance->Min[i] = FLT_MAX;
+            Instance->Max[i] = -FLT_MAX;
+        }
+        McdGeometryInstance* Child = Instance->Child;
+        FLOAT ChildFinalTM[16];
+        FLOAT* ChildFinal = nullptr;
+        for (INT i = 0; i < Aggregate->ElementCount; i++, Child = Child->Next)
+        {
+            const McdAggregateElement& Element = Aggregate->Elements[i];
+            if (!Element.Geometry)
+                continue;
+            // a child without a transform borrows one for the call
+            FLOAT TempTM[16];
+            if (!Child->TM)
+                Child->TM = TempTM;
+            MeMatrix4MultiplyMatrix(Child->TM, Element.TM, Instance->TM);
+            if (FinalTM)
+            {
+                ChildFinal = ChildFinalTM;
+                MeMatrix4MultiplyMatrix(ChildFinalTM, Element.TM, static_cast<FLOAT*>(FinalTM));
+            }
+            McdGeometryInstanceUpdateAABB(Child, ChildFinal, Unknown3);
+            for (INT j = 0; j < 3; j++)
+            {
+                Instance->Min[j] = Child->Min[j] <= Instance->Min[j] ? Child->Min[j] : Instance->Min[j];
+                Instance->Max[j] = Instance->Max[j] <= Child->Max[j] ? Child->Max[j] : Instance->Max[j];
+            }
+            if (Child->TM == TempTM)
+                Child->TM = nullptr;
+        }
     }
 
     // 0x0018a040
@@ -132,10 +218,15 @@ namespace
         NOT_DECOMPILED(0x0018a810);
     }
 
-    // 0x0018adb0
-    void McdSphylGetAABB(void*, void*, void*)
+    // 0x0018adb0. the sphyl's axis is the transform's z.
+    void McdSphylGetAABB(void* InstancePtr, void* FinalTM, void*)
     {
-        NOT_DECOMPILED(0x0018adb0);
+        McdGeometryInstance* Instance = static_cast<McdGeometryInstance*>(InstancePtr);
+        const McdSphyl* Sphyl = reinterpret_cast<McdSphyl*>(Instance->Geometry);
+        McdPrimitiveGetAABB(Instance, static_cast<FLOAT*>(FinalTM), [Sphyl](const FLOAT* TM, FLOAT* E) {
+            for (INT i = 0; i < 3; i++)
+                E[i] = fabsf(TM[8 + i]) * Sphyl->HalfHeight + Sphyl->Radius;
+        });
     }
 
     // 0x0018af30
@@ -292,13 +383,13 @@ namespace
     }
 
     // 0x001b3d80
-    void McdConvexUnknown0()
+    void McdConvexHello(McdModelPair*)
     {
         NOT_DECOMPILED(0x001b3d80);
     }
 
     // 0x001b3dd0
-    void McdConvexUnknown4()
+    void McdConvexGoodbye(McdModelPair*)
     {
         NOT_DECOMPILED(0x001b3dd0);
     }
@@ -769,7 +860,7 @@ static UBOOL McdSphylTriangleListRegisterInteraction(McdFramework* Framework)
 // 0x0018df20
 static UBOOL McdConvexMeshConvexMeshRegisterInteraction(McdFramework* Framework)
 {
-    const McdInteraction Interaction = { McdConvexUnknown0, McdConvexUnknown4, McdConvexUnknown8, nullptr, 0, 1, 0 };
+    const McdInteraction Interaction = { McdConvexHello, McdConvexGoodbye, McdConvexUnknown8, nullptr, 0, 1, 0 };
     McdFrameworkSetInteraction(Framework, 7, 7, &Interaction);
     return 1;
 }
@@ -777,7 +868,7 @@ static UBOOL McdConvexMeshConvexMeshRegisterInteraction(McdFramework* Framework)
 // 0x0018e0b0
 static UBOOL McdBoxConvexMeshRegisterInteraction(McdFramework* Framework)
 {
-    const McdInteraction Interaction = { McdConvexUnknown0, McdConvexUnknown4, McdConvexUnknown8, nullptr, 0, 1, 0 };
+    const McdInteraction Interaction = { McdConvexHello, McdConvexGoodbye, McdConvexUnknown8, nullptr, 0, 1, 0 };
     McdFrameworkSetInteraction(Framework, 2, 7, &Interaction);
     return 1;
 }
@@ -785,7 +876,7 @@ static UBOOL McdBoxConvexMeshRegisterInteraction(McdFramework* Framework)
 // 0x0018e010
 static UBOOL McdSphereConvexMeshRegisterInteraction(McdFramework* Framework)
 {
-    const McdInteraction Interaction = { McdConvexUnknown0, McdConvexUnknown4, McdConvexUnknown8, nullptr, 0, 1, 0 };
+    const McdInteraction Interaction = { McdConvexHello, McdConvexGoodbye, McdConvexUnknown8, nullptr, 0, 1, 0 };
     McdFrameworkSetInteraction(Framework, 1, 7, &Interaction);
     return 1;
 }
@@ -793,7 +884,7 @@ static UBOOL McdSphereConvexMeshRegisterInteraction(McdFramework* Framework)
 // 0x0018e060
 static UBOOL McdCylinderConvexMeshRegisterInteraction(McdFramework* Framework)
 {
-    const McdInteraction Interaction = { McdConvexUnknown0, McdConvexUnknown4, McdConvexUnknown8, nullptr, 0, 1, 0 };
+    const McdInteraction Interaction = { McdConvexHello, McdConvexGoodbye, McdConvexUnknown8, nullptr, 0, 1, 0 };
     McdFrameworkSetInteraction(Framework, 4, 7, &Interaction);
     return 1;
 }
@@ -810,7 +901,7 @@ static UBOOL McdConvexMeshTriangleListRegisterInteraction(McdFramework* Framewor
 // 0x0018df70
 static UBOOL McdConvexMeshPlaneRegisterInteraction(McdFramework* Framework)
 {
-    const McdInteraction Interaction = { McdConvexUnknown0, McdConvexUnknown4, McdConvexUnknown8, nullptr, 0, 1, 0 };
+    const McdInteraction Interaction = { McdConvexHello, McdConvexGoodbye, McdConvexUnknown8, nullptr, 0, 1, 0 };
     McdFrameworkSetInteraction(Framework, 7, 3, &Interaction);
     return 1;
 }

@@ -33,7 +33,7 @@ McdFramework* McdInit(INT GeometryTypeMaxCount, INT ModelCount, INT Unknown3, FL
     const INT InteractionCount = Framework->GeometryTypeCount * Framework->GeometryTypeCount;
     Framework->Interactions = static_cast<McdInteraction*>(MeMemory.Create(InteractionCount * sizeof(McdInteraction)));
     memset(Framework->Interactions, 0, InteractionCount * sizeof(McdInteraction));
-    Framework->Unknown40 = 0;
+    Framework->PairHello = nullptr;
     Framework->Unknown24 = 0;
     Framework->Unknown84 = static_cast<INT*>(MeMemory.Create(2 * sizeof(INT)));
     Framework->Unknown84[0] = 4;

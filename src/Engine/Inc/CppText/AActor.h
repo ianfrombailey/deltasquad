@@ -61,6 +61,8 @@
     virtual UBOOL physRootMotion(FLOAT DeltaTime);
     // 0x000871bc
     virtual void physKarma(FLOAT DeltaTime);
+    // 0x00084e26. called on each karma actor before its contacts are found.
+    virtual void preContactUpdate();
     // 0x000861d1
     UBOOL eventKUpdateState(FKRigidBodyState& NewState)
     {

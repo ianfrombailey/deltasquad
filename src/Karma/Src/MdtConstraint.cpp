@@ -29,6 +29,30 @@ namespace
         NOT_DECOMPILED(0x001ac5d0);
     }
 
+    // 0x001abbd0
+    void MdtFixedPathAddRows(void* Unknown1, MdtConstraint* Constraint, void* Unknown2)
+    {
+        NOT_DECOMPILED(0x001abbd0);
+    }
+
+    // 0x001ad970
+    void MdtAngular3AddRows(void* Unknown1, MdtConstraint* Constraint, void* Unknown2)
+    {
+        NOT_DECOMPILED(0x001ad970);
+    }
+
+    // 0x001af280
+    void MdtConeLimitAddRows(void* Unknown1, MdtConstraint* Constraint, void* Unknown2)
+    {
+        NOT_DECOMPILED(0x001af280);
+    }
+
+    // 0x001aff60
+    void MdtRPROJointAddRows(void* Unknown1, MdtConstraint* Constraint, void* Unknown2)
+    {
+        NOT_DECOMPILED(0x001aff60);
+    }
+
     // 0x00165fe0. bodies only change while the constraint is disabled.
     void MdtConstraintSetBodiesDefault(MdtConstraint* Constraint, MdtBody* Body1, MdtBody* Body2)
     {
@@ -497,6 +521,150 @@ void MdtSkeletalSetTwistStiffness(MdtSkeletal* Joint, FLOAT Stiffness)
 void MdtSkeletalSetTwistDamping(MdtSkeletal* Joint, FLOAT Damping)
 {
     Joint->TwistDamping = Damping;
+}
+
+namespace
+{
+    // 0x0018e520
+    void MdtFixedPathReset(MdtFixedPath* Joint)
+    {
+        if (MdtConstraintIsEnabled(&Joint->Base))
+            MdtConstraintDisable(&Joint->Base);
+        for (INT i = 0; i < 3; i++)
+        {
+            Joint->Unknown160[i] = 0.f;
+            Joint->Unknown160[3 + i] = 0.f;
+            Joint->Velocity[0][i] = 0.f;
+            Joint->Velocity[1][i] = 0.f;
+        }
+        MdtConstraintReset(&Joint->Base);
+    }
+}
+
+// 0x0018e560
+MdtFixedPath* MdtFixedPathCreate(MdtWorld* World)
+{
+    MdtConstraint* Constraint = MdtConstraintCreate(World);
+    if (!Constraint)
+        return nullptr;
+    Constraint->Type = 6;
+    Constraint->AddRows = MdtFixedPathAddRows;
+    Constraint->MaxRows = 3;
+    Constraint->SetBodies = MdtConstraintSetBodiesDefault;
+    Constraint->SetAxis = MdtConstraintSetAxisDefault;
+    MdtFixedPath* Joint = reinterpret_cast<MdtFixedPath*>(Constraint);
+    MdtFixedPathReset(Joint);
+    return Joint;
+}
+
+namespace
+{
+    // 0x0018d740. the default, then the primary axis is the first body's x axis.
+    void MdtAngular3SetBodies(MdtConstraint* Constraint, MdtBody* Body1, MdtBody* Body2)
+    {
+        MdtConstraintSetBodiesDefault(Constraint, Body1, Body2);
+        FLOAT TM[16];
+        MdtBodyGetTransform(Body1, TM);
+        // 0x00165c60 calls the constraint's SetAxis; the xbox passes null for a constraint of another type
+        Constraint->SetAxis(Constraint, TM[0], TM[1], TM[2]);
+    }
+
+    // 0x0018d800
+    void MdtAngular3Reset(MdtAngular3* Joint)
+    {
+        if (MdtConstraintIsEnabled(&Joint->Base))
+            MdtConstraintDisable(&Joint->Base);
+        Joint->Base.UnknownB8 = 0;
+        Joint->Base.UnknownB4 = 0;
+        Joint->Unknown160 = 0;
+        Joint->Unknown164 = FLT_MAX;
+        Joint->Unknown168 = FLT_MAX;
+        MdtConstraintReset(&Joint->Base);
+    }
+
+    // 0x00185350
+    void MdtConeLimitReset(MdtConeLimit* Joint)
+    {
+        if (MdtConstraintIsEnabled(&Joint->Base))
+            MdtConstraintDisable(&Joint->Base);
+        Joint->Unknown160 = 3.14159265f;
+        Joint->Unknown164 = -1.f;
+        Joint->Unknown168 = FLT_MAX;
+        Joint->Unknown16C = FLT_MAX;
+        MdtConstraintReset(&Joint->Base);
+    }
+
+    // 0x00197c70
+    void MdtRPROJointReset(MdtRPROJoint* Joint)
+    {
+        if (MdtConstraintIsEnabled(&Joint->Base))
+            MdtConstraintDisable(&Joint->Base);
+        Joint->Unknown1A4[0] = 1.f;
+        Joint->Unknown174[0] = 1.f;
+        Joint->Unknown160[0] = 1.f;
+        Joint->Unknown184 = 0.f;
+        Joint->Unknown170 = 0.f;
+        for (INT i = 0; i < 3; i++)
+        {
+            Joint->Unknown1A4[1 + i] = 0.f;
+            Joint->Unknown1B4[i] = 0.f;
+            Joint->Unknown174[1 + i] = 0.f;
+            Joint->Unknown160[1 + i] = 0.f;
+            Joint->Unknown188[i] = 0.f;
+            Joint->Unknown198[i] = 0.f;
+        }
+        for (INT i = 0; i < 6; i++)
+            Joint->Unknown1C0[i] = FLT_MAX;
+        MdtConstraintReset(&Joint->Base);
+    }
+}
+
+// 0x0018d850
+MdtAngular3* MdtAngular3Create(MdtWorld* World)
+{
+    MdtConstraint* Constraint = MdtConstraintCreate(World);
+    if (!Constraint)
+        return nullptr;
+    Constraint->Type = 12;
+    Constraint->AddRows = MdtAngular3AddRows;
+    Constraint->MaxRows = 3;
+    Constraint->SetBodies = MdtAngular3SetBodies;
+    Constraint->SetAxis = MdtConstraintSetAxisDefault;
+    MdtAngular3* Joint = reinterpret_cast<MdtAngular3*>(Constraint);
+    MdtAngular3Reset(Joint);
+    return Joint;
+}
+
+// 0x001853a0
+MdtConeLimit* MdtConeLimitCreate(MdtWorld* World)
+{
+    MdtConstraint* Constraint = MdtConstraintCreate(World);
+    if (!Constraint)
+        return nullptr;
+    Constraint->Type = 15;
+    Constraint->AddRows = MdtConeLimitAddRows;
+    Constraint->MaxRows = 1;
+    Constraint->SetBodies = MdtConstraintSetBodiesDefault;
+    Constraint->SetAxis = MdtConstraintSetAxisDefault;
+    MdtConeLimit* Joint = reinterpret_cast<MdtConeLimit*>(Constraint);
+    MdtConeLimitReset(Joint);
+    return Joint;
+}
+
+// 0x00197d00
+MdtRPROJoint* MdtRPROJointCreate(MdtWorld* World)
+{
+    MdtConstraint* Constraint = MdtConstraintCreate(World);
+    if (!Constraint)
+        return nullptr;
+    Constraint->Type = 7;
+    Constraint->AddRows = MdtRPROJointAddRows;
+    Constraint->MaxRows = 6;
+    Constraint->SetBodies = MdtConstraintSetBodiesDefault;
+    Constraint->SetAxis = MdtConstraintSetAxisDefault;
+    MdtRPROJoint* Joint = reinterpret_cast<MdtRPROJoint*>(Constraint);
+    MdtRPROJointReset(Joint);
+    return Joint;
 }
 
 // 0x0018e4d0

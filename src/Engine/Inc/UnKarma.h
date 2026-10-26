@@ -25,6 +25,26 @@ inline FVector KME2UPosition(const FLOAT* V)
     return FVector(V[0] * K_ME2UScale, V[1] * K_ME2UScale, V[2] * K_ME2UScale);
 }
 
+// a ragdoll's triangle lists, made when it starts (PC name _KarmaTriListData). three lists, each followed by its
+// count; what they hold is not known yet.
+struct KarmaTriListData
+{
+    BYTE Unknown0[0x6000];
+    INT  Unknown6000;
+    BYTE Unknown6004[0x9000];
+    INT  UnknownF004;
+    BYTE UnknownF008[0x6000];
+    INT  Unknown15008;
+};
+
+// inlined. empties the lists.
+inline void KarmaTriListDataInit(KarmaTriListData* Data)
+{
+    Data->Unknown6000 = 0;
+    Data->UnknownF004 = 0;
+    Data->Unknown15008 = 0;
+}
+
 struct FKSphereElem
 {
     FMatrix Unknown0;

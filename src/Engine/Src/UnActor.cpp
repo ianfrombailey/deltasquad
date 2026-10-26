@@ -3,6 +3,7 @@
 #include "Karma.h"
 
 void KSetActorListed(AActor* Actor, UBOOL bListed);
+void KCloseActorPairs(AActor* Actor);
 
 UPrimitive* AActor::GetPrimitive()
 {
@@ -2618,7 +2619,7 @@ void AActor::SetCollision(UBOOL NewCollideActors, UBOOL NewBlockActors, UBOOL Ne
         else if (!bCollideActors && OldCollideActors)
         {
             KSetActorListed(this, 0);
-            NOT_DECOMPILED(0x00088f50);
+            KCloseActorPairs(this);
         }
     }
 }

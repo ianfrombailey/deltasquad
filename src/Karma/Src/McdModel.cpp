@@ -276,6 +276,12 @@ void McdModelSetUserData(McdModel* Model, void* UserData)
     Model->UserData = UserData;
 }
 
+// 0x00188190
+void* McdModelGetUserData(McdModel* Model)
+{
+    return Model->UserData;
+}
+
 // 0x00188120
 void McdModelGetAABB(McdModel* Model, FLOAT* Min, FLOAT* Max)
 {
@@ -292,6 +298,75 @@ FLOAT* McdModelGetTransformPtr(McdModel* Model)
 McdGeometry* McdModelGetGeometry(McdModel* Model)
 {
     return Model->Instance.Geometry;
+}
+
+// 0x001881a0
+void McdModelSetGeometry(McdModel* Model, McdGeometry* Geometry)
+{
+    if (!static_cast<BYTE>(Geometry->TypeId) && Model->Space)
+        MeFatalError(0, "Please Remove your model from the space before changinge geometry to Null");
+    McdGeometryInstanceSetGeometry(&Model->Instance, Geometry);
+}
+
+// 0x00188200
+_WORD McdModelGetSortKey(McdModel* Model)
+{
+    return Model->Unknown20;
+}
+
+// 0x00188100
+INT McdModelGetGeometryType(McdModel* Model)
+{
+    return Model->Instance.Geometry->TypeId & 0xff;
+}
+
+// 0x0018e210
+McdModelPair* McdModelPairCreate(McdModel* Model1, McdModel* Model2)
+{
+    McdModelPair* Pair = static_cast<McdModelPair*>(MeMemory.Create(sizeof(McdModelPair)));
+    Pair->Model1 = Model1;
+    Pair->Model2 = Model2;
+    Pair->Request = McdFrameworkGetDefaultRequestPtr(Model1->Framework);
+    Pair->Unknown10 = 0;
+    Pair->ContactGroup = nullptr;
+    return Pair;
+}
+
+namespace
+{
+    // 0x0018cd60
+    McdInteraction* McdFrameworkGetInteraction(McdFramework* Framework, INT TypeA, INT TypeB)
+    {
+        return &Framework->Interactions[Framework->GeometryTypeCount * TypeB + TypeA];
+    }
+}
+
+// 0x0018e5b0. starts tracking the pair: puts the models in the interaction's order and lets it set up.
+void McdHello(McdModelPair* Pair)
+{
+    McdFramework* Framework = Pair->Model1->Framework;
+    const McdInteraction* Interaction = McdFrameworkGetInteraction(Framework, Pair->Model1->Instance.Geometry->TypeId & 0xff,
+        Pair->Model2->Instance.Geometry->TypeId & 0xff);
+    if (Interaction->Swapped)
+    {
+        McdModel* Model = Pair->Model1;
+        Pair->Model1 = Pair->Model2;
+        Pair->Model2 = Model;
+    }
+    Pair->Request = McdFrameworkGetDefaultRequestPtr(Framework);
+    if (Framework->PairHello)
+        Framework->PairHello(Pair);
+    if (Interaction->Hello)
+        Interaction->Hello(Pair);
+}
+
+// 0x0018e610
+void McdGoodbye(McdModelPair* Pair)
+{
+    const McdInteraction* Interaction = McdFrameworkGetInteraction(Pair->Model1->Framework, McdModelGetGeometryType(Pair->Model1),
+        McdModelGetGeometryType(Pair->Model2));
+    if (Interaction->Goodbye)
+        Interaction->Goodbye(Pair);
 }
 
 // 0x00188700. the dynamics body the model follows, if any.

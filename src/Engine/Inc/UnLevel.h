@@ -80,7 +80,7 @@ public:
     virtual FCheckResult* ActorRadiusCheck(FMemStack& Mem, const FVector& Location, FLOAT Radius, DWORD ExtraNodeFlags, UClass* Class) = 0;
     virtual FCheckResult* ActorEncroachmentCheck(FMemStack& Mem, AActor* Actor, const FVector& Location, const FRotator& Rotation,
         DWORD TraceFlags, DWORD ExtraNodeFlags) = 0;
-    virtual FCheckResult* ActorOverlapCheck() = 0;
+    virtual FCheckResult* ActorOverlapCheck(FMemStack& Mem, AActor* Actor, const FBox* Box, UBOOL bBlockKarma) = 0;
     virtual void CheckActorNotReferenced(AActor* Actor) = 0;
     virtual void CheckIsEmpty() = 0;
     virtual void CheckActorLocations(ULevel* Level) = 0;
@@ -121,6 +121,8 @@ public:
     void ActorRadiusCheck(FCollisionOctree* Octree, const FPlane* Bounds, UClass* Class);
     // 0x001d0b64
     void ActorEncroachmentCheck(FCollisionOctree* Octree, const FPlane* Bounds);
+    // 0x001d13e6
+    void ActorOverlapCheck(FCollisionOctree* Octree, const FPlane* Bounds);
     // 0x001d005b. walks the ray through the children in hit order, using each node's entry and exit times per axis.
     void ActorZeroExtentLineCheck(FCollisionOctree* Octree, FLOAT tx0, FLOAT ty0, FLOAT tz0, FLOAT tx1, FLOAT ty1, FLOAT tz1,
         const FPlane* Bounds);
@@ -155,7 +157,8 @@ public:
     // the radius check's radius squared
     FLOAT         ChkRadiusSquared;
     FBox          ChkBox;
-    INT           Unknown88;
+    // an overlap check only finds actors that block karma
+    UBOOL         ChkBlockKarma;
     // the zero extent line check's nearest hit so far
     FCheckResult* ChkFirstResult;
     // the ray start mirrored so every direction component is positive, the axes the ray is parallel to
@@ -186,7 +189,8 @@ public:
     // 0x001d17ba. the actors that Actor would overlap at Location and Rotation.
     FCheckResult* ActorEncroachmentCheck(FMemStack& Mem, AActor* Actor, const FVector& Location, const FRotator& Rotation,
         DWORD TraceFlags, DWORD ExtraNodeFlags) override;
-    FCheckResult* ActorOverlapCheck() override;
+    // 0x001d186c. the actors whose boxes overlap Box, other than Actor.
+    FCheckResult* ActorOverlapCheck(FMemStack& Mem, AActor* Actor, const FBox* Box, UBOOL bBlockKarma) override;
     // 0x0005ec28
     void CheckActorNotReferenced(AActor* Actor) override {}
     // 0x001d1f4d

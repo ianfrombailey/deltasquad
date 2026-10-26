@@ -125,10 +125,13 @@ struct McdGeometryType
 };
 
 // what happens when two geometry types meet. Swapped marks the entry for the reversed pair.
+struct McdModelPair;
+
 struct McdInteraction
 {
-    void (*Unknown0)();
-    void (*Unknown4)();
+    // called when a pair of models of these types starts and stops being tracked
+    void (*Hello)(McdModelPair* Pair);
+    void (*Goodbye)(McdModelPair* Pair);
     void (*Unknown8)();
     void (*UnknownC)();
     UBOOL Swapped;
@@ -157,7 +160,8 @@ struct McdFramework
     McdInteraction*   Interactions;
     INT               Unknown24;
     INT               Unknown28[6];
-    INT               Unknown40;
+    // called for every new pair before its interaction's Hello
+    void              (*PairHello)(McdModelPair* Pair);
     MePool            ModelPool;
     MePool            InstancePool;
     // how far each new model's box reaches past its geometry
@@ -206,6 +210,7 @@ void         MeUnknown1CDestroy(MeUnknown1C* Array);
 void         MeUnknown1CReset(MeUnknown1C* Array);
 INT          MeUnknown1CCount10(MeUnknown1C* Array);
 INT          MeUnknown1CCount14(MeUnknown1C* Array);
+UBOOL        MeUnknown1CAdd14(MeUnknown1C* Array, void* Item);
 
 // ---------------------------------------------------------------------------------------------- files
 
@@ -937,12 +942,14 @@ struct MdtBody
     // the transform of the center of mass
     FLOAT        ComTM[16];
     FLOAT        TM[16];
-    FLOAT        Unknown170[4];
-    FLOAT        Unknown180[4];
+    // impulses added since the last step (names invented)
+    FLOAT        Impulse[4];
+    FLOAT        AngularImpulse[4];
     // where the center of mass sits in the body's frame
     FLOAT        ComOffset[3];
     UBOOL        HasComOffset;
-    INT          Unknown1A0;
+    // set when an impulse is added
+    UBOOL        HasImpulse;
     MdtWorld*    World;
     INT          Key;
     // in the world's body dictionary
@@ -988,6 +995,7 @@ void     MdtBodyGetPosition(MdtBody* Body, FLOAT* Pos);
 void     MdtBodySetPosition(MdtBody* Body, FLOAT X, FLOAT Y, FLOAT Z);
 void     MdtBodySetQuaternion(MdtBody* Body, FLOAT W, FLOAT X, FLOAT Y, FLOAT Z);
 void     MdtBodySetLinearVelocity(MdtBody* Body, FLOAT X, FLOAT Y, FLOAT Z);
+void     MdtBodyAddImpulse(MdtBody* Body, FLOAT X, FLOAT Y, FLOAT Z);
 void     MdtBodySetAngularVelocity(MdtBody* Body, FLOAT X, FLOAT Y, FLOAT Z);
 void     MdtBodySetFlag4(MdtBody* Body);
 void     MdtBodySetFlag8(MdtBody* Body);
@@ -1023,7 +1031,8 @@ struct MdtConstraint
     FLOAT       Unknown98[4];
     void        (*SetBodies)(MdtConstraint* Constraint, MdtBody* Body1, MdtBody* Body2);
     void        (*SetAxis)(MdtConstraint* Constraint, FLOAT X, FLOAT Y, FLOAT Z);
-    // 0 ball and socket, 1 hinge, 5 has a world callback when destroyed, 9 skeletal
+    // 0 ball and socket, 1 hinge, 5 has a world callback when destroyed, 6 fixed path, 7 rpro, 9 skeletal,
+    // 12 angular, 15 cone limit
     INT         Type;
     INT         UnknownB4;
     INT         UnknownB8;
@@ -1103,6 +1112,42 @@ struct MdtFixedPath
     FLOAT         Velocity[2][3];
 };
 
+// keeps the bodies' relative orientation (type 12); reset to 0, FLT_MAX, FLT_MAX
+struct MdtAngular3
+{
+    MdtConstraint Base;
+    INT           Unknown160;
+    FLOAT         Unknown164;
+    FLOAT         Unknown168;
+};
+
+// keeps the primary axes within a cone (type 15); reset to pi, -1, FLT_MAX, FLT_MAX
+struct MdtConeLimit
+{
+    MdtConstraint Base;
+    FLOAT         Unknown160;
+    FLOAT         Unknown164;
+    FLOAT         Unknown168;
+    FLOAT         Unknown16C;
+};
+
+// drives the bodies to a relative position and orientation (type 7). what the fields hold is not known yet;
+// the reset sets the ones at 0x160, 0x174 and 0x1a4 to 1, the six from 0x1c0 to FLT_MAX and the rest it touches to 0.
+struct MdtRPROJoint
+{
+    MdtConstraint Base;
+    FLOAT         Unknown160[4];
+    FLOAT         Unknown170;
+    FLOAT         Unknown174[4];
+    FLOAT         Unknown184;
+    FLOAT         Unknown188[3];
+    FLOAT         Unknown194;
+    FLOAT         Unknown198[3];
+    FLOAT         Unknown1A4[4];
+    FLOAT         Unknown1B4[3];
+    FLOAT         Unknown1C0[6];
+};
+
 // a cone around the primary axis with a limited twist
 struct MdtSkeletal
 {
@@ -1147,6 +1192,10 @@ MdtSkeletal* MdtSkeletalCreate(MdtWorld* World);
 MdtBSJoint*  MdtConstraintDCastBSJoint(MdtConstraint* Constraint);
 MdtHinge*    MdtConstraintDCastHinge(MdtConstraint* Constraint);
 MdtSkeletal* MdtConstraintDCastSkeletal(MdtConstraint* Constraint);
+MdtFixedPath* MdtFixedPathCreate(MdtWorld* World);
+MdtAngular3*  MdtAngular3Create(MdtWorld* World);
+MdtConeLimit* MdtConeLimitCreate(MdtWorld* World);
+MdtRPROJoint* MdtRPROJointCreate(MdtWorld* World);
 MdtFixedPath* MdtConstraintDCastFixedPath(MdtConstraint* Constraint);
 void     MdtFixedPathSetVelocity(MdtFixedPath* Joint, INT Index, FLOAT X, FLOAT Y, FLOAT Z);
 void     MdtConstraintGetPosition(MdtConstraint* Constraint, FLOAT* Position);
@@ -1249,9 +1298,30 @@ struct McdModel
 McdModel* McdModelCreate(McdGeometry* Geometry);
 void      McdModelSetTransformPtr(McdModel* Model, FLOAT* TM);
 void      McdModelSetUserData(McdModel* Model, void* UserData);
+void*     McdModelGetUserData(McdModel* Model);
+_WORD     McdModelGetSortKey(McdModel* Model);
+INT       McdModelGetGeometryType(McdModel* Model);
+
+// two models that may touch; Hello orders them so the interaction takes them in its order
+struct McdModelPair
+{
+    McdModel* Model1;
+    McdModel* Model2;
+    INT       Unknown8;
+    INT*      Request;
+    INT       Unknown10;
+    INT       Unknown14;
+    // the contact group karma keeps for the pair (name invented)
+    MdtConstraint* ContactGroup;
+};
+
+McdModelPair* McdModelPairCreate(McdModel* Model1, McdModel* Model2);
+void          McdHello(McdModelPair* Pair);
+void          McdGoodbye(McdModelPair* Pair);
 void      McdModelUpdate(McdModel* Model);
 FLOAT*       McdModelGetTransformPtr(McdModel* Model);
 McdGeometry* McdModelGetGeometry(McdModel* Model);
+void         McdModelSetGeometry(McdModel* Model, McdGeometry* Geometry);
 MdtBody*     McdModelGetBody(McdModel* Model);
 void         McdModelSetBody(McdModel* Model, MdtBody* Body);
 void         McdModelDestroy(McdModel* Model);

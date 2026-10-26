@@ -244,6 +244,8 @@ python3 tools/gen_layouts.py layouts.json generate Core Engine Gameplay CTGame C
 - `UdpLink.BindPort` sets the socket to 0 when binding fails. Later calls then see a socket and fail with "already bound".
 - `UVisionMode`'s V size returns the U size of its shader's first texture. Both vtable slots point at the same function.
 - `LoadMap`'s timer keeps a second double next to the time that is never set, so the second value of each lap is garbage. The logs only print the first, and the port leaves the second out.
+- When an actor stops blocking karma, the ragdoll branch closes the collision pairs of every part except the one on the last bone.
+- A ragdoll's self-collision pairs run the inner loop up to `KSkelLastBone` without clamping it to the joint count, unlike the other loops over the parts.
 
 ## Other port deviations
 
@@ -263,3 +265,5 @@ python3 tools/gen_layouts.py layouts.json generate Core Engine Gameplay CTGame C
 - `ASquad::AddVoiceLine` with a sound leaves the line's `TriggerInterval` unset on the Xbox. The port sets it to 0.
 - The BSP line trace reads the crossed node's plane before checking that a node was crossed. The port checks first.
 - `KAng3` (stay-upright constraint) and `KConstraintData` are script ints that hold pointers on the Xbox. The port types them as `MdtConstraint*`, like `KarmaData`.
+- `KTriList` is a script int that holds a pointer to the ragdoll's triangle lists on the Xbox. The port types it as `KarmaTriListData*`.
+- `UAnimNotify_Effect::Notify` stores the owner in the spawned effect's `SkeletalMeshActor` field without checking that the effect is an emitter. The port only writes it after `Cast<AEmitter>`.

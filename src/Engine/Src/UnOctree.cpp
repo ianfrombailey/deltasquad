@@ -336,6 +336,37 @@ void FOctreeNode::ActorRadiusCheck(FCollisionOctree* Octree, const FPlane* Bound
     }
 }
 
+void FOctreeNode::ActorOverlapCheck(FCollisionOctree* Octree, const FPlane* Bounds)
+{
+    for (INT i = 0; i < Actors.Num(); i++)
+    {
+        AActor* Actor = Actors[i];
+        if (Actor == Octree->ChkActor || Actor->CollisionTag == static_cast<INT>(Octree->CollisionTag))
+            continue;
+        Actor->CollisionTag = Octree->CollisionTag;
+        if (Octree->ChkBlockKarma && !Actor->bBlockKarma)
+            continue;
+        if (BoxesIntersect(Actor->OctreeBox, Octree->ChkBox))
+        {
+            FCheckResult* NewResult = new (Octree->ChkMem->PushBytes(sizeof(FCheckResult), 16)) FCheckResult();
+            NewResult->Actor = Actor;
+            NewResult->Next = Octree->ChkResult;
+            Octree->ChkResult = NewResult;
+        }
+    }
+    if (Children)
+    {
+        for (INT Child = 7; Child >= 0; Child--)
+        {
+            if (ChildOverlaps(*Bounds, Octree->ChkBox, Child))
+            {
+                const FPlane Sub = ChildBounds(*Bounds, Child);
+                Children[Child].ActorOverlapCheck(Octree, &Sub);
+            }
+        }
+    }
+}
+
 void FOctreeNode::ActorEncroachmentCheck(FCollisionOctree* Octree, const FPlane* Bounds)
 {
     for (INT i = 0; i < Actors.Num(); i++)
@@ -757,10 +788,17 @@ FCheckResult* FCollisionOctree::ActorEncroachmentCheck(FMemStack& Mem, AActor* A
     return ChkResult;
 }
 
-FCheckResult* FCollisionOctree::ActorOverlapCheck()
+FCheckResult* FCollisionOctree::ActorOverlapCheck(FMemStack& Mem, AActor* Actor, const FBox* Box, UBOOL bBlockKarma)
 {
-    NOT_DECOMPILED(0x001d186c);
-    return nullptr;
+    CollisionTag++;
+    ChkResult = nullptr;
+    ChkBox = *Box;
+    ChkActor = Actor;
+    ChkMem = &Mem;
+    ChkBlockKarma = bBlockKarma;
+    if (ChkBox.IsValid)
+        RootNode->ActorOverlapCheck(this, &RootNodeBounds);
+    return ChkResult;
 }
 
 void FCollisionOctree::CheckActorLocations(ULevel* Level)

@@ -175,3 +175,15 @@ INT MeUnknown1CCount14(MeUnknown1C* Array)
 {
     return Array->Unknown18 - Array->Unknown14;
 }
+
+// 0x0018a950. false when the array is full.
+UBOOL MeUnknown1CAdd14(MeUnknown1C* Array, void* Item)
+{
+    if (Array->UnknownC == Array->Unknown10)
+        return 0;
+    Array->Unknown14--;
+    Array->Unknown10--;
+    Array->Data[Array->Unknown10] = Array->Data[Array->Unknown14];
+    Array->Data[Array->Unknown14] = Item;
+    return 1;
+}

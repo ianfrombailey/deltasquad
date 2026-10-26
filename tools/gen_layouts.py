@@ -154,6 +154,7 @@ CPP_MEMBER_TYPES = {('Texture', 'Mips'): 'TArrayNoInit<FMipmap>', ('Sound', 'Dat
                     ('TerrainInfo', 'VertexStreams'): 'TArrayNoInit<FTerrainVertexStream>',
                     ('TerrainInfo', 'OldHeightmap'): 'TArrayNoInit<_WORD>',
                     ('KarmaParamsCollision', 'KarmaData'): 'McdModel*', ('KarmaParams', 'KAng3'): 'MdtConstraint*',
+                    ('KarmaParams', 'KTriList'): 'KarmaTriListData*',
                     ('KConstraint', 'KConstraintData'): 'MdtConstraint*'}
 
 # hand-written headers with the C++ types those members use, by package
