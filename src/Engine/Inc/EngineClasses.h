@@ -1424,6 +1424,8 @@ public:
 
     DECLARE_FUNCTION(execAddReflexAnimGoal)
     DECLARE_FUNCTION(execAddReflexSleepGoal)
+
+#include "CppText/AAIController.h"
 };
 
 class AAIScript : public AActor

@@ -2947,6 +2947,26 @@ void AController::execRemoveController(FFrame& Stack, RESULT_DECL)
     }
 }
 
+// 0x001022ae
+void AAIController::execAddReflexAnimGoal(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_NAME(AnimName);
+    P_GET_NAME_OPTX(BoneName, NAME_None);
+    P_GET_UBOOL_OPTX(Loop, 0);
+    P_GET_FLOAT_OPTX(MaxTime, 1e10f);
+    P_GET_INT_OPTX(Channel, 3);
+    P_FINISH;
+    AddReflexAnimGoal(AnimName, BoneName, Loop, MaxTime, Channel);
+}
+
+// 0x000ffe98
+void AAIController::execAddReflexSleepGoal(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_FLOAT(MaxTime);
+    P_FINISH;
+    AddReflexSleepGoal(MaxTime);
+}
+
 void AActor::execSetOwner(FFrame& Stack, RESULT_DECL)
 {
     P_GET_OBJECT(AActor, NewOwner);

@@ -765,6 +765,8 @@ public:
     BITFIELD bLoop : 1;
     BITFIELD DisableImpactAnims : 1;
     BITFIELD IsADodge : 1;
+
+#include "CppText/UGOAL_PlayAnim.h"
 };
 
 class UGOAL_PlaySound : public UGoalObject
@@ -793,6 +795,8 @@ class UGOAL_Sleep : public UGoalObject
     DECLARE_CLASS(UGOAL_Sleep, UGoalObject, 0x0, UObject)
 public:
     FLOAT Time;
+
+#include "CppText/UGOAL_Sleep.h"
 };
 
 class UGOAL_SquadFollow : public UGOAL_Follow

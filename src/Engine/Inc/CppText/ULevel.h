@@ -75,7 +75,7 @@
         DWORD TraceFlags, const FVector& Extent = FVector(0, 0, 0));
     // 0x0012d08f
     virtual FCheckResult* MultiPointCheck(FMemStack& Mem, const FVector& Location, const FVector& Extent,
-        DWORD ExtraNodeFlags, ALevelInfo* Level, UBOOL bActors, UBOOL Unknown1, UBOOL Unknown2);
+        DWORD ExtraNodeFlags, ALevelInfo* Level, UBOOL bActors, UBOOL bOnlyWorldGeometry, UBOOL bSingleResult);
     // 0x0012d353
     virtual FCheckResult* MultiLineCheck(FMemStack& Mem, const FVector& End, const FVector& Start,
         const FVector& Size, ALevelInfo* LevelInfo, DWORD TraceFlags, AActor* SourceActor);

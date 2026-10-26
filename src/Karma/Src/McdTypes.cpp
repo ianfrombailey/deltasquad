@@ -480,13 +480,6 @@ namespace
         return 0;
     }
 
-    // 0x001b8750
-    INT McdSphylBoxIntersect(McdModelPair*, McdIntersectResult*)
-    {
-        NOT_DECOMPILED(0x001b8750);
-        return 0;
-    }
-
     // 0x001b92e0
     INT McdSphylCylinderIntersect(McdModelPair*, McdIntersectResult*)
     {
@@ -862,6 +855,314 @@ namespace
             Result->Normal[1] = 0.f;
             Result->Normal[2] = 0.f;
             McdResultAddContact(Position, Normal, Separation, 3, 3, Axis1, Overlap, nullptr, Result);
+        }
+        return Result->Touch;
+    }
+
+    // 0x001b8750. walks the capsule's segment through the box's regions, in the box's frame: the six slab planes
+    // sorted along the segment split it into pieces that are each nearest to one box feature (a vertex, an edge, a
+    // face or the inside). stops at the first piece with a closest point. a segment inside the box separates along
+    // the face or axis cross that needs the least push.
+    INT McdSphylBoxIntersect(McdModelPair* Pair, McdIntersectResult* Result)
+    {
+        const FLOAT* TM1 = McdModelGetTransformPtr(Pair->Model1);
+        const FLOAT* TM2 = McdModelGetTransformPtr(Pair->Model2);
+        const FLOAT Padding = McdModelGetPadding(Pair->Model1) + McdModelGetPadding(Pair->Model2);
+        const McdSphyl* Sphyl = reinterpret_cast<McdSphyl*>(McdModelGetGeometry(Pair->Model1));
+        const McdBox* Box = reinterpret_cast<McdBox*>(McdModelGetGeometry(Pair->Model2));
+        Result->ContactCount = 0;
+        Result->Touch = 0;
+        const FLOAT* WorldAxis = TM1 + 8;
+        const FLOAT* R = Box->Radii;
+        const FLOAT HalfHeight = Sphyl->HalfHeight;
+
+        // the capsule's axis and centre in the box's frame
+        FLOAT A[3], C[3];
+        const FLOAT Delta[3] = { TM1[12] - TM2[12], TM1[13] - TM2[13], TM1[14] - TM2[14] };
+        for (INT i = 0; i < 3; i++)
+        {
+            const FLOAT* Row = TM2 + i * 4;
+            A[i] = WorldAxis[2] * Row[2] + Row[0] * WorldAxis[0] + WorldAxis[1] * Row[1];
+            C[i] = Delta[1] * Row[1] + Delta[2] * Row[2] + Delta[0] * Row[0];
+        }
+
+        // each axis's slab as a range of t on the segment, and the feature nearest its start: coordinates outside a
+        // slab are fixed at that side, the ones inside are free. with one free axis it is the edge's axis, with two
+        // the face's.
+        FLOAT Slab[7];
+        FLOAT Feature[3];
+        INT   FreeCount = 0;
+        INT   FeatureAxis = 0;
+        INT   NegativeAxes = 0;
+        for (INT i = 0; i < 3; i++)
+        {
+            const FLOAT Start = A[i] * -HalfHeight + C[i];
+            if (fabsf(A[i]) <= 0.00025f)
+            {
+                Slab[i * 2] = -FLT_MAX;
+                Slab[i * 2 + 1] = FLT_MAX;
+            }
+            else
+            {
+                const FLOAT Inverse = 1.f / A[i];
+                Slab[i * 2] = (-R[i] - C[i]) * Inverse;
+                Slab[i * 2 + 1] = (R[i] - C[i]) * Inverse;
+                if (A[i] < 0.f)
+                    NegativeAxes |= 1 << i;
+            }
+            if (-R[i] > Start)
+                Feature[i] = -R[i];
+            else if (Start > R[i])
+                Feature[i] = R[i];
+            else
+            {
+                FreeCount++;
+                if (FreeCount == 1)
+                    FeatureAxis = i;
+                else if (FreeCount == 2)
+                    FeatureAxis = 3 - i - FeatureAxis;
+                Feature[i] = 0.f;
+            }
+        }
+
+        // the planes in the order the segment crosses them (each axis's near side first), then an end marker. those
+        // at or before the start are already accounted for.
+        INT   Events[7];
+        INT   Crossed = 0;
+        INT   First = 0;
+        FLOAT Previous = -FLT_MAX;
+        for (INT k = 0; k < 6; k++)
+        {
+            const INT Sides = Crossed ^ NegativeAxes;
+            FLOAT Best = FLT_MAX;
+            INT   BestEvent = 0;
+            for (INT i = 2; i >= 0; i--)
+            {
+                const INT Event = ((Sides >> i) & 1) + i * 2;
+                if (!(Best < Slab[Event]) && !(Slab[Event] < Previous))
+                {
+                    Best = Slab[Event];
+                    BestEvent = Event;
+                }
+            }
+            Previous = Best;
+            Events[k] = BestEvent;
+            Crossed ^= 1 << (BestEvent >> 1);
+            if (Best <= -HalfHeight)
+                First++;
+        }
+        Events[6] = 6;
+        Slab[6] = FLT_MAX;
+
+        FLOAT T = -HalfHeight;
+        FLOAT Normal[3] = { 0.f, 0.f, 0.f };
+        INT   Dims = 0;
+        FLOAT Length = 0.f;
+        const auto PointAt = [&](FLOAT At, FLOAT* Out) {
+            Out[0] = A[0] * At + C[0];
+            Out[1] = A[1] * At + C[1];
+            Out[2] = A[2] * At + C[2];
+        };
+        const auto ClampT = [HalfHeight](FLOAT X) {
+            const FLOAT Low = X < HalfHeight ? X : HalfHeight;
+            if (Low < -HalfHeight)
+                return -HalfHeight;
+            return X < HalfHeight ? X : HalfHeight;
+        };
+        UBOOL bFound = 0;
+        for (INT k = First; k < 7; k++)
+        {
+            const INT Event = Events[k];
+            const FLOAT Diff[3] = { C[0] - Feature[0], C[1] - Feature[1], C[2] - Feature[2] };
+            if (!(FreeCount & 2))
+            {
+                const FLOAT Along = Diff[0] * A[0] + Diff[2] * A[2] + Diff[1] * A[1];
+                if (FreeCount == 0)
+                {
+                    // a vertex: the nearest point of the line to it
+                    const FLOAT At = ClampT(-Along);
+                    if (At < Slab[Event] - 0.00025f)
+                    {
+                        Dims = 0;
+                        PointAt(At, Normal);
+                        Normal[0] -= Feature[0];
+                        Normal[1] -= Feature[1];
+                        Normal[2] -= Feature[2];
+                        bFound = 1;
+                    }
+                }
+                else
+                {
+                    // an edge: the nearest points of the two lines, or the whole piece when they are parallel
+                    const FLOAT Det = 1.f - A[FeatureAxis] * A[FeatureAxis];
+                    if (Det <= 0.00025f)
+                    {
+                        PointAt(T, Normal);
+                        Feature[FeatureAxis] = Normal[FeatureAxis];
+                        Normal[0] -= Feature[0];
+                        Normal[1] -= Feature[1];
+                        Normal[2] -= Feature[2];
+                        Normal[FeatureAxis] = 0.f;
+                        Dims = 1;
+                        Length = (Slab[Event] < HalfHeight ? Slab[Event] : HalfHeight) - T;
+                        bFound = 1;
+                    }
+                    else
+                    {
+                        const FLOAT At = ClampT((Diff[FeatureAxis] * A[FeatureAxis] - Along) * (1.f / Det));
+                        if (At < Slab[Event] - 0.00025f)
+                        {
+                            Dims = 1;
+                            PointAt(At, Normal);
+                            Feature[FeatureAxis] = Normal[FeatureAxis];
+                            Normal[0] -= Feature[0];
+                            Normal[1] -= Feature[1];
+                            Normal[2] -= Feature[2];
+                            Normal[FeatureAxis] = 0.f;
+                            bFound = 1;
+                        }
+                    }
+                }
+            }
+            else if (!(FreeCount & 1))
+            {
+                // a face: parallel, moving away (nearest here), or moving closer (nearest at the end of the segment
+                // when it ends before the next plane)
+                const FLOAT Toward = Feature[FeatureAxis] * A[FeatureAxis];
+                if (fabsf(Toward) < 0.00025f)
+                {
+                    Normal[0] = Normal[1] = Normal[2] = 0.f;
+                    Normal[FeatureAxis] = C[FeatureAxis] - Feature[FeatureAxis];
+                    FLOAT P[3];
+                    PointAt(T, P);
+                    Feature[0] = P[0] - Normal[0];
+                    Feature[1] = P[1] - Normal[1];
+                    Feature[2] = P[2] - Normal[2];
+                    Dims = 2;
+                    Length = (Slab[Event] < HalfHeight ? Slab[Event] : HalfHeight) - T;
+                    bFound = 1;
+                }
+                else if (Toward > 0.f || HalfHeight < Slab[Event])
+                {
+                    FLOAT P[3];
+                    PointAt(Toward > 0.f ? T : HalfHeight, P);
+                    const FLOAT Fixed = Feature[FeatureAxis];
+                    Feature[0] = P[0];
+                    Feature[1] = P[1];
+                    Feature[2] = P[2];
+                    Feature[FeatureAxis] = Fixed;
+                    Normal[0] = P[0] - Feature[0];
+                    Normal[1] = P[1] - Feature[1];
+                    Normal[2] = P[2] - Feature[2];
+                    Dims = 2;
+                    bFound = 1;
+                }
+            }
+            else
+            {
+                // inside the box
+                PointAt(T, Feature);
+                Length = (Slab[Event] < HalfHeight ? Slab[Event] : HalfHeight) - T;
+                bFound = 1;
+            }
+            if (bFound)
+                break;
+
+            // cross the plane: entering a slab frees its axis, leaving fixes it at that side
+            T = Slab[Event];
+            const INT Axis = Event >> 1;
+            const INT Side = Event & 1;
+            if (Side == ((NegativeAxes >> Axis) & 1))
+            {
+                FreeCount++;
+                Feature[Axis] = 0.f;
+                if (FreeCount == 1)
+                    FeatureAxis = Axis;
+                else if (FreeCount == 2)
+                    FeatureAxis = 3 - Axis - FeatureAxis;
+            }
+            else
+            {
+                Feature[Axis] = (FLOAT)(Side * 2 - 1) * R[Axis];
+                FreeCount--;
+                if (FreeCount == 1)
+                    FeatureAxis = 3 - Axis - FeatureAxis;
+                else if (FreeCount == 2)
+                    FeatureAxis = Axis;
+            }
+        }
+        if (!bFound)
+            return 0;
+
+        FLOAT Separation;
+        const FLOAT DistSquared = Normal[2] * Normal[2] + Normal[1] * Normal[1] + Normal[0] * Normal[0];
+        if (DistSquared > 6.25e-8f)
+        {
+            const FLOAT Inverse = 1.f / sqrtf(DistSquared);
+            Normal[0] *= Inverse;
+            Normal[1] *= Inverse;
+            Normal[2] *= Inverse;
+            Separation = Inverse * DistSquared - Sphyl->Radius;
+        }
+        else
+        {
+            // the segment touches the box: the box's faces and the crosses of its axes with the capsule's
+            FLOAT Best = -FLT_MAX;
+            INT   BestAxis = 0;
+            FLOAT Sign = 1.f;
+            for (INT i = 0; i < 3; i++)
+            {
+                const FLOAT Gap = fabsf(C[i]) - (fabsf(A[i]) * HalfHeight + R[i]);
+                if (Gap > Best)
+                {
+                    Best = Gap;
+                    BestAxis = i;
+                    Sign = C[i] > 0.f ? 1.f : -1.f;
+                }
+            }
+            for (INT i = 0; i < 3; i++)
+            {
+                const INT J = (1 << i) & 3;
+                const INT K = (1 << J) & 3;
+                FLOAT Cross[3];
+                Cross[i] = 0.f;
+                Cross[J] = A[K];
+                Cross[K] = -A[J];
+                const FLOAT CrossSquared = Cross[2] * Cross[2] + Cross[1] * Cross[1] + Cross[0] * Cross[0];
+                if (CrossSquared <= 6.25e-8f)
+                    continue;
+                const FLOAT Inverse = 1.f / sqrtf(CrossSquared);
+                Cross[0] *= Inverse;
+                Cross[1] *= Inverse;
+                Cross[2] *= Inverse;
+                const FLOAT Dist = C[1] * Cross[1] + C[0] * Cross[0] + C[2] * Cross[2];
+                const FLOAT Gap = fabsf(Dist) - (fabsf(Cross[2]) * R[2] + fabsf(Cross[1]) * R[1] + fabsf(Cross[0]) * R[0]);
+                if (Gap > Best)
+                {
+                    Best = Gap;
+                    BestAxis = i + 3;
+                    Normal[0] = Cross[0];
+                    Normal[1] = Cross[1];
+                    Normal[2] = Cross[2];
+                    if (Dist < 0.f)
+                    {
+                        Normal[0] = Cross[0] * -1.f;
+                        Normal[1] = Cross[1] * -1.f;
+                        Normal[2] = Cross[2] * -1.f;
+                    }
+                }
+            }
+            // a face only sets its own component
+            if (BestAxis < 3)
+                Normal[BestAxis] = Sign;
+            Separation = Best - Sphyl->Radius;
+        }
+        if (Separation < Padding)
+        {
+            Result->Normal[0] = 0.f;
+            Result->Normal[1] = 0.f;
+            Result->Normal[2] = 0.f;
+            McdResultAddContact(Feature, Normal, Separation, 3, Dims, WorldAxis, Length, TM2, Result);
         }
         return Result->Touch;
     }

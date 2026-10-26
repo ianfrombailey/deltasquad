@@ -675,18 +675,6 @@ void AController::execWeaponFired(FFrame& Stack, RESULT_DECL)
     NOT_DECOMPILED(0x000ff509);
 }
 
-// 0x001022ae
-void AAIController::execAddReflexAnimGoal(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x001022ae);
-}
-
-// 0x000ffe98
-void AAIController::execAddReflexSleepGoal(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000ffe98);
-}
-
 // 0x000ca738
 void UInteraction::execInitialize(FFrame& Stack, RESULT_DECL)
 {

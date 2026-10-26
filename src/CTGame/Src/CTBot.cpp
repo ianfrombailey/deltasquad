@@ -107,6 +107,20 @@ void ACTBot::execAddScriptedGotoGoal(FFrame& Stack, RESULT_DECL)
     ScriptedGoals->AddGoal(Goal);
 }
 
+void ACTBot::AddReflexAnimGoal(FName AnimName, FName BoneName, UBOOL bLoop, FLOAT MaxTime, INT Channel)
+{
+    if (!ReflexGoals)
+        return;
+    ReflexGoals->AddGoal(new(GetOuter()) UGOAL_WaitForLanding);
+    ReflexGoals->AddGoal(new(GetOuter()) UGOAL_PlayAnim(AnimName, BoneName, bLoop, MaxTime, 1, Channel));
+}
+
+void ACTBot::AddReflexSleepGoal(FLOAT MaxTime)
+{
+    if (ReflexGoals)
+        ReflexGoals->AddGoal(new(GetOuter()) UGOAL_Sleep(MaxTime));
+}
+
 // 0x0020f960. CreateIfNotFound defaults to true here.
 void ACTBot::execGetState(FFrame& Stack, RESULT_DECL)
 {

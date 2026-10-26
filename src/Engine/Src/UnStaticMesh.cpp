@@ -232,8 +232,7 @@ UBOOL UProjectorPrimitive::PointCheck(FCheckResult& Result, AActor* Owner, const
 
 UBOOL UTerrainPrimitive::PointCheck(FCheckResult& Result, AActor* Owner, const FVector& Location, const FVector& Extent, DWORD ExtraNodeFlags)
 {
-    NOT_DECOMPILED(0x00069648);
-    return 1;
+    return Info->PointCheck(Result, Location, Extent, 0);
 }
 
 FBox UFluidSurfacePrimitive::GetCollisionBoundingBox(const AActor* Owner) const
@@ -745,14 +744,7 @@ UBOOL UProjectorPrimitive::LineCheck(FCheckResult& Result, AActor* Owner, const 
 
 UBOOL UTerrainPrimitive::LineCheck(FCheckResult& Result, AActor* Owner, const FVector& End, const FVector& Start, const FVector& Extent, DWORD ExtraNodeFlags, DWORD TraceFlags)
 {
-    NOT_DECOMPILED(0x00069628);
-    return 1;
-}
-
-UBOOL ATerrainInfo::LineCheck(FCheckResult& Result, const FVector& End, const FVector& Start, const FVector& Extent, DWORD TraceFlags, UBOOL bUnknown)
-{
-    NOT_DECOMPILED(0x0006832d);
-    return 1;
+    return Info->LineCheck(Result, End, Start, Extent, TraceFlags, 0);
 }
 
 // 0x001960bf. like LineCheck without the 0x100 flag, so simple box collision always wins when there is a model.

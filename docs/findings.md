@@ -258,6 +258,7 @@ python3 tools/gen_layouts.py layouts.json generate Core Engine Gameplay CTGame C
 - `UParticleEmitter::Reset`, which `Trigger` calls on emitters set to reset on trigger, clears the emitter's `Owner`.
 - `USoundMultiple::GetDuration` returns the first sound's duration without checking that the list has one.
 - `AActor::physProjectile` moves the projectile by its velocity times the whole frame time on every pass of its loop, including the passes for the time left after a bounce.
+- `ULevel::MultiPointCheck` replaces the level and terrain hits it has collected with the actor hash's result whenever actors are checked. `EncroachingWorldGeometry`, and through it `FindSpot` and `CheckSlice`, only see world geometry actors.
 
 ## Other port deviations
 

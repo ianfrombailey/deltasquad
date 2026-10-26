@@ -1116,8 +1116,108 @@ APlayerController* ULevel::SpawnPlayActor(UPlayer* Player, BYTE RemoteRole, cons
     return nullptr;
 }
 
-UBOOL ULevel::FindSpot(const FVector& Extent, FVector& Location) { NOT_DECOMPILED(0x00128d56); return 0; }
-UBOOL ULevel::CheckSlice(FVector& Location, const FVector& Extent, INT& bKeepTrying) { NOT_DECOMPILED(0x00128a1b); return 0; }
+// a spot near Location where a box of Extent fits: as it is, then through CheckSlice, then pushed away from the sides
+// that block it
+UBOOL ULevel::FindSpot(const FVector& Extent, FVector& Location)
+{
+    FCheckResult Hit(1.f);
+    if (!EncroachingWorldGeometry(Hit, Location, Extent, 0, GetLevelInfo()))
+        return 1;
+    if (Extent.IsZero())
+        return 0;
+
+    const FVector StartLocation = Location;
+    INT bKeepTrying = 1;
+    if (CheckSlice(Location, Extent, bKeepTrying))
+        return 1;
+    if (!bKeepTrying)
+        return 0;
+
+    // test the four corners with a half size box; move towards the ones that are clear, at most two
+    INT NumClear = 0;
+    Location = StartLocation;
+    const FVector HalfExtent(Extent.X * 0.5f, Extent.Y * 0.5f, 1.f);
+    for (INT i = -1; i < 2; i += 2)
+    {
+        for (INT j = -1; j < 2; j += 2)
+        {
+            if (NumClear >= 2)
+                continue;
+            const FLOAT DeltaX = (FLOAT)i * Extent.X * 0.55f;
+            const FLOAT DeltaY = (FLOAT)j * Extent.Y * 0.55f;
+            if (!EncroachingWorldGeometry(Hit, FVector(StartLocation.X + DeltaX, StartLocation.Y + DeltaY, StartLocation.Z), HalfExtent, 0, GetLevelInfo()))
+            {
+                NumClear++;
+                Location.X += DeltaX;
+                Location.Y += DeltaY;
+            }
+        }
+    }
+    if (!NumClear)
+        return 0;
+    // one clear corner: go twice as far
+    if (NumClear == 1)
+        Location = Location * 2.f - StartLocation;
+
+    // the way there must be open, and the spot clear
+    SingleLineCheck(Hit, nullptr, Location, StartLocation, 0x86, FVector(0.f, 0.f, 0.f));
+    if (Hit.Actor || EncroachingWorldGeometry(Hit, Location, Extent, 0, GetLevelInfo()))
+        return 0;
+    // then slide back towards the start, stopping at whatever is in the way
+    const FVector Back = StartLocation + (StartLocation - Location) * 0.2f;
+    SingleLineCheck(Hit, nullptr, Back, Location, 0x86, Extent);
+    if (Hit.Actor)
+        Location = Hit.Location;
+    return 1;
+}
+
+// whether a box of Extent fits at Location once moved up or down onto what is below a thin slice of it. bKeepTrying
+// is set when the slice itself is blocked.
+UBOOL ULevel::CheckSlice(FVector& Location, const FVector& Extent, INT& bKeepTrying)
+{
+    FCheckResult Hit(1.f);
+    const FVector SliceExtent(Extent.X, Extent.Y, 1.f);
+    bKeepTrying = 0;
+    if (EncroachingWorldGeometry(Hit, Location, SliceExtent, 0, GetLevelInfo()))
+    {
+        bKeepTrying = 1;
+        return 0;
+    }
+
+    // the slice dropped through the box's full height
+    SingleLineCheck(Hit, nullptr, Location - FVector(0.f, 0.f, 2.f * Extent.Z), Location, 0x86, SliceExtent);
+    const FVector Normal = Hit.Normal;
+    if (Hit.Actor)
+    {
+        if (Hit.Time <= 0.5f)
+        {
+            // the floor is in the lower half: stand on it
+            const FLOAT Raise = (0.5f - Hit.Time) * 2.f;
+            Location = FVector(Location.X + Raise * 0.f, Location.Y + Raise * 0.f, Extent.Z * Raise + Location.Z + 1.f);
+            if (!EncroachingWorldGeometry(Hit, Location, Extent, 0, GetLevelInfo()))
+                return 1;
+            Location = FVector(Location.X + Normal.X * Extent.X, Location.Y + Normal.Y * Extent.X, Location.Z + Extent.X * 0.f);
+            return !EncroachingWorldGeometry(Hit, Location, Extent, 0, GetLevelInfo());
+        }
+        const FLOAT Lower = Hit.Time * 2.f - 1.f;
+        Location = FVector(Location.X - Lower * 0.f, Location.Y - Lower * 0.f, Location.Z - Extent.Z * Lower + 1.f);
+    }
+    else
+    {
+        Location.Z -= Extent.Z;
+    }
+
+    if (!EncroachingWorldGeometry(Hit, Location, Extent, 0, GetLevelInfo()))
+    {
+        // settle back up against whatever is above
+        SingleLineCheck(Hit, nullptr, FVector(Location.X, Location.Y, Location.Z + Extent.Z), Location, 0x86, Extent);
+        if (Hit.Actor)
+            Location = Hit.Location;
+        return 1;
+    }
+    Location = FVector(Location.X + Normal.X * Extent.X, Location.Y + Normal.Y * Extent.X, Location.Z + Extent.X * 0.f);
+    return !EncroachingWorldGeometry(Hit, Location, Extent, 0, GetLevelInfo());
+}
 
 UBOOL ULevel::CheckEncroachment(AActor* Actor, const FVector& TestLocation, const FRotator& TestRotation, UBOOL bTouchNotify)
 {
@@ -1216,18 +1316,37 @@ UBOOL ULevel::CheckEncroachment(AActor* Actor, const FVector& TestLocation, cons
     return 0;
 }
 
+// the hit nearest Location; true for none
 UBOOL ULevel::SinglePointCheck(FCheckResult& Hit, const FVector& Location, const FVector& Extent, DWORD ExtraNodeFlags,
     ALevelInfo* Level, UBOOL bActors)
 {
-    NOT_DECOMPILED(0x0012859f);
+    FMemMark Mark(GMem);
+    FCheckResult* Check = MultiPointCheck(GMem, Location, Extent, ExtraNodeFlags, Level, bActors, 0, 0);
+    if (!Check)
+    {
+        Mark.Pop();
+        return 1;
+    }
+    Hit = *Check;
+    for (Check = Check->GetNext(); Check; Check = Check->GetNext())
+        if ((Check->Location - Location).SizeSquared() < (Hit.Location - Location).SizeSquared())
+            Hit = *Check;
+    Mark.Pop();
     return 0;
 }
 
+// true when the box overlaps world geometry; Hit gets the first overlap
 UBOOL ULevel::EncroachingWorldGeometry(FCheckResult& Hit, const FVector& Location, const FVector& Extent,
     DWORD ExtraNodeFlags, ALevelInfo* Level)
 {
-    NOT_DECOMPILED(0x0012868f);
-    return 0;
+    FMemMark Mark(GMem);
+    UBOOL bHit = 1;
+    if (FCheckResult* Check = MultiPointCheck(GMem, Location, Extent, ExtraNodeFlags, Level, 1, 1, 1))
+        Hit = *Check;
+    else
+        bHit = 0;
+    Mark.Pop();
+    return bHit;
 }
 
 // the first hit, skipping hits on level surfaces with poly flag 0x80 when TraceFlags has 0x100; true for none
@@ -1252,11 +1371,47 @@ UBOOL ULevel::SingleLineCheck(FCheckResult& Hit, AActor* SourceActor, const FVec
     return First == nullptr;
 }
 
+// the level's model, then each terrain whose hit lies in its own zone, then the actors (only world geometry when
+// bOnlyWorldGeometry). the actor check replaces the list built so far. bSingleResult stops at the first hit.
 FCheckResult* ULevel::MultiPointCheck(FMemStack& Mem, const FVector& Location, const FVector& Extent,
-    DWORD ExtraNodeFlags, ALevelInfo* Level, UBOOL bActors, UBOOL Unknown1, UBOOL Unknown2)
+    DWORD ExtraNodeFlags, ALevelInfo* Level, UBOOL bActors, UBOOL bOnlyWorldGeometry, UBOOL bSingleResult)
 {
-    NOT_DECOMPILED(0x0012d08f);
-    return nullptr;
+    FCheckResult* Result = nullptr;
+    // debug boxes
+    if (Unknown1124 && GTempLineBatcher)
+        NOT_DECOMPILED(0x00089339);
+    if (Level)
+    {
+        FCheckResult Hit(1.f);
+        if (!Level->XLevel->Model->PointCheck(Hit, nullptr, Location, Extent, 0))
+        {
+            Hit.Next = nullptr;
+            Result = new(Mem.PushBytes(sizeof(FCheckResult), 16)) FCheckResult(Hit);
+            Result->Actor = Level;
+            if (bSingleResult)
+                return Result;
+        }
+    }
+    for (INT iZone = 0; iZone < 64; iZone++)
+    {
+        AZoneInfo* Zone = static_cast<AZoneInfo*>(GetZoneActor(iZone));
+        if (!Zone || !Zone->bTerrainZone)
+            continue;
+        for (INT i = 0; i < Zone->Terrains.Num(); i++)
+        {
+            FCheckResult Hit(1.f);
+            if (Zone->Terrains[i]->PointCheck(Hit, Location, Extent, 0) || Model->PointRegion(GetLevelInfo(), Hit.Location).Zone != Zone)
+                continue;
+            Hit.Next = Result;
+            Result = new(Mem.PushBytes(sizeof(FCheckResult), 16)) FCheckResult(Hit);
+            Result->Actor = Zone->Terrains[i];
+            if (bSingleResult)
+                return Result;
+        }
+    }
+    if (bActors && Hash)
+        Result = Hash->ActorPointCheck(Mem, Location, Extent, bOnlyWorldGeometry ? 0x86 : 0x9f, ExtraNodeFlags, bSingleResult);
+    return Result;
 }
 
 namespace
@@ -1311,7 +1466,24 @@ FCheckResult* ULevel::MultiLineCheck(FMemStack& Mem, const FVector& End, const F
                     ATerrainInfo* Terrain = Zone->Terrains[i];
                     Hit.Actor = Terrain;
                     Hit.Time *= Dilation;
-                    NOT_DECOMPILED(0x0012d460); // the terrain hit's material and surface type
+                    // the first layer's material and its surface type, else the terrain's, its zone's or its level's
+                    if (Cast<ATerrainInfo>(Terrain))
+                    {
+                        Hit.Material = Terrain->Layers[0].Texture;
+                        if (Hit.Material)
+                            Hit.TypeOfMaterial = Hit.Material->TypeOfMaterial;
+                        if (!Hit.TypeOfMaterial)
+                        {
+                            Hit.TypeOfMaterial = Terrain->TypeOfMaterial;
+                            if (!Hit.TypeOfMaterial)
+                            {
+                                if (Terrain->Region.Zone)
+                                    Hit.TypeOfMaterial = Terrain->Region.Zone->ZoneDefaultMaterial;
+                                if (!Hit.TypeOfMaterial)
+                                    Hit.TypeOfMaterial = Terrain->Level->ZoneDefaultMaterial;
+                            }
+                        }
+                    }
                     const FLOAT Dist = (Hit.Location - Start).Size();
                     Dilation = Min(1.f, ((Dist + 20.f) * Hit.Time) / (Dist + 0.0001f));
                     TraceEnd = Start + (End - Start) * Dilation;
