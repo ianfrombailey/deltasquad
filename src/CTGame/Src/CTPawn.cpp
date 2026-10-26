@@ -1,5 +1,12 @@
 #include "CTGameClasses.h"
 
+void ACTPawn::PlayFootstepSound(BYTE SurfaceType, BYTE FootstepType, USound* DefaultSound)
+{
+    USound* Sound = DetermineFootstepSound(SurfaceType, FootstepType, DefaultSound);
+    if (Sound && XLevel && XLevel->Engine && XLevel->Engine->Audio)
+        NOT_DECOMPILED(0x00072a93);
+}
+
 void ACTPawn::PlayOwnedFootstepSound(BYTE SurfaceType, BYTE FootstepType, USound* DefaultSound)
 {
     if (USound* Sound = DetermineFootstepSound(SurfaceType, FootstepType, DefaultSound))

@@ -228,6 +228,21 @@ void MdtContactParamsSetFrictionModel(MdtContactParams* Params, INT Model)
     Params->SecondaryFrictionModel = Model == 1 ? 1 : 0;
 }
 
+// 0x0018ab50
+void MdtContactParamsSetRestitution(MdtContactParams* Params, FLOAT Restitution)
+{
+    if (Restitution < 0.f)
+    {
+        MeWarning(12, "MdtContactParamsSetRestitution: Negative restitution not valid - setting to zero.");
+        Restitution = 0.f;
+    }
+    Params->Restitution = Restitution;
+    if (fabsf(Restitution) >= 1e-6f)
+        Params->Options |= 2;
+    else
+        Params->Options &= ~2;
+}
+
 // 0x0018abb0
 void MdtContactParamsSetSoftness(MdtContactParams* Params, FLOAT Softness)
 {

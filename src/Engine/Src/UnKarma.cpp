@@ -504,11 +504,164 @@ namespace
         return Data->TriangleCount;
     }
 
-    // 0x00086311
+    // 0x00086311. sets up each new contact from the actors' karma params and sends KImpact to actors probing it.
+    // returning 0 drops the contact.
     UBOOL KPerContactCB(McdIntersectResult* Result, McdContact* Contact, MdtContact* DynamicContact)
     {
-        NOT_DECOMPILED(0x00086311);
-        return 0;
+        McdModel* Model1;
+        McdModel* Model2;
+        McdModelPairGetModels(Result->Pair, &Model1, &Model2);
+        AActor* Actor1 = KModelGetActor(Model1);
+        AActor* Actor2 = KModelGetActor(Model2);
+
+        FLOAT Penetration = MdtContactGetPenetration(DynamicContact) - KSettings.PenOffset;
+        if (Penetration < 0.f)
+            Penetration = 0.f;
+        MdtContactSetPenetration(DynamicContact, KSettings.PenScale * Penetration);
+        FVector Position, Normal;
+        MdtContactGetPosition(DynamicContact, &Position.X);
+        MdtContactGetNormal(DynamicContact, &Normal.X);
+        const FLOAT NormalLength = appSqrt(Normal.X * Normal.X + Normal.Y * Normal.Y + Normal.Z * Normal.Z);
+        if (NormalLength < 0.98f || NormalLength > 1.02f)
+        {
+            GLog->Logf(TEXT("(Karma:) Bad Normal Length: %f"), NormalLength);
+            return 0;
+        }
+
+        const INT Type1 = static_cast<BYTE>(McdModelGetGeometry(Model1)->TypeId);
+        const INT Type2 = static_cast<BYTE>(McdModelGetGeometry(Model2)->TypeId);
+        if ((Actor1 && !Actor1->KParams) || (Actor2 && !Actor2->KParams))
+        {
+            GLog->Logf(TEXT("(Karma:) Contact with Actor with no KParams."));
+            return 1;
+        }
+
+        MdtBody* Body1 = MdtConstraintGetBody(&DynamicContact->Base, 0);
+        MdtBody* Body2 = MdtConstraintGetBody(&DynamicContact->Base, 1);
+        // the surface velocity of something without a body pushing a karma body, in metres
+        FVector Velocity(0.f, 0.f, 0.f);
+        FLOAT Friction;
+        FLOAT Restitution;
+        ULevel* Level;
+        if (!Actor1 || !Actor2)
+        {
+            // one side is the level's triangles
+            if (!Actor1 && !Actor2)
+            {
+                GLog->Logf(TEXT("(Karma): Contact with 2 Triangle Lists!"));
+                return 1;
+            }
+            AActor* Actor = Actor1 ? Actor1 : Actor2;
+            const FKTriangleData* Data = static_cast<FKTriangleData*>(Actor1 ? Contact->Element2 : Contact->Element1);
+            Level = Actor->XLevel;
+            Friction = Actor->KParams->KFriction * Data->Friction;
+            Restitution = Actor->KParams->KRestitution * Data->Restitution;
+            Actor->KParams->bContactingLevel = 1;
+        }
+        else
+        {
+            Level = Actor1->XLevel;
+            if (Actor1 == Actor2)
+            {
+                Friction = 0.f;
+                Restitution = 0.f;
+            }
+            else if (!McdModelGetBody(Model1))
+            {
+                Friction = Actor2->KParams->KFriction;
+                Restitution = Actor2->KParams->KRestitution;
+                if (!Actor1->bStatic)
+                {
+                    Velocity = Actor1->Velocity * 0.02f;
+                    MdtBodyEnable(McdModelGetBody(Model2));
+                }
+                Actor2->KParams->bContactingLevel = 1;
+            }
+            else if (!McdModelGetBody(Model2))
+            {
+                Friction = Actor1->KParams->KFriction;
+                Restitution = Actor1->KParams->KRestitution;
+                if (!Actor2->bStatic)
+                {
+                    Velocity = Actor2->Velocity * 0.02f;
+                    MdtBodyEnable(McdModelGetBody(Model1));
+                }
+                Actor1->KParams->bContactingLevel = 1;
+            }
+            else
+            {
+                Friction = Actor1->KParams->KFriction * Actor2->KParams->KFriction;
+                Restitution = Actor1->KParams->KRestitution * Actor2->KParams->KRestitution;
+            }
+        }
+
+        MdtContactParams* Params = MdtContactGetParams(DynamicContact);
+        if (Friction < 0.01f)
+            MdtContactParamsSetType(Params, 0);
+        else if (Level->GetLevelInfo()->bKStaticFriction)
+        {
+            MdtContactParamsSetType(Params, 2);
+            MdtContactParamsSetFrictionModel(Params, 1);
+            MdtContactParamsSetFrictionCoefficient(Params, KSettings.FrictionScale * Friction);
+            MdtContactParamsSetSlip(Params, 0.f);
+        }
+        else
+        {
+            // unlimited friction that slips more the lower the friction is
+            MdtContactParamsSetType(Params, 2);
+            MdtContactParamsSetFrictionModel(Params, 0);
+            MdtContactParamsSetFrictionCoefficient(Params, FLT_MAX);
+            MdtContactParamsSetFriction(Params, FLT_MAX);
+            FLOAT Slip = 1.f / Friction - 1.f;
+            if (!(Slip > KSettings.Epsilon))
+                Slip = KSettings.Epsilon;
+            MdtContactParamsSetSlip(Params, Slip);
+        }
+        MdtContactParamsSetRestitution(Params, Restitution);
+        MdtContactParamsSetSoftness(Params, KSettings.ContactSoft);
+        MdtContactSetVelocity(DynamicContact, Velocity.X, Velocity.Y, Velocity.Z);
+
+        if (Body1 && Body2)
+        {
+            if (Penetration > KSettings.MaxPenetration)
+                MdtContactSetPenetration(DynamicContact, KSettings.MaxPenetration);
+        }
+        else if ((Body1 || Body2) && Type1 != 1 && Type2 != 1 && Type1 != 5 && Type2 != 5)
+        {
+            // a box or cylinder against something fixed may sink no further than it moves in a step
+            MdtBody* Body = Body1 ? Body1 : Body2;
+            if (!Body)
+                GError->Logf(TEXT("(Karma): Contact with no bodies!"));
+            FVector BodyVel;
+            MdtBodyGetLinearVelocity(Body, &BodyVel.X);
+            BodyVel = BodyVel * KGData->TimeStep;
+            const FLOAT Limit = appSqrt(BodyVel.X * BodyVel.X + BodyVel.Y * BodyVel.Y + BodyVel.Z * BodyVel.Z)
+                + KSettings.MaxPenetration;
+            if (Penetration > Limit)
+                MdtContactSetPenetration(DynamicContact, Limit);
+        }
+
+        // Body1 is not checked for null
+        FVector Vel1;
+        FVector Vel2(0.f, 0.f, 0.f);
+        MdtBodyGetVelocityAtPoint(Body1, &Position.X, &Vel1.X);
+        if (Body2)
+            MdtBodyGetVelocityAtPoint(Body2, &Position.X, &Vel2.X);
+        const FVector RelVel = Vel2 - Vel1;
+
+        const UBOOL Impact1 = Actor1 && Actor1->IsProbing(FName(TEXT("KImpact")));
+        const UBOOL Impact2 = Actor2 && Actor2->IsProbing(FName(TEXT("KImpact")));
+        if (!Impact1 && !Impact2)
+            return 1;
+        const FLOAT Speed = appSqrt(RelVel.X * RelVel.X + RelVel.Y * RelVel.Y + RelVel.Z * RelVel.Z);
+        const FVector ImpactPos = Position * K_ME2UScale;
+        const FVector ImpactVel = RelVel * K_ME2UScale;
+        // both actors get the same velocity and normal
+        if (Impact1 && Speed * K_ME2UScale > Actor1->KParams->KImpactThreshold)
+            Actor1->eventKImpact(Actor2, ImpactPos, ImpactVel, Normal, Actor1->LastTouchedMaterialType);
+        if (Impact2 && Speed * K_ME2UScale > Actor2->KParams->KImpactThreshold)
+            Actor2->eventKImpact(Actor1, ImpactPos, ImpactVel, Normal, Actor2->LastTouchedMaterialType);
+        return 1;
     }
 
     // 0x000b3c92, which the xbox shares with UMapProperty::Identical. keeps every pair's contacts.

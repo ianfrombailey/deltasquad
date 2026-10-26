@@ -857,3 +857,46 @@ void ACTMarker::execMakeObsolete(FFrame& Stack, RESULT_DECL)
     P_FINISH;
     MakeObsolete();
 }
+
+// ---------------------------------------------------------------------------------------------- traps
+
+void AActivateTrap::IncrementRadiusTrapReferences()
+{
+    if (bSetTrapReferences)
+        return;
+    bSetTrapReferences = 1;
+    for (ANavigationPoint* Nav = Level->NavigationPointList; Nav; Nav = Nav->nextNavigationPoint)
+    {
+        if ((Location - Nav->Location).SizeSquared() < TriggerRadius * TriggerRadius)
+        {
+            Nav->TrapCount++;
+            Nav->bSquadShouldCrouch = 1;
+        }
+    }
+}
+
+void AActivateTrap::DecrementRadiusTrapReferences()
+{
+    if (!bSetTrapReferences)
+        return;
+    bSetTrapReferences = 0;
+    for (ANavigationPoint* Nav = Level->NavigationPointList; Nav; Nav = Nav->nextNavigationPoint)
+    {
+        if ((Location - Nav->Location).SizeSquared() < TriggerRadius * TriggerRadius && --Nav->TrapCount == 0)
+            Nav->bSquadShouldCrouch = 0;
+    }
+}
+
+// 0x001ff5d0
+void AActivateTrap::execIncrementRadiusTrapReferences(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    IncrementRadiusTrapReferences();
+}
+
+// 0x001ff5fd
+void AActivateTrap::execDecrementRadiusTrapReferences(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    DecrementRadiusTrapReferences();
+}

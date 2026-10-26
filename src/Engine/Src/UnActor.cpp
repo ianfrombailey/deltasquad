@@ -1507,7 +1507,151 @@ void AActor::performPhysics(FLOAT DeltaSeconds)
 
 void AActor::physFalling(FLOAT DeltaTime, INT Iterations)
 {
-    NOT_DECOMPILED(0x00114ea1);
+    FLOAT KillZ = Region.Zone->KillZ;
+    if (Region.Zone->bSoftKillZ)
+        KillZ -= 2500.f;
+    if (KillZ > Location.Z)
+    {
+        eventFellOutOfWorld(Region.Zone->KillZType);
+        return;
+    }
+    if (!Region.ZoneNumber && !bIgnoreOutOfWorld)
+    {
+        // ROLE_Authority
+        if (Role == 4 && IsA(APickup::StaticClass()))
+            GLog->Logf(TEXT("%s fell out of the world at %f %f %f!"), GetFullName(), Location.X, Location.Y, Location.Z);
+        eventFellOutOfWorld(0);
+        return;
+    }
+
+    const FVector OldAcceleration = Acceleration;
+    FCheckResult Hit(1.f);
+    INT NumBounces = 0;
+    FLOAT RemainingTime = DeltaTime;
+    while (RemainingTime > 0.f && Iterations < 8)
+    {
+        Iterations++;
+        FLOAT TimeTick = RemainingTime;
+        if (RemainingTime > 0.05f)
+            TimeTick = Min(0.05f, RemainingTime * 0.5f);
+        RemainingTime -= TimeTick;
+        bJustTeleported = 0;
+        const FVector OldLocation = Location;
+        FVector OldVelocity = Velocity;
+        FLOAT NetBuoyancy = 0.f;
+        FLOAT NetFluidFriction = 0.f;
+        GetNetBuoyancy(NetBuoyancy, NetFluidFriction);
+        APhysicsVolume* Volume = CurrentPhysicsVolume;
+        Velocity = OldVelocity * (1.f - NetFluidFriction * TimeTick)
+            + (Acceleration + Volume->Gravity * (1.f - NetBuoyancy / Mass)) * TimeTick;
+        FVector Adjusted = (Volume->ZoneVelocity + Velocity) * TimeTick;
+        XLevel->MoveActor(this, Adjusted, Rotation, Hit);
+        if (bDeleteMe)
+            return;
+        if (Hit.Time < 1.f)
+        {
+            if (ShrinkCollision(Hit.Actor))
+            {
+                TimeTick = (1.f - Hit.Time) * TimeTick;
+                Adjusted = (Velocity + CurrentPhysicsVolume->ZoneVelocity) * TimeTick;
+                XLevel->MoveActor(this, Adjusted, Rotation, Hit);
+            }
+        }
+        if (Hit.Time < 1.f)
+        {
+            if (bBounce)
+            {
+                eventHitWall(Hit.Normal, Hit.Actor, Hit.TypeOfMaterial);
+                // PHYS_None
+                if (Physics == 0)
+                    return;
+                if (NumBounces < 2)
+                    RemainingTime += (1.f - Hit.Time) * TimeTick;
+                NumBounces++;
+            }
+            else if (Hit.Normal.Z >= 0.7)
+            {
+                RemainingTime += (1.f - Hit.Time) * TimeTick;
+                if (!bJustTeleported && Hit.Time > 0.1f && Hit.Time * TimeTick > 0.003f)
+                    Velocity = (Location - OldLocation) / (Hit.Time * TimeTick);
+                processLanded(Hit.Normal, Hit.Actor, RemainingTime, Iterations);
+                return;
+            }
+            else
+            {
+                processHitWall(Hit.Normal, Hit.Actor, Hit.TypeOfMaterial);
+                const FVector OldHitNormal = Hit.Normal;
+                FVector Delta = (Adjusted - Hit.Normal * (Adjusted | Hit.Normal)) * (1.f - Hit.Time);
+                if ((Delta | Adjusted) >= 0.f)
+                {
+                    if (Delta.Z > 0.f)
+                        Delta = Delta * 0.5f;
+                    XLevel->MoveActor(this, Delta, Rotation, Hit);
+                    if (Hit.Time < 1.f)
+                    {
+                        if (Hit.Normal.Z >= 0.7)
+                        {
+                            processLanded(Hit.Normal, Hit.Actor, 0.f, Iterations);
+                            return;
+                        }
+                        processHitWall(Hit.Normal, Hit.Actor, Hit.TypeOfMaterial);
+                        TwoWallAdjust(Adjusted.SafeNormal(), Delta, Hit.Normal, OldHitNormal, Hit.Time);
+                        // stuck between two slopes
+                        const UBOOL bDitch = OldHitNormal.Z > 0.f && Hit.Normal.Z > 0.f && Delta.Z == 0.f
+                            && (OldHitNormal | Hit.Normal) < 0.f;
+                        XLevel->MoveActor(this, Delta, Rotation, Hit);
+                        if (bDitch || Hit.Normal.Z >= 0.7)
+                        {
+                            processLanded(Hit.Normal, Hit.Actor, 0.f, Iterations);
+                            return;
+                        }
+                    }
+                }
+                // only the horizontal part is taken from the move
+                OldVelocity.X = (Location.X - OldLocation.X) / TimeTick;
+                OldVelocity.Y = (Location.Y - OldLocation.Y) / TimeTick;
+            }
+        }
+        if (!bJustTeleported && !bBounce)
+        {
+            Velocity = (Location - OldLocation) / TimeTick - CurrentPhysicsVolume->ZoneVelocity;
+            if (OldVelocity.Z > Velocity.Z || OldVelocity.Z >= 0.f)
+                Velocity = Velocity * 2.f - OldVelocity;
+            const FLOAT TerminalVelocity = CurrentPhysicsVolume->TerminalVelocity;
+            if (Velocity.SizeSquared() > TerminalVelocity * TerminalVelocity)
+                Velocity = Velocity.SafeNormal() * CurrentPhysicsVolume->TerminalVelocity;
+        }
+    }
+    Acceleration = OldAcceleration;
+}
+
+void AActor::GetNetBuoyancy(FLOAT& NetBuoyancy, FLOAT& NetFluidFriction)
+{
+    APhysicsVolume* Volume = CurrentPhysicsVolume;
+    if (Volume->bWaterVolume)
+    {
+        // the part of the actor's height below the surface
+        FLOAT Submerged = 1.f;
+        if (CollisionHeight != 0.f && Buoyancy != 0.f)
+        {
+            FCheckResult Hit(1.f);
+            if (Volume->Brush)
+            {
+                Volume->Brush->LineCheck(Hit, Volume, Location - FVector(0.f, 0.f, CollisionHeight),
+                    Location + FVector(0.f, 0.f, CollisionHeight), FVector(0.f, 0.f, 0.f), 0, 0);
+                if (Hit.Time != 1.f)
+                    Submerged = 1.f - Hit.Time;
+            }
+        }
+        NetBuoyancy = Buoyancy * Submerged;
+        NetFluidFriction = Volume->FluidFriction * Submerged;
+        return;
+    }
+    if (Volume->Gravity.Z != Level->GetDefaultPhysicsVolume()->Gravity.Z)
+    {
+        NetBuoyancy = Buoyancy * 0.5f;
+        NetFluidFriction = CurrentPhysicsVolume->FluidFriction * 0.5f;
+    }
 }
 
 UBOOL AActor::physRootMotion(FLOAT DeltaTime)
@@ -1522,12 +1666,147 @@ UBOOL AActor::physRootMotion(FLOAT DeltaTime)
 
 void AActor::physProjectile(FLOAT DeltaTime, INT Iterations)
 {
-    NOT_DECOMPILED(0x00116259);
+    FLOAT KillZ = Region.Zone->KillZ;
+    if (Region.Zone->bSoftKillZ)
+        KillZ -= 2500.f;
+    if (KillZ > Location.Z)
+    {
+        eventFellOutOfWorld(Region.Zone->KillZType);
+        return;
+    }
+    FLOAT RemainingTime = DeltaTime;
+    INT NumBounces = 0;
+    if (!Region.ZoneNumber && !bIgnoreOutOfWorld)
+    {
+        XLevel->DestroyActor(this);
+        return;
+    }
+    bJustTeleported = 0;
+    FCheckResult Hit(1.f);
+    // a projectile that shrank against an actor gets its size back once it no longer touches it
+    if (bCollideActors)
+    {
+        AProjectile* Proj = Cast<AProjectile>(this);
+        INT Index;
+        if (Proj && Proj->ZeroCollider && !Touching.FindItem(Proj->ZeroCollider, Index))
+        {
+            Proj->ZeroCollider = nullptr;
+            AActor* Default = static_cast<AActor*>(GetClass()->GetDefaultObject());
+            SetCollisionSize(Default->CollisionRadius, Default->CollisionHeight);
+        }
+    }
+    if (!(DeltaTime > 0.f))
+        return;
+    // the move covers the whole DeltaTime on each pass
+    do
+    {
+        Iterations++;
+        if (Acceleration.X != 0.f || Acceleration.Y != 0.f || Acceleration.Z != 0.f)
+        {
+            Velocity = Velocity + Acceleration * RemainingTime;
+            BoundProjectileVelocity();
+        }
+        const FLOAT TimeTick = RemainingTime;
+        RemainingTime = 0.f;
+        const FVector Adjusted = Velocity * DeltaTime;
+        Hit.Time = 1.f;
+        XLevel->MoveActor(this, Adjusted, Rotation, Hit, 0, 0, 0, 0, 0x1000);
+        if (Hit.Time >= 1.f || bDeleteMe || bJustTeleported)
+            return;
+        if (ShrinkCollision(Hit.Actor))
+        {
+            RemainingTime = (1.f - Hit.Time) * TimeTick;
+        }
+        else
+        {
+            eventHitWall(Hit.Normal, Hit.Actor, Hit.TypeOfMaterial);
+            if (!bBounce)
+                return;
+            if (NumBounces < 2)
+                RemainingTime = (1.f - Hit.Time) * TimeTick;
+            NumBounces++;
+            // PHYS_Falling
+            if (Physics == 2)
+                physFalling(RemainingTime, Iterations);
+        }
+    } while (RemainingTime > 0.f);
 }
 
+void AActor::BoundProjectileVelocity()
+{
+    if ((Acceleration.X != 0.f || Acceleration.Y != 0.f || Acceleration.Z != 0.f)
+        && Velocity.SizeSquared() > Acceleration.SizeSquared())
+    {
+        Velocity = Velocity.SafeNormal();
+        Velocity = Velocity * Acceleration.Size();
+    }
+}
+
+void AProjectile::BoundProjectileVelocity()
+{
+    if (Velocity.SizeSquared() > MaxSpeed * MaxSpeed)
+    {
+        Velocity = Velocity.SafeNormal();
+        Velocity = Velocity * MaxSpeed;
+    }
+}
+
+UBOOL AProjectile::ShrinkCollision(AActor* HitActor)
+{
+    if (!bSwitchToZeroCollision || (CollisionHeight == 0.f && CollisionRadius == 0.f))
+        return 0;
+    if (HitActor->bBlockZeroExtentTraces)
+    {
+        AStaticMeshActor* MeshActor = Cast<AStaticMeshActor>(HitActor);
+        if (!MeshActor || !MeshActor->bExactProjectileCollision)
+            return 0;
+    }
+    SetCollisionSize(0.f, 0.f);
+    ZeroCollider = HitActor;
+    return 1;
+}
+
+void AActor::SetCollisionSize(FLOAT NewRadius, FLOAT NewHeight)
+{
+    if (bCollideActors && XLevel && XLevel->Hash)
+        XLevel->Hash->RemoveActor(this);
+    CollisionRadius = NewRadius;
+    CollisionHeight = NewHeight;
+    if (bCollideActors && XLevel && XLevel->Hash)
+        XLevel->Hash->AddActor(this);
+    bNetDirty = 1;
+}
+
+// follows the owner while it has no base. a sprite can sit at its PrePivot from the owner or Mass behind it; anything
+// else takes the owner's rotation or faces against its velocity.
 void AActor::physTrailer(FLOAT DeltaTime)
 {
-    NOT_DECOMPILED(0x001129d0);
+    if (!Owner || Base)
+        return;
+    // DT_Sprite
+    if (DrawType == 1)
+    {
+        if (bTrailerPrePivot)
+            XLevel->FarMoveActor(this, Owner->Location + PrePivot, 0, 1, 0);
+        else if (bTrailerSameRotation)
+            XLevel->FarMoveActor(this, Owner->Location - Owner->Rotation.Vector() * Mass, 0, 1, 0);
+        else
+            XLevel->FarMoveActor(this, Owner->Location, 0, 1, 0);
+        return;
+    }
+    XLevel->FarMoveActor(this, Owner->Location, 0, 1, 0);
+    FCheckResult Hit(1.f);
+    if (bTrailerAllowRotation)
+        return;
+    FRotator NewRotation;
+    if (bTrailerSameRotation)
+        NewRotation = Owner->Rotation;
+    else if (fabsf(Owner->Velocity.X) < 0.0001f && fabsf(Owner->Velocity.Y) < 0.0001f
+        && fabsf(Owner->Velocity.Z) < 0.0001f)
+        NewRotation = FRotator(16384, 0, 0);
+    else
+        NewRotation = (-Owner->Velocity).Rotation();
+    XLevel->MoveActor(this, FVector(0.f, 0.f, 0.f), NewRotation, Hit);
 }
 
 void AActor::physicsRotation(FLOAT DeltaTime)
@@ -2699,6 +2978,95 @@ void APawn::execUseWoundedAnims(FFrame& Stack, RESULT_DECL)
     *static_cast<DWORD*>(Result) = UseWoundedAnims();
 }
 
+BYTE APawn::CalcHealthLevel(FLOAT HealthRatio)
+{
+    if (!(HealthRatio > 0.f))
+        return 0;
+    if (HealthRatio < 0.5)
+        return 1;
+    if (HealthRatio < 0.91)
+        return 2;
+    return 3;
+}
+
+// 0x000ebd80
+void APawn::execCalcHealthLevel(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_FLOAT(HealthRatio);
+    P_FINISH;
+    *static_cast<BYTE*>(Result) = CalcHealthLevel(HealthRatio);
+}
+
+// 0x000eda0d
+void APawn::execGetSoundFromCue(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_BYTE(Cue);
+    P_GET_FLOAT_OPTX(MinInterval, -1.f);
+    P_FINISH;
+    *static_cast<USound**>(Result) = GetSoundFromCue(Cue, MinInterval, 1);
+}
+
+// 0x000ebcb0
+void APawn::execIsLocallyControlled(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    *static_cast<DWORD*>(Result) = IsLocallyControlled();
+}
+
+// 0x000e8781. scales the damage by the variance's multiplier for the damage type (the actor's MyDamageVariance
+// unless one is passed); an excluded type does no damage.
+void AActor::execCalculateDamageFrom(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(UClass, DamType);
+    P_GET_FLOAT(DamGiven);
+    P_GET_OBJECT(UClass, DamVariance);
+    P_FINISH;
+    FLOAT Scale = 1.f;
+    if ((MyDamageVariance || DamVariance) && DamType)
+    {
+        UClass* VarianceClass = DamVariance ? DamVariance : MyDamageVariance;
+        if (UDamageVariance* Variance = Cast<UDamageVariance>(VarianceClass->GetDefaultObject()))
+        {
+            UObject* DamDefault = DamType->GetDefaultObject();
+            UBOOL bFound = 0;
+            for (INT i = 0; i < Variance->IncludeTypes.Num() && !bFound; i++)
+            {
+                UClass* Type = Variance->IncludeTypes[i].DamageTypeClass;
+                if (DamDefault->IsA(Type) || !Type)
+                {
+                    Scale = Variance->IncludeTypes[i].Multiplier;
+                    bFound = 1;
+                }
+            }
+            for (INT i = 0; i < Variance->ExcludeTypes.Num() && !bFound; i++)
+            {
+                UClass* Type = Variance->ExcludeTypes[i];
+                if (DamDefault->IsA(Type) || !Type)
+                {
+                    Scale = 0.f;
+                    bFound = 1;
+                }
+            }
+        }
+    }
+    *static_cast<FLOAT*>(Result) = Scale * DamGiven;
+}
+
+FLOAT ASceneManager::GetTotalSceneTime()
+{
+    FLOAT Total = 0.f;
+    for (INT i = 0; i < Actions.Num(); i++)
+        Total += Actions[i]->Duration;
+    return Total;
+}
+
+// 0x000fb1b6
+void ASceneManager::execGetTotalSceneTime(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    *static_cast<FLOAT*>(Result) = GetTotalSceneTime();
+}
+
 // takes the actor out of the collision hash while the flag changes
 void AActor::execOnlyAffectPawns(FFrame& Stack, RESULT_DECL)
 {
@@ -3365,4 +3733,28 @@ UBOOL ASquadMarker::FinishMarker()
         }
     }
     return 1;
+}
+
+void UParticleEmitter::Reset()
+{
+    AllParticlesDead = 0;
+    WarmedUp = 0;
+    ActiveParticles = 0;
+    ParticleIndex = 0;
+    OtherIndex = 0;
+    Owner = nullptr;
+    InitialDelay = InitialDelayRange.GetRand();
+    TimeTillReset = AutoResetTimeRange.GetRand();
+    CurrentLocationRange = StartLocationRange;
+    LocationSpentTime = 0.f;
+}
+
+// 0x000c56aa. toggles an emitter that triggering can disable, and resets one that resets on trigger.
+void UParticleEmitter::execTrigger(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    if (TriggerDisabled)
+        Disabled = !Disabled;
+    if (ResetOnTrigger)
+        Reset();
 }

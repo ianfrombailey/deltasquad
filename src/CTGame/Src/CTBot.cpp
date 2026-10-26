@@ -1,5 +1,23 @@
 #include "CTGameClasses.h"
 
+void ACTBot::Spawned()
+{
+    Situation = new(GetOuter()) ULocalSituation;
+    MainGoals = new(GetOuter()) UGoalQueue;
+    MainGoals->Bot = this;
+    ScriptedGoals = new(GetOuter()) UGoalQueue;
+    ScriptedGoals->Bot = this;
+    ReflexGoals = new(GetOuter()) UGoalQueue;
+    ReflexGoals->Bot = this;
+    GestureGoals = new(GetOuter()) UGoalQueue;
+    GestureGoals->Bot = this;
+    for (INT i = 0; i < 8; i++)
+    {
+        if (RequiredStates[i])
+            AddStateObject(RequiredStates[i]);
+    }
+}
+
 // 0x0020f649
 UStateObject* ACTBot::AddStateObject(UClass* Class)
 {
@@ -58,6 +76,35 @@ void ACTBot::execSetScriptingPriority(FFrame& Stack, RESULT_DECL)
     P_GET_FLOAT(Priority);
     P_FINISH;
     SetScriptingPriority(Priority);
+}
+
+// 0x0020cef2. waits to land, then follows a pawn or goes to the actor's anchor. anything else sends the bot to
+// its MoveTarget, which is not checked for null.
+void ACTBot::execAddScriptedGotoGoal(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(AActor, SomeActor);
+    P_GET_FLOAT(Tolerance);
+    P_GET_UBOOL(OrientToPoint);
+    P_FINISH;
+    if (bDeleteMe)
+        return;
+    ScriptedGoals->AddGoal(new(GetOuter()) UGOAL_WaitForLanding);
+    UGoalObject* Goal;
+    if (SomeActor->IsA(APawn::StaticClass()))
+    {
+        Goal = new(GetOuter()) UGOAL_Follow(SomeActor, Tolerance, 1);
+    }
+    else if (ANavigationPoint* Anchor = SomeActor->GetAnchor())
+    {
+        ReserveNode(Anchor);
+        Goal = new(GetOuter()) UGOAL_Goto(Anchor, OrientToPoint != 0);
+    }
+    else
+    {
+        Goal = new(GetOuter()) UGOAL_Goto(MoveTarget->Location, Tolerance);
+    }
+    Goal->FailuresLeft = 100000;
+    ScriptedGoals->AddGoal(Goal);
 }
 
 // 0x0020f960. CreateIfNotFound defaults to true here.

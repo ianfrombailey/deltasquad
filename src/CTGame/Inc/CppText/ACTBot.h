@@ -1,3 +1,5 @@
+    // 0x0020ffd1. CT's name. makes the bot's situation and goal queues and its required states.
+    void Spawned() override;
     // 0x0020f649
     UStateObject* AddStateObject(UClass* Class);
     // 0x0020f6ad

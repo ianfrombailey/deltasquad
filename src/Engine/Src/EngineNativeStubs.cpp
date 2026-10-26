@@ -369,12 +369,6 @@ void AActor::execKBreakRagdollJoint(FFrame& Stack, RESULT_DECL)
     NOT_DECOMPILED(0x000e595d);
 }
 
-// 0x000e8781
-void AActor::execCalculateDamageFrom(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e8781);
-}
-
 // 0x000dff54
 void AActor::execPlayMusic(FFrame& Stack, RESULT_DECL)
 {
@@ -391,12 +385,6 @@ void AActor::execSetImuseState(FFrame& Stack, RESULT_DECL)
 void AActor::execStopAllMusic(FFrame& Stack, RESULT_DECL)
 {
     NOT_DECOMPILED(0x000e0299);
-}
-
-// 0x000e0305
-void AActor::execStopSound(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e0305);
 }
 
 // 0x000e03ba
@@ -457,12 +445,6 @@ void AActor::execPauseSound(FFrame& Stack, RESULT_DECL)
 void AActor::execIsSoundPaused(FFrame& Stack, RESULT_DECL)
 {
     NOT_DECOMPILED(0x000e055c);
-}
-
-// 0x000e094f
-void AActor::execGetSoundDuration(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e094f);
 }
 
 // 0x000e8680
@@ -733,12 +715,6 @@ void UInteraction::execScreenToWorld(FFrame& Stack, RESULT_DECL)
 void UParticleEmitter::execSpawnParticle(FFrame& Stack, RESULT_DECL)
 {
     NOT_DECOMPILED(0x000c5658);
-}
-
-// 0x000c56aa
-void UParticleEmitter::execTrigger(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000c56aa);
 }
 
 // 0x000c56ff
@@ -1941,12 +1917,6 @@ void APawn::execForceCrouch(FFrame& Stack, RESULT_DECL)
     NOT_DECOMPILED(0x000f061d);
 }
 
-// 0x000eda0d
-void APawn::execGetSoundFromCue(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000eda0d);
-}
-
 // 0x000ed678
 void APawn::execPlayJumpSoundOnCurrentMaterial(FFrame& Stack, RESULT_DECL)
 {
@@ -1983,22 +1953,10 @@ void APawn::execGetRelationTowards(FFrame& Stack, RESULT_DECL)
     NOT_DECOMPILED(0x000ed784);
 }
 
-// 0x000ebd80
-void APawn::execCalcHealthLevel(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000ebd80);
-}
-
 // 0x000ebce3
 void APawn::execIsWounded(FFrame& Stack, RESULT_DECL)
 {
     NOT_DECOMPILED(0x000ebce3);
-}
-
-// 0x000ebcb0
-void APawn::execIsLocallyControlled(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000ebcb0);
 }
 
 // 0x0007195d
@@ -2029,12 +1987,6 @@ void AProjector::execDetachActor(FFrame& Stack, RESULT_DECL)
 void AProjector::execGetProjTexture(FFrame& Stack, RESULT_DECL)
 {
     NOT_DECOMPILED(0x00076705);
-}
-
-// 0x000fb1b6
-void ASceneManager::execGetTotalSceneTime(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000fb1b6);
 }
 
 // 0x000c8f40

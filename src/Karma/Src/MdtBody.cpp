@@ -223,6 +223,14 @@ FLOAT* MdtBodyGetTransformPtr(MdtBody* Body)
     return Body->TM;
 }
 
+// 0x00185a90
+void MdtBodyGetLinearVelocity(MdtBody* Body, FLOAT* Velocity)
+{
+    Velocity[0] = Body->LinearVelocity[0];
+    Velocity[1] = Body->LinearVelocity[1];
+    Velocity[2] = Body->LinearVelocity[2];
+}
+
 // 0x00185ac0
 FLOAT* MdtBodyGetLinearVelocityPtr(MdtBody* Body)
 {
@@ -233,6 +241,20 @@ FLOAT* MdtBodyGetLinearVelocityPtr(MdtBody* Body)
 FLOAT* MdtBodyGetAngularVelocityPtr(MdtBody* Body)
 {
     return Body->AngularVelocity;
+}
+
+// 0x00185b10. the velocity of a world point moving with the body.
+void MdtBodyGetVelocityAtPoint(MdtBody* Body, const FLOAT* Point, FLOAT* Velocity)
+{
+    const FLOAT X = Point[0] - Body->ComTM[12];
+    const FLOAT Y = Point[1] - Body->ComTM[13];
+    const FLOAT Z = Point[2] - Body->ComTM[14];
+    const FLOAT* W = Body->AngularVelocity;
+    const FLOAT CX = Z * W[1] - Y * W[2];
+    const FLOAT CY = X * W[2] - Z * W[0];
+    Velocity[0] = CX + Body->LinearVelocity[0];
+    Velocity[1] = CY + Body->LinearVelocity[1];
+    Velocity[2] = Y * W[0] - X * W[1] + Body->LinearVelocity[2];
 }
 
 // 0x0007f0c6, an LTCG copy of the library's. kept within a factor of 100 of the world's mass unit.

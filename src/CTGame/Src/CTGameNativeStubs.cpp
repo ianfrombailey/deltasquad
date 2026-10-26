@@ -3,18 +3,6 @@
 
 #include "CTGameClasses.h"
 
-// 0x001ff5d0
-void AActivateTrap::execIncrementRadiusTrapReferences(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x001ff5d0);
-}
-
-// 0x001ff5fd
-void AActivateTrap::execDecrementRadiusTrapReferences(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x001ff5fd);
-}
-
 // 0x001ff62a
 void ACTBot::execMaxAimError(FFrame& Stack, RESULT_DECL)
 {
@@ -43,12 +31,6 @@ void ACTBot::execFriendlyFireCallback(FFrame& Stack, RESULT_DECL)
 void ACTBot::execSuggestEnemy(FFrame& Stack, RESULT_DECL)
 {
     NOT_DECOMPILED(0x001ff6e9);
-}
-
-// 0x0020cef2
-void ACTBot::execAddScriptedGotoGoal(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x0020cef2);
 }
 
 // 0x0020d07c

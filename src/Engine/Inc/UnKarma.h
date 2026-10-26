@@ -28,8 +28,9 @@ inline FVector KME2UPosition(const FLOAT* V)
 // what each triangle's contacts point at (name invented)
 struct FKTriangleData
 {
-    FLOAT      Unknown0;
-    FLOAT      Unknown4;
+    // scale the touching actor's KFriction and KRestitution (names invented)
+    FLOAT      Friction;
+    FLOAT      Restitution;
     UMaterial* Material;
 };
 

@@ -802,6 +802,28 @@ MdtContact* MdtContactCreate(MdtWorld* World)
     return Contact;
 }
 
+// 0x00188350, shared with MdtBodyGetPosition
+void MdtContactGetPosition(MdtContact* Contact, FLOAT* Position)
+{
+    Position[0] = Contact->Position[0];
+    Position[1] = Contact->Position[1];
+    Position[2] = Contact->Position[2];
+}
+
+// 0x00188380
+void MdtContactGetNormal(MdtContact* Contact, FLOAT* Normal)
+{
+    Normal[0] = Contact->Normal[0];
+    Normal[1] = Contact->Normal[1];
+    Normal[2] = Contact->Normal[2];
+}
+
+// 0x001883b0
+FLOAT MdtContactGetPenetration(MdtContact* Contact)
+{
+    return Contact->Penetration;
+}
+
 // 0x001883f0
 MdtContactParams* MdtContactGetParams(MdtContact* Contact)
 {

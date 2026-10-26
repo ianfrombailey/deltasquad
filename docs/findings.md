@@ -253,6 +253,11 @@ python3 tools/gen_layouts.py layouts.json generate Core Engine Gameplay CTGame C
 - The capsule against triangle test adds a second contact for a capsule lying over a face. It builds that point from the centre in the triangle list's frame plus the axis already turned into world space, then turns the sum into world space again. The point is only right while the list's transform has no rotation.
 - In the same test, when the contact normal's dot product with the axis is exactly 0.00025, the bits of an integer flag (1) are read as the float parameter of the second contact.
 - The Karma contact parameter function at `0x18ad70` sets both friction coefficients, but its warning text names `MdtContactParamsSetPrimarySlip`.
+- `KPerContactCB` reads the velocity of the contact's first body without checking that it has one.
+- `ACTBot.AddScriptedGotoGoal` sends the bot to its own `MoveTarget` when the target actor is not a pawn and has no anchor, and does not check `MoveTarget` for null.
+- `UParticleEmitter::Reset`, which `Trigger` calls on emitters set to reset on trigger, clears the emitter's `Owner`.
+- `USoundMultiple::GetDuration` returns the first sound's duration without checking that the list has one.
+- `AActor::physProjectile` moves the projectile by its velocity times the whole frame time on every pass of its loop, including the passes for the time left after a bounce.
 
 ## Other port deviations
 

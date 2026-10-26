@@ -675,8 +675,9 @@ FBox USkeletalMesh::GetCollisionBoundingBox(const AActor* Owner) const
 
 UBOOL USkeletalMesh::PointCheck(FCheckResult& Result, AActor* Owner, const FVector& Location, const FVector& Extent, DWORD ExtraNodeFlags)
 {
-    NOT_DECOMPILED(0x00168308);
-    return 1;
+    // the instance is fetched and cast but not used
+    MeshGetInstance(Owner);
+    return UPrimitive::PointCheck(Result, Owner, Location, Extent, ExtraNodeFlags);
 }
 
 // 0x00048cfe. moves each actor attached to a bone to the bone, offset by its relative location and rotation. only
@@ -1950,7 +1951,8 @@ void UAnimNotify_Effect::Notify(UMeshInstance* Instance, AActor* Owner)
 
 void UAnimNotify_Footstep::Notify(UMeshInstance* Instance, AActor* Owner)
 {
-    NOT_DECOMPILED(0x00044685);
+    if (Owner)
+        Owner->PlayFootstepSound(Owner->LastTouchedMaterialType, TypeOfWalk, DefaultSound);
 }
 
 void UAnimNotify_GoRagdoll::Notify(UMeshInstance* Instance, AActor* Owner)

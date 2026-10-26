@@ -817,7 +817,7 @@ struct MdtContactParams
     // 0 box friction, 1 friction scaled by the normal force
     INT   PrimaryFrictionModel;
     INT   SecondaryFrictionModel;
-    // 4 is set while the contact is soft, 8 adhesive, 0x10 and 0x20 with each slip, 0x100 with a contact velocity
+    // 2 is set while the contact bounces, 4 while it is soft, 8 adhesive, 0x10 and 0x20 with each slip, 0x100 with a contact velocity
     DWORD Options;
     FLOAT Restitution;
     FLOAT VelocityThreshold;
@@ -839,6 +839,7 @@ struct MdtContactParams
 void MdtContactParamsReset(MdtContactParams* Params);
 void MdtContactParamsSetType(MdtContactParams* Params, INT Type);
 void MdtContactParamsSetFrictionModel(MdtContactParams* Params, INT Model);
+void MdtContactParamsSetRestitution(MdtContactParams* Params, FLOAT Restitution);
 void MdtContactParamsSetSoftness(MdtContactParams* Params, FLOAT Softness);
 void MdtContactParamsSetFriction(MdtContactParams* Params, FLOAT Friction);
 void MdtContactParamsSetFrictionCoefficient(MdtContactParams* Params, FLOAT Coefficient);
@@ -1008,6 +1009,8 @@ void     MdtBodySetLinearVelocityDamping(MdtBody* Body, FLOAT Damping);
 void     MdtBodySetAngularVelocityDamping(MdtBody* Body, FLOAT Damping);
 void     MdtBodySetFastSpinAxis(MdtBody* Body, FLOAT X, FLOAT Y, FLOAT Z);
 void     MdtBodyGetPosition(MdtBody* Body, FLOAT* Pos);
+void     MdtBodyGetLinearVelocity(MdtBody* Body, FLOAT* Velocity);
+void     MdtBodyGetVelocityAtPoint(MdtBody* Body, const FLOAT* Point, FLOAT* Velocity);
 void     MdtBodySetPosition(MdtBody* Body, FLOAT X, FLOAT Y, FLOAT Z);
 void     MdtBodySetQuaternion(MdtBody* Body, FLOAT W, FLOAT X, FLOAT Y, FLOAT Z);
 void     MdtBodySetLinearVelocity(MdtBody* Body, FLOAT X, FLOAT Y, FLOAT Z);
@@ -1220,6 +1223,9 @@ void             MdtContactSetPosition(MdtContact* Contact, FLOAT X, FLOAT Y, FL
 void             MdtContactSetPenetration(MdtContact* Contact, FLOAT Penetration);
 void             MdtContactSetParams(MdtContact* Contact, const MdtContactParams* Params);
 MdtContactParams* MdtContactGetParams(MdtContact* Contact);
+void             MdtContactGetPosition(MdtContact* Contact, FLOAT* Position);
+void             MdtContactGetNormal(MdtContact* Contact, FLOAT* Normal);
+FLOAT            MdtContactGetPenetration(MdtContact* Contact);
 void             MdtContactSetVelocity(MdtContact* Contact, FLOAT X, FLOAT Y, FLOAT Z);
 INT              MdtContactGroupGetCount(MdtContactGroup* Group);
 MdtContact*      MdtContactGetNext(MdtContact* Contact);

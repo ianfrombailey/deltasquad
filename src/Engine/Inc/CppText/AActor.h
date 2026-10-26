@@ -19,6 +19,24 @@
     virtual UBOOL PlayerControlled() { return 0; }
     // 0x00116acc
     virtual void performPhysics(FLOAT DeltaSeconds);
+    // 0x001104a9. CT's name. keeps the velocity no faster than the acceleration.
+    virtual void BoundProjectileVelocity();
+    // 0x00070cb0, which the xbox shares with UModel::UseCylinderCollision. CT's name.
+    virtual UBOOL ShrinkCollision(AActor* HitActor) { return 0; }
+    // 0x00111f6e. CT's name. in water both scale with how much of the actor is under the surface; a volume with
+    // other gravity gives half of each, and normal gravity leaves them alone.
+    void GetNetBuoyancy(FLOAT& NetBuoyancy, FLOAT& NetFluidFriction);
+    // 0x00109301. CT's name.
+    void SetCollisionSize(FLOAT NewRadius, FLOAT NewHeight);
+    // 0x001132aa
+    void eventHitWall(FVector HitNormal, AActor* Wall, BYTE MaterialHit)
+    {
+        if (IsProbing(FName(NAME_HitWall)))
+        {
+            struct { FVector HitNormal; AActor* Wall; BYTE MaterialHit; } Parms{HitNormal, Wall, MaterialHit};
+            ProcessEvent(FindFunctionChecked(FName(NAME_HitWall)), &Parms);
+        }
+    }
     // 0x001147f4. CT's name.
     virtual void processHitWall(const FVector& HitNormal, AActor* HitActor, BYTE Unknown);
     // 0x00114cf8. CT's name.
@@ -31,6 +49,8 @@
     virtual FRotator FindSlopeRotation(const FVector& FloorNormal, const FRotator& NewRotation);
     // 0x0010b263. CT's name.
     virtual void PostEditMove();
+    // 0x00011074. CT's name. does nothing.
+    virtual void PlayFootstepSound(BYTE SurfaceType, BYTE FootstepType, USound* DefaultSound) {}
     // 0x00011074. CT's name. does nothing.
     virtual void PlayOwnedFootstepSound(BYTE SurfaceType, BYTE FootstepType, USound* DefaultSound) {}
     // 0x001118cf. CT's name. moves up a step, or along the wall, after Delta was blocked.
@@ -197,6 +217,14 @@
             struct { AActor* Other; } Parms{Other};
             ProcessEvent(FindFunctionChecked(FName(NAME_UnTouch)), &Parms);
         }
+    }
+    // 0x000842ea. the caller checks IsProbing.
+    void eventKImpact(AActor* Other, FVector Pos, FVector ImpactVel, FVector ImpactNorm, BYTE MaterialHit)
+    {
+        static FName NAME_KImpact(TEXT("KImpact"), FNAME_Intrinsic);
+        struct { AActor* Other; FVector Pos; FVector ImpactVel; FVector ImpactNorm; BYTE MaterialHit; } Parms{Other, Pos,
+            ImpactVel, ImpactNorm, MaterialHit};
+        ProcessEvent(FindFunctionChecked(NAME_KImpact), &Parms);
     }
     // 0x0010b52d
     void eventBaseChange()

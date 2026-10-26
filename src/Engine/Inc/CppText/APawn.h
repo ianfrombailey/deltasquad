@@ -124,3 +124,6 @@
         static FName NAME_ChangeAnimation(TEXT("ChangeAnimation"), FNAME_Intrinsic);
         ProcessEvent(FindFunctionChecked(NAME_ChangeAnimation), nullptr);
     }
+    // 0x000eb718. CT's name. the EHealthLevel for a fraction of full health: red at none, orange below a half,
+    // yellow below 0.91, else green.
+    BYTE CalcHealthLevel(FLOAT HealthRatio);

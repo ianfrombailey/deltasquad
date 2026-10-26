@@ -480,20 +480,6 @@ namespace
         return 0;
     }
 
-    // 0x001b8180
-    INT McdSphylSphereIntersect(McdModelPair*, McdIntersectResult*)
-    {
-        NOT_DECOMPILED(0x001b8180);
-        return 0;
-    }
-
-    // 0x001b8420
-    INT McdSphylSphylIntersect(McdModelPair*, McdIntersectResult*)
-    {
-        NOT_DECOMPILED(0x001b8420);
-        return 0;
-    }
-
     // 0x001b8750
     INT McdSphylBoxIntersect(McdModelPair*, McdIntersectResult*)
     {
@@ -649,6 +635,235 @@ namespace
         Second->Separation = Separation;
         Second->Dims = Dims;
         Result->ContactCount++;
+    }
+
+    // 0x001e6ab0. name invented. clamps Value into Lo..Hi through Out; true when it had to.
+    UBOOL McdClampValue(FLOAT* Out, FLOAT Value, FLOAT Lo, FLOAT Hi)
+    {
+        if (Value < Lo)
+        {
+            *Out = Lo;
+            return 1;
+        }
+        if (Hi < Value)
+        {
+            *Out = Hi;
+            return 1;
+        }
+        *Out = Value;
+        return 0;
+    }
+
+    // 0x001e6e50. name invented. McdSegmentSegmentClosest for two unit directions.
+    UBOOL McdUnitSegmentSegmentClosest(const FLOAT* P1, const FLOAT* D1, FLOAT Lo1, FLOAT Hi1, const FLOAT* P2,
+        const FLOAT* D2, FLOAT Lo2, FLOAT Hi2, FLOAT* S, FLOAT* T, FLOAT* Overlap)
+    {
+        const FLOAT Delta[3] = { P2[0] - P1[0], P2[1] - P1[1], P2[2] - P1[2] };
+        const FLOAT Dot = D1[2] * D2[2] + D2[1] * D1[1] + D2[0] * D1[0];
+        const FLOAT Det = 1.f - Dot * Dot;
+        const FLOAT DA = Delta[2] * D1[2] + Delta[1] * D1[1] + Delta[0] * D1[0];
+        const FLOAT DB = Delta[0] * D2[0] + Delta[1] * D2[1] + Delta[2] * D2[2];
+        const auto Clamp1 = [Lo1, Hi1](FLOAT X) {
+            const FLOAT Low = X < Hi1 ? X : Hi1;
+            return Low < Lo1 ? Lo1 : Low;
+        };
+        if (Det > 0.00025f)
+        {
+            const FLOAT Num1 = DA - DB * Dot;
+            FLOAT Clamped;
+            if (Det * Lo1 > Num1)
+                Clamped = Lo1;
+            else if (Det * Hi1 < Num1)
+                Clamped = Hi1;
+            else
+            {
+                const FLOAT Num2 = DA * Dot - DB;
+                if (McdClampParameter(T, Num2, Det, Lo2, Hi2))
+                    *S = Clamp1(Dot * *T + DA);
+                else
+                {
+                    const FLOAT Inverse = 1.f / Det;
+                    *S = Num1 * Inverse;
+                    *T = Inverse * Num2;
+                }
+                *Overlap = 0.f;
+                return 1;
+            }
+            *S = Clamped;
+            if (McdClampValue(T, Dot * *S - DB, Lo2, Hi2))
+                *S = Clamp1(Dot * *T + DA);
+            *Overlap = 0.f;
+            return 1;
+        }
+        const FLOAT Near = Dot > 0.f ? Lo2 : Hi2;
+        const FLOAT Far = Dot > 0.f ? Hi2 : Lo2;
+        const FLOAT NearS = Near * Dot + DA;
+        const FLOAT FarS = Dot * Far + DA;
+        if (FarS <= Lo1)
+        {
+            *S = Lo1;
+            *Overlap = 0.f;
+            *T = Far;
+            return 0;
+        }
+        if (!(NearS < Hi1))
+        {
+            *S = Hi1;
+            *Overlap = 0.f;
+            *T = Near;
+            return 0;
+        }
+        *S = Lo1 < NearS ? NearS : Lo1;
+        const FLOAT End = Hi1 < FarS ? Hi1 : FarS;
+        *Overlap = End - *S;
+        *T = Dot * *S - DB;
+        return 0;
+    }
+
+    // 0x001b6cd0. name invented. the index of the smallest of three values.
+    INT McdVector3MinIndex(const FLOAT* V)
+    {
+        if (V[0] <= V[1] && V[0] <= V[2])
+            return 0;
+        return V[1] <= V[2] ? 1 : 2;
+    }
+
+    // 0x001b6d30. name invented. the point of the segment Center + t * Axis (t in -HalfHeight..HalfHeight) nearest
+    // to Point.
+    void McdSegmentClosestPoint(const FLOAT* Center, const FLOAT* Axis, FLOAT HalfHeight, const FLOAT* Point, FLOAT* Out)
+    {
+        FLOAT T = (Point[2] - Center[2]) * Axis[2] + (Point[1] - Center[1]) * Axis[1] + (Point[0] - Center[0]) * Axis[0];
+        const FLOAT Low = T < HalfHeight ? T : HalfHeight;
+        if (Low < -HalfHeight)
+            T = -HalfHeight;
+        else if (!(T < HalfHeight))
+            T = HalfHeight;
+        Out[0] = T * Axis[0] + Center[0];
+        Out[1] = T * Axis[1] + Center[1];
+        Out[2] = T * Axis[2] + Center[2];
+    }
+
+    // 0x001b8180. the sphere against the nearest point of the capsule's segment.
+    INT McdSphylSphereIntersect(McdModelPair* Pair, McdIntersectResult* Result)
+    {
+        const FLOAT* TM1 = McdModelGetTransformPtr(Pair->Model1);
+        const FLOAT* TM2 = McdModelGetTransformPtr(Pair->Model2);
+        const FLOAT Padding1 = McdModelGetPadding(Pair->Model1);
+        const FLOAT Padding2 = McdModelGetPadding(Pair->Model2);
+        const McdSphyl* Sphyl = reinterpret_cast<McdSphyl*>(McdModelGetGeometry(Pair->Model1));
+        const McdSphere* Sphere = reinterpret_cast<McdSphere*>(McdModelGetGeometry(Pair->Model2));
+        const FLOAT Scale = Pair->Model1->Framework->Scale;
+        Result->ContactCount = 0;
+        Result->Touch = 0;
+        const FLOAT* Axis = TM1 + 8;
+        FLOAT Closest[3];
+        McdSegmentClosestPoint(TM1 + 12, Axis, Sphyl->HalfHeight, TM2 + 12, Closest);
+        FLOAT Normal[3] = { Closest[0] - TM2[12], Closest[1] - TM2[13], Closest[2] - TM2[14] };
+        FLOAT Dist = Normal[0] * Normal[0] + Normal[1] * Normal[1] + Normal[2] * Normal[2];
+        if (Dist <= Scale * Scale * 6.25e-8f)
+        {
+            // the centre is on the segment: any direction across the axis
+            const FLOAT Squares[3] = { Axis[0] * Axis[0], Axis[1] * Axis[1], Axis[2] * Axis[2] };
+            FLOAT E[3] = { 0.f, 0.f, 0.f };
+            E[McdVector3MinIndex(Squares)] = 1.f;
+            Normal[0] = E[2] * Axis[1] - E[1] * Axis[2];
+            Normal[1] = E[0] * Axis[2] - E[2] * Axis[0];
+            Normal[2] = E[1] * Axis[0] - E[0] * Axis[1];
+            MeVector3Normalize(Normal);
+            Dist = 0.f;
+        }
+        else
+        {
+            const FLOAT Inverse = 1.f / sqrtf(Dist);
+            Normal[0] *= Inverse;
+            Normal[1] *= Inverse;
+            Normal[2] *= Inverse;
+            Dist = Inverse * Dist;
+        }
+        const FLOAT Separation = Dist - (Sphere->Radius + Sphyl->Radius);
+        if (Separation < Padding2 + Padding1)
+        {
+            const FLOAT Offset = -Sphyl->Radius - Separation;
+            const FLOAT Position[3] = {
+                Normal[0] * Offset + Closest[0],
+                Normal[1] * Offset + Closest[1],
+                Normal[2] * Offset + Closest[2],
+            };
+            Result->Normal[0] = 0.f;
+            Result->Normal[1] = 0.f;
+            Result->Normal[2] = 0.f;
+            McdResultAddContact(Position, Normal, Separation, 3, 3, Axis, 0.f, nullptr, Result);
+        }
+        return Result->Touch;
+    }
+
+    // 0x001b8420. the closest points of the two segments; parallel capsules that overlap get a second contact along
+    // the first one's axis.
+    INT McdSphylSphylIntersect(McdModelPair* Pair, McdIntersectResult* Result)
+    {
+        const FLOAT* TM1 = McdModelGetTransformPtr(Pair->Model1);
+        const FLOAT* TM2 = McdModelGetTransformPtr(Pair->Model2);
+        const FLOAT Padding = McdModelGetPadding(Pair->Model2) + McdModelGetPadding(Pair->Model1);
+        const McdSphyl* Sphyl1 = reinterpret_cast<McdSphyl*>(McdModelGetGeometry(Pair->Model1));
+        const McdSphyl* Sphyl2 = reinterpret_cast<McdSphyl*>(McdModelGetGeometry(Pair->Model2));
+        Result->ContactCount = 0;
+        Result->Touch = 0;
+        const FLOAT* Axis1 = TM1 + 8;
+        const FLOAT* Axis2 = TM2 + 8;
+        FLOAT S, T, Overlap;
+        const UBOOL Skew = McdUnitSegmentSegmentClosest(TM1 + 12, Axis1, -Sphyl1->HalfHeight, Sphyl1->HalfHeight, TM2 + 12,
+            Axis2, -Sphyl2->HalfHeight, Sphyl2->HalfHeight, &S, &T, &Overlap);
+        const FLOAT Point2[3] = { T * Axis2[0] + TM2[12], T * Axis2[1] + TM2[13], T * Axis2[2] + TM2[14] };
+        FLOAT Normal[3] = {
+            S * Axis1[0] + TM1[12] - Point2[0],
+            S * Axis1[1] + TM1[13] - Point2[1],
+            S * Axis1[2] + TM1[14] - Point2[2],
+        };
+        const FLOAT DistSquared = Normal[0] * Normal[0] + Normal[1] * Normal[1] + Normal[2] * Normal[2];
+        FLOAT Dist;
+        if (DistSquared <= 6.25e-8f)
+        {
+            // the segments touch: the normal is across both axes, or across the first and its least used world axis
+            Dist = 0.f;
+            if (Skew)
+            {
+                Normal[0] = Axis1[1] * Axis2[2] - Axis2[1] * Axis1[2];
+                Normal[1] = Axis2[0] * Axis1[2] - Axis1[0] * Axis2[2];
+                Normal[2] = Axis2[1] * Axis1[0] - Axis2[0] * Axis1[1];
+            }
+            else
+            {
+                const FLOAT Squares[3] = { Axis1[0] * Axis1[0], Axis1[1] * Axis1[1], Axis1[2] * Axis1[2] };
+                FLOAT E[3] = { 0.f, 0.f, 0.f };
+                E[McdVector3MinIndex(Squares)] = 1.f;
+                Normal[0] = E[2] * Axis1[1] - E[1] * Axis1[2];
+                Normal[1] = E[0] * Axis1[2] - E[2] * Axis1[0];
+                Normal[2] = E[1] * Axis1[0] - E[0] * Axis1[1];
+            }
+            MeVector3Normalize(Normal);
+        }
+        else
+        {
+            const FLOAT Inverse = 1.f / sqrtf(DistSquared);
+            Dist = DistSquared * Inverse;
+            Normal[0] *= Inverse;
+            Normal[1] *= Inverse;
+            Normal[2] *= Inverse;
+        }
+        const FLOAT Separation = Dist - (Sphyl1->Radius + Sphyl2->Radius);
+        if (Separation < Padding)
+        {
+            const FLOAT Position[3] = {
+                Normal[0] * Sphyl2->Radius + Point2[0],
+                Normal[1] * Sphyl2->Radius + Point2[1],
+                Normal[2] * Sphyl2->Radius + Point2[2],
+            };
+            Result->Normal[0] = 0.f;
+            Result->Normal[1] = 0.f;
+            Result->Normal[2] = 0.f;
+            McdResultAddContact(Position, Normal, Separation, 3, 3, Axis1, Overlap, nullptr, Result);
+        }
+        return Result->Touch;
     }
 
     // 0x001b6f90. name invented. a capsule (Center, unit Axis, HalfHeight, Radius) against a triangle, both in the

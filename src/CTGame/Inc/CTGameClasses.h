@@ -202,6 +202,8 @@ public:
 
     DECLARE_FUNCTION(execIncrementRadiusTrapReferences)
     DECLARE_FUNCTION(execDecrementRadiusTrapReferences)
+
+#include "CppText/AActivateTrap.h"
 };
 
 class ABactaDispenser : public AActivateItem
@@ -607,6 +609,8 @@ public:
     FLOAT MaximumDistance;
     FVector PreviousLocation;
     FLOAT StuckTime;
+
+#include "CppText/UGOAL_Follow.h"
 };
 
 class UGOAL_FollowLink : public UGoalObject
@@ -650,6 +654,8 @@ public:
     BITFIELD bMatchOrientation : 1;
     BITFIELD bPathComplete : 1;
     BITFIELD bOverrideBlocked : 1;
+
+#include "CppText/UGOAL_Goto.h"
 };
 
 class UGOAL_GotoCautious : public UGoalObject

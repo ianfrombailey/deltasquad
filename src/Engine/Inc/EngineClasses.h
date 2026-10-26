@@ -2173,6 +2173,8 @@ public:
     DECLARE_FUNCTION(execSpawnParticle)
     DECLARE_FUNCTION(execTrigger)
     DECLARE_FUNCTION(execSetStartLocationRange)
+
+#include "CppText/UParticleEmitter.h"
 };
 
 class UBeamEmitter : public UParticleEmitter
@@ -5591,6 +5593,8 @@ public:
     FVector DollyOffset;
 
     DECLARE_FUNCTION(execGetTotalSceneTime)
+
+#include "CppText/ASceneManager.h"
 };
 
 class AScout : public APawn
