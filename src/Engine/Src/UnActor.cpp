@@ -632,9 +632,20 @@ UBOOL APawn::ShouldTrace(AActor* SourceActor, DWORD TraceFlags)
     return TraceFlags & 0x1;
 }
 
+// 0x00179c7f. the music forgets the pawn: the player's pawn is cleared, any other leaves the battle baddies.
 void APawn::PostScriptDestroyed()
 {
-    NOT_DECOMPILED(0x00179c7f);
+    if (!GIMuseStarted || !GIMuseLevelInfo || !GIMuseLevelInfo->MusicState)
+        return;
+    if (this == GIMusePlayerPawn)
+    {
+        GIMusePlayerPawn = nullptr;
+        return;
+    }
+    TArray<APawn*>& Baddies = GIMuseLevelInfo->MusicState->mBattleBaddies;
+    for (INT i = 0; i < Baddies.Num(); i++)
+        if (Baddies[i] == this)
+            Baddies.Remove(i--);
 }
 
 // movers need trace flag 2
@@ -3498,6 +3509,21 @@ void APawn::execGetSoundFromCue(FFrame& Stack, RESULT_DECL)
     P_GET_FLOAT_OPTX(MinInterval, -1.f);
     P_FINISH;
     *static_cast<USound**>(Result) = GetSoundFromCue(Cue, MinInterval, 1);
+}
+
+// 0x000eba6f
+void APawn::StopTalking()
+{
+    // the audio subsystem stops the pawn's speech
+    if (GAudioSubsystem)
+        NOT_DECOMPILED(0x00070ab5);
+}
+
+// 0x0002c1e9
+void APawn::execStopTalking(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    StopTalking();
 }
 
 // 0x000ebcb0

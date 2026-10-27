@@ -342,6 +342,12 @@ void KInitGameKarma()
     KCreateAssetDB(&KGData->AssetDB, &KGData->AssetFactory);
 }
 
+// name invented; inlined in UGameEngine::Destroy on the xbox.
+void KSetGameEnding()
+{
+    KGData->bGameEnding = 1;
+}
+
 // 0x00086ac8. ends karma once the game is ending and the last model and geometry are gone.
 void KTermGameKarma()
 {

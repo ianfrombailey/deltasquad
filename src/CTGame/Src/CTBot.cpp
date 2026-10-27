@@ -1,4 +1,6 @@
-#include "CTGameClasses.h"
+#include "CTGamePrivate.h"
+
+using namespace CTGame;
 
 void ACTBot::Spawned()
 {
@@ -97,7 +99,7 @@ void ACTBot::execAddScriptedGotoGoal(FFrame& Stack, RESULT_DECL)
     else if (ANavigationPoint* Anchor = SomeActor->GetAnchor())
     {
         ReserveNode(Anchor);
-        Goal = new(GetOuter()) UGOAL_Goto(Anchor, OrientToPoint != 0);
+        Goal = new(GetOuter()) UGOAL_Goto(Anchor, static_cast<UBOOL>(OrientToPoint != 0));
     }
     else
     {
@@ -172,10 +174,10 @@ FColor UStateObject::DebugColor() const
 }
 
 // 0x0020019b
-void UStateObject::GoalDeletionCallback(UGoalObject* Goal)
+void UStateObject::DebugDraw(FLineBatcher& Batcher)
 {
     if (Goals)
-        NOT_DECOMPILED(0x0020019b); // Goals->GoalDeletionCallback(Goal), goal queue slot 0x84
+        Goals->DebugDraw(Batcher);
 }
 
 // 0x002175fc
@@ -211,8 +213,7 @@ UBOOL ACTBot::CanPathTo(APawn* Other)
     ANavigationPoint* End = Other->GetAnchor();
     if (!Start || !End)
         return 0;
-    NOT_DECOMPILED(0x000a6842);
-    return 0;
+    return Reachable(Level, Start, End, Pawn, 0);
 }
 
 void ACTBot::ReceiveStimulus(UStimulus* Stimulus)
@@ -695,4 +696,214 @@ void ACTBot::SetPawnIdle(BYTE IdleState)
         Pawn->CurrentIdleState = IdleState;
         Pawn->eventChangeAnimation();
     }
+}
+
+FLOAT ACTBot::MaxAimError()
+{
+    return (1.f - Pawn->Accuracy) * 30.f * 0.017453292f;
+}
+
+// 0x001ff62a
+void ACTBot::execMaxAimError(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    *static_cast<FLOAT*>(Result) = MaxAimError();
+}
+
+// 0x00207632
+void ACTBot::execAssignToSquad(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(ACTBot, Bot);
+    P_FINISH;
+    if (!bDeleteMe)
+        NOT_DECOMPILED(0x000fa209); // ASquad::AssignToSquad(Bot->Pawn), the nearest friendly squad takes the pawn
+}
+
+void ACTBot::EnableState(UClass* StateClass, UBOOL bEnable, UBOOL bCreate)
+{
+    if (UStateObject* State = GetStateObject(StateClass, bCreate))
+        State->Enabled = bEnable;
+}
+
+// 0x001ff65d
+void ACTBot::execEnableState(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(UClass, StateToDisable);
+    P_GET_UBOOL(bEnable);
+    P_GET_UBOOL_OPTX(CreateIfNotFound, 0);
+    P_FINISH;
+    EnableState(StateToDisable, bEnable, CreateIfNotFound);
+}
+
+void ACTBot::PauseShooting(UBOOL bPause)
+{
+    // only a change: pause while firing, resume while not
+    if ((bPause != 0) != (bFire != 0))
+        return;
+    if (ATurret* Turret = Cast<ATurret>(Machine))
+    {
+        bFire = !bPause;
+        Turret->bIsAuto = !bPause;
+        return;
+    }
+    if (Pawn && Pawn->Weapon)
+    {
+        if (bPause)
+        {
+            bFire = 0;
+            Pawn->Weapon->eventServerStopFire();
+        }
+        else
+        {
+            bFire = 1;
+            WeaponServerFire(Pawn->Weapon);
+        }
+    }
+}
+
+// 0x0020a653. the ally and damage type are unused.
+void ACTBot::execFriendlyFireCallback(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(APawn, Ally);
+    P_GET_OBJECT(UClass, DamageType);
+    P_GET_INT(ShotCount);
+    P_FINISH;
+    if (!bDeleteMe && bWantsToFire && !bIgnoreFF)
+        PauseShooting(1);
+}
+
+// 0x001ff6e9
+void ACTBot::execSuggestEnemy(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(AActor, NewEnemy);
+    P_FINISH;
+    SuggestEnemy(NewEnemy);
+}
+
+UBOOL ACTBot::SetEnemy(AActor* NewEnemy)
+{
+    if (NewEnemy == Enemy)
+        return 0;
+    NextGunSafetyCheck = 0.f;
+    ControllerSetEnemy(this, NewEnemy);
+    Target = Enemy;
+    SetFocus(Enemy ? Enemy : Pawn);
+    return 1;
+}
+
+// 0x0020d07c. waits to land, then aims at the actor, draws, shoots and holsters.
+void ACTBot::execAddScriptedShootGoal(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(AActor, SomeActor);
+    P_GET_FLOAT(Duration);
+    P_GET_INT_OPTX(NumShots, -1);
+    P_FINISH;
+    if (bDeleteMe)
+        return;
+    ScriptedGoals->AddGoal(new(GetOuter()) UGOAL_WaitForLanding);
+    if (!SomeActor)
+        return;
+    SetEnemy(SomeActor);
+    ScriptedGoals->AddGoal(new(GetOuter()) UGOAL_ChangeAimTurn(SomeActor, 1, 1, 0, 0));
+    ScriptedGoals->AddGoal(new(GetOuter()) UGOAL_TurnTo(SomeActor, 0));
+    ScriptedGoals->AddGoal(new(GetOuter()) UGOAL_PlayAnim(NAME_Load, NAME_None, 0, 1e10f, 0, 3));
+    ScriptedGoals->AddGoal(new(GetOuter()) UGOAL_Shoot(Duration, NumShots));
+    ScriptedGoals->AddGoal(new(GetOuter()) UGOAL_PlayAnim(NAME_Holster, NAME_None, 0, 1e10f, 0, 3));
+    // back to the pawn's own aim and turn settings
+    ScriptedGoals->AddGoal(new(GetOuter()) UGOAL_ChangeAimTurn(SomeActor, Pawn->bEnableAim, Pawn->bEnableTurn, 0, 0));
+}
+
+// 0x00207f92. the pawn is unused; the bot drops gesture suite 3 and its gestures.
+void ACTBot::execBeginPawnRevive(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(APawn, P);
+    P_FINISH;
+    if (GestureSuite == 3)
+        GestureSuite = 0;
+    if (GestureGoals)
+        GestureGoals->Clear();
+}
+
+// 0x00208276. aims at the target, through the point a ballistic projectile needs, with an error that grows as
+// accuracy falls. the weapon's own rotation is kept when the target is more than 30 degrees off it.
+void ACTBot::execAdjustAim(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(AAmmunition, FiredAmmunition);
+    P_GET_STRUCT(FVector, ProjStart);
+    P_GET_FLOAT(AimError);
+    P_GET_INT_REF(ShouldFire);
+    P_FINISH;
+    if (!Target)
+        Target = ScriptedFocus;
+    const FRotator WeaponRotation = PawnWeaponRotation(Pawn);
+    FRotator& Out = *static_cast<FRotator*>(Result);
+    if (!Target)
+    {
+        Out = WeaponRotation;
+        return;
+    }
+    AActor* Projectile = FiredAmmunition->ProjectileClass ? static_cast<AActor*>(FiredAmmunition->ProjectileClass->GetDefaultObject()) : nullptr;
+    const FLOAT Accuracy = Pawn->Accuracy;
+    FVector AimSpot = Target->Location;
+    FLOAT ZOffset = 0.f;
+    if (Target->IsA(APawn::StaticClass()))
+    {
+        APawn* P = static_cast<APawn*>(Target);
+        // a pawn that just dodged is still aimed at where it was
+        if (Level->TimeSeconds - P->LastDodgeTime < DodgeErrorTime)
+            AimSpot = P->PreDodgeLocation;
+        ZOffset = P->AutoAimOffset;
+        if (!bSmartShot)
+        {
+            ZOffset += appRand() * (P->EyeHeight - P->AutoAimOffset) * (1.f / 32767.f);
+        }
+        else if (ACoverPoint* Cover = Cast<ACoverPoint>(P->Anchor))
+        {
+            // the head, when the pawn shelters behind low cover facing the bot
+            if (P->CollisionHeight + P->AutoAimOffset < Cover->CoverHeight && Cover->CoverHeight < P->CollisionHeight * 2.f)
+            {
+                NOT_DECOMPILED(0x0003226d); // Cover->IsValidForTarget(Pawn->Location), cover point slot 0x204
+            }
+        }
+    }
+    AimSpot.Z += ZOffset;
+    const FVector AimDir = (AimSpot - ProjStart).SafeNormal();
+    if ((WeaponRotation.Vector() | AimDir) < cos(0.5235987901687622))
+    {
+        if (ShouldFire)
+            *ShouldFire = 0;
+        Out = WeaponRotation;
+        return;
+    }
+    FRotator Aim = AimDir.Rotation();
+    if (Projectile && Projectile->Physics == 2)
+    {
+        // PHYS_Falling: the launch pitch that reaches the spot at the projectile's mean speed
+        AProjectile* Proj = static_cast<AProjectile*>(Projectile);
+        const FLOAT DX = ProjStart.X - AimSpot.X;
+        const FLOAT DY = ProjStart.Y - AimSpot.Y;
+        const FLOAT Dist2D = appSqrt(DY * DY + DX * DX);
+        const FLOAT Speed = (Proj->MaxSpeed + Proj->Speed) * 0.5f;
+        const FLOAT SpeedSq = Speed * Speed;
+        const FLOAT GravityTerm = Pawn->CurrentPhysicsVolume->Gravity.Z * Dist2D * Dist2D;
+        const FLOAT Ratio = 1.f / SpeedSq * GravityTerm;
+        const FLOAT Disc = (Dist2D * Dist2D - Ratio * Ratio) + (AimSpot.Z - ProjStart.Z) * (1.f / SpeedSq) * GravityTerm * 2.f;
+        FLOAT Pitch = 0.f;
+        if (Disc > 0.f)
+        {
+            if (ShouldFire)
+                *ShouldFire = 1;
+            Pitch = atan2f((appSqrt(Disc) - Dist2D) / GravityTerm * SpeedSq, 1.f);
+        }
+        else if (ShouldFire)
+        {
+            *ShouldFire = 0;
+        }
+        Aim.Pitch = static_cast<INT>(Pitch * 10430.378f);
+    }
+    // up to half the error each way in yaw and a fifth of that in pitch
+    const FLOAT Error = (1.f - Accuracy) * 60.f * static_cast<FLOAT>(182.04);
+    Aim.Yaw += static_cast<INT>((appRand() * (1.f / 32767.f) - 0.5f) * Error);
+    Aim.Pitch += static_cast<INT>((appRand() * (1.f / 32767.f) - 0.5f) * Error * 0.2f);
+    Out = Aim;
 }

@@ -1,6 +1,6 @@
 # Delta Squad
 
-![decompiled](https://img.shields.io/badge/decompiled-32.03%25-blue)
+![decompiled](https://img.shields.io/badge/decompiled-33.13%25-blue)
 ![C++17](https://img.shields.io/badge/C%2B%2B-17-00599C?logo=cplusplus)
 ![CMake](https://img.shields.io/badge/build-CMake-064F8C?logo=cmake)
 ![Clang](https://img.shields.io/badge/compiler-Clang-262D3A?logo=llvm)
@@ -17,7 +17,7 @@ This decompilation is non-matching.
 ## Status
 
 <!-- progress -->
-**32.03%** decompiled (863,155 / 2,694,583 bytes, 3,262 / 12,356 functions)
+**33.13%** decompiled (892,697 / 2,694,583 bytes, 3,497 / 12,356 functions)
 <!-- /progress -->
 
 Progress is measured against the game's own code in `Default.xbe` and weighted by function size. The C runtime, the Xbox system libraries and Xbox-specific engine code (Direct3D renderer, audio, Xbox Live, memory allocator and similar) are excluded. The excluded code is listed in `progress/platform-roots.txt` and expanded by `tools/platform.sh`.

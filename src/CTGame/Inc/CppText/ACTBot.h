@@ -66,3 +66,46 @@
     UBOOL DoGrenadeReaction(UStimulus* Stimulus, UGoalQueue* Queue);
     // 0x0020e732. CT's name.
     void DoReload(UGoalQueue* Queue);
+    // 0x00207c89. CT's name. the largest aim error in radians, 30 degrees for a pawn with no accuracy.
+    FLOAT MaxAimError();
+    // 0x0020f74c. CT's name. a state object it has, or makes when bCreate, is turned on or off.
+    void EnableState(UClass* StateClass, UBOOL bEnable, UBOOL bCreate);
+    // 0x00207d57. CT's name. holds or resumes fire through the weapon, or the turret it mans.
+    void PauseShooting(UBOOL bPause);
+    // 0x00206cbb. CT's name.
+    void SuggestEnemy(AActor* NewEnemy) { SuggestedEnemy = NewEnemy; }
+    // 0x00206c6f. CT's name. the controller's slot 0x1e4; the bot also targets and faces the new enemy.
+    UBOOL SetEnemy(AActor* NewEnemy);
+    // 0x0020a80f. CT's name. turning combat off stops any shooting; turning it on allows reloads.
+    void EnableBotCombat(UBOOL bEnable);
+    // 0x00206a61. CT's name.
+    void Crouch(UBOOL bCrouch)
+    {
+        bShouldCrouch = bCrouch;
+        Pawn->bWantsToCrouch = bCrouch;
+    }
+    // 0x00207ca4. CT's name. the pawn walks unless it can run and bRun; analog and scaled speeds are dropped.
+    void Run(UBOOL bRun);
+    // 0x00206a07. CT's name. a new suite other than 1 waits 4 to 8 seconds for its first idle gesture.
+    void SetGestureSuite(BYTE Suite);
+    // 0x00206ada. CT's name. Stop, and the pawn's velocity too.
+    void FullStop();
+    // 0x0020967f. CT's name. queues FollowLink goals for the path from Start to End; the path length, -1 for none.
+    FLOAT GeneratePathingGoals(ANavigationPoint* Start, ANavigationPoint* End, UGoalQueue* Queue, UBOOL bIgnoreBlocked);
+    // 0x002095e3. CT's name. the links within MaxDist of the path's end, each to the front of the queue.
+    static void GenerateGoalsFromPath(TArray<UReachSpec*>& Path, UGoalQueue* Queue, FLOAT Length, FLOAT MaxDist);
+    // 0x00207cf9. CT's name.
+    void SetShotCounter(INT Shots)
+    {
+        bWantsToFire = 1;
+        NextGunSafetyCheck = 0.f;
+        if (Pawn->Weapon)
+            ShotCounter = Shots;
+    }
+    // 0x00202674. CT's name.
+    void SetPreventTether(AActor* Prevent, FLOAT Range, UBOOL bOneWay)
+    {
+        PreventTether = Prevent;
+        PreventRange = Range;
+        bPreventTetherOneWay = bOneWay;
+    }

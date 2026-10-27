@@ -2,7 +2,7 @@
     UBOOL IsAPawn() override { return 1; }
     // 0x000eb641
     APawn* GetPlayerPawn() const override;
-    // 0x000ed673, a jump to 0x00179c7f. takes the pawn out of a list in globals at 0x004ab448.
+    // 0x000ed673, a jump to 0x00179c7f.
     void PostScriptDestroyed() override;
     // 0x000eb755
     UBOOL ShouldTrace(AActor* SourceActor, DWORD TraceFlags) override;
@@ -47,6 +47,7 @@
     // 0x000ed58c. CT's name. the audio table's sound for the cue, unless one played for the cue under MinInterval
     // seconds ago; bMarkPlayed records it as played now.
     USound* GetSoundFromCue(BYTE Cue, FLOAT MinInterval, UBOOL bMarkPlayed);
+    void StopTalking();
     // 0x000cbcad
     UBOOL eventIsDeadOrIncapacitated()
     {
@@ -126,6 +127,14 @@
             struct { FLOAT DeltaTime; FVector OldVelocity; } Parms{DeltaTime, OldVelocity};
             ProcessEvent(FindFunctionChecked(FName(NAME_ModifyVelocity)), &Parms);
         }
+    }
+    // 0x0004532c
+    UBOOL eventGoRagDoll(UClass* DamageType, FVector HitLocation)
+    {
+        static FName NAME_GoRagDoll(TEXT("GoRagDoll"), FNAME_Intrinsic);
+        struct { UClass* DamageType; FVector HitLocation; UBOOL ReturnValue; } Parms{DamageType, HitLocation, 0};
+        ProcessEvent(FindFunctionChecked(NAME_GoRagDoll), &Parms);
+        return Parms.ReturnValue;
     }
     // 0x000ebb91
     void eventChangeAnimation()

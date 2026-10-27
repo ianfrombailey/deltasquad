@@ -1617,12 +1617,6 @@ void APawn::execPlayJumpSoundOnCurrentMaterial(FFrame& Stack, RESULT_DECL)
     NOT_DECOMPILED(0x000ed678);
 }
 
-// 0x0002c1e9
-void APawn::execStopTalking(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x0002c1e9);
-}
-
 // 0x000f0364
 void APawn::execGetConfigValue(FFrame& Stack, RESULT_DECL)
 {

@@ -1,5 +1,7 @@
-#include "CTGameClasses.h"
+#include "CTGamePrivate.h"
 #include "UnEngineGlobals.h"
+
+using namespace CTGame;
 
 // ---------------------------------------------------------------------------------------------- goal queues
 
@@ -86,11 +88,6 @@ void UGoalQueue::Suspend()
     }
 }
 
-void UGoalQueue::PopFront()
-{
-    NOT_DECOMPILED(0x00201bef);
-}
-
 void UGoalQueue::Clear()
 {
     if (GIsGarbageCollecting)
@@ -107,10 +104,178 @@ void UGoalObject::Deactivate()
         Status = 0;
 }
 
-void UGOAL_HealOther::Deactivate()
+// ---------------------------------------------------------------------------------------------- goal updates
+
+void UGoalQueue::AddGoalToFront(UGoalObject* Goal)
 {
-    NOT_DECOMPILED(0x00214bdd);
+    Goal->Bot = Bot;
+    if (!Head)
+    {
+        Tail = Goal;
+    }
+    else
+    {
+        Goal->NextGoal = Head;
+        Head->PrevGoal = Goal;
+    }
+    Head = Goal;
 }
+
+void UGoalQueue::PopFront()
+{
+    UGoalObject* Front = Head;
+    if (!Front)
+        return;
+    UBOOL bActionChanged = 0;
+    if (Front->Status != GS_Inactive)
+    {
+        Front->Deactivate();
+        APawn* P = Bot->Pawn;
+        INT Unknown1, Unknown2;
+        if (P && P->Squad && Front->ModifySquadActionInfo(Unknown1, Unknown2, P->ActionString))
+            bActionChanged = 1;
+    }
+    GoalDeletionCallback(Head);
+    if (!Head->NextGoal)
+    {
+        Tail = nullptr;
+        Head = nullptr;
+    }
+    else
+    {
+        Head->NextGoal->PrevGoal = nullptr;
+        Head = Head->NextGoal;
+    }
+    if (bActionChanged)
+        UpdateSquadActionInfo(Bot->Pawn->Squad, Bot->Pawn);
+    delete Front;
+}
+
+BYTE UGoalQueue::UpdateSubgoals(FLOAT DeltaTime)
+{
+    UBOOL bLatent = 0;
+    while (Head && !bLatent)
+    {
+        bLatent = Head->IsLatent();
+        if (Head->Status == GS_Inactive)
+        {
+            Head->Status = GS_InProgress;
+            Head->OnActivate();
+        }
+        BYTE Result = Head->Status;
+        if (Result == GS_InProgress)
+            Result = Head->Update(DeltaTime);
+        switch (Result)
+        {
+        case GS_PlanFailure:
+            Clear();
+            return GS_PlanFailure;
+        case GS_ExecutionFailure:
+            Clear();
+            if (--FailuresLeft > 0 && Replan())
+                return GS_InProgress;
+            return GS_ExecutionFailure;
+        case GS_InProgress:
+            return GS_InProgress;
+        case GS_Success:
+            PopFront();
+            break;
+        }
+    }
+    return Head ? GS_InProgress : GS_Success;
+}
+
+BYTE UGoalObject::Update(FLOAT DeltaTime)
+{
+    Status = PreUpdate(DeltaTime);
+    if (Status == GS_InProgress)
+    {
+        Status = UpdateSubgoals(DeltaTime);
+        if (Status == GS_Success)
+            Status = UpdateSelf(DeltaTime);
+    }
+    return Status;
+}
+
+void UGoalQueue::Destroy()
+{
+    if (!GIsGarbageCollecting)
+        Suspend();
+    for (UGoalObject* Goal = Head; Goal;)
+    {
+        UGoalObject* Next = Goal->NextGoal;
+        delete Goal;
+        Goal = Next;
+    }
+    UObject::Destroy();
+}
+
+void UGoalQueue::DebugOutput(FOutputDevice& Ar)
+{
+    DebugOutputSelf(Ar);
+    if (!Head)
+        return;
+    Ar.Logf(TEXT("Goals:\n"));
+    for (UGoalObject* Goal = Head; Goal; Goal = Goal->NextGoal)
+        Goal->DebugOutputSelf(Ar);
+}
+
+void UGoalQueue::FixupSubObjectPointers()
+{
+    GetClass()->CleanupDestroyed(reinterpret_cast<BYTE*>(this));
+    for (UGoalObject* Goal = Head; Goal; Goal = Goal->NextGoal)
+        Goal->FixupSubObjectPointers();
+}
+
+void UGoalQueue::GoalDeletionCallback(UGoalObject* Goal)
+{
+    if (!GIsGarbageCollecting && !IsGoal() && Bot->CurrentState)
+        Bot->CurrentState->GoalDeletionCallback(Goal);
+}
+
+void UGoalQueue::DebugDraw(FLineBatcher& Batcher)
+{
+    for (UGoalObject* Goal = Head; Goal; Goal = Goal->NextGoal)
+        Goal->DebugDraw(Batcher);
+}
+
+UBOOL UGoalQueue::Replan()
+{
+    // faithful: the bot's current state is not checked for null
+    if (!IsGoal())
+        return Bot->CurrentState->Replan();
+    return 0;
+}
+
+void UGoalObject::DebugOutputSelf(FOutputDevice& Ar)
+{
+    AActor* Subject = GetSubject();
+    Ar.Logf(TEXT("%s %s\n"), GetClass()->GetName(), Subject ? Subject->GetName() : TEXT(""));
+}
+
+void UStateObject::AddGoal(UGoalObject* Goal)
+{
+    Goals->AddGoal(Goal);
+    Goal->TopLevel = 1;
+}
+
+void UStateObject::AddGestureGoal(UGoalObject* Goal)
+{
+    Bot->GestureGoals->AddGoal(Goal);
+    Goal->TopLevel = 1;
+}
+
+void UStateObject::Update(FLOAT DeltaTime)
+{
+    if (!UpdatePre(DeltaTime))
+        return;
+    const BYTE Result = Goals->UpdateSubgoals(DeltaTime);
+    if (Result == UGoalQueue::GS_Success)
+        UpdateSelf(DeltaTime);
+    else if (Result != UGoalQueue::GS_InProgress)
+        Replan();
+}
+
 
 // ---------------------------------------------------------------------------------------------- squads
 
@@ -566,7 +731,7 @@ void ACTSquadNative::CompleteObjective(INT Index)
                 Player->Pawn->PlayOwnedSound(Objective.CompleteSound, 0);
             // the hud shows the objective's text
             if (Player->myHUD && Objective.CompleteText.Len())
-                NOT_DECOMPILED(0x00205025);
+                HUDAddCriticalMessage(Player->myHUD, Objective.CompleteText, 3.f, RedText());
         }
     }
     // 0 and 2 are gotos, 1 and 2 wait for an event
@@ -899,4 +1064,307 @@ void AActivateTrap::execDecrementRadiusTrapReferences(FFrame& Stack, RESULT_DECL
 {
     P_FINISH;
     DecrementRadiusTrapReferences();
+}
+
+// ---------------------------------------------------------------------------------------------- squad orders
+
+// 0x00205471
+void ACTSquadNative::execCompleteWaitFor(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    CompleteObjective(NextWaitFor);
+}
+
+// 0x00204ef5
+void ACTSquadNative::execSetStance(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(UClass, Type);
+    P_GET_UBOOL_OPTX(DirectOrder, 1);
+    P_GET_OBJECT(AActor, StanceObjective);
+    P_FINISH;
+    ChangeStance(Type, DirectOrder != 0, StanceObjective);
+}
+
+void ACTSquadNative::CancelAllMarkers(APawn* Instigator)
+{
+    LastRecallTime = Level->TimeSeconds;
+    UBOOL bCalledOut = 0;
+    for (INT i = 0; i < SquadMembers.Num(); i++)
+    {
+        APawn* Member = SquadMembers[i].Pawn;
+        if (!Member || !Member->SquadMarker)
+            continue;
+        if (!bCalledOut && Instigator)
+        {
+            AddVoiceLine(Instigator, 0x6d, nullptr, 5.f);
+            bCalledOut = 1;
+        }
+        static_cast<ACTMarker*>(Member->SquadMarker)->CancelMarker(Instigator);
+    }
+}
+
+// 0x001ff85c
+void ACTSquadNative::execCancelAllMarkers(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(APawn, Instigator);
+    P_FINISH;
+    CancelAllMarkers(Instigator);
+}
+
+// 0x001ff94f. CancelAllOrders is inlined: the instigator's assignments go.
+void ACTSquadNative::execCancelAllOrders(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(APawn, Instigator);
+    P_FINISH;
+    RemoveAssignmentsByOwnerAll(Instigator);
+}
+
+void ACTSquadNative::EngageTarget(AActor* Target)
+{
+    ChangeStance(UStanceEngageTarget::StaticClass(), 1, Target);
+}
+
+// 0x001ff901
+void ACTSquadNative::execEngageTarget(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(AActor, Target);
+    P_FINISH;
+    EngageTarget(Target);
+}
+
+ANavigationPoint* ACTSquadNative::FindEngageLocation(const FVector& Location, FLOAT MaxDist)
+{
+    // the leader's anchor to every enabled nav point with bit 16 of its flags set, sorted by distance to Location
+    // through the engine's FSortedPathList (addPath 0x00143287, findStartAnchor 0x00142f45)
+    ANavigationPoint* Start = SquadLeader->GetAnchor();
+    (void)Start;
+    (void)Location;
+    (void)MaxDist;
+    NOT_DECOMPILED(0x0020325c);
+    return nullptr;
+}
+
+UBOOL ACTSquadNative::EngageLocation(const FVector& Location)
+{
+    if (!CountAliveMembers(0))
+        return 0;
+    if (ANavigationPoint* Point = FindEngageLocation(Location, 1024.f))
+    {
+        ChangeStance(UStanceSecurePosition::StaticClass(), 1, Point);
+        return 1;
+    }
+    // nowhere to go: the nearest member says so
+    if (APawn* Member = GetClosestSquadMemberTo(SquadLeader, 0, 1, 1e10f))
+        AddVoiceLineWithTimeout(Member, 0x5e, nullptr, 2.f, 4.f);
+    return 0;
+}
+
+// 0x001ff8aa
+void ACTSquadNative::execEngageLocation(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STRUCT(FVector, Location);
+    P_FINISH;
+    *static_cast<DWORD*>(Result) = EngageLocation(Location);
+}
+
+void ACTSquadNative::Recall(APawn* Instigator)
+{
+    LastRecallTime = Level->TimeSeconds;
+    CancelAllMarkers(Instigator);
+    RemoveAssignmentsByOwnerAll(Instigator);
+    ChangeStance(UStanceFormUp::StaticClass(), 1, nullptr);
+}
+
+// 0x001ff99d
+void ACTSquadNative::execRecall(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(APawn, Instigator);
+    P_FINISH;
+    Recall(Instigator);
+}
+
+void ACTSquadNative::ResetTethers()
+{
+    for (INT i = 1; i < SquadMembers.Num(); i++)
+    {
+        ACTBot* Bot = Cast<ACTBot>(SquadMembers[i].Pawn->Controller);
+        if (!Bot)
+            continue;
+        UStateObject* State = Bot->GetStateObject(UStateTether::StaticClass(), 1);
+        if (State && State->IsActive())
+            State->Replan();
+        else
+            Bot->ForceDecision();
+    }
+}
+
+void ACTSquadNative::ToggleCautious()
+{
+    BeCautious = !BeCautious;
+    if (SquadLeader)
+    {
+        APlayerController* Player = Cast<APlayerController>(SquadLeader->Controller);
+        if (Player && Player->myHUD)
+            HUDAddCriticalMessage(Player->myHUD, BeCautious ? TEXT("Squad Cautious Mode") : TEXT("Squad Normal Mode"), 3.f, RedText());
+    }
+    // every member but the leader leapfrogs while cautious
+    for (INT i = 1; i < SquadMembers.Num(); i++)
+        static_cast<ACTBot*>(SquadMembers[i].Pawn->Controller)->bLeapFrog = BeCautious;
+    ResetTethers();
+}
+
+// 0x001ff9eb
+void ACTSquadNative::execToggleCautious(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    ToggleCautious();
+}
+
+// 0x001ffa18
+void ACTSquadNative::execSetCommandedEnemy(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(APawn, Target);
+    P_FINISH;
+    SetCommandedEnemy(Target);
+}
+
+INT ACTSquadNative::FindAssignmentIndex(const APawn* Member, const UClass* GoalClass, const AActor* Subject, INT Start) const
+{
+    for (INT i = Start; i < Assignments.Num(); i++)
+    {
+        const FSquadAssignment& Assignment = Assignments[i];
+        if (Assignment.Member == Member && Assignment.Goal->GetClass() == GoalClass && (!Subject || Assignment.Subject == Subject))
+            return i;
+    }
+    return -1;
+}
+
+void ACTSquadNative::ReviveOrder(APawn* Incapacitated)
+{
+    APawn* Medic = GetClosestSquadMemberTo(Incapacitated, 0, 1, 1e10f);
+    if (!Medic)
+        return;
+    // already on it as a full priority order
+    INT Index = FindAssignmentIndex(Medic, UGOAL_HealOther::StaticClass(), Incapacitated, 0);
+    if (Index >= 0)
+    {
+        if (Assignments[Index].Goal->Utility == 1.f)
+            return;
+        RemoveAssignment(Index, 1);
+    }
+    RemoveAssignment(FindAssignmentIndex(Medic, UGOAL_HealOther::StaticClass(), nullptr, 0), 1);
+    // faithful: another member's heal order at index 0 is kept
+    Index = FindAssignmentIndex(UGOAL_HealOther::StaticClass(), Incapacitated, 0);
+    if (Index > 0)
+        RemoveAssignment(Index, 1);
+    ANavigationPoint* End = Incapacitated->GetAnchor();
+    if (!Reachable(Level, Medic->GetAnchor(), End, Medic, 0))
+    {
+        Medic->PlayOwnedCue(0x5d, 5.f);
+        return;
+    }
+    Medic->PlayOwnedCue(0x68, 2.f);
+    AddSquadGoal(Medic, 1.f, new(GetOuter()) UGOAL_HealOther(Incapacitated), SquadLeader, 0, 1);
+}
+
+// 0x001ff80e
+void ACTSquadNative::execReviveOrder(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(APawn, Incapacitated);
+    P_FINISH;
+    ReviveOrder(Incapacitated);
+}
+
+FSquadVoiceLine ACTSquadNative::GetMemberKilledLine(INT& Pass, APawn* Member, APawn* Victim, AController* Killer, UClass* DamageType)
+{
+    FSquadVoiceLine Line;
+    Line.Member = Member;
+    Line.Cue = 0;
+    Line.TriggerInterval = 5.f;
+    Line.Sound = nullptr;
+    Line.Subject = Member;
+    Line.TimeMustPlayBy = Level->TimeSeconds + 6.f;
+    if (Member->Controller && Member->Controller->bIsPlayer && Member != SquadLeader)
+        return Line;
+    for (; Pass < 3 && !Line.Cue; Pass++)
+    {
+        if (Pass == 0)
+        {
+            Line.Cue = Victim->AllyDownCue;
+        }
+        else if (Pass == 1)
+        {
+            if (DamageType && (!Killer || Victim->GetRelationTowards(Killer->Pawn) == 0))
+                Line.Cue = static_cast<UDamageType*>(DamageType->GetDefaultObject())->AllyDownedByEvent;
+        }
+        else if (Killer)
+        {
+            // a player that killed themselves gets cue 99; the killer's pawn is not checked for null
+            if (Killer->Pawn == Victim && Killer->bIsPlayer)
+                Line.Cue = 99;
+            else
+                Line.Cue = Killer->Pawn->DownedByCue;
+        }
+    }
+    return Line;
+}
+
+void ACTSquadNative::MemberKilled(APawn* Victim, AController* Killer, UClass* DamageType)
+{
+    INT Pass = 0;
+    NextUpdateTime = Level->TimeSeconds;
+    LastMemberKilledTime = Level->TimeSeconds;
+    const INT Count = SquadMembers.Num();
+    const INT Start = appRand() % Count;
+    for (INT i = 0; i < Count; i++)
+    {
+        APawn* Member = SquadMembers[(i + Start) % Count].Pawn;
+        if (!Member || Member->eventIsDeadOrIncapacitated())
+            continue;
+        const FSquadVoiceLine Line = GetMemberKilledLine(Pass, Member, Victim, Killer, DamageType);
+        if (Line.Cue)
+            VoiceLines.AddItem(Line);
+    }
+    AssignMovementRoles(0);
+}
+
+// 0x00204f91
+void ACTSquadNative::execMemberKilled(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(APawn, Victim);
+    P_GET_OBJECT(AController, Killer);
+    P_GET_OBJECT(UClass, DamageType);
+    P_FINISH;
+    MemberKilled(Victim, Killer, DamageType);
+}
+
+void ACTSquadNative::UpdateSquadActionInfo(APawn* Member)
+{
+    INT IconX = 0;
+    INT IconY = 0;
+    if (Member->IsIncapacitated())
+    {
+        AssignMemberIcon(this, Member, 1, 0);
+        Member->ActionString = TEXT("Incapacitated");
+        return;
+    }
+    ACTBot* Bot = Cast<ACTBot>(Member->Controller);
+    UStateObject* State = Bot ? Bot->CurrentState : nullptr;
+    UBOOL bSet = 0;
+    if (State)
+    {
+        UGoalObject* Goal = State->Goals ? State->Goals->Head : nullptr;
+        bSet = (Goal && Goal->ModifySquadActionInfo(IconX, IconY, Member->ActionString))
+            || State->ModifySquadActionInfo(IconX, IconY, Member->ActionString);
+    }
+    if (!bSet)
+    {
+        if (USquadStance* Params = GetHUDStanceParams(this))
+        {
+            IconX = Params->HUDIconX;
+            IconY = Params->HUDIconY;
+            Member->ActionString = Params->StanceName;
+        }
+    }
+    AssignMemberIcon(this, Member, IconX, IconY);
 }

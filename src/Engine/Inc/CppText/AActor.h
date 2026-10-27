@@ -113,6 +113,15 @@
         NewState = Parms.NewState;
         return Parms.ReturnValue;
     }
+    // 0x00044c17
+    FLOAT eventTakeDamage(FLOAT Damage, APawn* EventInstigator, FVector HitLocation, FVector Momentum, UClass* DamageType, FName BoneName)
+    {
+        static FName NAME_TakeDamage(TEXT("TakeDamage"), FNAME_Intrinsic);
+        struct { FLOAT Damage; APawn* EventInstigator; FVector HitLocation; FVector Momentum; UClass* DamageType; FName BoneName; FLOAT ReturnValue; }
+            Parms{Damage, EventInstigator, HitLocation, Momentum, DamageType, BoneName, 0.f};
+        ProcessEvent(FindFunctionChecked(NAME_TakeDamage), &Parms);
+        return Parms.ReturnValue;
+    }
     // 0x00116259
     void physProjectile(FLOAT DeltaTime, INT Iterations);
     // 0x001129d0

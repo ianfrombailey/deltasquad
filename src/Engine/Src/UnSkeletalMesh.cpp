@@ -2092,9 +2092,36 @@ void UAnimNotify_Footstep::Notify(UMeshInstance* Instance, AActor* Owner)
         Owner->PlayFootstepSound(Owner->LastTouchedMaterialType, TypeOfWalk, DefaultSound);
 }
 
+// 0x0004966e. the impulse and velocity directions are in the pawn's frame. a live pawn is killed with a million
+// damage carrying the impulse (and loses god mode); a dead one goes straight to ragdoll with it as tear off momentum.
 void UAnimNotify_GoRagdoll::Notify(UMeshInstance* Instance, AActor* Owner)
 {
-    NOT_DECOMPILED(0x0004966e);
+    APawn* Pawn = Cast<APawn>(Owner);
+    if (!Pawn || !Pawn->MeshInstance || Pawn->RagdollOverride == TEXT(""))
+        return;
+    const FMatrix Frame = FRotationTranslationMatrix(Pawn->Rotation, FVector(0.f, 0.f, 0.f));
+    const FVector ImpulseDir = Frame.TransformNormal(InitialImpulse.SafeNormal());
+    const FVector VelocityDir = Frame.TransformNormal(InitialVelocity.SafeNormal());
+    FVector HitLocation = Pawn->Location;
+    if (Bone != NAME_None)
+    {
+        const FMatrix Coords = static_cast<USkeletalMeshInstance*>(Pawn->MeshInstance)->GetBoneCoords(Bone, 0);
+        HitLocation = FVector(Coords.M[3][0], Coords.M[3][1], Coords.M[3][2]);
+    }
+    Pawn->bDisallowPainAnims = 1;
+    Pawn->Velocity = Pawn->Velocity + VelocityDir * VelocityMagnitude;
+    if (PriorityRagdoll)
+        Pawn->bPriorityRagdoll = 1;
+    if (Pawn->Health > 0.f)
+    {
+        Pawn->ArmorFactor = 0.f;
+        if (Pawn->Controller)
+            Pawn->Controller->bGodMode = 0;
+        Pawn->eventTakeDamage(1000000.f, nullptr, HitLocation, ImpulseDir * ImpulseMagnitude, ImpulseDamageType, Bone);
+        return;
+    }
+    Pawn->TearOffMomentum = ImpulseDir * ImpulseMagnitude;
+    Pawn->eventGoRagDoll(ImpulseDamageType, HitLocation);
 }
 
 void UAnimNotify_HolsterAttachment::Notify(UMeshInstance* Instance, AActor* Owner)

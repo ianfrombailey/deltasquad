@@ -1,5 +1,7 @@
 
     virtual void Init();
+    // 0x000a417e
+    void Destroy() override;
     // 0x000a424a. the subsystems' commands, then STAT, FLUSH, CRACKURL and TVSAFEZONE.
     UBOOL Exec(const TCHAR* Cmd, FOutputDevice& Ar) override;
     // 0x000a3afc. empties the cache and the client's caches.

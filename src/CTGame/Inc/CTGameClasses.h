@@ -396,6 +396,8 @@ public:
 
     DECLARE_FUNCTION(execAssignSquadMembers)
     DECLARE_FUNCTION(execSelectTargetType)
+
+#include "CppText/ACTPlayer.h"
 };
 
 class ACTSquadNative : public ASquad
@@ -551,6 +553,8 @@ class UGOAL_ChangeWeapon : public UGoalObject
 public:
     INT WeaponSlot;
     AWeapon* Weapon;
+
+#include "CppText/UGOAL_ChangeWeapon.h"
 };
 
 class UGOAL_CheckCorpse : public UGoalObject
@@ -559,6 +563,8 @@ class UGOAL_CheckCorpse : public UGoalObject
 public:
     APawn* Corpse;
     BITFIELD OriginalSaveMyCorpse : 1;
+
+#include "CppText/UGOAL_CheckCorpse.h"
 };
 
 class UGOAL_Crouch : public UGoalObject
@@ -567,6 +573,8 @@ class UGOAL_Crouch : public UGoalObject
 public:
     BITFIELD : 0;
     BITFIELD Crouch : 1;
+
+#include "CppText/UGOAL_Crouch.h"
 };
 
 class UGOAL_ExecuteMarker : public UGoalObject
@@ -577,6 +585,8 @@ public:
     FLOAT MarkerPriority;
     BITFIELD bCancelIfUnderway : 1;
     BITFIELD bWaitUntilFinish : 1;
+
+#include "CppText/UGOAL_ExecuteMarker.h"
 };
 
 class UGOAL_FinishingMove : public UGoalObject
@@ -631,6 +641,8 @@ public:
     BITFIELD bCheatedCollision : 1;
     BITFIELD bOldBlockActors : 1;
     BITFIELD bOldBlockPlayers : 1;
+
+#include "CppText/UGOAL_FollowLink.h"
 };
 
 class UGOAL_GetBacta : public UGoalObject
@@ -639,6 +651,8 @@ class UGOAL_GetBacta : public UGoalObject
 public:
     INT Stage;
     ABactaDispenser* Dispenser;
+
+#include "CppText/UGOAL_GetBacta.h"
 };
 
 class UGOAL_GoThroughDoor : public UGoalObject
@@ -647,6 +661,8 @@ class UGOAL_GoThroughDoor : public UGoalObject
 public:
     UReachSpec* Link;
     AMover* Door;
+
+#include "CppText/UGOAL_GoThroughDoor.h"
 };
 
 class UGOAL_Goto : public UGoalObject
@@ -722,6 +738,8 @@ public:
     FLOAT ToleranceSquared;
     BITFIELD StartedJump : 1;
     BITFIELD CompletedJump : 1;
+
+#include "CppText/UGOAL_JumpTo.h"
 };
 
 class UGOAL_LaunchMissiles : public UGoalObject
@@ -738,6 +756,8 @@ public:
     BITFIELD Activate : 1;
     BITFIELD InitiatedSequence : 1;
     BITFIELD bWasGodMode : 1;
+
+#include "CppText/UGOAL_ManTurret.h"
 };
 
 class UGOAL_MeleeAttack : public UGoalObject
@@ -749,6 +769,8 @@ public:
     INT NumAttacks;
     FLOAT CompletionTime;
     FLOAT NextReachabilityCheckTime;
+
+#include "CppText/UGOAL_MeleeAttack.h"
 };
 
 class UGOAL_MoveAndRotate : public UGoalObject
@@ -760,6 +782,8 @@ public:
     FVector LookAt;
     BITFIELD bUseRotator : 1;
     BITFIELD bExact : 1;
+
+#include "CppText/UGOAL_MoveAndRotate.h"
 };
 
 class UGOAL_PlayAnim : public UGoalObject
@@ -788,6 +812,8 @@ public:
     AActor* CueSubject;
     BITFIELD WaitToFinish : 1;
     BITFIELD UseSquadQueue : 1;
+
+#include "CppText/UGOAL_PlaySound.h"
 };
 
 class UGOAL_Shoot : public UGoalObject
@@ -796,6 +822,8 @@ class UGOAL_Shoot : public UGoalObject
 public:
     FLOAT Time;
     INT NumShots;
+
+#include "CppText/UGOAL_Shoot.h"
 };
 
 class UGOAL_Sleep : public UGoalObject
@@ -811,6 +839,8 @@ class UGOAL_SquadFollow : public UGOAL_Follow
 {
     DECLARE_CLASS(UGOAL_SquadFollow, UGOAL_Follow, 0x0, UObject)
 public:
+
+#include "CppText/UGOAL_SquadFollow.h"
 };
 
 class UGOAL_ThrowGrenade : public UGoalObject
@@ -828,6 +858,8 @@ class UGOAL_Trigger : public UGoalObject
     DECLARE_CLASS(UGOAL_Trigger, UGoalObject, 0x0, UObject)
 public:
     AActor* Other;
+
+#include "CppText/UGOAL_Trigger.h"
 };
 
 class UGOAL_TurnTo : public UGoalObject
@@ -849,6 +881,8 @@ class UGOAL_UseActor : public UGoalObject
     DECLARE_CLASS(UGOAL_UseActor, UGoalObject, 0x0, UObject)
 public:
     AActor* Other;
+
+#include "CppText/UGOAL_UseActor.h"
 };
 
 class UGOAL_WaitForEvent : public UGoalObject
@@ -857,12 +891,16 @@ class UGOAL_WaitForEvent : public UGoalObject
 public:
     FName Event;
     BITFIELD Triggered : 1;
+
+#include "CppText/UGOAL_WaitForEvent.h"
 };
 
 class UGOAL_WaitForLanding : public UGoalObject
 {
     DECLARE_CLASS(UGOAL_WaitForLanding, UGoalObject, 0x0, UObject)
 public:
+
+#include "CppText/UGOAL_WaitForLanding.h"
 };
 
 class UGOAL_WaitForScriptState : public UGoalObject
@@ -871,6 +909,8 @@ class UGOAL_WaitForScriptState : public UGoalObject
 public:
     AActor* Other;
     FName State;
+
+#include "CppText/UGOAL_WaitForScriptState.h"
 };
 
 class UGOAL_WaitUntilNear : public UGoalObject
@@ -879,6 +919,8 @@ class UGOAL_WaitUntilNear : public UGoalObject
 public:
     FLOAT DistanceSqr;
     AActor* Actor;
+
+#include "CppText/UGOAL_WaitUntilNear.h"
 };
 
 class AHackTerminal : public AActivateItem
@@ -1073,6 +1115,8 @@ public:
     BITFIELD FallBackFromEnemy : 1;
     INT LastManuver;
     INT CurMoveMode;
+
+#include "CppText/UStateAbstractAttack.h"
 };
 
 class UStateShutdown : public UStateObject
@@ -1089,6 +1133,8 @@ class UStateAsleep : public UStateShutdown
 {
     DECLARE_CLASS(UStateAsleep, UStateShutdown, 0x0, UObject)
 public:
+
+#include "CppText/UStateAsleep.h"
 };
 
 class UStateAttack : public UStateAbstractAttack
@@ -1119,6 +1165,8 @@ class UStateDispensing : public UStateObject
 {
     DECLARE_CLASS(UStateDispensing, UStateObject, 0x0, UObject)
 public:
+
+#include "CppText/UStateDispensing.h"
 };
 
 class UStateDroidekaAttack : public UStateAbstractAttack
@@ -1148,6 +1196,8 @@ public:
     UClass* DrillDamageType;
     BITFIELD CanKamikaze : 1;
     BITFIELD CanHeadAttach : 1;
+
+#include "CppText/UStateFlyingAttack.h"
 };
 
 class UStateFreakOut : public UStateObject
@@ -1184,6 +1234,8 @@ public:
     FLOAT MinShieldTime;
     FLOAT ShieldFactor;
     BITFIELD HatesDroids : 1;
+
+#include "CppText/UStateHeavyAttack.h"
 };
 
 class UStateIdle : public UStateObject
@@ -1191,6 +1243,8 @@ class UStateIdle : public UStateObject
     DECLARE_CLASS(UStateIdle, UStateObject, 0x0, UObject)
 public:
     FLOAT TimeUntilNextIdle;
+
+#include "CppText/UStateIdle.h"
 };
 
 class UStateIdleSquad : public UStateObject
@@ -1203,6 +1257,8 @@ public:
     APawn* TetherTarget;
     FLOAT LastCoverCheck;
     AActor* UsefulActor;
+
+#include "CppText/UStateIdleSquad.h"
 };
 
 class UStateInvestigate : public UStateObject
@@ -1212,6 +1268,8 @@ public:
     UStimulus* CurrentStimulus;
     FLOAT CurrentStimulusPriority;
     BITFIELD bInvestigating : 1;
+
+#include "CppText/UStateInvestigate.h"
 };
 
 class UStateMarker : public UStateObject
@@ -1219,6 +1277,8 @@ class UStateMarker : public UStateObject
     DECLARE_CLASS(UStateMarker, UStateObject, 0x0, UObject)
 public:
     FLOAT PriorityNoGoals;
+
+#include "CppText/UStateMarker.h"
 };
 
 class UStatePatrol : public UStateObject
@@ -1229,6 +1289,8 @@ public:
     INT Step;
     BITFIELD ChangedGodStatus : 1;
     BITFIELD InitialGodStatus : 1;
+
+#include "CppText/UStatePatrol.h"
 };
 
 class UStatePerched : public UStateShutdown
@@ -1239,6 +1301,8 @@ public:
     FLOAT NextDetachTime;
     FLOAT DetachDelayTime;
     AActor* StimInstigator;
+
+#include "CppText/UStatePerched.h"
 };
 
 class UStateRetreat : public UStateObject
@@ -1291,6 +1355,8 @@ class UStateSquad : public UStateObject
     DECLARE_CLASS(UStateSquad, UStateObject, 0x0, UObject)
 public:
     FLOAT PriorityNoGoals;
+
+#include "CppText/UStateSquad.h"
 };
 
 class UStateSquadAttack : public UStateAbstractAttack
@@ -1304,6 +1370,8 @@ class UStateStationaryAttack : public UStateAbstractAttack
 {
     DECLARE_CLASS(UStateStationaryAttack, UStateAbstractAttack, 0x0, UObject)
 public:
+
+#include "CppText/UStateStationaryAttack.h"
 };
 
 class UStateTether : public UStateObject
@@ -1311,6 +1379,8 @@ class UStateTether : public UStateObject
     DECLARE_CLASS(UStateTether, UStateObject, 0x0, UObject)
 public:
     FLOAT LastCoverCheck;
+
+#include "CppText/UStateTether.h"
 };
 
 class UStateTrandoshanAttack : public UStateAbstractAttack
@@ -1325,6 +1395,8 @@ public:
     FName ChangeCoverGesture;
     FName HoldGesture;
     BITFIELD FavorDefensiveCover : 1;
+
+#include "CppText/UStateTrandoshanAttack.h"
 };
 
 class UStateTurretAttack : public UStateAbstractAttack
@@ -1335,12 +1407,16 @@ public:
     FLOAT LastFocusChange;
     FLOAT LastSetEnemyTime;
     BITFIELD MountedTurret : 1;
+
+#include "CppText/UStateTurretAttack.h"
 };
 
 class UStateWander : public UStateObject
 {
     DECLARE_CLASS(UStateWander, UStateObject, 0x0, UObject)
 public:
+
+#include "CppText/UStateWander.h"
 };
 
 class UStateWookieeAttack : public UStateAbstractAttack

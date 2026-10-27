@@ -320,6 +320,15 @@ python3 tools/gen_layouts.py layouts.json generate Core Engine Gameplay CTGame C
 - Karma's sphere against plane safe time divides the sphere's height over the plane by its speed along the normal without checking which way it moves.
 - `McdError` adds "This message will not be repeated again" when an error's count is 1, but no count is ever lowered from 5.
 - Karma's aggregate debug draw counts up to the number of elements in use, so after an element is removed it draws the empty slot as a null geometry and skips the last element.
+- The skeletal joint's cone row can take the square root of a slightly negative number and get NaN. The Xbox compare skips the row when its error is NaN. The port must do the same, or the solver turns every row of the partition into NaN.
+- `UGOAL_HealOther` stage 1 queues the HealImmobileStop animation as a subgoal and returns Success in the same update, so the goal is deleted and the animation never plays.
+- `ACTSquadNative::ReviveOrder` only removes another member's heal order when its index is above 0. An order at index 0 stays.
+- `UGOAL_GetBacta::Replan` adds its Goto subgoal and then clears the bot's gesture goals.
+- `ACTPlayer::SelectTargetType` and HealOther stage 0 read `Cast<AMarkerReviveOther>(Marker)->Duration` without checking the cast. `GetMemberKilledLine` reads `Killer->Pawn->DownedByCue` without checking the pawn. `UGOAL_Shoot` reads `Weapon->ShotDelay` without checking the weapon.
+- `ACTBot::PauseShooting` on a turret toggles the turret's `bIsAuto` bit as its firing flag.
+- `ACTBot::FriendlyFireCallback` ignores the ally and the damage type and only pauses shooting.
+- `ACTSquadNative::ToggleCautious` sets `bLeapFrog` on every member bot.
+- `FStats::SaveHistoryToFile` first builds the name `<map>_fps.csv` and then always replaces it with the first free `<map>_fps_<n>.csv`.
 
 ## Other port deviations
 
@@ -356,3 +365,7 @@ python3 tools/gen_layouts.py layouts.json generate Core Engine Gameplay CTGame C
 - `KCheckSimError` reads `bDestroyOnSimError` through `Cast<UKarmaParams>` without a null check.
 - Kea, Karma's solver (0x18faa0 and the 0x1c5100 to 0x1ca130 region), is a C++ build with two classes: one for the per step work (vtable 0x3df324) and a block matrix (vtable 0x3df33c). Each partition's rows are packed four to a block, with each constraint's rows placed at their offset within the block, so a block lists every (constraint, body) pair that has a row in it. The matrix J M^-1 J^T plus epsilon and slip on the diagonal is factorised as a block Cholesky, with fill-in blocks taken from the end of the factor's storage. The limits are handled by an active set loop: free rows solve with w = 0 and clamped rows sit at a limit. Each pass either refactorises the free rows or, when few rows are clamped, solves a small system through cached rows of A^-1. The last 30 states of each row are kept as bits, and a repeated state ends the loop with each row set to its majority state.
 - With safe time on (`KSAFETIME`, the default), a karma actor whose aggregate parts have a safe time mode cuts its partition's step short: each part's inner ball is swept from the old to the predicted position and the earliest level or terrain hit sets the step, no shorter than the world's 0.001.
+- `ACTBot::AdjustAim` aims at a random height between `AutoAimOffset` and `EyeHeight`. With smart shot it aims at the eye when the target is behind low cover.
+- Squad members use cue 99 when a player kills themselves.
+- `APawn::PostScriptDestroyed` takes the pawn out of the iMUSE music's `mBattleBaddies`, or clears the music's player pawn. Only the Xbox audio subsystem starts iMUSE, so on the server it does nothing.
+- On a dedicated server a dying pawn that is torn off gets `LifeSpan = 1` in `Dying.BeginState`, so ragdolls are destroyed after one second.

@@ -29,6 +29,19 @@ void FURL::StaticInit()
     DefaultPort = appAtoi(GConfig->GetStr(TEXT("URL"), TEXT("Port")));
 }
 
+void FURL::StaticExit()
+{
+    DefaultProtocol = TEXT("");
+    DefaultProtocolDescription = TEXT("");
+    DefaultName = TEXT("");
+    DefaultMap = TEXT("");
+    DefaultLocalMap = TEXT("");
+    DefaultHost = TEXT("");
+    DefaultPortal = TEXT("");
+    DefaultMapExt = TEXT("");
+    DefaultSaveExt = TEXT("");
+}
+
 // 0x000a9afb
 FURL::FURL(const TCHAR* LocalFilename)
 {

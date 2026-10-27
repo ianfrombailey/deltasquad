@@ -617,7 +617,8 @@ namespace
         const FLOAT Q2 = 1.f / (MR[6] * KY + MR[3] * KX);
         const FLOAT Root = sqrtf(Q2);
         const FLOAT Error = SinHalf * G - Root * H;
-        if (Error <= 0.f)
+        // a NaN error (a square root of a negative) skips the row too
+        if (!(Error > 0.f))
         {
             MdtKeaEndConstraint(Constraints, Count);
             return;
