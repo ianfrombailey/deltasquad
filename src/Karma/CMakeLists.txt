@@ -4,6 +4,7 @@ add_library(Karma STATIC
     Src/McdConvexMesh.cpp
     Src/McdFrame.cpp
     Src/McdModel.cpp
+    Src/McdSpace.cpp
     Src/McdTypes.cpp
     Src/MdtBody.cpp
     Src/MdtConstraint.cpp

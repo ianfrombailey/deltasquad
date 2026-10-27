@@ -18,7 +18,10 @@ void MeAssetInstanceDestroy(MeAssetInstance* Instance)
         {
             FLOAT* TM = nullptr;
             if (McdModelGetSpace(Model))
-                NOT_DECOMPILED(0x001b16f0);
+            {
+                McdSpaceRemoveModel(Model);
+                MstBridgeUpdateContacts(Instance->Bridge, Instance->Space, Instance->World);
+            }
             if (MdtBody* Body = McdModelGetBody(Model))
             {
                 MdtBodyDisable(Body);

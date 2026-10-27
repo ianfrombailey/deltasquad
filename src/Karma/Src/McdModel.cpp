@@ -417,6 +417,13 @@ void McdGoodbye(McdModelPair* Pair)
         Interaction->Goodbye(Pair);
 }
 
+// 0x0018e7a0. every pair in the container from the start to the end of the goodbyes says goodbye.
+void McdGoodbyeEach(McdModelPairContainer* Pairs)
+{
+    for (INT i = 0; i < Pairs->GoodbyeEnd; i++)
+        McdGoodbye(Pairs->Array[i]);
+}
+
 // 0x0018e650. runs the pair's test. with culling the test writes into a buffer of 512 contacts (still told the caller's
 // maximum) and the result is simplified back into the caller's contacts. a pair with no test is warned about once;
 // after that the Xbox calls the missing test anyway.
@@ -451,7 +458,7 @@ INT McdIntersect(McdModelPair* Pair, McdIntersectResult* Result)
 }
 
 // 0x00189190. name invented.
-static INT (*McdGeometryGetLineSegIntersect(McdGeometry* Geometry))(McdModel*, const FLOAT*, const FLOAT*, McdLineSegResult*)
+INT (*McdGeometryGetLineSegIntersect(McdGeometry* Geometry))(McdModel*, const FLOAT*, const FLOAT*, McdLineSegResult*)
 {
     return Geometry->Framework->Types[Geometry->TypeId & 0xff].LineSegIntersect;
 }
@@ -478,10 +485,60 @@ MdtBody* McdModelGetBody(McdModel* Model)
 
 namespace
 {
-    // 0x00188710. moves the old body's constraints that hold this model over to the new body.
-    void McdModelMoveConstraint(MdtConstraint* Constraint, void* Context)
+    struct McdModelSetBodyContext
     {
-        NOT_DECOMPILED(0x00188710);
+        MdtBody*  Old;
+        MdtBody*  New;
+        McdModel* Model;
+        McdSpace* Space;
+    };
+
+    // 0x00188710. a contact group that holds the model moves over to the new body. it is destroyed instead when
+    // there is no new body or space, or when the new body also carries the other model and the space has the pair
+    // disabled.
+    void McdModelMoveConstraint(MdtConstraint* Constraint, void* Data)
+    {
+        McdModelSetBodyContext* Context = static_cast<McdModelSetBodyContext*>(Data);
+        MdtConstraint* Group = MdtConstraintDCastContactGroup(Constraint);
+        if (!Group)
+            return;
+        McdModelPair* Pair = MdtContactGroupGetPair(reinterpret_cast<MdtContactGroup*>(Group));
+        if (!Pair)
+            return;
+        McdModel* Other = Pair->Model1;
+        if (Other != Context->Model && Pair->Model2 != Context->Model)
+            return;
+        if (Context->New && Context->Space)
+        {
+            if (Other == Context->Model)
+                Other = Pair->Model2;
+            if (McdModelGetSpace(Other) == Context->Space)
+            {
+                UBOOL Move = 1;
+                if (Other->Body == Context->New)
+                {
+                    if (McdSpacePairIsEnabled(Context->Model, Other))
+                        MeFatalError(1, "McdModelSetBody: Attempt to assign model A to a body\n"
+                            "which has an associated model B which is not pairwise disabled with A");
+                    else
+                        Move = 0;
+                }
+                if (Move)
+                {
+                    MdtBody* Body1 = MdtConstraintGetBody(Group, 0);
+                    MdtBody* Body2 = MdtConstraintGetBody(Group, 1);
+                    MdtConstraintDisable(Group);
+                    if (MdtConstraintGetBody(Group, 0) == Context->Old)
+                        MdtConstraintSetBodies(Group, Context->New, Body2);
+                    else
+                        MdtConstraintSetBodies(Group, Body1, Context->New);
+                    MdtConstraintEnable(Group);
+                    return;
+                }
+            }
+        }
+        MdtConstraintDisable(Group);
+        MdtContactGroupDestroy(reinterpret_cast<MdtContactGroup*>(Group));
     }
 }
 
@@ -493,13 +550,7 @@ void McdModelSetBody(McdModel* Model, MdtBody* Body)
         return;
     if (Old)
     {
-        struct
-        {
-            MdtBody*  Old;
-            MdtBody*  New;
-            McdModel* Model;
-            void*     Space;
-        } Context = { Old, Body, Model, McdModelGetSpace(Model) };
+        McdModelSetBodyContext Context = { Old, Body, Model, McdModelGetSpace(Model) };
         MdtBodyForAllConstraints(Old, McdModelMoveConstraint, &Context);
         if (Old->Model == Model)
             Old->Model = nullptr;
@@ -516,7 +567,7 @@ void McdModelSetBody(McdModel* Model, MdtBody* Body)
                 McdModelSetAngularVelocityPtr(Model, nullptr);
         }
         if (McdModelGetSpace(Model))
-            NOT_DECOMPILED(0x001b1680);
+            McdSpaceFreezeModel(Model);
     }
     else
     {
@@ -526,7 +577,12 @@ void McdModelSetBody(McdModel* Model, MdtBody* Body)
         McdModelSetAngularVelocityPtr(Model, MdtBodyGetAngularVelocityPtr(Body));
         // a model in a space is enabled there with its body
         if (McdModelGetSpace(Model))
-            NOT_DECOMPILED(MdtBodyIsEnabled(Body) ? 0x001b16a0 : 0x001b1680);
+        {
+            if (MdtBodyIsEnabled(Body))
+                McdSpaceUnfreezeModel(Model);
+            else
+                McdSpaceFreezeModel(Model);
+        }
     }
     Model->Body = Body;
 }
@@ -551,7 +607,7 @@ void McdModelDestroy(McdModel* Model)
 }
 
 // 0x001b3730, through the shared getter
-void* McdModelGetSpace(McdModel* Model)
+McdSpace* McdModelGetSpace(McdModel* Model)
 {
     return Model->Space;
 }

@@ -56,7 +56,7 @@ namespace
 // 0x0018d3f0
 void MstBridgeDestroy(MstBridge* Bridge)
 {
-    McdModelPairContainerDestroy(Bridge->Unknown0C);
+    McdModelPairContainerDestroy(Bridge->ModelPairs);
     MstBridgeBuffersDestroy(Bridge->Buffers);
     MeMemory.Destroy(Bridge->Unknown14);
     MeMemory.Destroy(Bridge->Pairs);
@@ -83,7 +83,7 @@ MstBridge* MstBridgeCreate(McdFramework* Framework, INT MaxMaterials)
         Pair->PerContactCB = nullptr;
     }
     Bridge->MaterialCount = 1;
-    Bridge->Unknown0C = McdModelPairContainerCreate(50);
+    Bridge->ModelPairs = McdModelPairContainerCreate(50);
     Bridge->Buffers = MstBridgeBuffersCreate(Framework);
     Bridge->Unknown18 = 50;
     Bridge->Unknown14 = MeMemory.Create(2000);
@@ -91,10 +91,10 @@ MstBridge* MstBridgeCreate(McdFramework* Framework, INT MaxMaterials)
 }
 
 // 0x0018d700
-void MstBridgeSetUnknown0C(MstBridge* Bridge, INT Max)
+void MstBridgeSetModelPairBufferSize(MstBridge* Bridge, INT Max)
 {
-    McdModelPairContainerDestroy(Bridge->Unknown0C);
-    Bridge->Unknown0C = McdModelPairContainerCreate(Max);
+    McdModelPairContainerDestroy(Bridge->ModelPairs);
+    Bridge->ModelPairs = McdModelPairContainerCreate(Max);
 }
 
 // 0x0018d490
@@ -188,4 +188,51 @@ void MstSetContact(MdtContact* DynamicContact, const McdContact* Contact, const 
     MdtContactSetPosition(DynamicContact, Contact->Position[0], Contact->Position[1], Contact->Position[2]);
     MdtContactSetPenetration(DynamicContact, 0.f - Contact->Separation);
     MdtContactSetParams(DynamicContact, Params);
+}
+
+// 0x001b3500. ends the pairs that stopped touching (their contact groups go too) and starts the new ones. the space,
+// world and bridge are not used.
+void MstHandleTransitions(McdModelPairContainer* Pairs, McdSpace* Space, MdtWorld* World, MstBridge* Bridge)
+{
+    for (INT i = 0; i < Pairs->GoodbyeEnd; i++)
+    {
+        if (MdtContactGroup* Group = Pairs->Array[i]->ContactGroup)
+        {
+            MdtContactGroupReset(Group);
+            MdtContactGroupDestroy(Group);
+            Pairs->Array[i]->ContactGroup = nullptr;
+        }
+    }
+    McdGoodbyeEach(Pairs);
+    for (INT i = Pairs->HelloFirst; i < Pairs->HelloEnd; i++)
+    {
+        McdModelPair* Pair = Pairs->Array[i];
+        const SWORD Key1 = static_cast<SWORD>(McdModelGetSortKey(Pair->Model1));
+        const SWORD Key2 = static_cast<SWORD>(McdModelGetSortKey(Pair->Model2));
+        if (static_cast<BYTE>(McdModelGetGeometry(Pair->Model1)->TypeId) == static_cast<BYTE>(McdModelGetGeometry(Pair->Model2)->TypeId)
+            && Key2 < Key1)
+        {
+            McdModel* Model = Pair->Model1;
+            Pair->Model1 = Pair->Model2;
+            Pair->Model2 = Model;
+        }
+        McdHello(Pair);
+    }
+}
+
+// 0x0018d430. takes the space's pairs a container at a time until it has them all.
+void MstBridgeUpdateContacts(MstBridge* Bridge, McdSpace* Space, MdtWorld* World)
+{
+    McdSpaceEndChanges(Space);
+    McdSpacePairIterator It;
+    McdSpacePairIteratorBegin(Space, &It);
+    UBOOL More;
+    do
+    {
+        McdModelPairContainerReset(Bridge->ModelPairs);
+        More = McdSpaceGetPairs(Space, &It, Bridge->ModelPairs);
+        MstHandleTransitions(Bridge->ModelPairs, Space, World, Bridge);
+    }
+    while (More);
+    McdSpaceBeginChanges(Space);
 }

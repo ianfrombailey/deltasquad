@@ -1111,6 +1111,9 @@ void     MdtBodySetAngularVelocityDamping(MdtBody* Body, FLOAT Damping);
 void     MdtBodySetFastSpinAxis(MdtBody* Body, FLOAT X, FLOAT Y, FLOAT Z);
 void     MdtBodyGetPosition(MdtBody* Body, FLOAT* Pos);
 void     MdtBodyGetLinearVelocity(MdtBody* Body, FLOAT* Velocity);
+void     MdtBodyGetAngularVelocity(MdtBody* Body, FLOAT* Velocity);
+void     MdtBodyGetQuaternion(MdtBody* Body, FLOAT* Q);
+void     MdtBodyAddImpulseAtPosition(MdtBody* Body, FLOAT X, FLOAT Y, FLOAT Z, FLOAT PX, FLOAT PY, FLOAT PZ);
 void     MdtBodyGetVelocityAtPoint(MdtBody* Body, const FLOAT* Point, FLOAT* Velocity);
 void     MdtBodySetPosition(MdtBody* Body, FLOAT X, FLOAT Y, FLOAT Z);
 void     MdtBodySetQuaternion(MdtBody* Body, FLOAT W, FLOAT X, FLOAT Y, FLOAT Z);
@@ -1435,6 +1438,7 @@ INT              MdtContactGroupGetCount(MdtContactGroup* Group);
 MdtContact*      MdtContactGetNext(MdtContact* Contact);
 MdtContactGroup* MdtContactGroupCreate(MdtWorld* World);
 void             MdtContactGroupReset(MdtContactGroup* Group);
+McdModelPair*    MdtContactGroupGetPair(MdtContactGroup* Group);
 MdtContact*      MdtContactGroupGetFirstContact(MdtContactGroup* Group);
 MdtContact*      MdtContactGroupGetNextContact(MdtContactGroup* Group, MdtContact* Contact);
 UBOOL            MdtContactGroupIsSwapped(MdtContactGroup* Group);
@@ -1508,6 +1512,7 @@ void          MdtSpring6SetAngularDamping(MdtSpring6* Joint, INT Axis, FLOAT Dam
 void     MdtFixedPathSetVelocity(MdtFixedPath* Joint, INT Index, FLOAT X, FLOAT Y, FLOAT Z);
 void     MdtConstraintGetPosition(MdtConstraint* Constraint, FLOAT* Position);
 void     MdtConstraintGetForce(MdtConstraint* Constraint, INT Index, FLOAT* Force);
+void     MdtConstraintGetTorque(MdtConstraint* Constraint, INT Index, FLOAT* Torque);
 MdtConstraint* MdtConstraintDCastContact(MdtConstraint* Constraint);
 MdtConstraint* MdtConstraintDCastContactGroup(MdtConstraint* Constraint);
 MdtLimit*    MdtHingeGetLimit(MdtHinge* Hinge);
@@ -1622,7 +1627,7 @@ struct McdModel
     McdModel*           Prev;
     McdModel*           Next;
     // the collision space the model is in, if any
-    void*               Space;
+    struct McdSpace*    Space;
     // pointers to the velocities of the body the model follows
     FLOAT*              LinearVelocity;
     FLOAT*              AngularVelocity;
@@ -1657,7 +1662,8 @@ struct McdModelPair
 {
     McdModel* Model1;
     McdModel* Model2;
-    INT       Unknown8;
+    // where a space has the pair: 1 just started touching, 2 staying, 3 just stopped
+    INT       State;
     INT*      Request;
     INT       Unknown10;
     // what the pair's interaction keeps between tests; convex pairs keep an McdConvexCache here
@@ -1669,6 +1675,107 @@ struct McdModelPair
 McdModelPair* McdModelPairCreate(McdModel* Model1, McdModel* Model2);
 void          McdModelPairDestroy(McdModelPair* Pair);
 void          McdModelPairGetModels(McdModelPair* Pair, McdModel** Model1, McdModel** Model2);
+
+// ---------------------------------------------------------------------------------------------- space
+
+// the sweep and prune collision space. the game never makes one, and only the parts that models, bodies and the
+// bridge call are in the binary. all names are invented.
+struct McdSpaceLink
+{
+    McdSpaceLink* Next;
+    McdSpaceLink* Prev;
+};
+
+// one end of a model's box on one axis
+struct McdSpaceEndpoint
+{
+    McdSpaceLink Link;
+    INT          Unknown8;
+    INT          UnknownC;
+    INT          Unknown10;
+};
+
+// a model's slot in the space
+struct McdSpaceEntry
+{
+    // on the space's active list while Active
+    McdSpaceLink     Link;
+    // the slot's own index, -1 when free
+    INT              Index;
+    McdModel*        Model;
+    // the model's body is enabled, so the space moves its box
+    BYTE             Active;
+    INT              Unknown14[3];
+    McdSpaceEndpoint Ends[3][2];
+};
+
+// a pair the space tracks: in the pair hash, and on the hello or goodbye list when it just changed
+struct McdSpacePairNode
+{
+    McdSpaceLink      Link;
+    // the two models' space indices, the lower one in the top half
+    INT               Key;
+    McdModelPair*     Pair;
+    McdSpacePairNode* HashNext;
+};
+
+struct McdSpacePairHash
+{
+    McdSpacePairNode** Buckets;
+    INT                Unknown4;
+    // a power of two
+    INT                Size;
+};
+
+struct McdSpacePairManager
+{
+    // the list heads are whole nodes
+    McdSpacePairNode  Hellos;
+    McdSpacePairNode  Goodbyes;
+    McdSpacePairHash* Hash;
+    MePool*           PairPool;
+    MePool*           NodePool;
+};
+
+struct McdSpace
+{
+    INT                  Unknown0;
+    // a pair whose state is this value has a pair in the pair manager
+    BYTE                 PairedState;
+    INT                  Unknown8;
+    McdSpaceEntry*       Entries;
+    INT*                 FreeSlots;
+    // slots freed since the last BeginChanges, handed back by the next one
+    INT*                 RemovedSlots;
+    INT                  MaxModels;
+    INT                  FreeCount;
+    INT                  RemovedCount;
+    // one 4-bit state for each pair of slots, in the triangle above the diagonal. bit 2 disables the pair.
+    BYTE*                PairStates;
+    INT                  Unknown28;
+    McdSpacePairManager* Pairs;
+    INT                  Unknown30[36];
+    McdSpaceLink         ActiveList;
+    INT                  UnknownC8;
+    // models can be added, moved and removed
+    UBOOL                ChangesOpen;
+};
+
+// walks the pair hash: the bucket and the next node in it
+struct McdSpacePairIterator
+{
+    INT               Bucket;
+    McdSpacePairNode* Node;
+};
+
+UBOOL McdSpaceFreezeModel(McdModel* Model);
+UBOOL McdSpaceUnfreezeModel(McdModel* Model);
+UBOOL McdSpaceRemoveModel(McdModel* Model);
+UBOOL McdSpacePairIsEnabled(McdModel* Model1, McdModel* Model2);
+void  McdSpacePairIteratorBegin(McdSpace* Space, McdSpacePairIterator* It);
+UBOOL McdSpaceGetPairs(McdSpace* Space, McdSpacePairIterator* It, McdModelPairContainer* Pairs);
+UBOOL McdSpaceBeginChanges(McdSpace* Space);
+UBOOL McdSpaceEndChanges(McdSpace* Space);
 
 // a point where two models touch. Dims has the dimension of each model's touching feature, 2 for a face, in its low
 // and high byte.
@@ -1706,6 +1813,7 @@ INT McdContactSimplify(const FLOAT* Normal, McdContact* Contacts, INT Count, Mcd
     UBOOL FacesFirst, FLOAT Scale);
 void          McdHello(McdModelPair* Pair);
 void          McdGoodbye(McdModelPair* Pair);
+void          McdGoodbyeEach(McdModelPairContainer* Pairs);
 INT           McdIntersect(McdModelPair* Pair, McdIntersectResult* Result);
 
 // where a segment first meets a model: Distance along it, 0 when it starts inside (normal then left as it was)
@@ -1718,6 +1826,7 @@ struct McdLineSegResult
 };
 
 INT McdLineSegIntersect(McdModel* Model, const FLOAT* P0, const FLOAT* P1, McdLineSegResult* Result);
+INT (*McdGeometryGetLineSegIntersect(McdGeometry* Geometry))(McdModel*, const FLOAT*, const FLOAT*, McdLineSegResult*);
 void McdGeometryDebugDraw(McdGeometry* Geometry, const FLOAT* TM, void* Color);
 void      McdModelUpdate(McdModel* Model);
 FLOAT*       McdModelGetTransformPtr(McdModel* Model);
@@ -1729,7 +1838,7 @@ FLOAT        McdModelGetPadding(McdModel* Model);
 MdtBody*     McdModelGetBody(McdModel* Model);
 void         McdModelSetBody(McdModel* Model, MdtBody* Body);
 void         McdModelDestroy(McdModel* Model);
-void*        McdModelGetSpace(McdModel* Model);
+McdSpace*    McdModelGetSpace(McdModel* Model);
 FLOAT*       McdModelGetLinearVelocityPtr(McdModel* Model);
 void         McdModelSetLinearVelocityPtr(McdModel* Model, FLOAT* V);
 FLOAT*       McdModelGetAngularVelocityPtr(McdModel* Model);
@@ -2023,7 +2132,8 @@ struct MstBridge
     INT                    MaterialCount;
     // one for each pair of materials
     MstMaterialPair*       Pairs;
-    McdModelPairContainer* Unknown0C;
+    // the pairs one collision pass works through
+    McdModelPairContainer* ModelPairs;
     MstBridgeBuffers*      Buffers;
     void*                  Unknown14;
     INT                    Unknown18;
@@ -2031,7 +2141,7 @@ struct MstBridge
 
 MstBridge*        MstBridgeCreate(McdFramework* Framework, INT MaxMaterials);
 void              MstBridgeDestroy(MstBridge* Bridge);
-void              MstBridgeSetUnknown0C(MstBridge* Bridge, INT Max);
+void              MstBridgeSetModelPairBufferSize(MstBridge* Bridge, INT Max);
 MdtContactParams* MstBridgeGetContactParams(MstBridge* Bridge, DWORD Material1, DWORD Material2);
 void              MstBridgeSetPerContactCB(MstBridge* Bridge, DWORD Material1, DWORD Material2, MstPerContactCB Fn);
 void              MstBridgeSetPerPairCB(MstBridge* Bridge, DWORD Material1, DWORD Material2, MstPerPairCB Fn);
@@ -2039,6 +2149,8 @@ MstPerContactCB   MstBridgeGetPerContactCB(MstBridge* Bridge, DWORD Material1, D
 MstPerPairCB      MstBridgeGetPerPairCB(MstBridge* Bridge, DWORD Material1, DWORD Material2);
 MstIntersectCB    MstBridgeGetIntersectCB(MstBridge* Bridge, DWORD Material1, DWORD Material2);
 MdtContactGroup*  MstContactGroupCreate(MdtWorld* World, McdModelPair* Pair);
+void              MstBridgeUpdateContacts(MstBridge* Bridge, McdSpace* Space, MdtWorld* World);
+void              MstHandleTransitions(McdModelPairContainer* Pairs, McdSpace* Space, MdtWorld* World, MstBridge* Bridge);
 void              MstSetContact(MdtContact* DynamicContact, const McdContact* Contact, const MdtContactParams* Params, UBOOL Swapped);
 
 // ---------------------------------------------------------------------------------------------- asset instances
@@ -2064,9 +2176,10 @@ struct MeAssetInstance
 {
     MeAssetInstanceFactory* Factory;
     MdtWorld*               World;
-    void*                   Unknown8;
-    // never set by the game's creator; only read when the instance owns its parts
-    void*                   UnknownC;
+    // the game's creator sets no space
+    McdSpace*               Space;
+    // never set by the game's creator; only read for a model in a space
+    MstBridge*              Bridge;
     MeFAsset*               Asset;
     MeHash*                 Geometries;
     MeHash*                 Models;

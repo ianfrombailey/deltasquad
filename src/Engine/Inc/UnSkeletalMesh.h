@@ -88,6 +88,14 @@ struct FKBoneLifter
     FLOAT        LateralFriction;
     FLOAT        CurrentTime;
     struct MdtContactGroup* LiftContact;
+
+    FKBoneLifter() = default;
+    // 0x0008f41e
+    FKBoneLifter(INT InBone, const FInterpCurve& InLiftVel, FLOAT InLateralFriction, const FInterpCurve& InSoftness)
+        : LiftVel(InLiftVel), Softness(InSoftness), Bone(InBone), LateralFriction(InLateralFriction), CurrentTime(0.f),
+          LiftContact(nullptr)
+    {
+    }
 };
 
 // a director's bone: an index, or a name index with the top bit set until SetBonePlace looks it up (name invented)

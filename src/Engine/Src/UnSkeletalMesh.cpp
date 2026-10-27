@@ -1,6 +1,7 @@
 #include <cfloat>
 
 #include "EngineClasses.h"
+#include "Karma.h"
 #include "UnEngineGlobals.h"
 
 // ---------------------------------------------------------------------------------------------- old formats
@@ -1046,6 +1047,11 @@ FPlayAnim ULodMeshInstance::GetActiveAnim(FName Bone)
     if (FAnimChannel* Channel = GetChannel(Anim))
         Anim = *Channel;
     return Anim;
+}
+
+USkeletalMeshInstance::USkeletalMeshInstance()
+    : LastHitBone(-1)
+{
 }
 
 // 0x0004aa9c
@@ -2159,6 +2165,10 @@ void UAnimNotify_TurretFire::Notify(UMeshInstance* Instance, AActor* Owner)
     NOT_DECOMPILED(0x00044660);
 }
 
+void KPlaceRagdollBodies(USkeletalMeshInstance* Inst);
+
+// 0x001680e8. a line against a ragdoll tests each part and reports the nearest hit, or the first with
+// TRACE_StopAtFirstHit; the bone hit is kept in LastHitBone.
 UBOOL USkeletalMesh::LineCheck(FCheckResult& Result, AActor* Owner, const FVector& End, const FVector& Start, const FVector& Extent, DWORD ExtraNodeFlags, DWORD TraceFlags)
 {
     USkeletalMeshInstance* Instance = Cast<USkeletalMeshInstance>(MeshGetInstance(Owner));
@@ -2166,6 +2176,46 @@ UBOOL USkeletalMesh::LineCheck(FCheckResult& Result, AActor* Owner, const FVecto
         return 1;
     if (Extent != FVector(0.f, 0.f, 0.f) || !Instance->KSkelModels.Num())
         return UPrimitive::LineCheck(Result, Owner, End, Start, Extent, ExtraNodeFlags, TraceFlags);
-    NOT_DECOMPILED(0x0016813e);
-    return 1;
+    KPlaceRagdollBodies(Instance);
+    const FVector KStart = KU2MEPosition(Start);
+    const FVector KEnd = KU2MEPosition(End);
+    McdLineSegResult Best;
+    Best.Distance = FLT_MAX;
+    INT BestBone = INDEX_NONE;
+    const INT First = Max(Instance->KSkelFirstBone, 0);
+    const INT Last = Min(Instance->KSkelLastBone, Instance->KSkelJoints.Num() - 1);
+    for (INT i = First; i <= Last; i++)
+    {
+        McdModel* Model = Instance->KSkelModels[i];
+        if (!Model)
+            continue;
+        INT (*Test)(McdModel*, const FLOAT*, const FLOAT*, McdLineSegResult*) = McdGeometryGetLineSegIntersect(McdModelGetGeometry(Model));
+        McdLineSegResult Hit;
+        if (!Test || !Test(Model, &KStart.X, &KEnd.X, &Hit))
+            continue;
+        if (BestBone == INDEX_NONE || Hit.Distance < Best.Distance)
+        {
+            Best = Hit;
+            BestBone = i;
+        }
+        // TRACE_StopAtFirstHit
+        if (BestBone != INDEX_NONE && (TraceFlags & 0x200))
+            break;
+    }
+    if (BestBone == INDEX_NONE)
+    {
+        Instance->LastHitBone = INDEX_NONE;
+        return 1;
+    }
+    Result.Location = KME2UPosition(Best.Position);
+    Result.Normal = FVector(Best.Normal[0], Best.Normal[1], Best.Normal[2]);
+    Result.Primitive = this;
+    Result.Item = BestBone;
+    Result.Actor = Owner;
+    Result.Time = Best.Distance / (KEnd - KStart).Size();
+    if (Materials.Num() > 0)
+        Result.Material = Materials[0];
+    Result.TypeOfMaterial = Owner->TypeOfMaterial;
+    Instance->LastHitBone = BestBone;
+    return 0;
 }

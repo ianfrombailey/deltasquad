@@ -270,6 +270,10 @@ python3 tools/gen_layouts.py layouts.json generate Core Engine Gameplay CTGame C
 - `KTermSkeletonKarma` adds the actor back to the collision hash even when it did not take it out.
 - The asset xml writer passes each element's attribute text to its element writer as the printf format, so a `%` in a name would be read as a format.
 - The partition splitter drops a contact group that would overflow the two groups it joins, and a body whose constraints are all dropped is left out of every partition.
+- Karma's space remove (`0x1d2f10`) returns success for an index that holds no model.
+- `KSetSkelVel` gives the ragdoll's parts the actor's `Velocity` and ignores `LinVelocity`. With `AddToCurrent` it adds `LinVelocity` to `Velocity`, and reads the root part's body without checking that the ragdoll has started.
+- `KGetInertiaTensor` returns the two halves of the tensor in the opposite order to `KSetInertiaTensor`: the first vector gets yy, yz, zz.
+- `MstBridgeUpdateContacts` (`0x18d430`) only starts and ends the space's pairs. Its pair handler (`0x1b3500`) takes the space, world and bridge but never tests the staying pairs for contacts. The game never makes a space, so none of this runs.
 - The game's aligned allocator for Karma rounds the size up to the alignment but returns an unaligned block.
 - The game's Karma message handler sends info, warning and debug messages to the info output, and checks them all against the info level.
 - `AController::CanHear` treats a noise past its full-volume range as `(distance - range) * loudness / (max range - range)`, which grows with distance up to the max range.

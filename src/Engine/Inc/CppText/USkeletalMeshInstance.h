@@ -18,6 +18,8 @@
     // cleared once a pose is built
     BYTE                 Unknown179;
     BYTE                 Unknown17A;
+    // the ragdoll bone the last line check hit, or -1; KAddImpulse takes it once (name invented)
+    INT                  LastHitBone;
     // used as the collision box while Unknown17A is set, or Unknown178 with ragdoll models
     FBox                 Unknown180;
     TArray<FKBoneLifter> KBoneLifters;
@@ -35,6 +37,8 @@
     // when the ragdoll next convulses, from KConvulseSpacing
     FLOAT                Unknown1C8;
 
+    // 0x0005115c
+    USkeletalMeshInstance();
     // 0x0004aa9c
     void SetMesh(UMesh* InMesh) override;
     // 0x000434c9

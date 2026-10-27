@@ -37,6 +37,12 @@ inline FVector KME2UPosition(const FLOAT* V)
     return FVector(V[0] * K_ME2UScale, V[1] * K_ME2UScale, V[2] * K_ME2UScale);
 }
 
+// 0x0007eb18
+inline FVector KU2MEPosition(const FVector& V)
+{
+    return FVector(V.X * 0.02f, V.Y * 0.02f, V.Z * 0.02f);
+}
+
 // what each triangle's contacts point at (name invented)
 struct FKTriangleData
 {

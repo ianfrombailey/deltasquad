@@ -1791,6 +1791,14 @@ void MdtConstraintGetForce(MdtConstraint* Constraint, INT Index, FLOAT* Force)
     Force[2] = Constraint->Force[Index][2];
 }
 
+// 0x001659d0
+void MdtConstraintGetTorque(MdtConstraint* Constraint, INT Index, FLOAT* Torque)
+{
+    Torque[0] = Constraint->Torque[Index][0];
+    Torque[1] = Constraint->Torque[Index][1];
+    Torque[2] = Constraint->Torque[Index][2];
+}
+
 // 0x00165bf0. a position in the body's frame, made relative to its center of mass.
 void MdtConstraintBodySetPositionRel(MdtConstraint* Constraint, INT Index, FLOAT X, FLOAT Y, FLOAT Z)
 {
@@ -2767,6 +2775,12 @@ void MdtContactSetParams(MdtContact* Contact, const MdtContactParams* Params)
 MdtContact* MdtContactGetNext(MdtContact* Contact)
 {
     return Contact->Next;
+}
+
+// 0x00184640
+McdModelPair* MdtContactGroupGetPair(MdtContactGroup* Group)
+{
+    return Group->Pair;
 }
 
 // 0x00184830. destroys every contact.
