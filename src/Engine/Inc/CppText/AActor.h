@@ -85,6 +85,25 @@
     virtual void physKarma(FLOAT DeltaTime);
     // 0x00084e26. called on each karma actor before its contacts are found.
     virtual void preContactUpdate();
+    // 0x00086f93. before each step of the actor's partition.
+    virtual void preKarmaStep(FLOAT DeltaTime);
+    // 0x00084b92. after each step of the actor's partition.
+    virtual void postKarmaStep();
+    // 0x00085830
+    void preKarmaStep_skeletal(FLOAT DeltaTime);
+    // 0x000834a7
+    void postKarmaStep_skeletal();
+    // 0x0008ade7. destroys the ragdoll joint and part of the bone and of every bone below it.
+    void KDestroyJointChain(INT Bone);
+    // 0x00084357. the script adds Force and Torque to the body.
+    void KApplyForce(FVector& Force, FVector& Torque)
+    {
+        static FName NAME_KApplyForce(TEXT("KApplyForce"), FNAME_Intrinsic);
+        struct { FVector Force; FVector Torque; } Parms{Force, Torque};
+        ProcessEvent(FindFunctionChecked(NAME_KApplyForce), &Parms);
+        Force = Parms.Force;
+        Torque = Parms.Torque;
+    }
     // 0x000861d1
     UBOOL eventKUpdateState(FKRigidBodyState& NewState)
     {
@@ -92,6 +111,15 @@
         struct { FKRigidBodyState NewState; UBOOL ReturnValue; } Parms{NewState, 0};
         ProcessEvent(FindFunctionChecked(NAME_KUpdateState), &Parms);
         NewState = Parms.NewState;
+        return Parms.ReturnValue;
+    }
+    // 0x00044c17
+    FLOAT eventTakeDamage(FLOAT Damage, APawn* EventInstigator, FVector HitLocation, FVector Momentum, UClass* DamageType, FName BoneName)
+    {
+        static FName NAME_TakeDamage(TEXT("TakeDamage"), FNAME_Intrinsic);
+        struct { FLOAT Damage; APawn* EventInstigator; FVector HitLocation; FVector Momentum; UClass* DamageType; FName BoneName; FLOAT ReturnValue; }
+            Parms{Damage, EventInstigator, HitLocation, Momentum, DamageType, BoneName, 0.f};
+        ProcessEvent(FindFunctionChecked(NAME_TakeDamage), &Parms);
         return Parms.ReturnValue;
     }
     // 0x00116259

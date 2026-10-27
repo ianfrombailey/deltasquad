@@ -61,6 +61,45 @@ void MeDictNodeInit(MeDictNode* Node, void* Data)
     Node->Right = nullptr;
 }
 
+// 0x00185730
+void MeDictSetAllocator(MeDict* Dict, MeDictNode* (*AllocNode)(void* Context), void (*FreeNode)(MeDictNode* Node, void* Context),
+    void* Context)
+{
+    Dict->AllocNode = AllocNode ? AllocNode : MeDictAllocNode;
+    Dict->FreeNode = FreeNode ? FreeNode : MeDictFreeNode;
+    Dict->Context = Context;
+}
+
+// 0x00185450. the node with Key, or null. with dupes allowed it is the first of the equal keys.
+MeDictNode* MeDictLookup(MeDict* Dict, const void* Key)
+{
+    MeDictNode* Nil = &Dict->Nil;
+    MeDictNode* Root = Nil->Left;
+    while (Root != Nil)
+    {
+        const INT Result = Dict->Compare(Key, Root->Key);
+        if (Result < 0)
+            Root = Root->Left;
+        else if (Result > 0)
+            Root = Root->Right;
+        else
+        {
+            if (!Dict->AllowDupes)
+                return Root;
+            MeDictNode* Saved;
+            do
+            {
+                Saved = Root;
+                Root = Root->Left;
+                while (Root != Nil && Dict->Compare(Key, Root->Key))
+                    Root = Root->Right;
+            } while (Root != Nil);
+            return Saved;
+        }
+    }
+    return nullptr;
+}
+
 // 0x001854d0. equal keys go to the right.
 void MeDictInsert(MeDict* Dict, MeDictNode* Node, const void* Key)
 {
@@ -305,6 +344,16 @@ MeDictNode* MeDictNext(MeDict* Dict, MeDictNode* Node)
         Parent = Node->Parent;
     }
     return Parent == Nil ? nullptr : Parent;
+}
+
+// 0x0018f4d0
+void MeChunkTerm(MeChunk* Chunk)
+{
+    if (!Chunk->Data)
+        return;
+    MeMemory.DestroyAligned(Chunk->Data);
+    Chunk->Data = nullptr;
+    Chunk->Size = 0;
 }
 
 // 0x0018f4a0

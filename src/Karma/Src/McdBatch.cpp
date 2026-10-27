@@ -475,7 +475,7 @@ namespace
             Pair.Model2 = &Model2;
             Pair.Request = Owner->Pair->Request;
             Pair.Unknown10 = Owner->Pair->Unknown10;
-            Pair.Unknown14 = (Owner->State & 0x10) ? 0 : Owner->Pair->Unknown14;
+            Pair.Cache = (Owner->State & 0x10) ? nullptr : Owner->Pair->Cache;
             McdIntersectResult Result = {};
             Result.Pair = &Pair;
             Result.Contacts = &Buffer->Contacts[Buffer->Used];
@@ -487,7 +487,7 @@ namespace
                 Result.Touch = 0;
                 Result.ContactCount = 0;
             }
-            Owner->Pair->Unknown14 = Pair.Unknown14;
+            Owner->Pair->Cache = Pair.Cache;
             Item->Contacts = &Buffer->Contacts[Buffer->Used];
             Item->ContactCount = 0;
             Item->Touch = Result.Touch;

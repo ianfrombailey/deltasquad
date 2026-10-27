@@ -1,11 +1,14 @@
 add_library(Karma STATIC
     Src/McdBatch.cpp
+    Src/McdConvex.cpp
     Src/McdConvexMesh.cpp
     Src/McdFrame.cpp
     Src/McdModel.cpp
+    Src/McdSpace.cpp
     Src/McdTypes.cpp
     Src/MdtBody.cpp
     Src/MdtConstraint.cpp
+    Src/MdtKea.cpp
     Src/MdtWorld.cpp
     Src/MeAssetInstance.cpp
     Src/MeAssetDB.cpp

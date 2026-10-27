@@ -135,6 +135,15 @@ MeMessageFn MeSetDebugHandler(MeMessageFn Fn)
     return Old;
 }
 
+// 0x00186de0
+void MeInfo(INT Level, const char* Fmt, ...)
+{
+    va_list Args;
+    va_start(Args, Fmt);
+    MeMessages.Info(Level, Fmt, Args);
+    va_end(Args);
+}
+
 // 0x00186e00
 void MeWarning(INT Level, const char* Fmt, ...)
 {

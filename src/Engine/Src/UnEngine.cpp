@@ -6,6 +6,9 @@ FMemCache           GCache;
 UEngine*            GEngine;
 UCubemapManager*    GCubemapManager;
 UAudioSubsystem*    GAudioSubsystem;
+UBOOL               GIMuseStarted;
+ALevelInfo*         GIMuseLevelInfo;
+APawn*              GIMusePlayerPawn;
 FStatGraph*         GStatGraph;
 FRenderUnknown      GRenderUnknown;
 FTempLineBatcher*   GTempLineBatcher;
@@ -27,6 +30,27 @@ void UEngine::Init()
     Cylinder->AddToRoot();
     GGlobalTempObjects = new(GetTransientPackage()) UGlobalTempObjects;
     GLog->Logf(NAME_Init, TEXT("Unreal engine initialized"));
+}
+
+void UEngine::Destroy()
+{
+    RemoveFromRoot();
+    Audio = nullptr;
+    Client = nullptr;
+    FURL::StaticExit();
+    GEngineMem.Exit();
+    GCache.Exit(1);
+    if (GStatGraph)
+    {
+        delete GStatGraph;
+        GStatGraph = nullptr;
+    }
+    if (GTempLineBatcher)
+    {
+        delete GTempLineBatcher;
+        GTempLineBatcher = nullptr;
+    }
+    Super::Destroy();
 }
 
 UBOOL UEngine::Exec(const TCHAR* Cmd, FOutputDevice& Ar)

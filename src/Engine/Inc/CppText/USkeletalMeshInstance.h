@@ -2,8 +2,8 @@
     TArray<FMatrix>      SpaceBases;
     // MeshToWorld when the pose was built (name invented)
     FMatrix              CachedMeshToWorld;
-    // per-bone overrides set by script, 0x70 bytes each on the xbox; not decompiled yet
-    TArray<BYTE>         Directors;
+    // bones placed by script or by the ragdoll over the animation
+    TArray<FBoneDirectorTrack> Directors;
     // each bone's rotation and position relative to its parent in the last pose (names invented)
     TArray<FQuat>        CachedQuats;
     TArray<FVector>      CachedPositions;
@@ -18,6 +18,8 @@
     // cleared once a pose is built
     BYTE                 Unknown179;
     BYTE                 Unknown17A;
+    // the ragdoll bone the last line check hit, or -1; KAddImpulse takes it once (name invented)
+    INT                  LastHitBone;
     // used as the collision box while Unknown17A is set, or Unknown178 with ragdoll models
     FBox                 Unknown180;
     TArray<FKBoneLifter> KBoneLifters;
@@ -35,6 +37,8 @@
     // when the ragdoll next convulses, from KConvulseSpacing
     FLOAT                Unknown1C8;
 
+    // 0x0005115c
+    USkeletalMeshInstance();
     // 0x0004aa9c
     void SetMesh(UMesh* InMesh) override;
     // 0x000434c9
@@ -66,5 +70,9 @@
     void GetFrame(AActor* Owner, FLevelSceneNode* SceneNode, FVector* Verts, INT Size, INT& LODRequest, DWORD TaskFlag);
     // 0x0004adcb. poses the bones into SpaceBases; bRootOnly poses only the root bone.
     void ApplyAnimation(const AActor* Owner, UBOOL bRootOnly);
+    // 0x0004c37f. adds or replaces the bone's director; false when the bone is not in the mesh.
+    bool SetBonePlace(const FBoneDirector& Director);
+    // 0x00045d17. places the director's bone in SpaceBases.
+    void ApplyDirector(FBoneDirectorTrack& Track);
     // 0x000456f9. blends a channel's pose into the shared pose; false when it has no tracks.
     UBOOL ApplyAnimChannel(INT Channel);

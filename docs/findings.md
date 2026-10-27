@@ -232,6 +232,7 @@ python3 tools/gen_layouts.py layouts.json generate Core Engine Gameplay CTGame C
 - The `==` and `!=` natives for ints and objects share one body on the Xbox. They are split here so object pointers compare at full width.
 - qhull aligns its short allocations to `max(sizeof(realT), sizeof(void*))`, which is 4 on the Xbox and 8 here.
 - Karma's pointer-keyed hash (`HashInt`, 0x189260) takes the key modulo the table size as a signed int. Here the modulo is unsigned, since the low 32 bits of a 64-bit pointer can be negative. Xbox addresses give the same index either way.
+- Karma's solver keeps pointer tables for its block matrices in its scratch pool. They are 4 byte entries on the Xbox and pointer sized here, and `MdtKeaMemoryRequired` counts them that way.
 
 ## Platform deviations
 
@@ -259,6 +260,20 @@ python3 tools/gen_layouts.py layouts.json generate Core Engine Gameplay CTGame C
 - Animation tracks older than version 141 get extra keys for gaps over 255 frames. Each new key is blended from the keys on both sides of it, without checking that the track has that many rotation or position keys. A track with fewer of those keys than times reads past the end of the array.
 - `UModel::Serialize` reads the zone count from the package and loads that many zones into a fixed array of 64 without checking the count.
 - Karma collision data before version 113 reads the sphere array twice. The second read replaces the first.
+- `SetBoneScale` ignores its scale. The scaling place is built from a zero vector, so the bone always shrinks to nothing. Every script call passes 0.
+- A bone place given in world space is moved into mesh space with a w of 0, so `SetBoneLocation` in world space does not take off the mesh's translation. `UAnimNotify_BreakJoint` with `DestroyChildren` uses this with a zero location, which puts the bone at the mesh origin.
+- A bone director whose turn is cut short by its turn rate or largest angle drops the actor's draw scale for that bone.
+- `AActor::KDestroyJointChain` recurses into every bone below the given one, and each of those recurses again, so deeper bones are visited many times.
+- `MdtContactGroupDestroy` calls the world's contact group destroy callback, then `MdtConstraintDestroy` calls it again.
+- The pair container's remove (0x18a990) checks the slot with "or", so any slot at or after the start of the array passes.
+- `KTermLevelKarma` reports each body left in the world as the world's first body.
+- `KTermSkeletonKarma` adds the actor back to the collision hash even when it did not take it out.
+- The asset xml writer passes each element's attribute text to its element writer as the printf format, so a `%` in a name would be read as a format.
+- The partition splitter drops a contact group that would overflow the two groups it joins, and a body whose constraints are all dropped is left out of every partition.
+- Karma's space remove (`0x1d2f10`) returns success for an index that holds no model.
+- `KSetSkelVel` gives the ragdoll's parts the actor's `Velocity` and ignores `LinVelocity`. With `AddToCurrent` it adds `LinVelocity` to `Velocity`, and reads the root part's body without checking that the ragdoll has started.
+- `KGetInertiaTensor` returns the two halves of the tensor in the opposite order to `KSetInertiaTensor`: the first vector gets yy, yz, zz.
+- `MstBridgeUpdateContacts` (`0x18d430`) only starts and ends the space's pairs. Its pair handler (`0x1b3500`) takes the space, world and bridge but never tests the staying pairs for contacts. The game never makes a space, so none of this runs.
 - The game's aligned allocator for Karma rounds the size up to the alignment but returns an unaligned block.
 - The game's Karma message handler sends info, warning and debug messages to the info output, and checks them all against the info level.
 - `AController::CanHear` treats a noise past its full-volume range as `(distance - range) * loudness / (max range - range)`, which grows with distance up to the max range.
@@ -289,11 +304,37 @@ python3 tools/gen_layouts.py layouts.json generate Core Engine Gameplay CTGame C
 - `APawn::Pick3DWallAdjust` treats a trace that hits nothing as blocked when the move target has level geometry, so it gives up on those side steps.
 - When `qh_new_qhull` fails, Karma's hull builder returns without freeing qhull's memory.
 - Karma's hull builder sizes its edge array from the faces' neighbour counts and finds each vertex's first edge by searching the whole array. A vertex with no outgoing edge would read one past the end. Kept.
+- Karma's convex against plane test writes the deepest point as one more contact after the others, even when they already fill the room it was given. The count it returns can then be one more than that room.
+- When a capsule's or triangle edge's segment passes exactly through a convex mesh edge, the penetration test (`0x1e5390`) scales the direction across the two lines by 1 / 0 and the normal comes out as NaN.
+- The convex mesh against triangle test checks an edge's deepest point with `t > 0 || t < 1`, which is always true. Its other branch only runs for a NaN `t`.
+- Karma's box against box test writes every clipped edge point deeper than a hundredth of the depth as a contact, up to 48, without checking the room it was given. Where corners of the two boxes meet, the same point is added once from each box.
+- Karma's cylinder against sphere test reports no contact when the sphere's centre is inside the cylinder by more than the sphere's radius.
+- Karma's box against cylinder test packs each contact's feature dimensions as the cylinder's shifted left by 2, where every other test shifts by 8. It counts the box's dimension from the normal's components below 1e-4 without taking their absolute value.
+- Karma's line minimizer used by the cylinder against cylinder test differs from the textbook routine it follows in a few comparisons: the Brent step accepts a secant step only when the slope times the step is strictly negative, takes a new point as the best only when strictly lower, halves towards the lower end only when the slope is strictly positive, and after 100 steps returns the value at its start point instead of failing.
 - `KModelToHulls` drops a leaf's hull as flat unless some point lies more than 0.01 in front of the plane through its first points. Points behind that plane are not counted, so a hull that lies wholly behind it is dropped too.
+- Karma's aggregate collision test runs each element's test into a contact buffer of its own and only reports whether they touch. The caller gets no contacts.
+- `McdIntersect` warns once about a pair of types with no test, then calls the missing test the next time.
+- Karma's convex mesh line test, started inside the mesh, reports where the segment leaves it.
+- Karma's capsule line test, started inside the capsule's straight part, reports no distance or normal.
+- Karma's cylinder against cylinder safe time sizes both cylinders' boxes from the first cylinder.
+- Karma's sphere against plane safe time divides the sphere's height over the plane by its speed along the normal without checking which way it moves.
+- `McdError` adds "This message will not be repeated again" when an error's count is 1, but no count is ever lowered from 5.
+- Karma's aggregate debug draw counts up to the number of elements in use, so after an element is removed it draws the empty slot as a null geometry and skips the last element.
+- The skeletal joint's cone row can take the square root of a slightly negative number and get NaN. The Xbox compare skips the row when its error is NaN. The port must do the same, or the solver turns every row of the partition into NaN.
+- `UGOAL_HealOther` stage 1 queues the HealImmobileStop animation as a subgoal and returns Success in the same update, so the goal is deleted and the animation never plays.
+- `ACTSquadNative::ReviveOrder` only removes another member's heal order when its index is above 0. An order at index 0 stays.
+- `UGOAL_GetBacta::Replan` adds its Goto subgoal and then clears the bot's gesture goals.
+- `ACTPlayer::SelectTargetType` and HealOther stage 0 read `Cast<AMarkerReviveOther>(Marker)->Duration` without checking the cast. `GetMemberKilledLine` reads `Killer->Pawn->DownedByCue` without checking the pawn. `UGOAL_Shoot` reads `Weapon->ShotDelay` without checking the weapon.
+- `ACTBot::PauseShooting` on a turret toggles the turret's `bIsAuto` bit as its firing flag.
+- `ACTBot::FriendlyFireCallback` ignores the ally and the damage type and only pauses shooting.
+- `ACTSquadNative::ToggleCautious` sets `bLeapFrog` on every member bot.
+- `FStats::SaveHistoryToFile` first builds the name `<map>_fps.csv` and then always replaces it with the first free `<map>_fps_<n>.csv`.
 
 ## Other port deviations
 
+- The bone place made from a location (0x426b4) leaves its other rows uninitialized on the Xbox. The port zeroes them. Only the location row is used.
 - `qh_option` bounds its 200 byte buffer. The Xbox writes the option text into it unbounded.
+- `McdError` bounds its 512 byte message buffer. The Xbox writes into it with `sprintf`.
 - `FName::StaticExit` logs memory use from sizes it adds up itself. The Xbox gets them from `FArchiveCountMem`, which asks the Xbox allocator.
 - `UDelegateProperty::ImportText` stops its name buffers at `NAME_SIZE`. The Xbox does not bound them.
 - `appExit` skips freeing a lock pool and a network lock, because the port's `appInit` does not create them yet.
@@ -313,8 +354,18 @@ python3 tools/gen_layouts.py layouts.json generate Core Engine Gameplay CTGame C
 - `KTriList` is a script int that holds a pointer to the ragdoll's triangle lists on the Xbox. The port types it as `KarmaTriListData*`.
 - `UAnimNotify_Effect::Notify` stores the owner in the spawned effect's `SkeletalMeshActor` field without checking that the effect is an emitter. The port only writes it after `Cast<AEmitter>`.
 - Karma's contact handling, contact culling and triangle list tests allocate their buffers on the stack on the Xbox. The port uses `TArray`s.
+- Karma's aggregate collision test leaves the fields it does not set in its per element pair and result uninitialized. The port zeroes them.
 - `ACTBot::ProcessStimulus` picks its dodge points by crossing a local vector that is never set with the up vector, so the side the bot dodges to depends on old stack contents. The port uses a zero vector, which puts both dodge points at the pawn.
 - `ACTBot::DoReload` plays the upper body reload with `BlendRate` and `bNoEvents` unset. The port sets both to 0.
 - `ANavigationPoint::GetLinkTowards` works out the unit direction to the destination and then scores each link with the unnormalized offset dotted with the end's absolute location. Kept.
 - `AActor::GetAnimRootTranslation` calls through a null mesh when the actor's mesh is not skeletal. The port does the same.
 - `KInitActorDynamics` scales the start angular velocity from unreal units to karma units like a distance. Kept.
+- The Kea solver writes the "partition" line of its input dump to file 0. The dump closes its own file, and its start returns 0 as the handle.
+- `AActor::preKarmaStep` and `preKarmaStep_skeletal` read the physics volume's `bWaterVolume` without checking the volume for null.
+- `KCheckSimError` reads `bDestroyOnSimError` through `Cast<UKarmaParams>` without a null check.
+- Kea, Karma's solver (0x18faa0 and the 0x1c5100 to 0x1ca130 region), is a C++ build with two classes: one for the per step work (vtable 0x3df324) and a block matrix (vtable 0x3df33c). Each partition's rows are packed four to a block, with each constraint's rows placed at their offset within the block, so a block lists every (constraint, body) pair that has a row in it. The matrix J M^-1 J^T plus epsilon and slip on the diagonal is factorised as a block Cholesky, with fill-in blocks taken from the end of the factor's storage. The limits are handled by an active set loop: free rows solve with w = 0 and clamped rows sit at a limit. Each pass either refactorises the free rows or, when few rows are clamped, solves a small system through cached rows of A^-1. The last 30 states of each row are kept as bits, and a repeated state ends the loop with each row set to its majority state.
+- With safe time on (`KSAFETIME`, the default), a karma actor whose aggregate parts have a safe time mode cuts its partition's step short: each part's inner ball is swept from the old to the predicted position and the earliest level or terrain hit sets the step, no shorter than the world's 0.001.
+- `ACTBot::AdjustAim` aims at a random height between `AutoAimOffset` and `EyeHeight`. With smart shot it aims at the eye when the target is behind low cover.
+- Squad members use cue 99 when a player kills themselves.
+- `APawn::PostScriptDestroyed` takes the pawn out of the iMUSE music's `mBattleBaddies`, or clears the music's player pawn. Only the Xbox audio subsystem starts iMUSE, so on the server it does nothing.
+- On a dedicated server a dying pawn that is torn off gets `LifeSpan = 1` in `Dying.BeginState`, so ragdolls are destroyed after one second.

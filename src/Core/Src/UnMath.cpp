@@ -282,6 +282,18 @@ FVector FQuat::RotateVector(const FVector& V) const
         D2 * Z + V.Z * T + (X * V.Y - V.X * Y) * W2);
 }
 
+const FQuat FQuat::Identity(0.f, 0.f, 0.f, 1.f);
+
+FQuat FQuat::operator^(FLOAT Alpha) const
+{
+    const FLOAT Angle = RotationAngle();
+    if (!(Angle > 0.f))
+        return *this;
+    const DOUBLE Half = static_cast<DOUBLE>(Alpha) * Angle * 0.5;
+    const DOUBLE Scale = sin(Half) / sin(Angle * 0.5);
+    return FQuat(static_cast<FLOAT>(Scale * X), static_cast<FLOAT>(Scale * Y), static_cast<FLOAT>(Scale * Z), static_cast<FLOAT>(cos(Half)));
+}
+
 // 0x00134a1c. close rotations are blended linearly and normalized; the cutoff is a cosine of 0.55.
 FQuat FQuat::Slerp(const FQuat& A, const FQuat& B, FLOAT Alpha)
 {

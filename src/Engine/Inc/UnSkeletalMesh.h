@@ -88,6 +88,104 @@ struct FKBoneLifter
     FLOAT        LateralFriction;
     FLOAT        CurrentTime;
     struct MdtContactGroup* LiftContact;
+
+    FKBoneLifter() = default;
+    // 0x0008f41e
+    FKBoneLifter(INT InBone, const FInterpCurve& InLiftVel, FLOAT InLateralFriction, const FInterpCurve& InSoftness)
+        : LiftVel(InLiftVel), Softness(InSoftness), Bone(InBone), LateralFriction(InLateralFriction), CurrentTime(0.f),
+          LiftContact(nullptr)
+    {
+    }
+};
+
+// a director's bone: an index, or a name index with the top bit set until SetBonePlace looks it up (name invented)
+struct FDirectorBone
+{
+    DWORD Value;
+
+    // 0x00046bc0
+    static FDirectorBone ByName(FName Name)
+    {
+        FDirectorBone Bone;
+        Bone.Value = static_cast<DWORD>(Name.GetIndex()) | 0x80000000;
+        return Bone;
+    }
+    static FDirectorBone ByIndex(INT Index)
+    {
+        FDirectorBone Bone;
+        Bone.Value = static_cast<DWORD>(Index) & 0x7fffffff;
+        return Bone;
+    }
+    UBOOL IsName() const { return (Value & 0x80000000) != 0; }
+    // the low 31 bits, sign extended
+    INT Index() const { return static_cast<INT>(Value << 1) >> 1; }
+    // 0x00044479
+    FName Name() const { return FName(static_cast<EName>(Index())); }
+};
+
+// a transform for a bone and which parts of it to use (name invented)
+struct FBonePlace
+{
+    FMatrix Matrix;
+    BYTE    bLocation;
+    BYTE    bRotation;
+    BYTE    bScale;
+
+    FBonePlace() = default;
+    // 0x000426b4. only the translation row is set; the xbox leaves the rest uninitialized.
+    explicit FBonePlace(const FVector& Location) : bLocation(1), bRotation(0), bScale(0)
+    {
+        Matrix = FMatrix(FPlane(0.f, 0.f, 0.f, 0.f), FPlane(0.f, 0.f, 0.f, 0.f), FPlane(0.f, 0.f, 0.f, 0.f), FPlane(Location.X, Location.Y, Location.Z, 0.f));
+    }
+    // 0x000df046
+    explicit FBonePlace(const FRotator& Rotation)
+        : Matrix(FRotationTranslationMatrix(Rotation, FVector(0.f, 0.f, 0.f))), bLocation(0), bRotation(1), bScale(0)
+    {
+    }
+    // 0x000df080. Scale is ignored: the rows come from a zero vector at 0x0047f014, so the bone always shrinks to nothing.
+    explicit FBonePlace(FLOAT Scale) : bLocation(0), bRotation(0), bScale(1)
+    {
+        Matrix = FMatrix(FPlane(0.f, 0.f, 0.f, 0.f), FPlane(0.f, 0.f, 0.f, 0.f), FPlane(0.f, 0.f, 0.f, 0.f), FPlane(0.f, 0.f, 0.f, 0.f));
+    }
+};
+
+// places one bone of a skeletal mesh over its animation (field names invented)
+struct FBoneDirector
+{
+    FDirectorBone Bone;
+    // with flag 2, the first bone of the chain the turn is spread over; the bone itself when unset
+    FDirectorBone ChainStart;
+    FBonePlace    Place;
+    // 1: Place is in mesh space, else in world space. 2: Place turns the bone from its pose.
+    DWORD         Flags;
+    // the most the bone turns from its pose, negative for no limit
+    FLOAT         MaxAngle;
+    // how fast the bone may turn, per second; negative to turn at once
+    FLOAT         TurnRate;
+
+    FBoneDirector() = default;
+    // 0x00041c83
+    FBoneDirector(FDirectorBone InBone, const FBonePlace& InPlace, DWORD InFlags, FDirectorBone InChainStart, FLOAT InMaxAngle, FLOAT InTurnRate)
+        : Bone(InBone), ChainStart(InChainStart), Place(InPlace), Flags(InFlags), MaxAngle(InMaxAngle), TurnRate(InTurnRate)
+    {
+    }
+};
+
+// a director as the mesh instance keeps it (field names invented)
+struct FBoneDirectorTrack : FBoneDirector
+{
+    // the rotation given to the bone last time
+    FQuat LastQuat;
+    // how far the bone may still turn, from TurnRate
+    FLOAT AllowedTurn;
+    BYTE  bHaveLastQuat;
+
+    FBoneDirectorTrack() = default;
+    // 0x00041cc0
+    explicit FBoneDirectorTrack(const FBoneDirector& Director)
+        : FBoneDirector(Director), LastQuat(FQuat::Identity), AllowedTurn(0.f), bHaveLastQuat(0)
+    {
+    }
 };
 
 inline DWORD GetTypeHash(const FKModelPair& Pair)

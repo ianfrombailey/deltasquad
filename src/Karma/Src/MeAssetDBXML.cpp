@@ -705,11 +705,283 @@ namespace
         return Asset;
     }
 
-    // 0x001cc160. writes an asset as xml.
-    void* WriteAsset(void* Output, MeFAsset* Asset, void* Unknown)
+    // a joint property and the element it is written as (name invented)
+    struct MeXMLJointValue
     {
-        NOT_DECOMPILED(0x001cc160);
-        return nullptr;
+        const char* Tag;
+        INT         Property;
+        // 0 real, 1 int, 2 enum
+        INT         Kind;
+    };
+
+    // the joint type writers 0x001cb170 (rpro), 0x001cb2d0 (hinge and prismatic), 0x001cb490 (car wheel), 0x001cb6f0
+    // (cone limit), 0x001cb770 (skeletal), 0x001cb960 (angular3) and 0x001cba20 (spring6) each write a fixed list of
+    // properties, skipping any the joint does not have.
+    void WriteJointValues(MeXMLOutput* Output, INT Depth, MeFJoint* Joint, const MeXMLJointValue* Values, INT Count)
+    {
+        for (INT i = 0; i < Count; i++)
+        {
+            const MeXMLJointValue& V = Values[i];
+            if (V.Kind == 0)
+            {
+                FLOAT Real = 0.f;
+                if (!MeFJointGetReal(Joint, V.Property, &Real))
+                    continue;
+                MeXMLOutputOpenElement(Output, Depth, V.Tag);
+                MeXMLOutputWriteValue(Output, "%.7g", static_cast<double>(Real));
+                continue;
+            }
+            INT Int = 0;
+            if (!(V.Kind == 1 ? MeFJointGetInt(Joint, V.Property, &Int) : MeFJointGetEnum(Joint, V.Property, &Int)))
+                continue;
+            MeXMLOutputOpenElement(Output, Depth, V.Tag);
+            MeXMLOutputWriteValue(Output, "%d", Int);
+        }
+    }
+
+    const MeXMLJointValue RPROValues[] = { { "L0", 17, 0 }, { "L1", 18, 0 }, { "L2", 19, 0 }, { "A0", 20, 0 }, { "A1", 21, 0 }, { "A2", 22, 0 } };
+    const MeXMLJointValue LimitValues[] = { { "HIGH_LIMIT", 0, 0 }, { "LOW_LIMIT", 1, 0 }, { "HIGH_STIFFNESS", 3, 0 }, { "LOW_STIFFNESS", 4, 0 },
+        { "LIMITED", 15, 1 }, { "MOTORIZED", 16, 1 }, { "DES_VEL", 23, 0 }, { "MAX_FORCE", 17, 0 } };
+    const MeXMLJointValue CarWheelValues[] = { { "HINGE_MAX_FORCE", 17, 0 }, { "HINGE_DES_VEL", 23, 0 }, { "STEERING_MAX_FORCE", 18, 0 },
+        { "STEERING_DES_VEL", 24, 0 }, { "STEERING_LOCK", 28, 1 }, { "SUSP_HIGH_LIMIT", 0, 0 }, { "SUSP_LOW_LIMIT", 1, 0 },
+        { "SUSP_STIFFNESS", 3, 0 }, { "SUSP_SOFTNESS", 4, 0 }, { "SUSP_DAMPING", 9, 0 }, { "SUSP_REF", 25, 0 } };
+    const MeXMLJointValue ConeLimitValues[] = { { "HALF_ANGLE", 0, 0 }, { "STIFFNESS", 3, 0 } };
+    const MeXMLJointValue SkeletalValues[] = { { "CONE_TYPE", 26, 2 }, { "CONE_HALF_ANGLE_X", 0, 0 }, { "CONE_HALF_ANGLE_Y", 1, 0 },
+        { "CONE_STIFFNESS", 3, 0 }, { "CONE_DAMPING", 9, 0 }, { "TWIST_TYPE", 27, 2 }, { "TWIST_HALF_ANGLE", 2, 0 },
+        { "TWIST_STIFFNESS", 4, 0 }, { "TWIST_DAMPING", 10, 0 } };
+    const MeXMLJointValue Angular3Values[] = { { "ROTATION_ENABLED", 28, 1 }, { "STIFFNESS", 3, 0 }, { "DAMPING", 9, 0 } };
+    const MeXMLJointValue Spring6Values[] = { { "LINEAR_STIFF_X", 3, 0 }, { "LINEAR_STIFF_Y", 4, 0 }, { "LINEAR_STIFF_Z", 5, 0 },
+        { "LINEAR_DAMP_X", 9, 0 }, { "LINEAR_DAMP_Y", 10, 0 }, { "LINEAR_DAMP_Z", 11, 0 }, { "ANGULAR_STIFF_X", 6, 0 },
+        { "ANGULAR_STIFF_Y", 7, 0 }, { "ANGULAR_STIFF_Z", 8, 0 }, { "ANGULAR_DAMP_X", 12, 0 }, { "ANGULAR_DAMP_Y", 13, 0 },
+        { "ANGULAR_DAMP_Z", 14, 0 } };
+
+    template <INT N>
+    void WriteJointValues(MeXMLOutput* Output, INT Depth, MeFJoint* Joint, const MeXMLJointValue (&Values)[N])
+    {
+        WriteJointValues(Output, Depth, Joint, Values, N);
+    }
+
+    void WriteVector(MeXMLOutput* Output, INT Depth, const char* Tag, const FLOAT* V)
+    {
+        MeXMLOutputOpenElement(Output, Depth, Tag);
+        MeXMLOutputWriteValue(Output, "%.7g,%.7g,%.7g", static_cast<double>(V[0]), static_cast<double>(V[1]), static_cast<double>(V[2]));
+    }
+
+    void WriteReal(MeXMLOutput* Output, INT Depth, const char* Tag, FLOAT Value)
+    {
+        MeXMLOutputOpenElement(Output, Depth, Tag);
+        MeXMLOutputWriteValue(Output, "%.7g", static_cast<double>(Value));
+    }
+
+    void WriteMatrix(MeXMLOutput* Output, INT Depth, const FLOAT* M)
+    {
+        MeXMLOutputOpenElement(Output, Depth, "TM");
+        MeXMLOutputWriteValue(Output, "%.7g,%.7g,%.7g,%.7g,%.7g,%.7g,%.7g,%.7g,%.7g,%.7g,%.7g,%.7g,%.7g,%.7g,%.7g,%.7g",
+            double(M[0]), double(M[1]), double(M[2]), double(M[3]), double(M[4]), double(M[5]), double(M[6]), double(M[7]),
+            double(M[8]), double(M[9]), double(M[10]), double(M[11]), double(M[12]), double(M[13]), double(M[14]), double(M[15]));
+    }
+
+    // 0x001cab90, with the dimension writers 0x001caa70 (box), 0x001caac0 (cylinder and sphyl) and 0x001cab10 (convex).
+    // the xbox leaves the depth of an unknown type's TM uninitialized; the port uses the geometry's.
+    INT WritePrimitive(MeXMLOutput* Output, INT Depth, MeFPrimitive* Primitive)
+    {
+        char Text[1024];
+        const INT Len = snprintf(Text, sizeof(Text), "PRIMITIVE id=\"%s\"", Primitive->Name);
+        char* End = Text + Len;
+        const size_t Room = sizeof(Text) - Len;
+        INT D = Depth;
+        switch (Primitive->Type)
+        {
+        case 1:
+            snprintf(End, Room, " type=\"sphere\"");
+            D = MeXMLOutputOpenElement(Output, Depth, Text);
+            WriteReal(Output, D, "RADIUS", Primitive->Dims[0]);
+            break;
+        case 2:
+            snprintf(End, Room, " type=\"box\"");
+            D = MeXMLOutputOpenElement(Output, Depth, Text);
+            WriteVector(Output, D, "DIMS", Primitive->Dims);
+            break;
+        case 3:
+        case 4:
+            snprintf(End, Room, Primitive->Type == 3 ? " type=\"cylinder\"" : " type=\"sphyl\"");
+            D = MeXMLOutputOpenElement(Output, Depth, Text);
+            WriteReal(Output, D, "RADIUS", Primitive->Dims[0]);
+            WriteReal(Output, D, "HEIGHT", Primitive->Dims[1]);
+            break;
+        case 5:
+            snprintf(End, Room, " type=\"plane\"");
+            D = MeXMLOutputOpenElement(Output, Depth, Text);
+            break;
+        case 6:
+            snprintf(End, Room, " type=\"convex\"");
+            D = MeXMLOutputOpenElement(Output, Depth, Text);
+            for (INT i = 0; i < Primitive->VertexCount; i++)
+                WriteVector(Output, D, "VERTEX", Primitive->Vertices + i * 3);
+            break;
+        }
+        WriteMatrix(Output, D, Primitive->TM);
+        return D;
+    }
+
+    // 0x001cc090
+    INT WriteGeometry(MeXMLOutput* Output, INT Depth, MeFGeometry* Geometry)
+    {
+        char Text[1024];
+        const INT Len = snprintf(Text, sizeof(Text), "GEOMETRY id=\"%s\"", Geometry->Name);
+        if (Geometry->Graphic)
+            snprintf(Text + Len, sizeof(Text) - Len, " graphic=\"%s\" scale=\"%.7g\" graphic_offset=\"%.7g,%.7g,%.7g\"", Geometry->Graphic,
+                double(Geometry->Scale), double(Geometry->GraphicOffset[0]), double(Geometry->GraphicOffset[1]), double(Geometry->GraphicOffset[2]));
+        const INT D = MeXMLOutputOpenElement(Output, Depth, Text);
+        MeFAssetIterator It = Geometry->Primitives->Next;
+        while (MeFPrimitive* Primitive = static_cast<MeFPrimitive*>(MeFAssetIteratorGetNext(&It)))
+            WritePrimitive(Output, D, Primitive);
+        return D;
+    }
+
+    // 0x001cadb0. only a model with dynamics gets a DYNAMICS element.
+    INT WriteModel(MeXMLOutput* Output, INT Depth, MeFModel* Model)
+    {
+        char Text[1024];
+        INT Len = snprintf(Text, sizeof(Text), "MODEL id=\"%s\"", Model->Name);
+        const char* Type = Model->Type == 1 ? " type=\"dynamics_only\"" : Model->Type == 2 ? " type=\"geometry_only\"" : " type=\"dynamics_and_geometry\"";
+        Len += snprintf(Text + Len, sizeof(Text) - Len, "%s", Type);
+        if (Model->Geometry)
+            snprintf(Text + Len, sizeof(Text) - Len, " geometry=\"%s\"", Model->Geometry);
+        const INT D = MeXMLOutputOpenElement(Output, Depth, Text);
+        if (Model->Type != 0 && Model->Type != 1)
+            return D;
+        const INT Dyn = MeXMLOutputOpenElement(Output, D, "DYNAMICS");
+        WriteReal(Output, Dyn, "MASS", Model->Mass);
+        WriteReal(Output, Dyn, "DENSITY", Model->Density);
+        WriteVector(Output, Dyn, "MASS_OFFSET", Model->MassOffset);
+        FLOAT I[9];
+        MeFModelGetInertiaTensor(Model, I);
+        MeXMLOutputOpenElement(Output, Dyn, "INERTIA");
+        MeXMLOutputWriteValue(Output, "%.7g,%.7g,%.7g,%.7g,%.7g,%.7g", double(I[0]), double(I[3]), double(I[6]), double(I[4]), double(I[7]), double(I[8]));
+        WriteReal(Output, Dyn, "LIN_DAMP", Model->LinearDamping);
+        WriteReal(Output, Dyn, "ANG_DAMP", Model->AngularDamping);
+        WriteVector(Output, Dyn, "FAST_SPIN", Model->FastSpin);
+        MeXMLOutputOpenElement(Output, Dyn, "USE_FAST_SPIN");
+        MeXMLOutputWriteValue(Output, "%d", Model->UseFastSpin);
+        return D;
+    }
+
+    // 0x001cb010
+    INT WritePart(MeXMLOutput* Output, INT Depth, MeFPart* Part)
+    {
+        char Text[1024];
+        INT Len = snprintf(Text, sizeof(Text), "PART id=\"%s\" model=\"%s\"", Part->Name, Part->Model);
+        if (Part->Graphic)
+            Len += snprintf(Text + Len, sizeof(Text) - Len, " graphic=\"%s\" scale=\"%.7g\" graphic_offset=\"%.7g,%.7g,%.7g\"", Part->Graphic,
+                double(Part->Scale), double(Part->GraphicOffset[0]), double(Part->GraphicOffset[1]), double(Part->GraphicOffset[2]));
+        if (Part->Parent)
+            snprintf(Text + Len, sizeof(Text) - Len, " parent=\"%s\"", Part->Parent);
+        const INT D = MeXMLOutputOpenElement(Output, Depth, Text);
+        WriteMatrix(Output, D, MeFPartGetTransformPtr(Part));
+        return D;
+    }
+
+    // 0x001cbcc0. the xbox leaves the depth of an unknown type uninitialized; the port uses the asset's.
+    INT WriteJoint(MeXMLOutput* Output, INT Depth, MeFJoint* Joint)
+    {
+        char Text[1024];
+        INT Len = snprintf(Text, sizeof(Text), "JOINT id=\"%s\"", Joint->Name);
+        Len += snprintf(Text + Len, sizeof(Text) - Len, " part1=\"%s\"", Joint->Parts[0]);
+        if (MeFJointGetPart(Joint, 1))
+            Len += snprintf(Text + Len, sizeof(Text) - Len, " part2=\"%s\"", Joint->Parts[1]);
+        static const char* const Types[] = { nullptr, " type=\"carwheel\"", " type=\"hinge\"", " type=\"ballandsocket\"", " type=\"conelimit\"",
+            " type=\"universal\"", " type=\"rpro\"", " type=\"prismatic\"", " type=\"skeletal\"", " type=\"angular3\"", " type=\"spring6\"" };
+        INT D = Depth;
+        if (Joint->Type >= 1 && Joint->Type <= 10)
+        {
+            snprintf(Text + Len, sizeof(Text) - Len, "%s", Types[Joint->Type]);
+            D = MeXMLOutputOpenElement(Output, Depth, Text);
+            switch (Joint->Type)
+            {
+            case 1: WriteJointValues(Output, D, Joint, CarWheelValues); break;
+            case 2:
+            case 7: WriteJointValues(Output, D, Joint, LimitValues); break;
+            case 4: WriteJointValues(Output, D, Joint, ConeLimitValues); break;
+            case 6: WriteJointValues(Output, D, Joint, RPROValues); break;
+            case 8: WriteJointValues(Output, D, Joint, SkeletalValues); break;
+            case 9: WriteJointValues(Output, D, Joint, Angular3Values); break;
+            case 10: WriteJointValues(Output, D, Joint, Spring6Values); break;
+            }
+        }
+        FLOAT V[3];
+        MeFJointGetPosition(Joint, 0, V);
+        WriteVector(Output, D, "POS1", V);
+        MeFJointGetPosition(Joint, 1, V);
+        WriteVector(Output, D, "POS2", V);
+        MeFJointGetPrimaryAxis(Joint, 0, V);
+        WriteVector(Output, D, "PRIMARY_AXIS1", V);
+        MeFJointGetPrimaryAxis(Joint, 1, V);
+        WriteVector(Output, D, "PRIMARY_AXIS2", V);
+        MeFJointGetOrthogonalAxis(Joint, 0, V);
+        WriteVector(Output, D, "ORTHOGONAL_AXIS1", V);
+        MeFJointGetOrthogonalAxis(Joint, 1, V);
+        WriteVector(Output, D, "ORTHOGONAL_AXIS2", V);
+        return D;
+    }
+
+    // the asset's lists sorted by name: 0x00190d90 geometries, 0x00190de0 models, 0x00190e80 joints (names invented)
+    template <typename T>
+    void GetSortedByName(MeFAssetNode* List, T** Out, INT Count)
+    {
+        T** P = Out;
+        for (MeFAssetNode* Node = List->Next; Node->Item; Node = Node->Next)
+            *P++ = static_cast<T*>(Node->Item);
+        qsort(Out, Count, sizeof(T*), [](const void* A, const void* B) { return strcmp(*static_cast<char* const*>(A), *static_cast<char* const*>(B)); });
+    }
+
+    // 0x001cc160. writes an asset as xml inside the element at Depth; returns the asset element's depth. the attribute
+    // text is passed to the element writer as its format, as on the xbox.
+    INT WriteAsset(MeXMLOutput* Output, MeFAsset* Asset, INT Depth)
+    {
+        char Text[1024];
+        INT Len = snprintf(Text, sizeof(Text), "ASSET id=\"%s\"", Asset->Id);
+        if (Asset->RefPart)
+            Len += snprintf(Text + Len, sizeof(Text) - Len, " ref_part=\"%s\"", Asset->RefPart);
+        if (Asset->Graphic)
+            Len += snprintf(Text + Len, sizeof(Text) - Len, " graphic=\"%s\" scale=\"%.7g\"", Asset->Graphic, double(Asset->Scale));
+        snprintf(Text + Len, sizeof(Text) - Len, " mass_scale=\"%.7g\" length_scale=\"%.7g\"", double(Asset->MassScale), double(Asset->LengthScale));
+        const INT D = MeXMLOutputOpenElement(Output, Depth, Text);
+
+        TArray<MeFGeometry*> Geometries;
+        Geometries.AddZeroed(Asset->GeometryCount);
+        GetSortedByName(Asset->Geometries, Geometries.GetData(), Asset->GeometryCount);
+        for (INT i = 0; i < Asset->GeometryCount; i++)
+            WriteGeometry(Output, D, Geometries[i]);
+
+        TArray<MeFModel*> Models;
+        Models.AddZeroed(Asset->ModelCount);
+        GetSortedByName(Asset->Models, Models.GetData(), Asset->ModelCount);
+        for (INT i = 0; i < Asset->ModelCount; i++)
+            WriteModel(Output, D, Models[i]);
+
+        TArray<MeFPart*> Parts;
+        Parts.AddZeroed(Asset->PartCount);
+        MeFAssetGetPartsSortedByName(Asset, Parts.GetData());
+        for (INT i = 0; i < Asset->PartCount; i++)
+            WritePart(Output, D, Parts[i]);
+        for (INT i = 0; i < Asset->PartCount; i++)
+        {
+            for (INT j = i + 1; j < Asset->PartCount; j++)
+            {
+                if (MeFPartIsCollisionEnabled(Parts[i], Parts[j]))
+                    continue;
+                snprintf(Text, sizeof(Text), "NO_COLLISION part1=\"%s\" part2=\"%s\"", Parts[i]->Name, Parts[j]->Name);
+                MeXMLOutputOpenElement(Output, D, Text);
+            }
+        }
+
+        TArray<MeFJoint*> Joints;
+        Joints.AddZeroed(Asset->JointCount);
+        GetSortedByName(Asset->Joints, Joints.GetData(), Asset->JointCount);
+        for (INT i = 0; i < Asset->JointCount; i++)
+            WriteJoint(Output, D, Joints[i]);
+        return D;
     }
 }
 

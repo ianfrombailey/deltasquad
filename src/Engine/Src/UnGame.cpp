@@ -4,6 +4,8 @@
 #include "UnEngineGlobals.h"
 
 void KInitGameKarma();
+void KTermGameKarma();
+void KSetGameEnding();
 void KTermActorDynamics(AActor* Actor);
 
 FEngineStats GEngineStats;
@@ -147,6 +149,29 @@ namespace
 // ---------------------------------------------------------------------------------------------- game engine
 
 // 0x0012227e. without a client (the SERVER parameter) there is no viewport, sound or entry map.
+void UGameEngine::Destroy()
+{
+    if (GLevel)
+    {
+        if (bAutoSaveStats)
+        {
+            const FString Position(TEXT(",,,,"));
+            const FString Label(TEXT("ENDLEVEL"));
+            const FString MapName(GLevel->GetOutermostPackage()->GetName());
+            // GStats.SaveStatsToFile(MapName, Label, Position)
+            NOT_DECOMPILED(0x000606cb);
+        }
+        GStats.SaveHistoryToFile(FString(GLevel->GetOutermostPackage()->GetName()), FString(TEXT("ENDGAME")));
+    }
+    if (GPendingLevel)
+        CancelPending();
+    GLevel = nullptr;
+    GLog->Logf(NAME_Exit, TEXT("Game engine shut down"));
+    KSetGameEnding();
+    KTermGameKarma();
+    Super::Destroy();
+}
+
 void UGameEngine::Init()
 {
     Super::Init();

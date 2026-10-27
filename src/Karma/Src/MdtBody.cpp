@@ -89,8 +89,8 @@ void MdtBodyReset(MdtBody* Body)
     Body->InvMass = 1.f / World->MassScale;
     for (INT i = 0; i < 4; i++)
     {
-        Body->Unknown10[i] = 0.f;
-        Body->Unknown20[i] = 0.f;
+        Body->Force[i] = 0.f;
+        Body->Torque[i] = 0.f;
         for (INT Row = 0; Row < 3; Row++)
         {
             Body->InvInertia[Row][i] = 0.f;
@@ -99,8 +99,8 @@ void MdtBodyReset(MdtBody* Body)
         Body->LinearVelocity[i] = 0.f;
         Body->AngularVelocity[i] = 0.f;
         Body->Quaternion[i] = 0.f;
-        Body->UnknownC0[i] = 0.f;
-        Body->UnknownD0[i] = 0.f;
+        Body->Acceleration[i] = 0.f;
+        Body->AngularAcceleration[i] = 0.f;
         Body->FastSpinAxis[i] = 0.f;
         Body->Impulse[i] = 0.f;
         Body->AngularImpulse[i] = 0.f;
@@ -134,7 +134,7 @@ void MdtBodyReset(MdtBody* Body)
     Body->EnabledFlags = 0;
     Body->LinearDamping = 0.f;
     Body->AngularDamping = 0.f;
-    Body->Unknown230 = 0;
+    Body->AliveTime = 0.f;
     Body->UserData = nullptr;
     Body->Unknown238 = FLT_MAX;
 }
@@ -179,7 +179,7 @@ void MdtBodyEnable(MdtBody* Body)
         if (Body->World->BodyEnableCB)
             Body->World->BodyEnableCB(Body);
     }
-    Body->Unknown230 = 0;
+    Body->AliveTime = 0.f;
     Body->EnabledFlags &= ~4;
 }
 
@@ -190,7 +190,7 @@ void MdtBodyDisable(MdtBody* Body)
         return;
     MeDictDelete(&Body->World->EnabledBodies, &Body->EnabledNode);
     Body->EnabledFlags &= ~5;
-    Body->Unknown230 = 0;
+    Body->AliveTime = 0.f;
     Body->Unknown1E0 = -1;
     Body->World->EnabledBodyCount--;
     if (Body->World->BodyDisableCB)
@@ -223,12 +223,29 @@ FLOAT* MdtBodyGetTransformPtr(MdtBody* Body)
     return Body->TM;
 }
 
+// 0x00185a60. w first.
+void MdtBodyGetQuaternion(MdtBody* Body, FLOAT* Q)
+{
+    Q[0] = Body->Quaternion[0];
+    Q[1] = Body->Quaternion[1];
+    Q[2] = Body->Quaternion[2];
+    Q[3] = Body->Quaternion[3];
+}
+
 // 0x00185a90
 void MdtBodyGetLinearVelocity(MdtBody* Body, FLOAT* Velocity)
 {
     Velocity[0] = Body->LinearVelocity[0];
     Velocity[1] = Body->LinearVelocity[1];
     Velocity[2] = Body->LinearVelocity[2];
+}
+
+// 0x00185ad0
+void MdtBodyGetAngularVelocity(MdtBody* Body, FLOAT* Velocity)
+{
+    Velocity[0] = Body->AngularVelocity[0];
+    Velocity[1] = Body->AngularVelocity[1];
+    Velocity[2] = Body->AngularVelocity[2];
 }
 
 // 0x00185ac0
@@ -360,6 +377,28 @@ void MdtBodySetLinearVelocity(MdtBody* Body, FLOAT X, FLOAT Y, FLOAT Z)
     Body->LinearVelocity[2] = Z;
 }
 
+// 0x00185a00
+FLOAT MdtBodyGetMass(MdtBody* Body)
+{
+    return Body->Mass;
+}
+
+// 0x00186350
+void MdtBodyAddForce(MdtBody* Body, FLOAT X, FLOAT Y, FLOAT Z)
+{
+    Body->Force[0] = X + Body->Force[0];
+    Body->Force[1] = Y + Body->Force[1];
+    Body->Force[2] = Z + Body->Force[2];
+}
+
+// 0x00186380
+void MdtBodyAddTorque(MdtBody* Body, FLOAT X, FLOAT Y, FLOAT Z)
+{
+    Body->Torque[0] = X + Body->Torque[0];
+    Body->Torque[1] = Y + Body->Torque[1];
+    Body->Torque[2] = Z + Body->Torque[2];
+}
+
 // 0x00185dc0
 void MdtBodySetAngularVelocity(MdtBody* Body, FLOAT X, FLOAT Y, FLOAT Z)
 {
@@ -375,6 +414,20 @@ void MdtBodyAddImpulse(MdtBody* Body, FLOAT X, FLOAT Y, FLOAT Z)
     Body->Impulse[0] += X;
     Body->Impulse[1] += Y;
     Body->Impulse[2] += Z;
+}
+
+// 0x00186400. the impulse also turns the body about its centre of mass.
+void MdtBodyAddImpulseAtPosition(MdtBody* Body, FLOAT X, FLOAT Y, FLOAT Z, FLOAT PX, FLOAT PY, FLOAT PZ)
+{
+    FLOAT Com[3];
+    MdtBodyGetCenterOfMassPosition(Body, Com);
+    Body->HasImpulse = 1;
+    Body->Impulse[0] += X;
+    Body->Impulse[1] += Y;
+    Body->Impulse[2] += Z;
+    Body->AngularImpulse[0] += (PY - Com[1]) * Z - (PZ - Com[2]) * Y;
+    Body->AngularImpulse[1] += (PZ - Com[2]) * X - (PX - Com[0]) * Z;
+    Body->AngularImpulse[2] += (PX - Com[0]) * Y - (PY - Com[1]) * X;
 }
 
 // 0x00185e30

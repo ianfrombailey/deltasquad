@@ -26,6 +26,8 @@ public:
 
     void Init(INT BytesToAllocate, INT InMaxItems, void* Start = nullptr, INT SegSize = 0);
     void CheckState();
+    // 0x00183899. frees the items, and the cached memory too when FreeMemory is set.
+    void Exit(UBOOL FreeMemory);
     // 0x00183650. clears the per-frame counters, ages the cost of items unused since the last tick and
     // advances the clock.
     void Tick();

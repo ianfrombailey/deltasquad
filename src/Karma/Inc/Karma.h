@@ -102,6 +102,7 @@ MeMessageFn MeSetWarningHandler(MeMessageFn Fn);
 MeMessageFn MeSetFatalHandler(MeMessageFn Fn);
 MeMessageFn MeSetDebugHandler(MeMessageFn Fn);
 
+void MeInfo(INT Level, const char* Fmt, ...);
 void MeWarning(INT Level, const char* Fmt, ...);
 void MeFatalError(INT Level, const char* Fmt, ...);
 
@@ -118,8 +119,10 @@ struct McdGeometryType
     void  (*MaximumPoint)(void* Geometry, void* Direction, void* Point);
     SWORD (*GetMassProperties)(void* Geometry, void* Unknown1, void* Unknown2, void* Unknown3);
     INT   Unknown14;
-    void  (*DebugDraw)(void* Geometry, void* Unknown1, void* Unknown2);
-    void  (*Unknown1C)();
+    // draws the geometry at the transform in a colour whose second to fourth floats are red, green and blue
+    void  (*DebugDraw)(void* Geometry, void* TM, void* Color);
+    // where the segment from P0 to P1 first meets the model (name invented)
+    INT   (*LineSegIntersect)(struct McdModel* Model, const FLOAT* P0, const FLOAT* P1, struct McdLineSegResult* Result);
     const char* Name;
     UBOOL Registered;
 };
@@ -128,6 +131,13 @@ struct McdGeometryType
 struct McdModelPair;
 struct McdIntersectResult;
 
+// how long the pair can move at their velocities before touching
+struct McdSafeTimeResult
+{
+    McdModelPair* Pair;
+    FLOAT         Time;
+};
+
 struct McdInteraction
 {
     // called when a pair of models of these types starts and stops being tracked
@@ -135,7 +145,8 @@ struct McdInteraction
     void (*Goodbye)(McdModelPair* Pair);
     // finds the contacts between the pair's models
     INT  (*Intersect)(McdModelPair* Pair, McdIntersectResult* Result);
-    void (*UnknownC)();
+    // how long the pair can move before touching, up to MaxTime
+    INT  (*SafeTime)(McdModelPair* Pair, FLOAT MaxTime, McdSafeTimeResult* Result);
     UBOOL Swapped;
     // the contacts found are culled down to what the pair asks for
     UBOOL Cull;
@@ -183,7 +194,8 @@ void          McdTerm(McdFramework* Framework);
 void McdGeometryRegisterType(McdFramework* Framework, SWORD TypeId, const char* Name, void (*Destroy)(void*),
     void (*GetAABB)(void*, void*, void*), void (*GetBSphere)(void*, void*, void*), void (*MaximumPoint)(void*, void*, void*),
     SWORD (*GetMassProperties)(void*, void*, void*, void*), void (*DebugDraw)(void*, void*, void*));
-void McdFrameworkSetTypeFunction(McdFramework* Framework, INT TypeId, void (*Fn)());
+void McdFrameworkSetLineSegIntersect(McdFramework* Framework, INT TypeId,
+    INT (*Fn)(struct McdModel* Model, const FLOAT* P0, const FLOAT* P1, struct McdLineSegResult* Result));
 void McdFrameworkSetInteraction(McdFramework* Framework, INT TypeA, INT TypeB, const McdInteraction* Interaction);
 void McdFrameworkAddHook(McdFramework* Framework, void (*Fn)());
 McdInteraction* McdFrameworkGetInteraction(McdFramework* Framework, INT TypeA, INT TypeB);
@@ -219,6 +231,21 @@ struct McdModelPairContainer
 McdModelPairContainer* McdModelPairContainerCreate(INT Size);
 void  McdModelPairContainerDestroy(McdModelPairContainer* Container);
 void  McdModelPairContainerReset(McdModelPairContainer* Container);
+void  McdModelPairContainerRemovePair(McdModelPairContainer* Container, McdModelPair** Slot);
+
+// a binary heap of pointers with the item Less puts first on top (name invented)
+struct McdHeap
+{
+    // the items, 1-based in the original
+    void** Data;
+    INT    Max;
+    INT    Count;
+    INT    (*Less)(const void* A, const void* B);
+};
+
+void  McdHeapInit(McdHeap* Heap, void** Memory, INT Max, INT (*Less)(const void* A, const void* B));
+UBOOL McdHeapPush(McdHeap* Heap, void* Item);
+void* McdHeapPop(McdHeap* Heap);
 INT   McdModelPairContainerGetHelloCount(McdModelPairContainer* Container);
 INT   McdModelPairContainerGetStayingCount(McdModelPairContainer* Container);
 UBOOL McdModelPairContainerInsertStayingPair(McdModelPairContainer* Container, McdModelPair* Pair);
@@ -233,13 +260,34 @@ struct MeFile
     INT   Type;
     FILE* Handle;
     BYTE* Buffer;
-    INT   Unknown10;
-    INT   Unknown14;
+    // a full buffer doubles when set, else grows by what is written (names invented)
+    UBOOL GrowByDoubling;
+    DWORD Capacity;
     DWORD Size;
     DWORD Pos;
 };
 
 DWORD MeFileRead(void* Dest, DWORD ElementSize, DWORD Count, MeFile* File);
+DWORD MeFileWrite(const void* Src, DWORD ElementSize, DWORD Count, MeFile* File);
+
+// an open element of the xml writer; State is 2 when new, 0 once it has children, 1 once it has a value
+struct MeXMLOutputTag
+{
+    char*           Name;
+    INT             State;
+    MeXMLOutputTag* Next;
+};
+
+// writes xml with tab indents (names invented)
+struct MeXMLOutput
+{
+    MeFile*         File;
+    INT             Depth;
+    MeXMLOutputTag* Stack;
+};
+
+INT  MeXMLOutputOpenElement(MeXMLOutput* Output, INT Depth, const char* Fmt, ...);
+void MeXMLOutputWriteValue(MeXMLOutput* Output, const char* Fmt, ...);
 void  MeFileDestroy(MeFile* File);
 
 // ---------------------------------------------------------------------------------------------- xml
@@ -402,8 +450,10 @@ struct MeIDPool
 };
 
 MeIDPool* MeIDPoolCreate();
+void      MeIDPoolDestroy(MeIDPool* Pool);
 INT       MeIDPoolRequestID(MeIDPool* Pool);
 void      MeIDPoolReset(MeIDPool* Pool);
+void      MeIDPoolReturnID(MeIDPool* Pool, INT Id);
 
 // a shape inside a geometry
 struct MeFPrimitive
@@ -515,6 +565,7 @@ void* MeHashInsert(const void* Key, void* Data, MeHash* Hash);
 void* MeHashLookup(const void* Key, MeHash* Hash);
 
 MeFAsset*     MeFAssetCreate(const char* Id, INT AssetId);
+void          MeFAssetDestroy(MeFAsset* Asset);
 void          MeFAssetInsertGeometry(MeFAsset* Asset, MeFGeometry* Geometry);
 void          MeFAssetInsertModel(MeFAsset* Asset, MeFModel* Model);
 void          MeFAssetInsertPart(MeFAsset* Asset, MeFPart* Part);
@@ -587,6 +638,7 @@ struct MeAssetDB
 };
 
 MeAssetDB* MeAssetDBCreate();
+void       MeAssetDBDestroy(MeAssetDB* DB);
 void       MeAssetDBInsertAsset(MeAssetDB* DB, MeFAsset* Asset);
 void       MeAssetDBRemoveAsset(MeFAsset* Asset);
 INT        MeAssetDBGetAssetCount(MeAssetDB* DB);
@@ -603,6 +655,7 @@ struct MeAssetFactory
 
 MeAssetFactory* MeAssetFactoryCreate(McdFramework* Framework);
 void            MeAssetFactoryDestroy(MeAssetFactory* Factory);
+INT             MeAssetFactoryGetGeometryCount(MeAssetFactory* Factory);
 // the collision geometry of an asset's geometry: an aggregate of its primitives
 McdGeometry*    McdGMCreateGeometry(MeAssetFactory* Factory, MeFGeometry* Geometry, const char* AssetId);
 void            McdGMDestroyGeometry(MeAssetFactory* Factory, McdGeometry* Geometry);
@@ -613,6 +666,8 @@ typedef MeFAssetNode* MeFAssetIterator;
 void*        MeFAssetIteratorGetNext(MeFAssetIterator* It);
 void         MeFAssetGetGeometryIterator(MeFAsset* Asset, MeFAssetIterator* It);
 void         MeFAssetGetJointIterator(MeFAsset* Asset, MeFAssetIterator* It);
+void         MeFAssetGetPartIterator(MeFAsset* Asset, MeFAssetIterator* It);
+void         MeFPartEnableAllCollisions(struct MeFPart* Part);
 INT          MeFAssetGetPartCount(MeFAsset* Asset);
 INT          MeFAssetGetJointCount(MeFAsset* Asset);
 void         MeFAssetGetPartsSortedByName(MeFAsset* Asset, MeFPart** Parts);
@@ -650,7 +705,7 @@ struct MeAssetDBXMLFormat
     const char*    Version;
     MeXMLElementFn ReadKarma;
     MeFAsset*      (*CreateAsset)(MeAssetDB* DB, void* Unknown, MeXMLNode* Node);
-    void*          (*WriteAsset)(void* Output, MeFAsset* Asset, void* Unknown);
+    INT            (*WriteAsset)(MeXMLOutput* Output, MeFAsset* Asset, INT Depth);
 };
 
 extern MeAssetDBXMLFormat MeAssetDBXML;
@@ -759,6 +814,8 @@ INT  MeVector3MaxAbsAxis(const FLOAT* V);
 void MeQuaternionFromTM(FLOAT* Q, const FLOAT* TM);
 // sets the rotation of TM from a unit quaternion, w first
 void MeQuaternionToTM(FLOAT* TM, const FLOAT* Q);
+// turns Q about the unit Axis by Angle (name invented)
+void MeQuaternionFiniteRotation(FLOAT* Q, const FLOAT* Axis, FLOAT Angle);
 
 // ---------------------------------------------------------------------------------------------- dictionaries
 
@@ -789,6 +846,10 @@ struct MeDict
 void MeDictInit(MeDict* Dict, DWORD MaxCount, INT (*Compare)(const void* A, const void* B));
 void MeDictAllowDupes(MeDict* Dict);
 void MeDictNodeInit(MeDictNode* Node, void* Data);
+// null AllocNode or FreeNode picks the default, which uses MeMemory
+void MeDictSetAllocator(MeDict* Dict, MeDictNode* (*AllocNode)(void* Context), void (*FreeNode)(MeDictNode* Node, void* Context),
+    void* Context);
+MeDictNode* MeDictLookup(MeDict* Dict, const void* Key);
 void MeDictInsert(MeDict* Dict, MeDictNode* Node, const void* Key);
 MeDictNode* MeDictDelete(MeDict* Dict, MeDictNode* Node);
 MeDictNode* MeDictFirst(MeDict* Dict);
@@ -810,6 +871,7 @@ struct MeChunk
 };
 
 void  MeChunkInit(MeChunk* Chunk, INT Alignment);
+void  MeChunkTerm(MeChunk* Chunk);
 void* MeChunkGetMem(MeChunk* Chunk, INT Size);
 void  MeChunkPutMem(MeChunk* Chunk, void* Mem);
 
@@ -854,6 +916,34 @@ void MdtContactParamsSetPrimarySlip(MdtContactParams* Params, FLOAT Slip);
 void MdtContactParamsSetSecondarySlip(MdtContactParams* Params, FLOAT Slip);
 void MdtContactParamsSetSlip(MdtContactParams* Params, FLOAT Slip);
 
+// the solver's settings (the first four names are from Karma's input dump; the rest are invented)
+struct MdtKeaParameters
+{
+    FLOAT       StepSize;
+    FLOAT       Epsilon;
+    FLOAT       Gamma;
+    INT         MaxIterations;
+    // how far past zero a clamped row's velocity may go before the row is freed
+    FLOAT       Tolerance;
+    // the solver's scratch memory for one partition
+    void*       MemoryPool;
+    INT         MemoryPoolSize;
+    INT         Unknown1C;
+    // writes the solver's input to DumpFile when DumpFrame equals Frame
+    UBOOL       DumpInput;
+    const char* DumpFile;
+    INT         Unknown28;
+    INT         Unknown2C;
+    // also marks each partition in the dump
+    UBOOL       DumpPartitions;
+    INT         Unknown34;
+    INT         Unknown38;
+    INT         Unknown3C;
+    INT         DumpFrame;
+    INT         Frame;
+    INT         Unknown48;
+};
+
 typedef void (*MdtBodyCB)(void* Body);
 
 // the dynamics of a level. its bodies and constraints come from fixed pools.
@@ -878,55 +968,55 @@ struct MdtWorld
     MeChunk     Unknown14C;
     FLOAT       Gravity[3];
     INT         Unknown170;
-    INT         Unknown174;
-    INT         Unknown178;
+    // when set, each step counts its partitions by blocks of four rows (names invented)
+    INT*        RowHistogram;
+    INT         RowHistogramSize;
     FLOAT       LengthScale;
     FLOAT       MassScale;
     // mass over length cubed
     FLOAT       DensityScale;
     FLOAT       Gamma;
-    FLOAT       Unknown18C;
+    // the shortest step safe time may cut a partition's step to (name invented)
+    FLOAT       MinSafeTime;
     UBOOL       AutoDisable;
     FLOAT       AutoDisableVelocityThreshold;
     FLOAT       AutoDisableAngularVelocityThreshold;
     FLOAT       AutoDisableAccelerationThreshold;
     FLOAT       AutoDisableAngularAccelerationThreshold;
     FLOAT       AutoDisableAliveWindow;
-    INT         Unknown1A8;
-    INT         Unknown1AC;
-    FLOAT       Unknown1B0;
-    FLOAT       Unknown1B4;
-    FLOAT       Unknown1B8;
-    FLOAT       Unknown1BC;
-    FLOAT       Unknown1C0;
-    FLOAT       Unknown1C4;
+    // a partition with more rows than this is split up (name invented)
+    INT         MaxPartitionRows;
+    // how the splitter ranks a partition's constraints, highest first: a contact group, one with the world, each
+    // row, the mean penetration and normal speed of its contacts, and having a body that is awake. below the
+    // friction share of contacts it drops frictionless contacts before friction. (names invented)
+    FLOAT       SplitFrictionShare;
+    FLOAT       SplitGroupPriority;
+    FLOAT       SplitWorldPriority;
+    FLOAT       SplitRowPriority;
+    FLOAT       SplitPenetrationPriority;
+    FLOAT       SplitVelocityPriority;
+    FLOAT       SplitAwakePriority;
     INT         Unknown1C8;
     MdtBodyCB   BodyEnableCB;
     MdtBodyCB   BodyDisableCB;
     // called with a contact group when it is destroyed
     void        (*ContactGroupDestroyCB)(struct MdtContactGroup* Group);
     const char* Unknown1D8;
-    INT         Unknown1DC;
-    FLOAT       Epsilon;
-    FLOAT       Unknown1E4;
-    INT         Unknown1E8;
-    FLOAT       Unknown1EC;
-    INT         Unknown1F0[2];
-    INT         Unknown1F8;
-    INT         Unknown1FC;
-    INT         Unknown200;
-    INT         Unknown204;
-    INT         Unknown208;
-    INT         Unknown20C;
-    INT         Unknown210;
-    INT         Unknown214;
-    INT         Unknown218[4];
-    void        (*Unknown228)(void* Unknown1, void* Bodies, INT Count);
+    MdtKeaParameters KeaParameters;
+    // called when a step fails
+    void        (*SimErrorCallBack)(struct MdtKeaConstraints* Constraints, struct MdtBody* const* Bodies, INT Count);
     UBOOL       Unknown22C;
     INT         Unknown230;
 };
 
 MdtWorld* MdtWorldCreate(INT MaxBodies, INT MaxConstraints, FLOAT LengthScale, FLOAT MassScale);
+void MdtWorldDestroy(MdtWorld* World);
+INT MdtWorldGetTotalBodies(MdtWorld* World);
+INT MdtWorldGetEnabledBodies(MdtWorld* World);
+INT MdtWorldGetTotalConstraints(MdtWorld* World);
+INT MdtWorldGetEnabledConstraints(MdtWorld* World);
+struct MdtBody* MdtWorldGetFirstBody(MdtWorld* World);
+void MdtWorldForAllConstraints(MdtWorld* World, void (*Fn)(struct MdtConstraint* Constraint, void* Context), void* Context);
 void MdtWorldSetEpsilon(MdtWorld* World, FLOAT Epsilon);
 FLOAT MdtWorldGetEpsilon(MdtWorld* World);
 void MdtWorldSetAutoDisable(MdtWorld* World, UBOOL AutoDisable);
@@ -947,10 +1037,12 @@ struct MdtBody
     INT          Tag;
     INT          Unknown4;
     FLOAT        InvMass;
-    // 1 uses the fast spin axis; 4 and 8 are set and cleared by name only (MdtBodySetFlag4 and so on)
+    // 1 uses the fast spin axis, 2 marks a body with constraints for the solver, 4 uses the full inertia tensor
+    // (bKNonSphericalInertia; without it the solver uses the largest diagonal entry), 8 adds the gyroscopic torque
     DWORD        Flags;
-    FLOAT        Unknown10[4];
-    FLOAT        Unknown20[4];
+    // the force and torque to apply this step (names from Karma's input dump)
+    FLOAT        Force[4];
+    FLOAT        Torque[4];
     // rows of three with a pad
     FLOAT        InvInertia[3][4];
     FLOAT        Inertia[3][4];
@@ -958,8 +1050,9 @@ struct MdtBody
     FLOAT        LinearVelocity[4];
     FLOAT        AngularVelocity[4];
     FLOAT        Quaternion[4];
-    FLOAT        UnknownC0[4];
-    FLOAT        UnknownD0[4];
+    // the last step's accelerations (names invented)
+    FLOAT        Acceleration[4];
+    FLOAT        AngularAcceleration[4];
     FLOAT        FastSpinAxis[4];
     // the transform of the center of mass
     FLOAT        ComTM[16];
@@ -989,10 +1082,12 @@ struct MdtBody
     FLOAT        AngularDamping;
     // the constraints on this body
     MeDict       Constraints;
-    // reset whenever the body is enabled or disabled
-    INT          Unknown230;
+    // the time the body has been stepped since it was last enabled or disabled (name invented)
+    FLOAT        AliveTime;
     McdModel*    Model;
     FLOAT        Unknown238;
+    // the group the partition splitter put the body in (name invented)
+    INT          SplitGroup;
 };
 
 MdtBody* MdtBodyCreate(MdtWorld* World);
@@ -1016,10 +1111,16 @@ void     MdtBodySetAngularVelocityDamping(MdtBody* Body, FLOAT Damping);
 void     MdtBodySetFastSpinAxis(MdtBody* Body, FLOAT X, FLOAT Y, FLOAT Z);
 void     MdtBodyGetPosition(MdtBody* Body, FLOAT* Pos);
 void     MdtBodyGetLinearVelocity(MdtBody* Body, FLOAT* Velocity);
+void     MdtBodyGetAngularVelocity(MdtBody* Body, FLOAT* Velocity);
+void     MdtBodyGetQuaternion(MdtBody* Body, FLOAT* Q);
+void     MdtBodyAddImpulseAtPosition(MdtBody* Body, FLOAT X, FLOAT Y, FLOAT Z, FLOAT PX, FLOAT PY, FLOAT PZ);
 void     MdtBodyGetVelocityAtPoint(MdtBody* Body, const FLOAT* Point, FLOAT* Velocity);
 void     MdtBodySetPosition(MdtBody* Body, FLOAT X, FLOAT Y, FLOAT Z);
 void     MdtBodySetQuaternion(MdtBody* Body, FLOAT W, FLOAT X, FLOAT Y, FLOAT Z);
 void     MdtBodySetLinearVelocity(MdtBody* Body, FLOAT X, FLOAT Y, FLOAT Z);
+FLOAT    MdtBodyGetMass(MdtBody* Body);
+void     MdtBodyAddForce(MdtBody* Body, FLOAT X, FLOAT Y, FLOAT Z);
+void     MdtBodyAddTorque(MdtBody* Body, FLOAT X, FLOAT Y, FLOAT Z);
 void     MdtBodyAddImpulse(MdtBody* Body, FLOAT X, FLOAT Y, FLOAT Z);
 void     MdtBodySetAngularVelocity(MdtBody* Body, FLOAT X, FLOAT Y, FLOAT Z);
 void     MdtBodySetFlag4(MdtBody* Body);
@@ -1036,6 +1137,44 @@ void MdtConvertPositionVector(MdtBody* From, const FLOAT* V, MdtBody* To, FLOAT*
 void MdtConvertPoint(MdtBody* From, const FLOAT* V, MdtBody* To, FLOAT* Out);
 
 // what every constraint starts with. the type decides what follows.
+struct MdtConstraint;
+
+// the solver's input: each constraint's rows of jacobian with their targets and limits. names from Karma's input dump.
+struct MdtKeaConstraints
+{
+    INT    NumPartitions;
+    INT    MaxPartitions;
+    INT*   NumRowsExcPaddingPartition;
+    INT*   NumRowsIncPaddingPartition;
+    INT*   NumConstraintsPartition;
+    // the next constraint's first row in Jstore
+    INT    NumRowsIncPadding;
+    // the next constraint's first entry in the per row arrays
+    INT    NumRowsExcPadding;
+    INT    MaxRowsIncPadding;
+    INT    Unknown20;
+    INT    NumConstraints;
+    INT    MaxConstraints;
+    // blocks of four rows: each of a row's 12 entries (body 1 linear and angular, then body 2) holds the four rows'
+    // values side by side
+    FLOAT* Jstore;
+    // per row: the error to remove, the velocity to reach, the force limits, and the slip and softness
+    FLOAT* Xi;
+    FLOAT* C;
+    FLOAT* Lo;
+    FLOAT* Hi;
+    // per row: the force the solver found (name invented)
+    FLOAT* Lambda;
+    // four vectors per constraint, cleared as it is added (name invented)
+    FLOAT* Forces;
+    FLOAT* SlipFactor;
+    FLOAT* XGamma;
+    // per constraint: its row count, its first row, and its two body slots
+    INT*   Jsize;
+    INT*   Jofs;
+    INT*   Jbody;
+};
+
 struct MdtConstraint
 {
     MdtWorld*   World;
@@ -1049,20 +1188,21 @@ struct MdtConstraint
     MdtBody*    Body[2];
     // 1 while enabled
     DWORD       Flags;
-    // adds the constraint's rows for the solver
-    void        (*AddRows)(void* Unknown1, MdtConstraint* Constraint, void* Unknown2);
+    // adds the constraint's rows for the solver. Transforms holds a 4x4 transform per body slot; the bodies' heads
+    // are the solver's body records.
+    void        (*AddRows)(MdtKeaConstraints* Constraints, MdtConstraint* Constraint, const FLOAT* Transforms,
+                    struct MdtBody* const* Bodies, const MdtKeaParameters* Parameters);
     INT         MaxRows;
-    // the force the solver applied to each body last step
+    // the force and torque the solver applied to each body last step
     FLOAT       Force[2][4];
-    FLOAT       Unknown88[4];
-    FLOAT       Unknown98[4];
+    FLOAT       Torque[2][4];
     void        (*SetBodies)(MdtConstraint* Constraint, MdtBody* Body1, MdtBody* Body2);
     void        (*SetAxis)(MdtConstraint* Constraint, FLOAT X, FLOAT Y, FLOAT Z);
     // 0 ball and socket, 1 hinge, 5 has a world callback when destroyed, 6 fixed path, 7 rpro, 9 skeletal,
     // 12 angular, 15 cone limit
     INT         Type;
-    INT         UnknownB4;
-    INT         UnknownB8;
+    // each body's slot in the step's body list, -1 for the world
+    INT         BodyIndex[2];
     // a frame for each body in that body's own frame: primary, orthogonal and their cross, then the position
     struct
     {
@@ -1073,7 +1213,10 @@ struct MdtConstraint
     }           Frame[2];
     FLOAT       Unknown13C[3];
     FLOAT       Unknown148[3];
-    INT         Unknown154[3];
+    // while a partition is split: the group the constraint went to, the rows it was given and its rank (names invented)
+    INT         SplitGroup;
+    INT         SplitRows;
+    FLOAT       SplitPriority;
 };
 
 // one end of a limit
@@ -1091,17 +1234,22 @@ struct MdtLimit
     UBOOL          Limited;
     // the limit has something to do: limited, motorized or Unknown1C
     UBOOL          Active;
-    // KInitSkeletonKarma sets this on every hinge
-    INT            Unknown8;
-    INT            UnknownC;
-    INT            Unknown10;
-    INT            Unknown14;
-    INT            Unknown18;
-    INT            Unknown1C;
-    INT            Unknown20;
-    INT            Unknown24;
-    INT            Unknown28;
-    FLOAT          Unknown2C;
+    // set once PositionOffset has taken the first position; KInitSkeletonKarma sets it on every hinge (names invented)
+    UBOOL          OffsetSet;
+    // set while a stop's bounce is too small to use, so the stop holds the overshoot instead
+    UBOOL          UnknownC;
+    // how far past a stop the position is, 0 within them
+    FLOAT          Overshoot;
+    FLOAT          Position;
+    // the position Unknown1C holds the joint at
+    FLOAT          Unknown18;
+    UBOOL          Unknown1C;
+    FLOAT          PreviousPosition;
+    // added to the position before it is tested against the stops
+    FLOAT          PositionOffset;
+    FLOAT          Velocity;
+    // a stop at least this stiff is rigid, with restitution; a softer one is a spring
+    FLOAT          StiffnessThreshold;
     MdtSingleLimit Lower;
     MdtSingleLimit Upper;
     UBOOL          Motorized;
@@ -1115,6 +1263,12 @@ MdtSingleLimit* MdtLimitGetUpperLimit(MdtLimit* Limit);
 void            MdtLimitSetLimited(MdtLimit* Limit, UBOOL Limited);
 void            MdtLimitSetLimitedForceMotor(MdtLimit* Limit, FLOAT DesiredVelocity, FLOAT MaxForce);
 void            MdtLimitActivateMotor(MdtLimit* Limit, UBOOL Motorized);
+// the position plus the offset
+FLOAT           MdtLimitGetPosition(MdtLimit* Limit);
+// sets Active, kept on while anything still needs it (name invented)
+void            MdtLimitActivate(MdtLimit* Limit, UBOOL Active);
+// a motor towards Position: full speed outside Gap, slowing in proportion inside it (name invented)
+void            MdtLimitDriveToPosition(MdtLimit* Limit, FLOAT Position, FLOAT Gap, FLOAT MaxVelocity, FLOAT MaxForce);
 void            MdtSingleLimitSetStop(MdtSingleLimit* Limit, FLOAT Stop);
 FLOAT           MdtSingleLimitGetStop(MdtSingleLimit* Limit);
 void            MdtSingleLimitSetStiffness(MdtSingleLimit* Limit, FLOAT Stiffness);
@@ -1126,6 +1280,32 @@ struct MdtBSJoint
 };
 
 struct MdtHinge
+{
+    MdtConstraint Base;
+    MdtLimit      Limit;
+};
+
+// a wheel on body 1 (type 3; names invented): it stays on body 2's steering axis (body 2's frame primary axis, the
+// wheel's spin axis being its orthogonal one) on a spring between two limits, and can be steered, locked straight and
+// driven
+struct MdtCarWheel
+{
+    MdtConstraint Base;
+    FLOAT         SuspensionStiffness;
+    FLOAT         SuspensionDamping;
+    FLOAT         SteeringVelocity;
+    FLOAT         SteeringMaxForce;
+    FLOAT         DriveVelocity;
+    FLOAT         DriveMaxForce;
+    UBOOL         bSteeringLocked;
+    FLOAT         SuspensionHigh;
+    FLOAT         SuspensionLow;
+    FLOAT         SuspensionReference;
+    FLOAT         SuspensionSoftness;
+};
+
+// slides along the primary axis without turning (type 2), with a limit and motor along it
+struct MdtPrismatic
 {
     MdtConstraint Base;
     MdtLimit      Limit;
@@ -1154,10 +1334,11 @@ struct MdtAngular3
 struct MdtConeLimit
 {
     MdtConstraint Base;
-    FLOAT         Unknown160;
-    FLOAT         Unknown164;
-    FLOAT         Unknown168;
-    FLOAT         Unknown16C;
+    // the cone's half angle and its cosine, and the spring that holds the axes inside it (names invented)
+    FLOAT         ConeAngle;
+    FLOAT         CosConeAngle;
+    FLOAT         Stiffness;
+    FLOAT         Damping;
 };
 
 // drives the bodies to a relative position and orientation (type 7). what the fields hold is not known yet;
@@ -1165,16 +1346,32 @@ struct MdtConeLimit
 struct MdtRPROJoint
 {
     MdtConstraint Base;
-    FLOAT         Unknown160[4];
-    FLOAT         Unknown170;
-    FLOAT         Unknown174[4];
-    FLOAT         Unknown184;
+    // rotations (w first) applied to each body's orientation when their flags are set (names invented)
+    FLOAT         Rotation1[4];
+    UBOOL         bRotation1;
+    FLOAT         Rotation2[4];
+    UBOOL         bRotation2;
     FLOAT         Unknown188[3];
     FLOAT         Unknown194;
     FLOAT         Unknown198[3];
-    FLOAT         Unknown1A4[4];
-    FLOAT         Unknown1B4[3];
-    FLOAT         Unknown1C0[6];
+    // the relative orientation and angular velocity driven towards
+    FLOAT         TargetRotation[4];
+    FLOAT         TargetAngularVelocity[3];
+    // the force limits of the three angular rows, then the three linear ones; 0 drops the row
+    FLOAT         MaxForce[6];
+};
+
+// springs along and about body 2's frame axes (type 13; name invented): stiffness and damping for each linear and
+// angular axis, and the velocities they drive towards
+struct MdtSpring6
+{
+    MdtConstraint Base;
+    FLOAT         LinearStiffness[3];
+    FLOAT         LinearDamping[3];
+    FLOAT         AngularStiffness[3];
+    FLOAT         AngularDamping[3];
+    FLOAT         LinearVelocity[3];
+    FLOAT         AngularVelocity[3];
 };
 
 // a cone around the primary axis with a limited twist
@@ -1222,7 +1419,8 @@ struct MdtContactGroup
     MdtContact*   Last;
     // the bodies are in the other order from the pair's models
     UBOOL         Swapped;
-    INT           Unknown170;
+    // its contacts' forces along their normals last step (name invented)
+    FLOAT         NormalForce;
     struct McdModelPair* Pair;
 };
 
@@ -1240,12 +1438,14 @@ INT              MdtContactGroupGetCount(MdtContactGroup* Group);
 MdtContact*      MdtContactGetNext(MdtContact* Contact);
 MdtContactGroup* MdtContactGroupCreate(MdtWorld* World);
 void             MdtContactGroupReset(MdtContactGroup* Group);
+McdModelPair*    MdtContactGroupGetPair(MdtContactGroup* Group);
 MdtContact*      MdtContactGroupGetFirstContact(MdtContactGroup* Group);
 MdtContact*      MdtContactGroupGetNextContact(MdtContactGroup* Group, MdtContact* Contact);
 UBOOL            MdtContactGroupIsSwapped(MdtContactGroup* Group);
 void             MdtContactGroupSetPair(MdtContactGroup* Group, struct McdModelPair* Pair);
 MdtContact*      MdtContactGroupCreateContact(MdtContactGroup* Group);
 void             MdtContactGroupDestroyContact(MdtContactGroup* Group, MdtContact* Contact);
+void             MdtContactGroupDestroy(MdtContactGroup* Group);
 void             MdtConstraintSetSortKey(MdtConstraint* Constraint, INT Key);
 
 // what the constraint pool hands out; every type fits. the xbox entries are 0x1ec bytes.
@@ -1285,9 +1485,34 @@ void          MdtAngular3SetDamping(MdtAngular3* Joint, FLOAT Damping);
 MdtConeLimit* MdtConeLimitCreate(MdtWorld* World);
 MdtRPROJoint* MdtRPROJointCreate(MdtWorld* World);
 MdtFixedPath* MdtConstraintDCastFixedPath(MdtConstraint* Constraint);
+MdtConstraint* MdtUniversalCreate(MdtWorld* World);
+MdtConstraint* MdtConstraintDCastUniversal(MdtConstraint* Constraint);
+MdtRPROJoint* MdtConstraintDCastRPROJoint(MdtConstraint* Constraint);
+void          MdtRPROJointSetLinearMaxForce(MdtRPROJoint* Joint, FLOAT X, FLOAT Y, FLOAT Z);
+void          MdtRPROJointSetAngularMaxForce(MdtRPROJoint* Joint, FLOAT X, FLOAT Y, FLOAT Z);
+MdtConeLimit* MdtConstraintDCastConeLimit(MdtConstraint* Constraint);
+void          MdtConeLimitSetConeHalfAngle(MdtConeLimit* Joint, FLOAT Angle);
+void          MdtConeLimitSetStiffness(MdtConeLimit* Joint, FLOAT Stiffness);
+void          MdtConeLimitSetDamping(MdtConeLimit* Joint, FLOAT Damping);
+MdtAngular3*  MdtConstraintDCastAngular3(MdtConstraint* Constraint);
+MdtCarWheel*  MdtCarWheelCreate(MdtWorld* World);
+MdtCarWheel*  MdtConstraintDCastCarWheel(MdtConstraint* Constraint);
+void          MdtCarWheelSetSteeringLock(MdtCarWheel* Wheel, UBOOL bLock);
+void          MdtCarWheelSetSuspension(MdtCarWheel* Wheel, FLOAT Stiffness, FLOAT Damping, FLOAT Softness, FLOAT Low, FLOAT High,
+                  FLOAT Reference);
+MdtPrismatic* MdtPrismaticCreate(MdtWorld* World);
+MdtPrismatic* MdtConstraintDCastPrismatic(MdtConstraint* Constraint);
+MdtLimit*     MdtPrismaticGetLimit(MdtPrismatic* Joint);
+MdtSpring6*   MdtSpring6Create(MdtWorld* World);
+MdtSpring6*   MdtConstraintDCastSpring6(MdtConstraint* Constraint);
+void          MdtSpring6SetLinearStiffness(MdtSpring6* Joint, INT Axis, FLOAT Stiffness);
+void          MdtSpring6SetLinearDamping(MdtSpring6* Joint, INT Axis, FLOAT Damping);
+void          MdtSpring6SetAngularStiffness(MdtSpring6* Joint, INT Axis, FLOAT Stiffness);
+void          MdtSpring6SetAngularDamping(MdtSpring6* Joint, INT Axis, FLOAT Damping);
 void     MdtFixedPathSetVelocity(MdtFixedPath* Joint, INT Index, FLOAT X, FLOAT Y, FLOAT Z);
 void     MdtConstraintGetPosition(MdtConstraint* Constraint, FLOAT* Position);
 void     MdtConstraintGetForce(MdtConstraint* Constraint, INT Index, FLOAT* Force);
+void     MdtConstraintGetTorque(MdtConstraint* Constraint, INT Index, FLOAT* Torque);
 MdtConstraint* MdtConstraintDCastContact(MdtConstraint* Constraint);
 MdtConstraint* MdtConstraintDCastContactGroup(MdtConstraint* Constraint);
 MdtLimit*    MdtHingeGetLimit(MdtHinge* Hinge);
@@ -1304,12 +1529,19 @@ void MdtSkeletalSetTwistStiffness(MdtSkeletal* Joint, FLOAT Stiffness);
 void MdtSkeletalSetTwistDamping(MdtSkeletal* Joint, FLOAT Damping);
 
 // the bodies and constraints of a world split into groups that move independently
+// what one partition holds (names invented): its rows (padded to four), its groups' contacts and its other constraints
 struct MdtPartitionInfo
 {
-    INT Unknown0;
-    INT Unknown4;
-    INT Unknown8;
+    INT RowCount;
+    INT ContactCount;
+    INT JointCount;
 };
+
+void MdtPartitionInfoReset(MdtPartitionInfo* Info);
+void MdtPartitionInfoAddConstraint(MdtPartitionInfo* Info, MdtConstraint* Constraint);
+INT  MdtConstraintGetRowCount(MdtConstraint* Constraint);
+void MdtBodyResetForces(struct MdtBody* Body);
+void MdtBodyResetImpulses(struct MdtBody* Body);
 
 struct MdtPartitionOutput
 {
@@ -1327,12 +1559,41 @@ struct MdtPartitionOutput
     INT               NumPartitions;
     INT               MaxPartitions;
     // the info of every partition added up
-    INT               Unknown34;
-    INT               Unknown38;
-    INT               Unknown3C;
+    INT               TotalRows;
+    INT               TotalContacts;
+    INT               TotalJoints;
 };
 
 MdtPartitionOutput* MdtPartitionOutputCreateInChunk(MeChunk* Chunk, INT MaxBodies, INT MaxConstraints);
+// the xbox passes these the world's auto disable and split settings (World + 0x190); the port passes the world
+void  MdtAutoDisableLastPartition(MdtPartitionOutput* Output, const MdtWorld* World);
+void  MdtSplitLastPartition(MdtPartitionOutput* Output, const MdtWorld* World);
+UBOOL MdtBodyIsMoving(const MdtBody* Body, const MdtWorld* World);
+void  MdtContactGetRelativeVelocity(MdtContact* Contact, FLOAT* Velocity);
+
+// ---------------------------------------------------------------------------------------------- solver
+
+// room in the chunk for the rows of MaxConstraints constraints with MaxRows rows between them
+MdtKeaConstraints* MdtKeaConstraintsCreateInChunk(MeChunk* Chunk, INT MaxPartitions, INT MaxConstraints, INT MaxRows);
+void MdtKeaConstraintsReset(MdtKeaConstraints* Constraints);
+void MdtKeaConstraintsStartPartition(MdtKeaConstraints* Constraints);
+void MdtKeaConstraintsEndPartition(MdtKeaConstraints* Constraints);
+// the solver's input for partition P: the bodies' transforms and the constraints' rows. returns its row count.
+INT  MdtPackPartition(MdtPartitionOutput* Output, INT P, FLOAT StepSize, MdtWorld* World,
+         const MdtKeaParameters* Parameters, FLOAT* Transforms, MdtKeaConstraints* Constraints);
+// the scratch memory MdtKeaAddConstraintForces needs
+INT  MdtKeaMemoryRequired(const INT* NumRowsExcPaddingPartition, INT NumPartitions, INT MaxRows, INT NumBodies);
+// solves for the constraint forces and sets each body's accelerations
+void MdtKeaAddConstraintForces(MdtKeaConstraints Constraints, MdtBody* const* Bodies, FLOAT* Transforms, INT NumBodies,
+         MdtKeaParameters Parameters);
+// moves the bodies on by a step of their accelerations
+void MdtKeaIntegrateSystem(MdtBody* const* Bodies, FLOAT* Transforms, INT NumBodies, MdtKeaParameters Parameters);
+// copies the new transforms back into partition P's bodies
+void MdtUnpackBodies(const FLOAT* Transforms, INT P, MdtPartitionOutput* Output);
+// copies the solved forces back into partition P's constraints; returns how many force records it read
+INT  MdtUnpackForces(const FLOAT* Forces, INT P, MdtPartitionOutput* Output);
+// the body's transform from a centre of mass transform
+void MdtBodySetComTransform(MdtBody* Body, const FLOAT* ComTM);
 
 // ---------------------------------------------------------------------------------------------- models
 
@@ -1356,6 +1617,8 @@ void McdGeometryInstanceSetGeometry(McdGeometryInstance* Instance, McdGeometry* 
 void McdGeometryInstanceSetTransformPtr(McdGeometryInstance* Instance, FLOAT* TM);
 void McdGeometryInstanceUpdateAABB(McdGeometryInstance* Instance, void* Unknown1, void* Unknown2);
 void McdGeometryInstanceGetAABB(McdGeometryInstance* Instance, FLOAT* Min, FLOAT* Max);
+// the geometry's point furthest along Dir, from its type
+void McdGeometryInstanceMaximumPoint(McdGeometryInstance* Instance, FLOAT* Dir, FLOAT* Out);
 
 // something that collides
 struct McdModel
@@ -1364,7 +1627,7 @@ struct McdModel
     McdModel*           Prev;
     McdModel*           Next;
     // the collision space the model is in, if any
-    void*               Space;
+    struct McdSpace*    Space;
     // pointers to the velocities of the body the model follows
     FLOAT*              LinearVelocity;
     FLOAT*              AngularVelocity;
@@ -1399,16 +1662,120 @@ struct McdModelPair
 {
     McdModel* Model1;
     McdModel* Model2;
-    INT       Unknown8;
+    // where a space has the pair: 1 just started touching, 2 staying, 3 just stopped
+    INT       State;
     INT*      Request;
     INT       Unknown10;
-    INT       Unknown14;
+    // what the pair's interaction keeps between tests; convex pairs keep an McdConvexCache here
+    void*     Cache;
     // the contact group karma keeps for the pair (name invented)
     struct MdtContactGroup* ContactGroup;
 };
 
 McdModelPair* McdModelPairCreate(McdModel* Model1, McdModel* Model2);
+void          McdModelPairDestroy(McdModelPair* Pair);
 void          McdModelPairGetModels(McdModelPair* Pair, McdModel** Model1, McdModel** Model2);
+
+// ---------------------------------------------------------------------------------------------- space
+
+// the sweep and prune collision space. the game never makes one, and only the parts that models, bodies and the
+// bridge call are in the binary. all names are invented.
+struct McdSpaceLink
+{
+    McdSpaceLink* Next;
+    McdSpaceLink* Prev;
+};
+
+// one end of a model's box on one axis
+struct McdSpaceEndpoint
+{
+    McdSpaceLink Link;
+    INT          Unknown8;
+    INT          UnknownC;
+    INT          Unknown10;
+};
+
+// a model's slot in the space
+struct McdSpaceEntry
+{
+    // on the space's active list while Active
+    McdSpaceLink     Link;
+    // the slot's own index, -1 when free
+    INT              Index;
+    McdModel*        Model;
+    // the model's body is enabled, so the space moves its box
+    BYTE             Active;
+    INT              Unknown14[3];
+    McdSpaceEndpoint Ends[3][2];
+};
+
+// a pair the space tracks: in the pair hash, and on the hello or goodbye list when it just changed
+struct McdSpacePairNode
+{
+    McdSpaceLink      Link;
+    // the two models' space indices, the lower one in the top half
+    INT               Key;
+    McdModelPair*     Pair;
+    McdSpacePairNode* HashNext;
+};
+
+struct McdSpacePairHash
+{
+    McdSpacePairNode** Buckets;
+    INT                Unknown4;
+    // a power of two
+    INT                Size;
+};
+
+struct McdSpacePairManager
+{
+    // the list heads are whole nodes
+    McdSpacePairNode  Hellos;
+    McdSpacePairNode  Goodbyes;
+    McdSpacePairHash* Hash;
+    MePool*           PairPool;
+    MePool*           NodePool;
+};
+
+struct McdSpace
+{
+    INT                  Unknown0;
+    // a pair whose state is this value has a pair in the pair manager
+    BYTE                 PairedState;
+    INT                  Unknown8;
+    McdSpaceEntry*       Entries;
+    INT*                 FreeSlots;
+    // slots freed since the last BeginChanges, handed back by the next one
+    INT*                 RemovedSlots;
+    INT                  MaxModels;
+    INT                  FreeCount;
+    INT                  RemovedCount;
+    // one 4-bit state for each pair of slots, in the triangle above the diagonal. bit 2 disables the pair.
+    BYTE*                PairStates;
+    INT                  Unknown28;
+    McdSpacePairManager* Pairs;
+    INT                  Unknown30[36];
+    McdSpaceLink         ActiveList;
+    INT                  UnknownC8;
+    // models can be added, moved and removed
+    UBOOL                ChangesOpen;
+};
+
+// walks the pair hash: the bucket and the next node in it
+struct McdSpacePairIterator
+{
+    INT               Bucket;
+    McdSpacePairNode* Node;
+};
+
+UBOOL McdSpaceFreezeModel(McdModel* Model);
+UBOOL McdSpaceUnfreezeModel(McdModel* Model);
+UBOOL McdSpaceRemoveModel(McdModel* Model);
+UBOOL McdSpacePairIsEnabled(McdModel* Model1, McdModel* Model2);
+void  McdSpacePairIteratorBegin(McdSpace* Space, McdSpacePairIterator* It);
+UBOOL McdSpaceGetPairs(McdSpace* Space, McdSpacePairIterator* It, McdModelPairContainer* Pairs);
+UBOOL McdSpaceBeginChanges(McdSpace* Space);
+UBOOL McdSpaceEndChanges(McdSpace* Space);
 
 // a point where two models touch. Dims has the dimension of each model's touching feature, 2 for a face, in its low
 // and high byte.
@@ -1435,10 +1802,32 @@ struct McdIntersectResult
     void*         Data;
 };
 
+// the closest points of the segments P1 + s * D1 (D1 a unit vector, s in Lo1..Hi1) and P2 + t * D2 (t in Lo2..Hi2).
+// false for parallel segments, with the length of s the two share in Overlap.
+UBOOL McdSegmentSegmentClosest(const FLOAT* P1, const FLOAT* D1, FLOAT Lo1, FLOAT Hi1, const FLOAT* P2, const FLOAT* D2,
+    FLOAT Lo2, FLOAT Hi2, FLOAT* S, FLOAT* T, FLOAT* Overlap);
+// adds a contact to the result, and a second one Length along Direction when both are given
+void McdResultAddContact(const FLOAT* Position, const FLOAT* Normal, FLOAT Separation, INT Dims1, INT Dims2,
+    const FLOAT* Direction, FLOAT Length, const FLOAT* TM, McdIntersectResult* Result);
 INT McdContactSimplify(const FLOAT* Normal, McdContact* Contacts, INT Count, McdContact* Out, INT MaxContacts,
     UBOOL FacesFirst, FLOAT Scale);
 void          McdHello(McdModelPair* Pair);
 void          McdGoodbye(McdModelPair* Pair);
+void          McdGoodbyeEach(McdModelPairContainer* Pairs);
+INT           McdIntersect(McdModelPair* Pair, McdIntersectResult* Result);
+
+// where a segment first meets a model: Distance along it, 0 when it starts inside (normal then left as it was)
+struct McdLineSegResult
+{
+    McdModel* Model;
+    FLOAT     Position[3];
+    FLOAT     Normal[3];
+    FLOAT     Distance;
+};
+
+INT McdLineSegIntersect(McdModel* Model, const FLOAT* P0, const FLOAT* P1, McdLineSegResult* Result);
+INT (*McdGeometryGetLineSegIntersect(McdGeometry* Geometry))(McdModel*, const FLOAT*, const FLOAT*, McdLineSegResult*);
+void McdGeometryDebugDraw(McdGeometry* Geometry, const FLOAT* TM, void* Color);
 void      McdModelUpdate(McdModel* Model);
 FLOAT*       McdModelGetTransformPtr(McdModel* Model);
 McdGeometry* McdModelGetGeometry(McdModel* Model);
@@ -1449,7 +1838,7 @@ FLOAT        McdModelGetPadding(McdModel* Model);
 MdtBody*     McdModelGetBody(McdModel* Model);
 void         McdModelSetBody(McdModel* Model, MdtBody* Body);
 void         McdModelDestroy(McdModel* Model);
-void*        McdModelGetSpace(McdModel* Model);
+McdSpace*    McdModelGetSpace(McdModel* Model);
 FLOAT*       McdModelGetLinearVelocityPtr(McdModel* Model);
 void         McdModelSetLinearVelocityPtr(McdModel* Model, FLOAT* V);
 FLOAT*       McdModelGetAngularVelocityPtr(McdModel* Model);
@@ -1524,6 +1913,16 @@ INT          McdConvexHullGetVertexNeighbor(const McdConvexHull* Hull, INT Verte
 FLOAT        McdConvexHullVolumeIntegrals(const McdConvexHull* Hull, FLOAT* Moments, FLOAT* SecondMoments, FLOAT* Products);
 // the vertex furthest along Dir, climbing from Start until the distance passes Stop
 FLOAT        McdConvexMeshSupport(const McdConvexMesh* Mesh, const FLOAT* Dir, INT Start, FLOAT Stop, INT* Vertex);
+// the mesh's vertex furthest along a world direction, in world space
+void         McdConvexMeshSupportPoint(McdGeometryInstance* Instance, const FLOAT* Dir, FLOAT* Out);
+
+// convex collision: GJK and EPA between any two convex shapes, with a cache kept for each pair
+void McdConvexHello(McdModelPair* Pair);
+void McdConvexGoodbye(McdModelPair* Pair);
+INT  McdConvexIntersect(McdModelPair* Pair, McdIntersectResult* Result);
+INT  McdSphylConvexMeshIntersect(McdModelPair* Pair, McdIntersectResult* Result);
+INT  McdConvexMeshTriangleListIntersect(McdModelPair* Pair, McdIntersectResult* Result);
+void McdConvexMeshGetBSphere(void* Geometry, void* Center, void* Radius);
 void McdGeometryDecrementReferenceCount(McdGeometry* Geometry);
 
 // geometry made of others, each with its own transform
@@ -1547,6 +1946,8 @@ INT           McdAggregateAddElement(McdAggregate* Aggregate, McdGeometry* Geome
 void          McdAggregateRemoveElement(McdAggregate* Aggregate, INT Index);
 INT           McdAggregateGetElementCount(McdAggregate* Aggregate);
 McdGeometry*  McdAggregateGetElementGeometry(McdAggregate* Aggregate, INT Index);
+// the element's transform relative to the aggregate (name invented)
+FLOAT*        McdAggregateGetElementTransformPtr(McdAggregate* Aggregate, INT Index);
 
 struct McdSphere
 {
@@ -1580,6 +1981,9 @@ struct McdSphyl
 
 McdSphere*   McdSphereCreate(McdFramework* Framework, FLOAT Radius);
 FLOAT        McdSphereGetRadius(McdSphere* Sphere);
+FLOAT        McdCylinderGetHalfHeight(McdCylinder* Cylinder);
+// the box's full size along each axis
+void         McdBoxGetDimensions(McdBox* Box, FLOAT* X, FLOAT* Y, FLOAT* Z);
 McdBox*      McdBoxCreate(McdFramework* Framework, FLOAT X, FLOAT Y, FLOAT Z);
 McdCylinder* McdCylinderCreate(McdFramework* Framework, FLOAT Radius, FLOAT Height);
 McdSphyl*    McdSphylCreate(McdFramework* Framework, FLOAT Radius, FLOAT Height);
@@ -1728,14 +2132,16 @@ struct MstBridge
     INT                    MaterialCount;
     // one for each pair of materials
     MstMaterialPair*       Pairs;
-    McdModelPairContainer* Unknown0C;
+    // the pairs one collision pass works through
+    McdModelPairContainer* ModelPairs;
     MstBridgeBuffers*      Buffers;
     void*                  Unknown14;
     INT                    Unknown18;
 };
 
 MstBridge*        MstBridgeCreate(McdFramework* Framework, INT MaxMaterials);
-void              MstBridgeSetUnknown0C(MstBridge* Bridge, INT Max);
+void              MstBridgeDestroy(MstBridge* Bridge);
+void              MstBridgeSetModelPairBufferSize(MstBridge* Bridge, INT Max);
 MdtContactParams* MstBridgeGetContactParams(MstBridge* Bridge, DWORD Material1, DWORD Material2);
 void              MstBridgeSetPerContactCB(MstBridge* Bridge, DWORD Material1, DWORD Material2, MstPerContactCB Fn);
 void              MstBridgeSetPerPairCB(MstBridge* Bridge, DWORD Material1, DWORD Material2, MstPerPairCB Fn);
@@ -1743,6 +2149,8 @@ MstPerContactCB   MstBridgeGetPerContactCB(MstBridge* Bridge, DWORD Material1, D
 MstPerPairCB      MstBridgeGetPerPairCB(MstBridge* Bridge, DWORD Material1, DWORD Material2);
 MstIntersectCB    MstBridgeGetIntersectCB(MstBridge* Bridge, DWORD Material1, DWORD Material2);
 MdtContactGroup*  MstContactGroupCreate(MdtWorld* World, McdModelPair* Pair);
+void              MstBridgeUpdateContacts(MstBridge* Bridge, McdSpace* Space, MdtWorld* World);
+void              MstHandleTransitions(McdModelPairContainer* Pairs, McdSpace* Space, MdtWorld* World, MstBridge* Bridge);
 void              MstSetContact(MdtContact* DynamicContact, const McdContact* Contact, const MdtContactParams* Params, UBOOL Swapped);
 
 // ---------------------------------------------------------------------------------------------- asset instances
@@ -1768,9 +2176,10 @@ struct MeAssetInstance
 {
     MeAssetInstanceFactory* Factory;
     MdtWorld*               World;
-    void*                   Unknown8;
-    // never set by the game's creator; only read when the instance owns its parts
-    void*                   UnknownC;
+    // the game's creator sets no space
+    McdSpace*               Space;
+    // never set by the game's creator; only read for a model in a space
+    MstBridge*              Bridge;
     MeFAsset*               Asset;
     MeHash*                 Geometries;
     MeHash*                 Models;

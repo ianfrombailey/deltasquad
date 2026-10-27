@@ -71,7 +71,8 @@ namespace
         McdFramework* Framework;
         MeAssetDB*      AssetDB;
         MeAssetFactory* AssetFactory;
-        INT           Unknown15018;
+        // set by UGameEngine::Destroy; KTermGameKarma only ends karma once it is
+        UBOOL         bGameEnding;
         // the length of the current karma step
         FLOAT         TimeStep;
         // debug drawing flags toggled by KDRAW
@@ -81,7 +82,7 @@ namespace
         // toggled by KSTOP; each karma tick sets it to whether the level is not players only
         UBOOL         Unknown15028;
         // set by KSAFETIME
-        UBOOL         Unknown1502C;
+        UBOOL         UseSafeTime;
         // counts karma memory in the second stat instead of the first
         UBOOL         UseMemStat2;
         INT           Unknown15034;
@@ -313,7 +314,7 @@ void KInitGameKarma()
     KGData->MemStat.Add(KGData, 1);
     KGData->Unknown15028 = 1;
     KGData->Unknown15024 = 1;
-    KGData->Unknown1502C = 1;
+    KGData->UseSafeTime = 1;
 
     MeMemory = { KMemCreate, KMemCreateZeroed, KMemCreateAligned, KMemDestroy, KMemDestroy, KMemResize };
     MePools = { KPoolInit, KPoolDestroy, KPoolReset, KPoolGetStruct, KPoolPutStruct, KPoolGetUsed, KPoolGetUnused };
@@ -339,6 +340,54 @@ void KInitGameKarma()
     KGData->Unknown15034 = 0;
     KGData->Unknown15038 = 0;
     KCreateAssetDB(&KGData->AssetDB, &KGData->AssetFactory);
+}
+
+// name invented; inlined in UGameEngine::Destroy on the xbox.
+void KSetGameEnding()
+{
+    KGData->bGameEnding = 1;
+}
+
+// 0x00086ac8. ends karma once the game is ending and the last model and geometry are gone.
+void KTermGameKarma()
+{
+    if (!KGData || !KGData->bGameEnding || !KGData->AssetFactory)
+        return;
+    if (MeAssetFactoryGetGeometryCount(KGData->AssetFactory) > 0 || KGData->Unknown15038 > 0 || KGData->Unknown15034 > 0)
+        return;
+    if (MeAssetFactoryGetGeometryCount(KGData->AssetFactory) < 0)
+        GLog->Log(TEXT("(Karma): Negative GeometryManager Geometry Count on Shutdown."));
+    if (KGData->Unknown15038 < 0)
+        GLog->Log(TEXT("(Karma): Negative Geometry Count on Shutdown."));
+    if (KGData->Unknown15034 < 0)
+        GLog->Log(TEXT("(Karma): Negative Model Count on Shutdown."));
+    GLog->Log(TEXT("(Karma): Ending Karma for game."));
+    if (KGData->Unknown15054)
+    {
+        McdModelPairContainerDestroy(KGData->Unknown15054);
+        KGData->Unknown15054 = nullptr;
+    }
+    if (KGData->AssetFactory)
+    {
+        GLog->Log(TEXT("(Karma): Destroying Geometry Manager."));
+        MeAssetFactoryDestroy(KGData->AssetFactory);
+        KGData->AssetFactory = nullptr;
+    }
+    if (KGData->AssetDB)
+    {
+        GLog->Log(TEXT("(Karma): Destroying Asset Database."));
+        MeAssetDBDestroy(KGData->AssetDB);
+        KGData->AssetDB = nullptr;
+    }
+    if (KGData->Framework)
+    {
+        GLog->Log(TEXT("(Karma): Destroying Framework."));
+        McdTerm(KGData->Framework);
+        KGData->Framework = nullptr;
+    }
+    KGData->~KarmaGlobals();
+    appFree(KGData);
+    KGData = nullptr;
 }
 
 // ---------------------------------------------------------------------------------------------- level karma
@@ -1015,7 +1064,7 @@ void KInitLevelKarma(ULevel* Level)
     Level->KarmaWorld->ContactGroupDestroyCB = KContactGroupDestroyCB;
 
     Level->KarmaBridge = MstBridgeCreate(KGData->Framework, 2);
-    MstBridgeSetUnknown0C(Level->KarmaBridge, 0x400);
+    MstBridgeSetModelPairBufferSize(Level->KarmaBridge, 0x400);
 
     Level->KarmaFactory = static_cast<MeAssetInstanceFactory*>(appMalloc(sizeof(MeAssetInstanceFactory)));
     Level->KarmaFactory->Factory = KGData->AssetFactory;
@@ -1061,7 +1110,7 @@ void KInitLevelKarma(ULevel* Level)
 namespace
 {
     // 0x000905e9. refreshes the level triangles a ragdoll collides with; the name is from its log lines. a ragdoll
-    // that does not collide with the world gets empty lists.
+    // that does not block karma gets empty lists.
     void KUpdateRagdollTrilist(AActor* Actor)
     {
         ULevel* Level = Actor->XLevel;
@@ -1084,7 +1133,7 @@ namespace
             GLog->Logf(TEXT("(Karma:) UpdateRagdollTrilist: No Tri-list found for ragdoll."));
             return;
         }
-        if (!Actor->bCollideWorld)
+        if (!Actor->bBlockKarma)
         {
             KarmaTriListDataInit(TriList);
             return;
@@ -1432,40 +1481,523 @@ namespace
             KHandleCollisions(KGData->Unknown15054, Level);
     }
 
-    // 0x00081efa. called after each partition is built; Karma's MdtAutoDisableLastPartition does the same.
-    void KAutoDisableLastPartition(MdtPartitionOutput* Output, void* Params)
+    // 0x00081dec. moving or accelerating past the world's thresholds, or younger than its alive window unless the
+    // partitioner woke it (name invented)
+    UBOOL KBodyIsAwake(const MdtBody* Body, const MdtWorld* World)
     {
-        NOT_DECOMPILED(0x00081efa);
+        auto LengthSquared = [](const FLOAT* V) { return V[0] * V[0] + V[1] * V[1] + V[2] * V[2]; };
+        if (LengthSquared(Body->LinearVelocity) > World->AutoDisableVelocityThreshold
+            || LengthSquared(Body->AngularVelocity) > World->AutoDisableAngularVelocityThreshold
+            || LengthSquared(Body->Acceleration) > World->AutoDisableAccelerationThreshold
+            || LengthSquared(Body->AngularAcceleration) > World->AutoDisableAngularAccelerationThreshold)
+            return 1;
+        return World->AutoDisableAliveWindow > Body->AliveTime && !(Body->EnabledFlags & 4);
     }
 
-    // 0x0007d90a. splits the enabled bodies into partitions of bodies joined by constraints; the name is from its
-    // error messages. the xbox passes Output in ESI.
+    // 0x00081efa. called after each partition is built; Karma's MdtAutoDisableLastPartition does the same. a partition
+    // with no awake body is disabled and taken back out; an awake one with too many rows is split. the xbox is passed
+    // the world's auto disable settings, the port the world.
+    void KAutoDisableLastPartition(MdtPartitionOutput* Output, void* Params)
+    {
+        const MdtWorld* World = static_cast<const MdtWorld*>(Params);
+        const INT P = Output->NumPartitions - 1;
+        UBOOL Awake = !World->AutoDisable;
+        for (INT i = Output->BodiesStart[P]; !Awake && i < Output->BodiesStart[P] + Output->BodiesSize[P]; i++)
+            if (KBodyIsAwake(static_cast<MdtBody*>(Output->Bodies[i]), World))
+                Awake = 1;
+        if (Awake)
+        {
+            if (Output->Info[P].RowCount > World->MaxPartitionRows)
+                MdtSplitLastPartition(Output, World);
+            return;
+        }
+        for (INT i = Output->BodiesStart[P]; i < Output->BodiesStart[P] + Output->BodiesSize[P]; i++)
+        {
+            MdtBody* Body = static_cast<MdtBody*>(Output->Bodies[i]);
+            MdtBodyDisable(Body);
+            MdtBodyResetForces(Body);
+            MdtBodyResetImpulses(Body);
+        }
+        Output->NumPartitions--;
+        Output->TotalBodies -= Output->BodiesSize[P];
+        Output->TotalConstraints -= Output->ConstraintsSize[P];
+        const MdtPartitionInfo& Info = Output->Info[P];
+        Output->TotalRows -= Info.RowCount;
+        Output->TotalJoints -= Info.JointCount;
+        Output->TotalContacts -= Info.ContactCount;
+    }
+
+    // 0x0007d8e9. the node, or the first after it, whose body is not in a partition yet.
+    MeDictNode* KNextUnpartitionedBody(MeDict* Bodies, MeDictNode* Node)
+    {
+        while (Node && (static_cast<MdtBody*>(Node->Data)->EnabledFlags & 2))
+            Node = MeDictNext(Bodies, Node);
+        return Node;
+    }
+
+    // a body goes into the partition being built (inlined twice in KBuildPartitions)
+    void KAddPartitionBody(MdtPartitionOutput* Output, INT Slot, MdtBody* Body)
+    {
+        const INT P = Output->NumPartitions;
+        Output->Bodies[Slot] = Body;
+        Body->Unknown1E8 = Output->BodiesSize[P];
+        Body->Unknown1E4 = Output->BodiesSize[P] + Output->BodiesStart[P];
+        Body->EnabledFlags |= 2;
+        Body->Unknown1E0 = P;
+        Output->TotalBodies++;
+        Output->BodiesSize[P]++;
+    }
+
+    // 0x0007d90a. splits the enabled bodies into partitions of bodies joined by constraints, enabling any disabled
+    // body reached (flagged 4); the name is from its error messages. EndCB runs after each partition. the xbox passes
+    // Output in ESI and keeps the visited lists on the stack.
     void KBuildPartitions(MeDict* Bodies, void (*EndCB)(MdtPartitionOutput* Output, void* Params), void* Params,
         MdtPartitionOutput* Output)
     {
+        TArray<MdtBody*> Visited;
+        TArray<MdtConstraint*> Joined;
         Output->NumPartitions = 0;
         Output->TotalBodies = 0;
         Output->TotalConstraints = 0;
-        Output->Unknown38 = 0;
-        Output->Unknown3C = 0;
-        Output->Unknown34 = 0;
-        // 0x0007d8e9 skips bodies that are already in a partition
-        if (MeDictFirst(Bodies))
-            NOT_DECOMPILED(0x0007d970);
+        Output->TotalContacts = 0;
+        Output->TotalJoints = 0;
+        Output->TotalRows = 0;
+        for (MeDictNode* Node = KNextUnpartitionedBody(Bodies, MeDictFirst(Bodies)); Node;)
+        {
+            const INT P = Output->NumPartitions;
+            Output->BodiesSize[P] = 0;
+            Output->ConstraintsSize[P] = 0;
+            MdtPartitionInfoReset(&Output->Info[P]);
+            Output->BodiesStart[P] = Output->TotalBodies;
+            Output->ConstraintsStart[P] = Output->TotalConstraints;
+            INT Next = Output->BodiesStart[P];
+            MdtBody* First = static_cast<MdtBody*>(Node->Data);
+            Visited.AddItem(First);
+            KAddPartitionBody(Output, Next++, First);
+            // every body reached is walked in turn for its constraints
+            for (INT i = Output->BodiesStart[P]; i < Output->BodiesSize[P] + Output->BodiesStart[P];)
+            {
+                MdtBody* Body = static_cast<MdtBody*>(Output->Bodies[i++]);
+                for (MeDictNode* Entry = MeDictFirst(&Body->Constraints); Entry; Entry = MeDictNext(&Body->Constraints, Entry))
+                {
+                    MdtConstraint* Constraint = static_cast<MdtConstraint*>(Entry->Data);
+                    if (Constraint->Flags & 2)
+                        continue;
+                    if (Output->TotalConstraints >= Output->MaxConstraints)
+                        MeFatalError(1, "KBuildPartitions: Adding too many constraints.");
+                    Output->Constraints[Output->TotalConstraints] = Constraint;
+                    Joined.AddItem(Constraint);
+                    Output->TotalConstraints++;
+                    Output->ConstraintsSize[P]++;
+                    MdtPartitionInfoAddConstraint(&Output->Info[P], Constraint);
+                    Constraint->Flags |= 2;
+                    for (INT k = 0; k < 2; k++)
+                    {
+                        MdtBody* Other = Constraint->Body[k];
+                        if (!Other)
+                            continue;
+                        if (Other->Tag != 100)
+                            MeFatalError(0, "KBuildPartitions: Constraint found with invalid or destroyed MdtBody.");
+                        if (Other == Body || (Other->EnabledFlags & 2))
+                            continue;
+                        if (Output->TotalBodies >= Output->MaxBodies)
+                            MeFatalError(1, "KBuildPartitions: Adding too many constraints.");
+                        Visited.AddItem(Other);
+                        KAddPartitionBody(Output, Next++, Other);
+                    }
+                }
+                if (!MdtBodyIsEnabled(Body))
+                {
+                    MdtBodyEnable(Body);
+                    Body->EnabledFlags |= 4;
+                }
+                else
+                    Body->EnabledFlags &= ~4u;
+            }
+            MdtPartitionInfo& Info = Output->Info[P];
+            if (Info.RowCount % 4)
+                Info.RowCount = Info.RowCount - Info.RowCount % 4 + 4;
+            Output->TotalRows += Info.RowCount;
+            Output->TotalJoints += Info.JointCount;
+            Output->TotalContacts += Info.ContactCount;
+            if (Output->NumPartitions >= Output->MaxPartitions)
+                MeFatalError(1, "KBuildPartitions: Adding too many partitions.");
+            Output->NumPartitions++;
+            Node = KNextUnpartitionedBody(Bodies, Node);
+            if (EndCB)
+                EndCB(Output, Params);
+        }
+        for (INT i = 0; i < Joined.Num(); i++)
+            Joined[i]->Flags &= ~2u;
+        for (INT i = 0; i < Visited.Num(); i++)
+            Visited[i]->EnabledFlags &= ~2u;
     }
 
-    // 0x00089d21. steps the world's dynamics by TimeStep (name invented).
+    // 0x004722a4. a pass over a partition's actors marks each one it has visited with this (name invented)
+    INT KStepTag;
+
+    // 0x00089aaf. name invented. a nan or infinity in a body's force, torque or accelerations or a constraint's
+    // force zeroes them all and stops the bodies; the actors that destroy on a sim error are listed. the xbox
+    // passes the constraints in ECX.
+    UBOOL KCheckSimError(MdtKeaConstraints* Constraints, MdtBody* const* Bodies, INT NumBodies, TArray<AActor*>& Destroy)
+    {
+        auto Bad = [](FLOAT F)
+        {
+            DWORD D;
+            memcpy(&D, &F, sizeof(D));
+            return (D & 0x7f800000) == 0x7f800000;
+        };
+        UBOOL Error = 0;
+        for (INT i = 0; i < NumBodies && !Error; i++)
+        {
+            const MdtBody* Body = Bodies[i];
+            for (INT k = 0; k < 3; k++)
+                if (Bad(Body->Acceleration[k]) || Bad(Body->AngularAcceleration[k]) || Bad(Body->Force[k]) || Bad(Body->Torque[k]))
+                    Error = 1;
+        }
+        for (INT i = 0; i < Constraints->NumConstraints && !Error; i++)
+        {
+            const FLOAT* F = Constraints->Forces + i * 16;
+            for (INT k = 0; k < 3; k++)
+                if (Bad(F[k]) || Bad(F[4 + k]) || Bad(F[8 + k]) || Bad(F[12 + k]))
+                    Error = 1;
+        }
+        if (!Error)
+            return 0;
+        for (INT i = 0; i < NumBodies; i++)
+        {
+            MdtBody* Body = Bodies[i];
+            for (INT k = 0; k < 3; k++)
+            {
+                Body->Force[k] = 0.f;
+                Body->Torque[k] = 0.f;
+                Body->Acceleration[k] = 0.f;
+                Body->AngularAcceleration[k] = 0.f;
+                Body->LinearVelocity[k] = 0.f;
+                Body->AngularVelocity[k] = 0.f;
+            }
+        }
+        for (INT i = 0; i < Constraints->NumConstraints; i++)
+            for (INT v = 0; v < 4; v++)
+                for (INT k = 0; k < 3; k++)
+                    Constraints->Forces[i * 16 + v * 4 + k] = 0.f;
+        GLog->Logf(TEXT("(Karma:) SimError!"));
+        for (INT i = 0; i < NumBodies; i++)
+        {
+            AActor* Actor = KBodyGetActor(Bodies[i]);
+            INT Index;
+            // not checked for null
+            if (Cast<UKarmaParams>(Actor->KParams)->bDestroyOnSimError && !Destroy.FindItem(Actor, Index))
+                Destroy.AddItem(Actor);
+        }
+        return 1;
+    }
+
+    // 0x00082535. name invented. where the centre of mass transform ComTM goes in a step of h: moved by V and turned
+    // by W from the quaternion Q, ignoring any fast spin axis. the xbox passes Q, W, Out and V in registers.
+    void KPredictComTransform(FLOAT* Out, const FLOAT* Q, const FLOAT* W, const FLOAT* V, const FLOAT* ComTM, FLOAT h)
+    {
+        for (INT i = 0; i < 16; i++)
+            Out[i] = (i % 5) ? 0.f : 1.f;
+        for (INT i = 0; i < 3; i++)
+            Out[12 + i] = V[i] * h + ComTM[12 + i];
+        FLOAT Q0 = (((0.f - W[0] * Q[1]) - W[1] * Q[2]) - W[2] * Q[3]) * 0.5f * h + Q[0];
+        FLOAT Q1 = ((Q[0] * W[0] + W[1] * Q[3]) - W[2] * Q[2]) * 0.5f * h + Q[1];
+        FLOAT Q2 = ((Q[1] * W[2] - W[0] * Q[3]) + Q[0] * W[1]) * 0.5f * h + Q[2];
+        FLOAT Q3 = ((W[0] * Q[2] - Q[1] * W[1]) + Q[0] * W[2]) * 0.5f * h + Q[3];
+        const FLOAT Inv = 1.f / appSqrt(Q0 * Q0 + Q1 * Q1 + Q2 * Q2 + Q3 * Q3);
+        Q0 *= Inv;
+        Q1 *= Inv;
+        Q2 *= Inv;
+        Q3 *= Inv;
+        Out[0] = ((Q0 * Q0 + Q1 * Q1) - Q2 * Q2) - Q3 * Q3;
+        Out[4] = Q2 * Q1 * 2.f - Q3 * Q0 * 2.f;
+        Out[1] = Q3 * Q0 * 2.f + Q2 * Q1 * 2.f;
+        Out[8] = Q2 * Q0 * 2.f + Q3 * Q1 * 2.f;
+        Out[5] = ((Q0 * Q0 - Q1 * Q1) + Q2 * Q2) - Q3 * Q3;
+        Out[9] = Q3 * Q2 * 2.f - Q1 * Q0 * 2.f;
+        Out[2] = Q3 * Q1 * 2.f - Q2 * Q0 * 2.f;
+        Out[6] = Q1 * Q0 * 2.f + Q3 * Q2 * 2.f;
+        Out[10] = ((Q0 * Q0 - Q1 * Q1) - Q2 * Q2) + Q3 * Q3;
+    }
+
+    // 0x0007dc6c. name invented. the radius of a ball inside the geometry, scaled by 1/sqrt 2; 0 for the types it
+    // does not know. the xbox passes the geometry in ESI.
+    FLOAT KGeometryInnerRadius(McdGeometry* Geometry)
+    {
+        switch (static_cast<BYTE>(Geometry->TypeId))
+        {
+        case 1:
+            return McdSphereGetRadius(reinterpret_cast<McdSphere*>(Geometry)) * 0.70710677f;
+        case 2:
+        {
+            FLOAT X, Y, Z;
+            McdBoxGetDimensions(reinterpret_cast<McdBox*>(Geometry), &X, &Y, &Z);
+            FLOAT Min = Y > X ? X : Y;
+            if (Z > Min)
+                Z = Min;
+            return Z * 0.5f * 0.70710677f;
+        }
+        case 4:
+        {
+            // the radius through the shared sphere getter
+            const FLOAT Radius = McdSphereGetRadius(reinterpret_cast<McdSphere*>(Geometry));
+            const FLOAT HalfHeight = McdCylinderGetHalfHeight(reinterpret_cast<McdCylinder*>(Geometry));
+            return (HalfHeight > Radius ? Radius : HalfHeight) * 0.70710677f;
+        }
+        default:
+            return 0.f;
+        }
+    }
+
+    // 0x000896ce. name invented. the fraction of the step an aggregate's parts can move from OldTM to NewTM before
+    // their inner balls hit the level or terrain, 1 for anything else. the xbox passes NewTM in EBX.
+    FLOAT KSafeTimeFraction(McdModel* Model, const FLOAT* OldTM, AActor* Actor, const FLOAT* NewTM)
+    {
+        FLOAT Min = 1.f;
+        McdGeometry* Geometry = McdModelGetGeometry(Model);
+        if (Geometry->TypeId != 8)
+            return 1.f;
+        McdAggregate* Aggregate = reinterpret_cast<McdAggregate*>(Geometry);
+        // the count through the shared "+0x14" getter
+        for (INT i = 0; i < Aggregate->UsedCount; i++)
+        {
+            FMemMark Mark(GMem);
+            const FLOAT Radius = KGeometryInnerRadius(McdAggregateGetElementGeometry(Aggregate, i)) * 50.f;
+            const FVector Extent(Radius, Radius, Radius);
+            const FLOAT* P = McdAggregateGetElementTransformPtr(Aggregate, i) + 12;
+            const FVector Start((OldTM[0] * P[0] + OldTM[8] * P[2] + OldTM[4] * P[1] + OldTM[12]) * 50.f,
+                (OldTM[1] * P[0] + OldTM[9] * P[2] + OldTM[5] * P[1] + OldTM[13]) * 50.f,
+                (OldTM[2] * P[0] + OldTM[10] * P[2] + OldTM[6] * P[1] + OldTM[14]) * 50.f);
+            const FVector End((NewTM[0] * P[0] + NewTM[8] * P[2] + NewTM[4] * P[1] + NewTM[12]) * 50.f,
+                (NewTM[1] * P[0] + NewTM[9] * P[2] + NewTM[5] * P[1] + NewTM[13]) * 50.f,
+                (NewTM[2] * P[0] + NewTM[10] * P[2] + NewTM[6] * P[1] + NewTM[14]) * 50.f);
+            FCheckResult* Hits = Actor->XLevel->MultiLineCheck(GMem, End, Start, Extent, Actor->Level, 0x86, Actor);
+            if (KGData && (KGData->Unknown15020 & 0x800))
+            {
+                const FColor Color = { 255, 255, 0, 255 };
+                GTempLineBatcher->AddLine(Start, End, Color);
+                FBox Box;
+                Box.Min = Start - Extent;
+                Box.Max = Start + Extent;
+                Box.IsValid = 1;
+                GTempLineBatcher->AddBox(Box, Color);
+                Box.Min = End - Extent;
+                Box.Max = End + Extent;
+                Box.IsValid = 1;
+                GTempLineBatcher->AddBox(Box, Color);
+            }
+            FLOAT Time = 1.f;
+            for (FCheckResult* Hit = Hits; Hit; Hit = Hit->GetNext())
+                if (Hit->Actor == Actor->Level || Hit->Actor->IsA(ATerrainInfo::StaticClass()))
+                {
+                    Time = Hit->Time;
+                    break;
+                }
+            Mark.Pop();
+            if (Time < Min)
+                Min = Time;
+        }
+        return Min;
+    }
+
+    // 0x0008201f. name invented. KarmaIntegrate's position half for a step of h, for when the velocities are
+    // already stepped. the xbox passes the transforms in EAX.
+    void KIntegrateTransforms(MdtBody* const* Bodies, INT NumBodies, FLOAT h, FLOAT* Transforms)
+    {
+        for (INT b = 0; b < NumBodies; b++)
+        {
+            MdtBody* Body = Bodies[b];
+            FLOAT* T = Transforms + b * 16;
+            for (INT i = 0; i < 3; i++)
+                T[12 + i] = Body->LinearVelocity[i] * h + T[12 + i];
+            T[15] = 1.f;
+            FLOAT W[3] = { Body->AngularVelocity[0], Body->AngularVelocity[1], Body->AngularVelocity[2] };
+            if (Body->Flags & 1)
+            {
+                const FLOAT* Axis = Body->FastSpinAxis;
+                const FLOAT Spin = Axis[2] * W[2] + Axis[1] * W[1] + Axis[0] * W[0];
+                MeQuaternionFiniteRotation(Body->Quaternion, Axis, Spin * h);
+                for (INT i = 0; i < 3; i++)
+                    W[i] = W[i] - Axis[i] * Spin;
+            }
+            FLOAT* Q = Body->Quaternion;
+            const FLOAT Q1 = ((Q[3] * W[1] + Q[0] * W[0]) - W[2] * Q[2]) * 0.5f;
+            const FLOAT Q2 = ((Q[1] * W[2] - Q[3] * W[0]) + Q[0] * W[1]) * 0.5f;
+            const FLOAT Q3 = ((W[0] * Q[2] - Q[1] * W[1]) + Q[0] * W[2]) * 0.5f;
+            Q[0] = (((0.f - Q[1] * W[0]) - W[1] * Q[2]) - Q[3] * W[2]) * 0.5f * h + Q[0];
+            Q[1] = Q1 * h + Q[1];
+            Q[2] = Q2 * h + Q[2];
+            Q[3] = Q3 * h + Q[3];
+            FLOAT Length = 0.f;
+            for (INT i = 0; i < 4; i++)
+                Length = Q[i] * Q[i] + Length;
+            T[3] = 0.f;
+            T[7] = 0.f;
+            T[11] = 0.f;
+            const FLOAT Inv = 1.f / appSqrt(Length);
+            for (INT i = 0; i < 4; i++)
+                Q[i] = Inv * Q[i];
+            T[0] = ((Q[0] * Q[0] + Q[1] * Q[1]) - Q[2] * Q[2]) - Q[3] * Q[3];
+            T[4] = Q[2] * Q[1] * 2.f - Q[3] * Q[0] * 2.f;
+            T[8] = (Q[3] * Q[1] + Q[2] * Q[0]) * 2.f;
+            T[1] = (Q[2] * Q[1] + Q[3] * Q[0]) * 2.f;
+            T[5] = ((Q[0] * Q[0] - Q[1] * Q[1]) + Q[2] * Q[2]) - Q[3] * Q[3];
+            T[9] = Q[3] * Q[2] * 2.f - Q[1] * Q[0] * 2.f;
+            T[2] = Q[3] * Q[1] * 2.f - Q[2] * Q[0] * 2.f;
+            T[6] = (Q[3] * Q[2] + Q[1] * Q[0]) * 2.f;
+            T[10] = ((Q[0] * Q[0] - Q[1] * Q[1]) - Q[2] * Q[2]) + Q[3] * Q[3];
+        }
+    }
+
+    // 0x00089d21. steps the world's dynamics by TimeStep (name invented). each partition gets its actors'
+    // preKarmaStep, the solve, then either Karma's integration or, with safe time on, one cut short so no karma
+    // aggregate with a safe time mode passes through the level; postKarmaStep and the sim error destroys come at
+    // the end.
     void KWorldStep(MdtWorld* World, FLOAT TimeStep, ULevel* Level)
     {
+        TArray<AActor*> Destroy;
+        TArray<AActor*> Stepped;
         MdtPartitionOutput* Partitions = MdtPartitionOutputCreateInChunk(&World->Unknown14C, World->BodyCount, World->EnabledConstraintCount);
-        KBuildPartitions(&World->EnabledBodies, KAutoDisableLastPartition, &World->AutoDisable, Partitions);
-        // each partition's step, and the postKarmaStep and DestroyActor passes over the actors it collects
-        if (Partitions->NumPartitions > 0)
-            NOT_DECOMPILED(0x00089d88);
+        KBuildPartitions(&World->EnabledBodies, KAutoDisableLastPartition, World, Partitions);
+        for (INT p = 0; p < Partitions->NumPartitions; p++)
+        {
+            MdtBody* const* Bodies = reinterpret_cast<MdtBody* const*>(Partitions->Bodies + Partitions->BodiesStart[p]);
+            const INT NumBodies = Partitions->BodiesSize[p];
+            MdtConstraint* const* Constraints = reinterpret_cast<MdtConstraint* const*>(Partitions->Constraints + Partitions->ConstraintsStart[p]);
+            const INT NumConstraints = Partitions->ConstraintsSize[p];
+            // a partition with a ragdoll runs at the ragdoll time scale
+            FLOAT Step = TimeStep;
+            for (INT i = 0; i < NumBodies; i++)
+            {
+                // PHYS_KarmaRagDoll
+                if (KBodyGetActor(Bodies[i])->Physics == 14)
+                {
+                    Step = Level->GetLevelInfo()->RagdollTimeScale * TimeStep;
+                    break;
+                }
+            }
+            KStepTag++;
+            for (INT i = 0; i < NumBodies; i++)
+            {
+                AActor* Actor = KBodyGetActor(Bodies[i]);
+                if (Actor->KStepTag != KStepTag)
+                {
+                    Actor->KStepTag = KStepTag;
+                    Actor->preKarmaStep(Step);
+                }
+            }
+            KStepTag++;
+            for (INT i = 0; i < NumConstraints; i++)
+            {
+                AActor* Actor = static_cast<AActor*>(Constraints[i]->UserData);
+                if (Actor && Actor->KStepTag != KStepTag)
+                {
+                    Actor->KStepTag = KStepTag;
+                    Actor->preKarmaStep(Step);
+                }
+            }
+            FLOAT* Transforms = static_cast<FLOAT*>(MeChunkGetMem(&World->UnknownDC, NumBodies * 16 * sizeof(FLOAT)));
+            const MdtPartitionInfo& Info = Partitions->Info[p];
+            MdtKeaConstraints* Kea = MdtKeaConstraintsCreateInChunk(&World->Unknown134, 1, Info.ContactCount + Info.JointCount, Info.RowCount);
+            MdtKeaParameters& Parameters = World->KeaParameters;
+            const INT Rows = MdtPackPartition(Partitions, p, Step, World, &Parameters, Transforms, Kea);
+            Parameters.Gamma = World->Gamma;
+            Parameters.StepSize = Step;
+            const INT PoolSize = MdtKeaMemoryRequired(Kea->NumRowsExcPaddingPartition, Kea->NumPartitions, Rows, NumBodies);
+            Parameters.MemoryPool = MeChunkGetMem(&World->Unknown9C, PoolSize);
+            Parameters.MemoryPoolSize = PoolSize;
+            // 0x001f01a0, an empty function, is called here with 0
+            MdtKeaAddConstraintForces(*Kea, Bodies, Transforms, NumBodies, Parameters);
+            UBOOL SimError = 0;
+            if (World->Unknown22C)
+                SimError = KCheckSimError(Kea, Bodies, NumBodies, Destroy);
+            if (!KGData->UseSafeTime)
+                MdtKeaIntegrateSystem(Bodies, Transforms, NumBodies, Parameters);
+            else
+            {
+                FLOAT SafeStep = Step;
+                for (INT i = 0; i < NumBodies; i++)
+                {
+                    MdtBody* Body = Bodies[i];
+                    for (INT k = 0; k < 3; k++)
+                        Body->LinearVelocity[k] = Body->Acceleration[k] * Step + Body->LinearVelocity[k];
+                    for (INT k = 0; k < 3; k++)
+                        Body->AngularVelocity[k] = Body->AngularAcceleration[k] * Step + Body->AngularVelocity[k];
+                    McdModel* Model = Body->Model;
+                    if (!McdModelGetGeometry(Model)->TypeId)
+                        continue;
+                    AActor* Actor = KModelGetActor(Model);
+                    // PHYS_Karma with a safe time mode
+                    if (Actor->Physics != 13 || !static_cast<UKarmaParams*>(Actor->KParams)->SafeTimeMode)
+                        continue;
+                    FLOAT OldTM[16];
+                    memcpy(OldTM, Body->TM, sizeof(OldTM));
+                    FLOAT NewTM[16];
+                    KPredictComTransform(NewTM, Body->Quaternion, Body->AngularVelocity, Body->LinearVelocity, Transforms + i * 16, Step);
+                    if (Body->HasComOffset)
+                    {
+                        const FLOAT X = Body->ComOffset[0] * -1.f;
+                        const FLOAT Y = Body->ComOffset[1] * -1.f;
+                        const FLOAT Z = Body->ComOffset[2] * -1.f;
+                        const FLOAT P[3] = { NewTM[0] * X + NewTM[8] * Z + NewTM[4] * Y + NewTM[12],
+                            NewTM[1] * X + NewTM[9] * Z + NewTM[5] * Y + NewTM[13],
+                            NewTM[2] * X + NewTM[10] * Z + NewTM[6] * Y + NewTM[14] };
+                        for (INT k = 0; k < 3; k++)
+                            NewTM[12 + k] = P[k];
+                    }
+                    const FLOAT Safe = KSafeTimeFraction(Model, OldTM, Actor, NewTM) * Step;
+                    if (!(Safe > SafeStep))
+                        SafeStep = Safe;
+                }
+                if (World->MinSafeTime > SafeStep)
+                    SafeStep = World->MinSafeTime;
+                KIntegrateTransforms(Bodies, NumBodies, SafeStep, Transforms);
+            }
+            MeChunkPutMem(&World->Unknown9C, Parameters.MemoryPool);
+            MdtUnpackBodies(Transforms, p, Partitions);
+            const INT Count = MdtUnpackForces(Kea->Forces, p, Partitions);
+            if (Count != Kea->NumConstraints)
+                GLog->Logf(TEXT("(Karma): conCount (%d) != keaCon->num_constraints (%d)"), Count, Kea->NumConstraints);
+            if (!SimError)
+            {
+                KStepTag++;
+                for (INT i = 0; i < NumBodies; i++)
+                {
+                    AActor* Actor = KBodyGetActor(Bodies[i]);
+                    if (Actor->KStepTag != KStepTag)
+                    {
+                        Actor->KStepTag = KStepTag;
+                        Stepped.AddUniqueItem(Actor);
+                    }
+                }
+                KStepTag++;
+                for (INT i = 0; i < NumConstraints; i++)
+                {
+                    AActor* Actor = static_cast<AActor*>(Constraints[i]->UserData);
+                    if (Actor && Actor->KStepTag != KStepTag)
+                    {
+                        Actor->KStepTag = KStepTag;
+                        Stepped.AddItem(Actor);
+                    }
+                }
+            }
+            MeChunkPutMem(&World->Unknown134, Kea);
+            MeChunkPutMem(&World->UnknownDC, Transforms);
+        }
         MeChunkPutMem(&World->Unknown14C, Partitions);
-        // clears each enabled body's forces
-        if (MeDictFirst(&World->EnabledBodies))
-            NOT_DECOMPILED(0x0008a4c5);
+        for (MeDictNode* Node = MeDictFirst(&World->EnabledBodies); Node; Node = MeDictNext(&World->EnabledBodies, Node))
+        {
+            MdtBody* Body = static_cast<MdtBody*>(Node->Data);
+            MdtBodyResetForces(Body);
+            Body->Unknown238 = FLT_MAX;
+        }
+        for (INT i = 0; i < Stepped.Num(); i++)
+            if (Stepped[i] && !Stepped[i]->bDeleteMe)
+                Stepped[i]->postKarmaStep();
+        for (INT i = 0; i < Destroy.Num(); i++)
+            if (Destroy[i] && !Destroy[i]->bDeleteMe)
+                Level->DestroyActor(Destroy[i], 0);
     }
 }
 
@@ -1495,8 +2027,8 @@ void KTickLevelKarma(ULevel* Level, FLOAT DeltaSeconds)
         const FLOAT Capped = KSettings.GammaMax > Gamma ? Gamma : KSettings.GammaMax;
         MdtWorldSetGamma(Level->KarmaWorld, KSettings.GammaMin > Capped ? KSettings.GammaMin : Capped);
         KGData->TimeStep = TimeStep;
-        for (INT i = 0; i < Level->Unknown1138.Num(); i++)
-            KUpdateRagdollTrilist(Level->Unknown1138[i]);
+        for (INT i = 0; i < Level->Ragdolls.Num(); i++)
+            KUpdateRagdollTrilist(Level->Ragdolls[i]);
         KUpdateContacts(Level->Unknown1148, Level);
         if (KGData->Unknown15024)
             KWorldStep(Level->KarmaWorld, TimeStep, Level);
@@ -1571,10 +2103,10 @@ UBOOL KExec(const TCHAR* Cmd, FOutputDevice& Ar)
             return 0;
         }
         if (ParseCommand(&Cmd, TEXT("0")))
-            KGData->Unknown1502C = 0;
+            KGData->UseSafeTime = 0;
         else if (ParseCommand(&Cmd, TEXT("1")))
-            KGData->Unknown1502C = 1;
-        Ar.Log(KGData->Unknown1502C ? TEXT("Karma Safe-Time Enabled.") : TEXT("Karma Safe-Time Disabled."));
+            KGData->UseSafeTime = 1;
+        Ar.Log(KGData->UseSafeTime ? TEXT("Karma Safe-Time Enabled.") : TEXT("Karma Safe-Time Disabled."));
         return 1;
     }
     return 0;
@@ -1701,6 +2233,7 @@ void KTermActorDynamics(AActor* Actor)
 }
 
 void KTermActorCollision(AActor* Actor);
+void KTermSkeletonKarma(USkeletalMeshInstance* Inst);
 
 // 0x000907b2. name invented. undoes KInitActorKarma.
 void KTermActorKarma(AActor* Actor)
@@ -1715,7 +2248,7 @@ void KTermActorKarma(AActor* Actor)
     }
     if (Actor->MeshInstance && Actor->MeshInstance->IsA(USkeletalMeshInstance::StaticClass()))
     {
-        NOT_DECOMPILED(0x00090393);
+        KTermSkeletonKarma(static_cast<USkeletalMeshInstance*>(Actor->MeshInstance));
         return;
     }
     if (AKConstraint* Constraint = Cast<AKConstraint>(Actor))
@@ -1740,7 +2273,7 @@ namespace
     {
         MeAssetInstance* Instance = static_cast<MeAssetInstance*>(MeMemory.Create(sizeof(MeAssetInstance)));
         const char* AssetId = MeFAssetGetId(Asset);
-        Instance->Unknown8 = nullptr;
+        Instance->Space = nullptr;
         Instance->Factory = Factory;
         Instance->Asset = Asset;
         Instance->OwnsParts = OwnsParts;
@@ -1868,6 +2401,26 @@ namespace
     }
 }
 
+// 0x000875b4. name invented. destroys the karma geometry made for each scale of the mesh, counted against the second
+// memory stat.
+void KTermStaticMeshKarma(UStaticMesh* StaticMesh)
+{
+    if (KGData)
+        KGData->UseMemStat2 = 1;
+    for (INT i = 0; i < StaticMesh->KarmaGeometries.Num(); i++)
+    {
+        if (McdGeometry* Geometry = StaticMesh->KarmaGeometries[i])
+        {
+            McdGeometryDecrementReferenceCount(Geometry);
+            KGMDestroyGeometry(KGData->AssetFactory, Geometry);
+            StaticMesh->KarmaGeometries[i] = nullptr;
+        }
+    }
+    if (KGData)
+        KGData->UseMemStat2 = 0;
+    KTermGameKarma();
+}
+
 // 0x0008ca26. builds the ragdoll of an actor whose karma params are UKarmaParamsSkel, once: a model for each bone
 // with a part of the same name in the KSkeleton asset, and the joint named after it. the bodies start disabled.
 void KInitSkeletonKarma(USkeletalMeshInstance* Instance)
@@ -1935,7 +2488,7 @@ void KInitSkeletonKarma(USkeletalMeshInstance* Instance)
             if (!MdtConstraintIsEnabled(Joint))
                 MdtConstraintEnable(Joint);
             if (MdtHinge* Hinge = MdtConstraintDCastHinge(Joint))
-                Hinge->Limit.Unknown8 = 1;
+                Hinge->Limit.OffsetSet = 1;
             NumJoints++;
             Instance->KSkelJoints[i] = Joint;
         }
@@ -2004,14 +2557,37 @@ namespace
         Body = Model ? McdModelGetBody(Model) : nullptr;
     }
 
+    // 0x00088e37. name invented. forgets an open pair, destroys its contact group and the pair, and takes it out of
+    // the pairs waiting for KHandleCollisions.
+    void KClosePair(McdModelPair* Pair, ULevel* Level)
+    {
+        Level->Unknown1150.Remove(KMakeModelPair(Pair->Model1, Pair->Model2));
+        if (MdtContactGroup* Group = Pair->ContactGroup)
+        {
+            MdtContactGroupReset(Group);
+            MdtContactGroupDestroy(Group);
+            Pair->ContactGroup = nullptr;
+        }
+        McdGoodbye(Pair);
+        static_cast<KModelData*>(McdModelGetUserData(Pair->Model1))->PairedModels.RemoveItem(Pair->Model2);
+        static_cast<KModelData*>(McdModelGetUserData(Pair->Model2))->PairedModels.RemoveItem(Pair->Model1);
+        McdModelPairContainer* Pending = KGData->Unknown15054;
+        for (INT i = Pending->HelloFirst; i < Pending->StayingEnd; i++)
+        {
+            if (Pending->Array[i] == Pair)
+            {
+                McdModelPairContainerRemovePair(Pending, &Pending->Array[i]);
+                break;
+            }
+        }
+        McdModelPairDestroy(Pair);
+    }
+
     // 0x00088eea. name invented. closes the collision bridge's pair for the two models, if it has one open.
     void KCloseModelPair(McdModel* Model1, McdModel* Model2, ULevel* Level)
     {
-        FKModelPair Pair;
-        Pair.A = Model1 < Model2 ? Model2 : Model1;
-        Pair.B = Model1 < Model2 ? Model1 : Model2;
-        if (Level->Unknown1150.Find(Pair))
-            NOT_DECOMPILED(0x00088e37);
+        if (McdModelPair** Pair = Level->Unknown1150.Find(KMakeModelPair(Model1, Model2)))
+            KClosePair(*Pair, Level);
     }
 
     // 0x0008c548. name invented. turns off collision between the two models.
@@ -2049,6 +2625,53 @@ namespace
 }
 
 // 0x00088f50. name invented. closes the collision pairs of the actor's model, or of each part of its ragdoll.
+namespace
+{
+    // 0x000894d8. name invented. destroys a model with its user data, transform and geometry, then ends karma if
+    // that was the last.
+    void KDestroyModel(McdModel* Model)
+    {
+        FLOAT* TM = McdModelGetTransformPtr(Model);
+        McdGeometry* Geometry = McdModelGetGeometry(Model);
+        KModelData* Data = static_cast<KModelData*>(McdModelGetUserData(Model));
+        Data->~KModelData();
+        KMemDestroy(Data);
+        McdModelDestroy(Model);
+        KGData->Unknown15034--;
+        MeMemory.DestroyAligned(TM);
+        if (static_cast<BYTE>(Geometry->TypeId))
+            KGMDestroyGeometry(KGData->AssetFactory, Geometry);
+        KTermGameKarma();
+    }
+
+    // 0x0008ad41. name invented. destroys a ragdoll part's model and its body; the transform is the body's when it has one.
+    void KDestroyRagdollModel(McdModel* Model, ULevel* Level)
+    {
+        if (!Model)
+            return;
+        FLOAT* TM = nullptr;
+        KCloseModelPairs(Model, Level);
+        if (MdtBody* Body = McdModelGetBody(Model))
+        {
+            KTermBodyConstraints(Body);
+            MdtBodyDisable(Body);
+            MdtBodyDestroy(Body);
+        }
+        else
+            TM = McdModelGetTransformPtr(Model);
+        McdGeometry* Geometry = McdModelGetGeometry(Model);
+        KModelData* Data = static_cast<KModelData*>(McdModelGetUserData(Model));
+        Data->~KModelData();
+        KMemDestroy(Data);
+        McdModelDestroy(Model);
+        KGData->Unknown15034--;
+        if (TM)
+            MeMemory.DestroyAligned(TM);
+        if (static_cast<BYTE>(Geometry->TypeId))
+            KGMDestroyGeometry(KGData->AssetFactory, Geometry);
+    }
+}
+
 void KCloseActorPairs(AActor* Actor)
 {
     McdModel* Model;
@@ -2087,8 +2710,153 @@ void KTermActorCollision(AActor* Actor)
         KTermActorDynamics(Actor);
     }
     KCloseModelPairs(Model, Actor->XLevel);
-    NOT_DECOMPILED(0x000894d8);
+    KDestroyModel(Model);
     Actor->KParams->KarmaData = nullptr;
+}
+
+// 0x00090393. name invented. undoes KInitSkeletonKarma: the lifters, joints and part models go.
+void KTermSkeletonKarma(USkeletalMeshInstance* Inst)
+{
+    if (!KGData || !Inst || (!Inst->KSkelJoints.Num() && !Inst->KSkelModels.Num()))
+        return;
+    AActor* Actor = Inst->GetActor();
+    if (!Actor)
+        return;
+    ULevel* Level = Actor->XLevel;
+    UKarmaParamsSkel* Params = Cast<UKarmaParamsSkel>(Actor->KParams);
+    if (!Params)
+        return;
+    if (Actor->bCollideActors && Level && Level->Hash && Actor->OctreeNodes.Num() > 0)
+        Level->Hash->RemoveActor(Actor);
+    if (Params->KTriList)
+    {
+        KMemDestroy(Params->KTriList);
+        Params->KTriList = nullptr;
+    }
+    for (INT i = 0; i < Inst->KBoneLifters.Num(); i++)
+    {
+        MdtContactGroup* Group = Inst->KBoneLifters[i].LiftContact;
+        MdtConstraintDisable(&Group->Base);
+        MdtContactGroupDestroy(Group);
+    }
+    Inst->KBoneLifters.Empty();
+    INT First = Max(Inst->KSkelFirstBone, 0);
+    INT Last = Min(Inst->KSkelLastBone, Inst->KSkelJoints.Num() - 1);
+    for (INT i = First; i <= Last; i++)
+    {
+        if (MdtConstraint* Joint = Inst->KSkelJoints[i])
+        {
+            MdtConstraintDisable(Joint);
+            MdtConstraintDestroy(Joint);
+            Inst->KSkelJoints[i] = nullptr;
+        }
+    }
+    First = Max(Inst->KSkelFirstBone, 0);
+    Last = Min(Inst->KSkelLastBone, Inst->KSkelJoints.Num() - 1);
+    for (INT i = First; i <= Last; i++)
+    {
+        if (McdModel* Model = Inst->KSkelModels[i])
+        {
+            KDestroyRagdollModel(Model, Level);
+            Inst->KSkelModels[i] = nullptr;
+            KTermGameKarma();
+        }
+    }
+    Inst->KSkelJoints.Empty();
+    Inst->KSkelModels.Empty();
+    Inst->KSkelLastBone = -1;
+    Inst->KSkelFirstBone = -1;
+    Inst->Unknown178 = 0;
+    // added back even when it was not taken out above
+    if (Actor->bCollideActors && Level && Level->Hash)
+        Level->Hash->AddActor(Actor);
+    if (Actor->XLevel)
+        Actor->XLevel->Ragdolls.RemoveItem(Actor);
+    if (Actor->bCollideActors)
+        Actor->XLevel->Unknown1148.RemoveItem(Actor);
+}
+
+namespace
+{
+    // 0x0007d5aa. name invented. logs what kind of constraint was left in the world.
+    void KLogConstraintType(MdtConstraint* Constraint, void* Context)
+    {
+        const TCHAR* Type;
+        if (MdtConstraintDCastHinge(Constraint))
+            Type = TEXT("(Karma:) Hinge");
+        else if (MdtConstraintDCastSkeletal(Constraint))
+            Type = TEXT("(Karma:) Skeletal");
+        else if (MdtConstraintDCastContactGroup(Constraint))
+            Type = TEXT("(Karma:) Contact Group");
+        else if (MdtConstraintDCastBSJoint(Constraint))
+            Type = TEXT("(Karma:) Ball and Socket");
+        else
+            Type = TEXT("(Karma:) Other Constraint");
+        GLog->Log(Type);
+    }
+}
+
+// 0x0009085e. CT's name (from its log lines). undoes KInitLevelKarma. the bodies left are all reported as the first one.
+void KTermLevelKarma(ULevel* Level)
+{
+    if (!KGData || !Level->KarmaWorld || !Level->KarmaBridge)
+        return;
+    GLog->Log(TEXT("(Karma): Terminating Karma for Level."));
+    for (INT i = 0; i < Level->Actors.Num(); i++)
+        if (Level->Actors[i])
+            KTermActorKarma(Level->Actors[i]);
+    if (McdModel* Model = Level->KarmaLevelModel)
+    {
+        KCloseModelPairs(Model, Level);
+        McdGeometry* Geometry = McdModelGetGeometry(Model);
+        FLOAT* TM = McdModelGetTransformPtr(Model);
+        KModelData* Data = static_cast<KModelData*>(McdModelGetUserData(Model));
+        Data->~KModelData();
+        KMemDestroy(Data);
+        McdModelDestroy(Model);
+        KGData->Unknown15034--;
+        Level->KarmaLevelModel = nullptr;
+        McdGeometryDestroy(Geometry);
+        KGData->Unknown15038--;
+        MeMemory.DestroyAligned(TM);
+    }
+    if (Level->KarmaBridge)
+    {
+        MstBridgeDestroy(Level->KarmaBridge);
+        Level->KarmaBridge = nullptr;
+    }
+    if (MdtWorld* World = Level->KarmaWorld)
+    {
+        const INT Bodies = MdtWorldGetTotalBodies(World);
+        MdtWorldGetEnabledBodies(World);
+        if (Bodies)
+        {
+            for (INT i = 0; i < Bodies; i++)
+            {
+                MdtBody* Body = MdtWorldGetFirstBody(World);
+                if (Body)
+                    if (AActor* Actor = KBodyGetActor(Body))
+                        GLog->Logf(TEXT("(Karma:) KTermLevelKarma: Body %d owed by %s"), i, Actor->GetName());
+            }
+            GLog->Logf(TEXT("(Karma:) KTermLevelKarma: %d Bodies left in MdtWorld."), Bodies);
+        }
+        const INT Constraints = MdtWorldGetTotalConstraints(World);
+        MdtWorldGetEnabledConstraints(World);
+        if (Constraints)
+        {
+            GLog->Logf(TEXT("(Karma:) KTermLevelKarma: %d Constraints left in MdtWorld."), Constraints);
+            MdtWorldForAllConstraints(World, KLogConstraintType, nullptr);
+        }
+        MdtWorldDestroy(World);
+        Level->KarmaWorld = nullptr;
+    }
+    if (Level->KarmaFactory)
+    {
+        appFree(Level->KarmaFactory);
+        Level->KarmaFactory = nullptr;
+    }
+    KTermGameKarma();
+    GLog->Log(TEXT("(Karma): Level Karma Terminated."));
 }
 
 // 0x00089095. name invented. adds the point unless one within 0.01 is already there.
@@ -2726,32 +3494,37 @@ namespace
         }
     }
 
-    // 0x0008326e. name invented. poses the bones, and the first time puts each part's body on its bone.
-    void KPlaceRagdollBodies(USkeletalMeshInstance* Inst)
+}
+
+// 0x0008326e. name invented. poses the bones, and the first time puts each part's body on its bone.
+void KPlaceRagdollBodies(USkeletalMeshInstance* Inst)
+{
+    INT LODRequest;
+    Inst->GetFrame(Inst->GetActor(), nullptr, nullptr, 0, LODRequest, 2);
+    if (Inst->Unknown179)
+        return;
+    const INT First = Max(Inst->KSkelFirstBone, 0);
+    const INT Last = Min(Inst->KSkelLastBone, Inst->KSkelJoints.Num() - 1);
+    for (INT i = First; i <= Last; i++)
     {
-        INT LODRequest;
-        Inst->GetFrame(Inst->GetActor(), nullptr, nullptr, 0, LODRequest, 2);
-        if (Inst->Unknown179)
-            return;
-        const INT First = Max(Inst->KSkelFirstBone, 0);
-        const INT Last = Min(Inst->KSkelLastBone, Inst->KSkelJoints.Num() - 1);
-        for (INT i = First; i <= Last; i++)
-        {
-            if (!Inst->KSkelModels[i])
-                continue;
-            MdtBody* Body = McdModelGetBody(Inst->KSkelModels[i]);
-            if (!Body)
-                continue;
-            FMatrix TM = Inst->GetBoneCoords(i, 0);
-            TM.M[3][0] *= 1.f / K_ME2UScale;
-            TM.M[3][1] *= 1.f / K_ME2UScale;
-            TM.M[3][2] *= 1.f / K_ME2UScale;
-            TM.M[3][3] = 1.f;
-            MdtBodySetTransform(Body, &TM.M[0][0]);
-        }
-        KUpdateRagdollBox(Inst);
-        Inst->Unknown179 = 1;
+        if (!Inst->KSkelModels[i])
+            continue;
+        MdtBody* Body = McdModelGetBody(Inst->KSkelModels[i]);
+        if (!Body)
+            continue;
+        FMatrix TM = Inst->GetBoneCoords(i, 0);
+        TM.M[3][0] *= 1.f / K_ME2UScale;
+        TM.M[3][1] *= 1.f / K_ME2UScale;
+        TM.M[3][2] *= 1.f / K_ME2UScale;
+        TM.M[3][3] = 1.f;
+        MdtBodySetTransform(Body, &TM.M[0][0]);
     }
+    KUpdateRagdollBox(Inst);
+    Inst->Unknown179 = 1;
+}
+
+namespace
+{
 
     // 0x00083384. name invented. starts each part of a started ragdoll moving.
     void KSetRagdollVelocity(USkeletalMeshInstance* Inst, const FVector& LinVel, const FVector& AngVel)
@@ -2806,7 +3579,7 @@ namespace
         Actor->bCollideWorld = 0;
         Actor->bProjTarget = 1;
         KSetBlockKarma(Actor, Actor->bBlockKarma);
-        Actor->XLevel->Unknown1138.AddItem(Actor);
+        Actor->XLevel->Ragdolls.AddItem(Actor);
         KParams->KTriList = nullptr;
         KParams->KTriList = static_cast<KarmaTriListData*>(KMemCreate(sizeof(KarmaTriListData)));
         KarmaTriListDataInit(KParams->KTriList);
@@ -3208,6 +3981,269 @@ void AActor::physKarma(FLOAT DeltaTime)
         Velocity = FVector(0.f, 0.f, 0.f);
 }
 
+// gravity in karma units, as each step adds it
+static FVector KVolumeGravity(APhysicsVolume* Volume)
+{
+    return Volume ? Volume->Gravity * (1.f / K_ME2UScale) : FVector(0.f, 0.f, 0.f);
+}
+
+void AActor::preKarmaStep(FLOAT DeltaTime)
+{
+    // PHYS_KarmaRagDoll
+    if (Physics == 14)
+    {
+        preKarmaStep_skeletal(DeltaTime);
+        return;
+    }
+    // PHYS_Karma
+    if (Physics != 13)
+        return;
+    McdModel* Model = getKModel();
+    if (!Model)
+        return;
+    MdtBody* Body = McdModelGetBody(Model);
+    if (!Body)
+        return;
+    const FLOAT Mass = MdtBodyGetMass(Body);
+    const FVector Gravity = KVolumeGravity(CurrentPhysicsVolume);
+    UKarmaParams* Params = Cast<UKarmaParams>(KParams);
+    if (!Params)
+    {
+        GLog->Logf(TEXT("(Karma:) preKarmaStep: Actor has no KParams."));
+        return;
+    }
+    FLOAT GravScale = Params->KActorGravScale;
+    if (Level)
+        GravScale = Level->KarmaGravScale * GravScale;
+    FLOAT AngularDamping = Params->KAngularDamping;
+    FLOAT Buoyancy = 0.f;
+    FLOAT LinearDamping = Params->KLinearDamping;
+    // not checked for null
+    if (CurrentPhysicsVolume->bWaterVolume)
+    {
+        Buoyancy = CurrentPhysicsVolume->KBuoyancy * Params->KBuoyancy;
+        LinearDamping = CurrentPhysicsVolume->KExtraLinearDamping + LinearDamping;
+        AngularDamping = CurrentPhysicsVolume->KExtraAngularDamping + AngularDamping;
+    }
+    const FLOAT Lift = 1.f - Buoyancy;
+    MdtBodySetLinearVelocityDamping(Body, LinearDamping);
+    MdtBodySetAngularVelocityDamping(Body, AngularDamping);
+    FVector Torque(0.f, 0.f, 0.f);
+    FVector Force(0.f, 0.f, 0.f);
+    KApplyForce(Force, Torque);
+    MdtBodyAddForce(Body, Force.X + GravScale * Gravity.X * Mass, Force.Y + GravScale * Gravity.Y * Mass,
+        Force.Z + Lift * Gravity.Z * GravScale * Mass);
+    MdtBodyAddTorque(Body, Torque.X, Torque.Y, Torque.Z);
+}
+
+void AActor::preKarmaStep_skeletal(FLOAT DeltaTime)
+{
+    USkeletalMesh* SkelMesh = Cast<USkeletalMesh>(Mesh);
+    if (!SkelMesh)
+    {
+        GLog->Logf(TEXT("No skelMesh."));
+        return;
+    }
+    USkeletalMeshInstance* Inst = static_cast<USkeletalMeshInstance*>(SkelMesh->MeshGetInstance(this));
+    if (!Inst)
+    {
+        GLog->Logf(TEXT("No USkeletalMeshInstance."));
+        return;
+    }
+    UKarmaParamsSkel* Params = Cast<UKarmaParamsSkel>(KParams);
+    if (!Params)
+    {
+        GLog->Logf(TEXT("(Karma:) preKarmaStep_skeletal: No KarmaParamsSkel."));
+        return;
+    }
+    const FVector Gravity = KVolumeGravity(CurrentPhysicsVolume);
+    FLOAT GravScale = Params->KActorGravScale;
+    if (Level)
+        GravScale = Level->KarmaGravScale * GravScale;
+    const INT First = Max(Inst->KSkelFirstBone, 0);
+    const INT Last = Min(Inst->KSkelLastBone, Inst->KSkelJoints.Num() - 1);
+    for (INT i = First; i <= Last; i++)
+    {
+        if (!Inst->KSkelModels[i])
+            continue;
+        MdtBody* Body = McdModelGetBody(Inst->KSkelModels[i]);
+        const FLOAT Mass = MdtBodyGetMass(Body);
+        FLOAT AngularDamping = Params->KAngularDamping;
+        FLOAT Buoyancy = 0.f;
+        FLOAT LinearDamping = Params->KLinearDamping;
+        // not checked for null
+        if (CurrentPhysicsVolume->bWaterVolume)
+        {
+            Buoyancy = Params->KBuoyancy;
+            LinearDamping = CurrentPhysicsVolume->KExtraLinearDamping + LinearDamping;
+            AngularDamping = CurrentPhysicsVolume->KExtraAngularDamping + AngularDamping;
+        }
+        MdtBodySetLinearVelocityDamping(Body, LinearDamping);
+        MdtBodySetAngularVelocityDamping(Body, AngularDamping);
+        const FLOAT Scale = Mass * GravScale;
+        MdtBodyAddForce(Body, Scale * Gravity.X, Scale * Gravity.Y, (1.f - Buoyancy) * Gravity.Z * Mass * GravScale);
+    }
+}
+
+void AActor::postKarmaStep()
+{
+    if (bDeleteMe)
+        return;
+    // PHYS_KarmaRagDoll
+    if (Physics == 14)
+    {
+        postKarmaStep_skeletal();
+        return;
+    }
+    // PHYS_Karma
+    if (Physics != 13)
+        return;
+    McdModel* Model = getKModel();
+    if (!Model)
+        return;
+    MdtBody* Body = McdModelGetBody(Model);
+    if (!Body)
+        return;
+    FLOAT TM[16];
+    MdtBodyGetTransform(Body, TM);
+    FCheckResult Hit(1.f);
+    FVector NewLocation;
+    FRotator NewRotation;
+    KME2UTransform(&NewLocation, &NewRotation, TM);
+    const FVector Delta = NewLocation - Location;
+    // karma did the colliding
+    bCollideWorld = 0;
+    if (McdModelGetGeometry(Model)->TypeId)
+        McdModelUpdate(Model);
+    XLevel->MoveActor(this, Delta, NewRotation, Hit, 0, 0, 0, 0, 0);
+    if (bDeleteMe || getKModel() != Model || McdModelGetBody(Model) != Body)
+        return;
+    FLOAT V[3];
+    MdtBodyGetLinearVelocity(Body, V);
+    if (MaxKarmaSpeed * MaxKarmaSpeed < V[0] * V[0] + V[1] * V[1] + V[2] * V[2])
+    {
+        MeVector3Normalize(V);
+        for (INT i = 0; i < 3; i++)
+            V[i] = MaxKarmaSpeed * V[i];
+        MdtBodySetLinearVelocity(Body, V[0], V[1], V[2]);
+    }
+    Velocity = FVector(V[0] * K_ME2UScale, V[1] * K_ME2UScale, V[2] * K_ME2UScale);
+}
+
+void AActor::postKarmaStep_skeletal()
+{
+    USkeletalMesh* SkelMesh = Cast<USkeletalMesh>(Mesh);
+    if (!SkelMesh)
+    {
+        GLog->Logf(TEXT("postKarmaStep_skeletal: No skelMesh."));
+        return;
+    }
+    USkeletalMeshInstance* Inst = static_cast<USkeletalMeshInstance*>(SkelMesh->MeshGetInstance(this));
+    if (!Inst)
+    {
+        GLog->Logf(TEXT("postKarmaStep_skeletal: No USkeletalMeshInstance."));
+        return;
+    }
+    Inst->IgnoreMeshOffset(1);
+    UBOOL bFirst = 1;
+    const INT First = Max(Inst->KSkelFirstBone, 0);
+    const INT Last = Min(Inst->KSkelLastBone, Inst->KSkelJoints.Num() - 1);
+    for (INT i = First; i <= Last; i++)
+    {
+        if (!Inst->KSkelModels[i])
+            continue;
+        MdtBody* Body = McdModelGetBody(Inst->KSkelModels[i]);
+        FLOAT TM[16];
+        MdtBodyGetTransform(Body, TM);
+        FMatrix BoneTM;
+        memcpy(&BoneTM, TM, sizeof(BoneTM));
+        BoneTM.M[3][0] *= K_ME2UScale;
+        BoneTM.M[3][1] *= K_ME2UScale;
+        BoneTM.M[3][2] *= K_ME2UScale;
+        BoneTM.M[3][3] = 1.f;
+        // the first part with a body carries the actor
+        if (bFirst)
+        {
+            FCheckResult Hit(1.f);
+            const FVector Delta = FVector(BoneTM.M[3][0], BoneTM.M[3][1], BoneTM.M[3][2]) - Location;
+            XLevel->MoveActor(this, Delta, FRotator(0, 0, 0), Hit, 0, 0, 0, 0, 0);
+            if (!Inst->Actor || Inst->Actor->bDeleteMe || !Inst->Unknown178)
+                return;
+            FVector V;
+            MdtBodyGetLinearVelocity(Body, &V.X);
+            Velocity = V * K_ME2UScale;
+        }
+        FBonePlace Place;
+        Place.Matrix = BoneTM;
+        Place.bLocation = 1;
+        Place.bRotation = 1;
+        Place.bScale = 0;
+        Inst->SetBonePlace(FBoneDirector(FDirectorBone::ByIndex(i), Place, 0, FDirectorBone::ByIndex(0), -1.f, -1.f));
+        FLOAT V[3];
+        MdtBodyGetLinearVelocity(Body, V);
+        if (MaxKarmaSpeed * MaxKarmaSpeed < V[0] * V[0] + V[1] * V[1] + V[2] * V[2])
+        {
+            MeVector3Normalize(V);
+            MdtBodySetLinearVelocity(Body, MaxKarmaSpeed * V[0], MaxKarmaSpeed * V[1], MaxKarmaSpeed * V[2]);
+        }
+        bFirst = 0;
+    }
+    if (bCollideActors && XLevel && XLevel->Hash)
+    {
+        XLevel->Hash->RemoveActor(this);
+        KUpdateRagdollBox(Inst);
+        XLevel->Hash->AddActor(this);
+    }
+}
+
+void AActor::KDestroyJointChain(INT Bone)
+{
+    USkeletalMesh* SkelMesh = static_cast<USkeletalMesh*>(Mesh);
+    USkeletalMeshInstance* Inst = static_cast<USkeletalMeshInstance*>(MeshInstance);
+    if (!SkelMesh || !Inst || Bone < 0 || Bone >= SkelMesh->RefSkeleton.Num())
+        return;
+    // NumChildren counts every bone below, so the deeper ones are visited more than once
+    for (INT i = 0; i < SkelMesh->RefSkeleton[Bone].NumChildren; i++)
+        KDestroyJointChain(Bone + 1 + i);
+    if (Bone >= Inst->KSkelJoints.Num())
+        return;
+    if (MdtConstraint* Joint = Inst->KSkelJoints[Bone])
+    {
+        MdtConstraintDisable(Joint);
+        MdtConstraintDestroy(Joint);
+        Inst->KSkelJoints[Bone] = nullptr;
+    }
+    if (McdModel* Model = Inst->KSkelModels[Bone])
+    {
+        KDestroyRagdollModel(Model, XLevel);
+        Inst->KSkelModels[Bone] = nullptr;
+    }
+}
+
+// in this file for KGData. DestroyChildren also moves the bone's place to the origin.
+void UAnimNotify_BreakJoint::Notify(UMeshInstance* Instance, AActor* Owner)
+{
+    if (!KGData || Bone == NAME_None || !Instance || !Owner)
+        return;
+    USkeletalMeshInstance* Inst = Cast<USkeletalMeshInstance>(Instance);
+    if (!Inst)
+        return;
+    const INT BoneIndex = Inst->MatchRefBone(Bone);
+    if (BoneIndex < 0)
+        return;
+    if (DestroyChildren)
+    {
+        Inst->SetBonePlace(FBoneDirector(FDirectorBone::ByName(Bone), FBonePlace(FVector(0.f, 0.f, 0.f)), 0, FDirectorBone::ByIndex(0), -1.f, -1.f));
+        Owner->KDestroyJointChain(BoneIndex);
+        return;
+    }
+    if (BoneIndex >= Inst->KSkelJoints.Num() || !Inst->KSkelJoints[BoneIndex])
+        return;
+    MdtConstraintDisable(Inst->KSkelJoints[BoneIndex]);
+    MdtConstraintDestroy(Inst->KSkelJoints[BoneIndex]);
+    Inst->KSkelJoints[BoneIndex] = nullptr;
+}
+
 void AKHinge::KUpdateConstraintParams()
 {
     if (!KConstraintData)
@@ -3240,9 +4276,868 @@ void AKHinge::KUpdateConstraintParams()
     }
 }
 
+void AKHinge::preKarmaStep(FLOAT DeltaTime)
+{
+    MdtConstraint* Constraint = getKConstraint();
+    if (!Constraint)
+        return;
+    MdtHinge* Hinge = MdtConstraintDCastHinge(Constraint);
+    if (!Hinge)
+        return;
+    MdtLimit* Limit = MdtHingeGetLimit(Hinge);
+    const FLOAT Desired = KUseAltDesired ? KAltDesiredAngle : KDesiredAngle;
+    // HT_Controlled
+    if (KHingeType == 3)
+        MdtLimitDriveToPosition(Limit, Desired * (3.14159265f / 32768.f), KProportionalGap * (3.14159265f / 32768.f),
+            KDesiredAngVel * (3.14159265f / 32768.f), KMaxTorque);
+    KCurrentAngle = MdtLimitGetPosition(Limit) * (32768.f / 3.14159265f);
+}
+
 void AKConeLimit::KUpdateConstraintParams()
 {
-    // sets the cone half angle, stiffness and damping through 0x001852e0, 0x00185300, 0x0018d7e0 and 0x00185330
-    if (!bDeleteMe && KConstraintData)
-        NOT_DECOMPILED(0x0007d752);
+    if (bDeleteMe || !KConstraintData)
+        return;
+    MdtConeLimit* Cone = MdtConstraintDCastConeLimit(getKConstraint());
+    if (!Cone)
+        return;
+    // unreal angle units to radians
+    MdtConeLimitSetConeHalfAngle(Cone, KHalfAngle * (3.14159265f / 32768.f));
+    MdtConeLimitSetStiffness(Cone, KStiffness);
+    MdtConeLimitSetDamping(Cone, KDamping);
+}
+
+// ---------------------------------------------------------------------------------------------- script natives
+
+namespace
+{
+    // 0x00082bbd. name invented. a karma actor's body, or any part of a ragdoll, is enabled.
+    UBOOL KIsAwake(AActor* Actor)
+    {
+        // PHYS_Karma
+        if (Actor->Physics == 13)
+        {
+            McdModel* Model = Actor->getKModel();
+            MdtBody* Body = Model ? McdModelGetBody(Model) : nullptr;
+            return Body && MdtBodyIsEnabled(Body);
+        }
+        // PHYS_KarmaRagDoll
+        if (Actor->Physics != 14)
+            return 0;
+        USkeletalMeshInstance* Inst = Cast<USkeletalMeshInstance>(Actor->MeshInstance);
+        if (!Inst)
+            return 0;
+        for (INT i = 0; i < Inst->KSkelModels.Num(); i++)
+        {
+            McdModel* Model = Inst->KSkelModels[i];
+            if (Model && McdModelGetBody(Model) && MdtBodyIsEnabled(McdModelGetBody(Model)))
+                return 1;
+        }
+        return 0;
+    }
+
+    // 0x00082c6a. name invented. the level has room for another ragdoll, or this one has priority.
+    UBOOL KIsRagdollAvailable(AActor* Actor)
+    {
+        return Actor->XLevel && Actor->Level
+            && (Actor->bPriorityRagdoll || Actor->XLevel->Ragdolls.Num() < Actor->Level->MaxRagdolls);
+    }
+
+    // 0x0008a669. name invented. stops the ragdoll: its parts lose their pairs and are disabled, and it waits to
+    // start again (Unknown17A) off the ragdoll list.
+    void KFreezeRagdoll(AActor* Actor)
+    {
+        USkeletalMeshInstance* Inst = Cast<USkeletalMeshInstance>(Actor->MeshInstance);
+        if (!Inst)
+        {
+            GLog->Logf(TEXT("(Karma:) KFreezeRagdoll: No skeletal mesh."));
+            return;
+        }
+        if (!Inst->Unknown178)
+        {
+            GLog->Logf(TEXT("(Karma:) KFreezeRagdoll: Ragdoll not initialised."));
+            return;
+        }
+        ULevel* Level = Actor->XLevel;
+        if (!KGData)
+            return;
+        UKarmaParamsSkel* KParams = Cast<UKarmaParamsSkel>(Actor->KParams);
+        if (!KParams)
+            return;
+        if (KParams->KTriList)
+        {
+            KMemDestroy(KParams->KTriList);
+            KParams->KTriList = nullptr;
+        }
+        const INT First = Max(Inst->KSkelFirstBone, 0);
+        const INT Last = Min(Inst->KSkelLastBone, Inst->KSkelModels.Num() - 1);
+        for (INT i = First; i <= Last; i++)
+        {
+            McdModel* Model = Inst->KSkelModels[i];
+            if (!Model)
+                continue;
+            KCloseModelPairs(Model, Level);
+            if (MdtBody* Body = McdModelGetBody(Model))
+                MdtBodyDisable(Body);
+        }
+        if (Actor->XLevel)
+            Actor->XLevel->Ragdolls.RemoveItem(Actor);
+        if (Actor->bCollideActors)
+            Actor->XLevel->Unknown1148.RemoveItem(Actor);
+        Inst->Unknown178 = 0;
+        if (Actor->bCollideActors && Level && Level->Hash)
+            Level->Hash->RemoveActor(Actor);
+        Inst->Unknown17A = 1;
+        if (Actor->bCollideActors && Level && Level->Hash)
+            Level->Hash->AddActor(Actor);
+    }
+
+    // 0x0008a812. name invented. with the level's ragdolls at MaxRagdolls, freezes one that has gone to sleep, or
+    // for a priority ragdoll the one with the least life left.
+    void KMakeRagdollAvailable(AActor* Actor)
+    {
+        if (!Actor->Level || !Actor->XLevel || !Actor->Level->MaxRagdolls || Actor->XLevel->Ragdolls.Num() < Actor->Level->MaxRagdolls)
+            return;
+        AActor* Oldest = nullptr;
+        FLOAT Least = 1e10f;
+        for (INT i = 0; i < Actor->XLevel->Ragdolls.Num(); i++)
+        {
+            AActor* Ragdoll = Actor->XLevel->Ragdolls[i];
+            if (!KIsAwake(Ragdoll))
+            {
+                KFreezeRagdoll(Ragdoll);
+                return;
+            }
+            if (Ragdoll->LifeSpan < Least)
+            {
+                Least = Ragdoll->LifeSpan;
+                Oldest = Ragdoll;
+            }
+        }
+        if (Actor->bPriorityRagdoll && Oldest)
+        {
+            KFreezeRagdoll(Oldest);
+            Actor->bPriorityRagdoll = 0;
+        }
+    }
+
+    // 0x0008fcc3. name invented. enables the actor's body, or the root part of its ragdoll, starting a frozen
+    // ragdoll again if there is room.
+    void KWake(AActor* Actor)
+    {
+        McdModel* Model = Actor->getKModel();
+        if (Model && McdModelGetBody(Model))
+        {
+            if (MdtBodyIsEnabled(McdModelGetBody(Model)))
+                return;
+        }
+        else
+        {
+            // PHYS_KarmaRagDoll
+            if (Actor->Physics != 14)
+                return;
+            USkeletalMeshInstance* Inst = Cast<USkeletalMeshInstance>(Actor->MeshInstance);
+            if (!Inst)
+                return;
+            if (Inst->Unknown17A)
+            {
+                KMakeRagdollAvailable(Actor);
+                if (!KIsRagdollAvailable(Actor))
+                    return;
+                KStartRagdoll(Inst);
+            }
+            if (!Inst->Unknown178)
+                return;
+            Model = Inst->KSkelModels[Inst->KSkelFirstBone];
+            if (!Model || !McdModelGetBody(Model))
+                return;
+        }
+        MdtBodyEnable(McdModelGetBody(Model));
+    }
+
+    // 0x0007e28b. name invented. the body's state in unreal units, all zero with an identity rotation without one.
+    void KGetRigidBodyState(AActor* Actor, FKRigidBodyState* State)
+    {
+        McdModel* Model = Actor->getKModel();
+        MdtBody* Body = Model ? McdModelGetBody(Model) : nullptr;
+        if (!Body)
+        {
+            memset(State, 0, sizeof(FKRigidBodyState));
+            State->Quaternion.W = 1.f;
+            return;
+        }
+        FLOAT V[3];
+        MdtBodyGetPosition(Body, V);
+        State->Position.X = V[0] * K_ME2UScale;
+        State->Position.Y = V[1] * K_ME2UScale;
+        State->Position.Z = V[2] * K_ME2UScale;
+        FLOAT Q[4];
+        MdtBodyGetQuaternion(Body, Q);
+        State->Quaternion.W = Q[0];
+        State->Quaternion.X = Q[1];
+        State->Quaternion.Y = Q[2];
+        State->Quaternion.Z = Q[3];
+        MdtBodyGetLinearVelocity(Body, V);
+        State->LinVel.X = V[0] * K_ME2UScale;
+        State->LinVel.Y = V[1] * K_ME2UScale;
+        State->LinVel.Z = V[2] * K_ME2UScale;
+        MdtBodyGetAngularVelocity(Body, V);
+        State->AngVel.X = V[0];
+        State->AngVel.Y = V[1];
+        State->AngVel.Z = V[2];
+    }
+
+    // 0x0008a8dd. name invented. the state's three axes as debug lines from its position, paler and shorter for
+    // AltColour.
+    void KDrawRigidBodyState(const FKRigidBodyState& State, UBOOL AltColour)
+    {
+        const FVector Pos(State.Position.X, State.Position.Y, State.Position.Z);
+        const FLOAT X = State.Quaternion.X, Y = State.Quaternion.Y, Z = State.Quaternion.Z, W = State.Quaternion.W;
+        const FVector AxisX = FVector(W * W + X * X - Y * Y - Z * Z, 2.f * X * Y + 2.f * W * Z, 2.f * X * Z - 2.f * W * Y) * K_ME2UScale;
+        const FVector AxisY = FVector(2.f * X * Y - 2.f * W * Z, W * W - X * X + Y * Y - Z * Z, 2.f * Z * Y + 2.f * W * X) * K_ME2UScale;
+        const FVector AxisZ = FVector(2.f * X * Z + 2.f * W * Y, 2.f * Z * Y - 2.f * W * X, W * W - X * X - Y * Y + Z * Z) * K_ME2UScale;
+        // colours are B, G, R, A
+        const FLOAT Length = AltColour ? 1.44f : 1.8f;
+        const BYTE Pale = AltColour ? 0x80 : 0x00;
+        GTempLineBatcher->AddLine(Pos, Pos + AxisX * Length, FColor{ Pale, Pale, 0xff, 0xff });
+        GTempLineBatcher->AddLine(Pos, Pos + AxisY * Length, FColor{ Pale, 0xff, Pale, 0xff });
+        GTempLineBatcher->AddLine(Pos, Pos + AxisZ * Length, FColor{ 0xff, Pale, Pale, 0xff });
+    }
+
+    // 0x00088fdf. name invented. lets the two models collide again.
+    void KEnablePairCollision(McdModel* Model1, McdModel* Model2, ULevel* Level)
+    {
+        FKModelPair Pair;
+        Pair.A = Model1 < Model2 ? Model2 : Model1;
+        Pair.B = Model1 < Model2 ? Model1 : Model2;
+        Level->Unknown1160.Remove(Pair);
+    }
+}
+
+// 0x0007e3c5. w last, identity without a body.
+void AActor::execKGetRBQuaternion(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    FQuat Quat(0.f, 0.f, 0.f, 1.f);
+    McdModel* Model = getKModel();
+    if (Model)
+    {
+        if (MdtBody* Body = McdModelGetBody(Model))
+        {
+            FLOAT Q[4];
+            MdtBodyGetQuaternion(Body, Q);
+            Quat.W = Q[0];
+            Quat.X = Q[1];
+            Quat.Y = Q[2];
+            Quat.Z = Q[3];
+        }
+    }
+    *static_cast<FQuat*>(Result) = Quat;
+}
+
+// 0x00082c9f
+void AActor::execKGetRigidBodyState(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STRUCT_REF(FKRigidBodyState, RBstate);
+    P_FINISH;
+    KGetRigidBodyState(this, RBstate);
+}
+
+// 0x0008ac75
+void AActor::execKDrawRigidBodyState(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STRUCT(FKRigidBodyState, RBstate);
+    P_GET_UBOOL(AltColour);
+    P_FINISH;
+    KDrawRigidBodyState(RBstate, AltColour);
+}
+
+// 0x0007e466, shared with KRBVecFromVector
+void AActor::execKRBVecToVector(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STRUCT(FKRBVec, RBvec);
+    P_FINISH;
+    *static_cast<FVector*>(Result) = FVector(RBvec.X, RBvec.Y, RBvec.Z);
+}
+
+// 0x0007e466
+void AActor::execKRBVecFromVector(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STRUCT(FVector, V);
+    P_FINISH;
+    FKRBVec RBvec;
+    RBvec.X = V.X;
+    RBvec.Y = V.Y;
+    RBvec.Z = V.Z;
+    *static_cast<FKRBVec*>(Result) = RBvec;
+}
+
+// 0x00084e71
+void AActor::execKSetMass(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_FLOAT(Mass);
+    P_FINISH;
+    if (UKarmaParams* KP = Cast<UKarmaParams>(KParams))
+    {
+        KP->KMass = Mass;
+        KP->PostEditChange();
+    }
+}
+
+// 0x00084ef0
+void AActor::execKGetMass(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    if (UKarmaParams* KP = Cast<UKarmaParams>(KParams))
+        *static_cast<FLOAT*>(Result) = KP->KMass;
+}
+
+// 0x000850ab. the first vector is xx, xy, xz and the second yy, yz, zz.
+void AActor::execKSetInertiaTensor(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STRUCT(FVector, it1);
+    P_GET_STRUCT(FVector, it2);
+    P_FINISH;
+    if (UKarmaParamsRBFull* KP = Cast<UKarmaParamsRBFull>(KParams))
+    {
+        KP->KInertiaTensor[0] = it1.X;
+        KP->KInertiaTensor[1] = it1.Y;
+        KP->KInertiaTensor[2] = it1.Z;
+        KP->KInertiaTensor[3] = it2.X;
+        KP->KInertiaTensor[4] = it2.Y;
+        KP->KInertiaTensor[5] = it2.Z;
+        KParams->PostEditChange();
+    }
+}
+
+// 0x00084f42. from the full params, or else the static mesh's karma props.
+void AActor::execKGetInertiaTensor(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STRUCT_REF(FVector, it1);
+    P_GET_STRUCT_REF(FVector, it2);
+    P_FINISH;
+    if (!KParams)
+        return;
+    const FLOAT* Tensor;
+    if (UKarmaParamsRBFull* KP = Cast<UKarmaParamsRBFull>(KParams))
+        Tensor = KP->KInertiaTensor;
+    else if (StaticMesh && StaticMesh->KarmaProps)
+        Tensor = StaticMesh->KarmaProps->InertiaTensor;
+    else
+        return;
+    *it2 = FVector(Tensor[0], Tensor[1], Tensor[2]);
+    *it1 = FVector(Tensor[3], Tensor[4], Tensor[5]);
+}
+
+// 0x000852c0
+void AActor::execKSetDampingProps(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_FLOAT(lindamp);
+    P_GET_FLOAT(angdamp);
+    P_FINISH;
+    if (UKarmaParams* KP = Cast<UKarmaParams>(KParams))
+    {
+        KP->KLinearDamping = lindamp;
+        KP->KAngularDamping = angdamp;
+        KP->PostEditChange();
+    }
+}
+
+// 0x0008536a
+void AActor::execKGetDampingProps(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_FLOAT_REF(lindamp);
+    P_GET_FLOAT_REF(angdamp);
+    P_FINISH;
+    if (UKarmaParams* KP = Cast<UKarmaParams>(KParams))
+    {
+        *lindamp = KP->KLinearDamping;
+        *angdamp = KP->KAngularDamping;
+    }
+}
+
+// 0x0007e56c
+void AActor::execKSetFriction(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_FLOAT(friction);
+    P_FINISH;
+    if (KParams)
+        KParams->KFriction = friction;
+}
+
+// 0x0007e5cd
+void AActor::execKGetFriction(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    if (KParams)
+        *static_cast<FLOAT*>(Result) = KParams->KFriction;
+}
+
+// 0x0007e4d2
+void AActor::execKSetRestitution(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_FLOAT(rest);
+    P_FINISH;
+    if (KParams)
+        KParams->KRestitution = rest;
+}
+
+// 0x0007e533
+void AActor::execKGetRestitution(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    if (KParams)
+        *static_cast<FLOAT*>(Result) = KParams->KRestitution;
+}
+
+// 0x00085188
+void AActor::execKSetCOMOffset(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STRUCT(FVector, Offset);
+    P_FINISH;
+    if (UKarmaParamsRBFull* KP = Cast<UKarmaParamsRBFull>(KParams))
+    {
+        KP->KCOMOffset = Offset;
+        KParams->PostEditChange();
+    }
+}
+
+// 0x0008520b. from the full params, or else the static mesh's karma props.
+void AActor::execKGetCOMOffset(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STRUCT_REF(FVector, Offset);
+    P_FINISH;
+    if (!KParams)
+        return;
+    if (UKarmaParamsRBFull* KP = Cast<UKarmaParamsRBFull>(KParams))
+        *Offset = KP->KCOMOffset;
+    else if (StaticMesh && StaticMesh->KarmaProps)
+        *Offset = StaticMesh->KarmaProps->CenterOfMass;
+}
+
+// 0x00082d1a
+void AActor::execKGetCOMPosition(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STRUCT_REF(FVector, pos);
+    P_FINISH;
+    McdModel* Model = getKModel();
+    if (!Model)
+        return;
+    if (MdtBody* Body = McdModelGetBody(Model))
+    {
+        FLOAT Com[3];
+        MdtBodyGetCenterOfMassPosition(Body, Com);
+        *pos = FVector(Com[0] * K_ME2UScale, Com[1] * K_ME2UScale, Com[2] * K_ME2UScale);
+    }
+}
+
+// 0x0007e606
+void AActor::execKSetImpactThreshold(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_FLOAT(thresh);
+    P_FINISH;
+    if (KParams)
+        KParams->KImpactThreshold = thresh;
+}
+
+// 0x0007e667
+void AActor::execKGetImpactThreshold(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    if (KParams)
+        *static_cast<FLOAT*>(Result) = KParams->KImpactThreshold;
+}
+
+// 0x0008fd70
+void AActor::execKWake(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    KWake(this);
+}
+
+// 0x00082de0
+void AActor::execKIsAwake(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    *static_cast<DWORD*>(Result) = KIsAwake(this) != 0;
+}
+
+// 0x0008fd9d. a karma actor's body takes the impulse at the position. on a ragdoll it goes to the named bone, or
+// else the bone the last line check hit, at the part's centre of mass; a frozen ragdoll starts again first.
+void AActor::execKAddImpulse(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STRUCT(FVector, Impulse);
+    P_GET_STRUCT(FVector, Position);
+    P_GET_NAME_OPTX(BoneName, NAME_None);
+    P_FINISH;
+    UBOOL bRagdoll = 0;
+    MdtBody* Body = nullptr;
+    if (KGData && !KGData->Unknown15028)
+        return;
+    USkeletalMeshInstance* Inst = Cast<USkeletalMeshInstance>(MeshInstance);
+    // PHYS_Karma, then PHYS_KarmaRagDoll
+    if (getKModel() && Physics == 13)
+    {
+        Body = McdModelGetBody(getKModel());
+    }
+    else if (Physics == 14 && Inst && Inst->KSkelModels.Num())
+    {
+        INT Bone;
+        if (BoneName != NAME_None)
+        {
+            Bone = Inst->MatchRefBone(BoneName, nullptr);
+            if (Bone == INDEX_NONE)
+                return;
+        }
+        else
+        {
+            Bone = Inst->LastHitBone;
+            if (Bone == INDEX_NONE || Bone >= Inst->KSkelModels.Num() || Bone < 0)
+                Bone = INDEX_NONE;
+        }
+        if (Bone != INDEX_NONE && Inst->KSkelModels[Bone])
+            Body = McdModelGetBody(Inst->KSkelModels[Bone]);
+        Inst->LastHitBone = INDEX_NONE;
+        bRagdoll = 1;
+    }
+    const FVector KImpulse = Impulse * 0.02f;
+    const FVector KPosition = Position * 0.02f;
+    if (!Body)
+        return;
+    if (bRagdoll)
+    {
+        if (Inst->Unknown17A)
+        {
+            KMakeRagdollAvailable(this);
+            if (!KIsRagdollAvailable(this))
+                return;
+            KStartRagdoll(Inst);
+        }
+        if (!Inst->Unknown178)
+            return;
+        MdtBodyAddImpulse(Body, KImpulse.X, KImpulse.Y, KImpulse.Z);
+    }
+    else
+    {
+        MdtBodyAddImpulseAtPosition(Body, KImpulse.X, KImpulse.Y, KImpulse.Z, KPosition.X, KPosition.Y, KPosition.Z);
+    }
+    MdtBodyEnable(Body);
+}
+
+// 0x000856c4
+void AActor::execKSetStayUpright(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_UBOOL(stayUpright);
+    P_GET_UBOOL(allowRotate);
+    P_FINISH;
+    if (UKarmaParams* KP = Cast<UKarmaParams>(KParams))
+    {
+        KP->bKStayUpright = stayUpright;
+        KP->bKAllowRotate = allowRotate;
+        KP->PostEditChange();
+    }
+}
+
+// 0x00085780
+void AActor::execKSetStayUprightParams(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_FLOAT(stiffness);
+    P_GET_FLOAT(damping);
+    P_FINISH;
+    if (UKarmaParams* KP = Cast<UKarmaParams>(KParams))
+    {
+        KP->StayUprightStiffness = stiffness;
+        KP->StayUprightDamping = damping;
+        KP->PostEditChange();
+    }
+}
+
+// 0x0008c5a2. constraints are left alone.
+void AActor::execKSetBlockKarma(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_UBOOL(newBlock);
+    P_FINISH;
+    if (bBlockKarma == newBlock || IsA(AKConstraint::StaticClass()))
+        return;
+    bBlockKarma = newBlock;
+    KSetBlockKarma(this, newBlock);
+}
+
+// 0x00085465
+void AActor::execKSetActorGravScale(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_FLOAT(ActorGravScale);
+    P_FINISH;
+    if (UKarmaParams* KP = Cast<UKarmaParams>(KParams))
+        KP->KActorGravScale = ActorGravScale;
+}
+
+// 0x000854e2
+void AActor::execKGetActorGravScale(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    if (UKarmaParams* KP = Cast<UKarmaParams>(KParams))
+        *static_cast<FLOAT*>(Result) = KP->KActorGravScale;
+}
+
+// 0x0008c629
+void AActor::execKDisableCollision(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(AActor, Other);
+    P_FINISH;
+    if (!Other || !XLevel)
+        return;
+    McdModel* Model1 = getKModel();
+    McdModel* Model2 = Other->getKModel();
+    if (Model1 && Model2 && Model1 != Model2)
+        KDisablePairCollision(Model1, Model2, XLevel);
+}
+
+// 0x0008900a
+void AActor::execKEnableCollision(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(AActor, Other);
+    P_FINISH;
+    if (!Other || !XLevel)
+        return;
+    McdModel* Model1 = getKModel();
+    McdModel* Model2 = Other->getKModel();
+    if (Model1 && Model2 && Model1 != Model2)
+        KEnablePairCollision(Model1, Model2, XLevel);
+}
+
+// 0x00085537. the parts take the actor's Velocity, not LinVelocity. AddToCurrent adds LinVelocity to that and the
+// root part's spin to AngVelocity.
+void AActor::execKSetSkelVel(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STRUCT(FVector, LinVelocity);
+    P_GET_STRUCT_OPTX(FVector, AngVelocity, FVector(0.f, 0.f, 0.f));
+    P_GET_UBOOL_OPTX(AddToCurrent, 0);
+    P_FINISH;
+    USkeletalMeshInstance* Inst = Cast<USkeletalMeshInstance>(MeshInstance);
+    if (!Inst)
+    {
+        GLog->Logf(TEXT("(Karma:) execKSetSkelVel: No skeletal mesh."));
+        return;
+    }
+    if (!AddToCurrent)
+    {
+        KSetRagdollVelocity(Inst, Velocity, AngVelocity);
+        return;
+    }
+    // not checked for a started ragdoll
+    FLOAT Spin[3];
+    MdtBodyGetAngularVelocity(McdModelGetBody(Inst->KSkelModels[Inst->KSkelFirstBone]), Spin);
+    // radians to unreal angle units
+    const FVector Ang(Spin[0] * (32768.f / 3.14159265f) + AngVelocity.X, Spin[1] * (32768.f / 3.14159265f) + AngVelocity.Y,
+        Spin[2] * (32768.f / 3.14159265f) + AngVelocity.Z);
+    KSetRagdollVelocity(Inst, Velocity + LinVelocity, Ang);
+}
+
+// 0x00082e19
+void AActor::execKGetSkelMass(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    *static_cast<FLOAT*>(Result) = 0.f;
+    USkeletalMeshInstance* Inst = Cast<USkeletalMeshInstance>(MeshInstance);
+    if (!Inst)
+    {
+        GLog->Logf(TEXT("(Karma:) execKGetSkelMass: No skeletal mesh."));
+        return;
+    }
+    if (!Inst->Unknown178)
+    {
+        GLog->Logf(TEXT("(Karma:) execKGetSkelMass: Ragdoll not initialised."));
+        return;
+    }
+    FLOAT Mass = 0.f;
+    const INT First = Max(Inst->KSkelFirstBone, 0);
+    const INT Last = Min(Inst->KSkelLastBone, Inst->KSkelJoints.Num() - 1);
+    for (INT i = First; i <= Last; i++)
+    {
+        McdModel* Model = Inst->KSkelModels[i];
+        if (!Model)
+            continue;
+        if (MdtBody* Body = McdModelGetBody(Model))
+            Mass += MdtBodyGetMass(Body);
+    }
+    if (Mass == 0.f)
+    {
+        GLog->Logf(TEXT("(Karma:) execKGetSkelMass: Total mass of zero."));
+        return;
+    }
+    *static_cast<FLOAT*>(Result) = Mass;
+}
+
+// 0x0008ace7
+void AActor::execKFreezeRagdoll(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    KFreezeRagdoll(this);
+}
+
+// 0x0008ffe7. the lifter pushes the bone's part up through a contact group of its own.
+void AActor::execKAddBoneLifter(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_NAME(BoneName);
+    P_GET_STRUCT(FInterpCurve, LiftVel);
+    P_GET_FLOAT(LateralFriction);
+    P_GET_STRUCT(FInterpCurve, Softness);
+    P_FINISH;
+    USkeletalMeshInstance* Inst = Cast<USkeletalMeshInstance>(MeshInstance);
+    if (!Inst)
+    {
+        GLog->Logf(TEXT("(Karma:) execKAddBoneLifter: No skeletal mesh."));
+        return;
+    }
+    if (!Inst->Unknown178)
+    {
+        GLog->Logf(TEXT("(Karma:) execKAddBoneLifter: Ragdoll not initialised."));
+        return;
+    }
+    const INT Bone = Inst->MatchRefBone(BoneName, nullptr);
+    if (Bone == INDEX_NONE)
+    {
+        GLog->Logf(TEXT("(Karma:) execKAddBoneLifter: Bone not found."));
+        return;
+    }
+    McdModel* Model = Inst->KSkelModels[Bone];
+    if (!Model)
+    {
+        GLog->Logf(TEXT("(Karma:) execKAddBoneLifter: Bone has no Karma model."));
+        return;
+    }
+    MdtBody* Body = McdModelGetBody(Model);
+    if (!Body)
+    {
+        GLog->Logf(TEXT("(Karma:) execKAddBoneLifter: Bone has no dynamics."));
+        return;
+    }
+    FKBoneLifter* Lifter = new(&Inst->KBoneLifters[Inst->KBoneLifters.Add()]) FKBoneLifter(Bone, LiftVel, LateralFriction, Softness);
+    MdtContactGroup* Group = MdtContactGroupCreate(XLevel->KarmaWorld);
+    MdtConstraintSetBodies(&Group->Base, Body, nullptr);
+    MdtConstraintEnable(&Group->Base);
+    Lifter->LiftContact = Group;
+}
+
+// 0x000901b9
+void AActor::execKRemoveLifterFromBone(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_NAME(BoneName);
+    P_FINISH;
+    USkeletalMeshInstance* Inst = Cast<USkeletalMeshInstance>(MeshInstance);
+    if (!Inst)
+    {
+        GLog->Logf(TEXT("(Karma:) execKRemoveLifterFromBone: No skeletal mesh."));
+        return;
+    }
+    const INT Bone = Inst->MatchRefBone(BoneName, nullptr);
+    if (Bone == INDEX_NONE)
+    {
+        GLog->Logf(TEXT("(Karma:) execKRemoveLifterFromBone: Bone not found."));
+        return;
+    }
+    for (INT i = 0; i < Inst->KBoneLifters.Num();)
+    {
+        if (Inst->KBoneLifters[i].Bone == Bone)
+        {
+            MdtContactGroup* Group = Inst->KBoneLifters[i].LiftContact;
+            MdtConstraintDisable(&Group->Base);
+            MdtContactGroupDestroy(Group);
+            Inst->KBoneLifters.Remove(i);
+        }
+        else
+        {
+            i++;
+        }
+    }
+}
+
+// 0x000902cd
+void AActor::execKRemoveAllBoneLifters(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    USkeletalMeshInstance* Inst = Cast<USkeletalMeshInstance>(MeshInstance);
+    if (!Inst)
+    {
+        GLog->Logf(TEXT("(Karma:) execKRemoveAllBoneLifters: No skeletal mesh."));
+        return;
+    }
+    for (INT i = 0; i < Inst->KBoneLifters.Num(); i++)
+    {
+        MdtContactGroup* Group = Inst->KBoneLifters[i].LiftContact;
+        MdtConstraintDisable(&Group->Base);
+        MdtContactGroupDestroy(Group);
+    }
+    Inst->KBoneLifters.Empty();
+}
+
+// 0x0008ad14
+void AActor::execKMakeRagdollAvailable(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    KMakeRagdollAvailable(this);
+}
+
+// 0x00082f28
+void AActor::execKIsRagdollAvailable(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    *static_cast<DWORD*>(Result) = KIsRagdollAvailable(this);
+}
+
+// 0x000e595d. DestroyChain takes the joints below the bone too.
+void AActor::execKBreakRagdollJoint(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_NAME(BoneName);
+    P_GET_UBOOL_OPTX(DestroyChain, 0);
+    P_FINISH;
+    USkeletalMeshInstance* Inst = Cast<USkeletalMeshInstance>(MeshInstance);
+    if (!Inst)
+        return;
+    const INT Bone = Inst->MatchRefBone(BoneName, nullptr);
+    if (Bone < 0)
+        return;
+    if (DestroyChain)
+    {
+        KDestroyJointChain(Bone);
+    }
+    else if (MdtConstraint* Joint = Inst->KSkelJoints[Bone])
+    {
+        MdtConstraintDisable(Joint);
+        MdtConstraintDestroy(Inst->KSkelJoints[Bone]);
+        Inst->KSkelJoints[Bone] = nullptr;
+    }
+}
+
+// 0x000802a4
+void AKConstraint::execKUpdateConstraintParams(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    KUpdateConstraintParams();
+}
+
+// 0x0008012a
+void AKConstraint::execKGetConstraintForce(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STRUCT_REF(FVector, Force);
+    P_FINISH;
+    if (MdtConstraint* Constraint = getKConstraint())
+    {
+        FLOAT F[3];
+        MdtConstraintGetForce(Constraint, 0, F);
+        *Force = FVector(F[0] * K_ME2UScale, F[1] * K_ME2UScale, F[2] * K_ME2UScale);
+    }
+}
+
+// 0x000801e7
+void AKConstraint::execKGetConstraintTorque(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STRUCT_REF(FVector, Torque);
+    P_FINISH;
+    if (MdtConstraint* Constraint = getKConstraint())
+    {
+        FLOAT T[3];
+        MdtConstraintGetTorque(Constraint, 0, T);
+        *Torque = FVector(T[0] * K_ME2UScale, T[1] * K_ME2UScale, T[2] * K_ME2UScale);
+    }
 }

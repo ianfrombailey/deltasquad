@@ -64,6 +64,13 @@ public:
     void Clear();
     // 0x0005fe72. ends a frame of the stats tree.
     void Tick();
+    // 0x0005fc5d
+    void SaveContextHeader(FArchive& Ar);
+    // 0x000602c1. the build, platform, date, time and note as one csv row.
+    void SaveContextData(FArchive& Ar, const FString& Note);
+    // 0x0006083a. writes the kept frame rates to the first free <map>_fps_<n>.csv in the out directory, then
+    // empties them.
+    void SaveHistoryToFile(const FString& MapName, const FString& Note);
 
     // only ticks while set
     BYTE         Unknown0;

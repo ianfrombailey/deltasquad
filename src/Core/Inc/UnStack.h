@@ -237,6 +237,7 @@ struct FFrame : public FOutputDevice
 #define P_GET_STR(Var)           FString Var; Stack.Step(Stack.Object, &Var);
 #define P_GET_OBJECT(Cls, Var)   Cls* Var = nullptr; Stack.Step(Stack.Object, &Var);
 #define P_GET_STRUCT(Type, Var)  Type Var; Stack.Step(Stack.Object, &Var);
+#define P_GET_STRUCT_OPTX(Type, Var, D) Type Var = D; Stack.Step(Stack.Object, &Var);
 // the EX_Skip before a short-circuited operand and the number of bytes to skip it
 #define P_GET_SKIP_OFFSET(Var)   Stack.Code++; _WORD Var = Stack.ReadWord();
 

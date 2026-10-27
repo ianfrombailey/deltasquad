@@ -50,6 +50,21 @@ void FMemCache::Init(INT BytesToAllocate, INT InMaxItems, void* Start, INT SegSi
     CheckState();
 }
 
+void FMemCache::Exit(UBOOL FreeMemory)
+{
+    if (!Initialized)
+        return;
+    CheckState();
+    appFree(ItemMemory);
+    ItemMemory = nullptr;
+    if (FreeMemory)
+    {
+        appFree(CacheMemory);
+        CacheMemory = nullptr;
+    }
+    Initialized = 0;
+}
+
 // 0x001834d1. space next to a free item of the same segment joins it instead of taking a new item.
 void FMemCache::CreateNewFreeSpace(BYTE* Start, BYTE* End, FCacheItem* Prev, FCacheItem* Next, INT Segment)
 {

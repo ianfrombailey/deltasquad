@@ -9,3 +9,7 @@
         TurnExact = bInTurnExact;
         EnableHead = bInEnableHead;
     }
+    // 0x000afd8f
+    UBOOL IsLatent() const override { return 0; }
+    // 0x0021091f. points the bot at the focus actor, point or direction, then sets how the pawn turns.
+    void OnActivate() override;

@@ -1,5 +1,7 @@
 
     void Init() override;
+    // 0x0011efc4. saves the level's stats, ends karma, then the engine's own shutdown.
+    void Destroy() override;
     // 0x001233a9. travel, server and debug commands, then the level's, the game's and the engine's.
     UBOOL Exec(const TCHAR* Cmd, FOutputDevice& Ar) override;
     // 0x001266cb. ticks the level and the client, and travels when the level asks to.

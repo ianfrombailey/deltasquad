@@ -176,6 +176,35 @@ INT McdModelPairContainerGetStayingCount(McdModelPairContainer* Container)
     return Container->StayingEnd - Container->HelloEnd;
 }
 
+// 0x0018a990 (name invented). takes the pair in Slot out of its range. the range check passes any slot not below
+// the array.
+void McdModelPairContainerRemovePair(McdModelPairContainer* Container, McdModelPair** Slot)
+{
+    McdModelPair** Array = Container->Array;
+    const INT Index = static_cast<INT>(Slot - Array);
+    if (Index < 0 && Index >= Container->Size)
+        return;
+    if (Index < Container->GoodbyeEnd)
+    {
+        Container->GoodbyeEnd--;
+        Array[Index] = Array[Container->GoodbyeEnd];
+        return;
+    }
+    if (Index >= Container->HelloEnd)
+    {
+        Array[Index] = Array[Container->HelloEnd];
+        Container->Array[Container->HelloEnd] = Container->Array[Container->HelloFirst];
+        Container->HelloEnd++;
+        Container->HelloFirst++;
+        return;
+    }
+    if (Index >= Container->HelloFirst)
+    {
+        Array[Index] = Array[Container->HelloFirst];
+        Container->HelloFirst++;
+    }
+}
+
 // 0x0018a950. the staying range grows down by one and the last hello pair moves to the front of its range. false
 // when the container is full.
 UBOOL McdModelPairContainerInsertStayingPair(McdModelPairContainer* Container, McdModelPair* Pair)

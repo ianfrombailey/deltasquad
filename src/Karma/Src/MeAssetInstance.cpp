@@ -18,7 +18,10 @@ void MeAssetInstanceDestroy(MeAssetInstance* Instance)
         {
             FLOAT* TM = nullptr;
             if (McdModelGetSpace(Model))
-                NOT_DECOMPILED(0x001b16f0);
+            {
+                McdSpaceRemoveModel(Model);
+                MstBridgeUpdateContacts(Instance->Bridge, Instance->Space, Instance->World);
+            }
             if (MdtBody* Body = McdModelGetBody(Model))
             {
                 MdtBodyDisable(Body);
@@ -63,8 +66,7 @@ void MeAssetInstanceGetGeometryIterator(MeAssetInstance* Instance, MeHashIterato
     MeHashIteratorInit(It, Instance->Geometries);
 }
 
-// 0x00196f30, partly: TM places a joint end whose body is the world. only the joint types the game's assets use are
-// decompiled: hinge, ball and socket, and skeletal.
+// 0x00196f30. TM places a joint end whose body is the world.
 MdtConstraint* MdtConstraintCreateFromMeFJoint(MeFJoint* Joint, MdtWorld* World, McdModel* Model1, McdModel* Model2, const FLOAT* TM)
 {
     const INT Type = MeFJointGetType(Joint);
@@ -98,33 +100,41 @@ MdtConstraint* MdtConstraintCreateFromMeFJoint(MeFJoint* Joint, MdtWorld* World,
         Constraint = &MdtBSJointCreate(World)->Base;
         break;
     case 5:
-        NOT_DECOMPILED(0x001caa10);
-        return nullptr;
+        Constraint = MdtUniversalCreate(World);
+        break;
     case 6:
-        NOT_DECOMPILED(0x00197d00);
-        return nullptr;
+        Constraint = &MdtRPROJointCreate(World)->Base;
+        break;
     case 2:
         Constraint = &MdtHingeCreate(World)->Base;
         break;
     case 1:
+        Constraint = &MdtCarWheelCreate(World)->Base;
         // a car wheel takes its ends the other way round when it has two bodies
-        NOT_DECOMPILED(0x001ca9a0);
-        return nullptr;
+        if (Body2)
+        {
+            MdtBody* Body = Body1;
+            Body1 = Body2;
+            Body2 = Body;
+            End1 = !End1;
+            End2 = !End2;
+        }
+        break;
     case 4:
-        NOT_DECOMPILED(0x001853a0);
-        return nullptr;
+        Constraint = &MdtConeLimitCreate(World)->Base;
+        break;
     case 7:
-        NOT_DECOMPILED(0x001ca7f0);
-        return nullptr;
+        Constraint = &MdtPrismaticCreate(World)->Base;
+        break;
     case 8:
         Constraint = &MdtSkeletalCreate(World)->Base;
         break;
     case 9:
-        NOT_DECOMPILED(0x0018d850);
-        return nullptr;
+        Constraint = &MdtAngular3Create(World)->Base;
+        break;
     case 10:
-        NOT_DECOMPILED(0x001ca600);
-        return nullptr;
+        Constraint = &MdtSpring6Create(World)->Base;
+        break;
     default:
         MeWarning(0, "MdtConstraintCreateFromMeFJoint: Unknown joint type.");
         return nullptr;
@@ -181,6 +191,104 @@ MdtConstraint* MdtConstraintCreateFromMeFJoint(MeFJoint* Joint, MdtWorld* World,
     if (Type == 3)
     {
         MdtConstraintDCastBSJoint(Constraint);
+    }
+    else if (Type == 5)
+    {
+        MdtConstraintDCastUniversal(Constraint);
+    }
+    else if (Type == 6)
+    {
+        MdtRPROJoint* Rpro = MdtConstraintDCastRPROJoint(Constraint);
+        FLOAT Force[3] = { 0.f, 0.f, 0.f };
+        MeFJointGetReal(Joint, 17, &Force[0]);
+        MeFJointGetReal(Joint, 18, &Force[1]);
+        MeFJointGetReal(Joint, 19, &Force[2]);
+        MdtRPROJointSetLinearMaxForce(Rpro, Force[0], Force[1], Force[2]);
+        MeFJointGetReal(Joint, 20, &Force[0]);
+        MeFJointGetReal(Joint, 21, &Force[1]);
+        MeFJointGetReal(Joint, 22, &Force[2]);
+        MdtRPROJointSetAngularMaxForce(Rpro, Force[0], Force[1], Force[2]);
+    }
+    else if (Type == 4)
+    {
+        MdtConeLimit* Cone = MdtConstraintDCastConeLimit(Constraint);
+        FLOAT Real;
+        MeFJointGetReal(Joint, 0, &Real);
+        MdtConeLimitSetConeHalfAngle(Cone, Real);
+        MeFJointGetReal(Joint, 3, &Real);
+        MdtConeLimitSetStiffness(Cone, Real);
+    }
+    else if (Type == 1)
+    {
+        MdtCarWheel* Wheel = MdtConstraintDCastCarWheel(Constraint);
+        INT Lock = 0;
+        FLOAT Stiffness = 0.f;
+        FLOAT Damping = 0.f;
+        FLOAT Softness = 0.f;
+        FLOAT Low = 0.f;
+        FLOAT High = 0.f;
+        FLOAT Reference = 0.f;
+        MeFJointGetInt(Joint, 28, &Lock);
+        MdtCarWheelSetSteeringLock(Wheel, Lock);
+        MeFJointGetReal(Joint, 3, &Stiffness);
+        MeFJointGetReal(Joint, 9, &Damping);
+        MeFJointGetReal(Joint, 4, &Softness);
+        MeFJointGetReal(Joint, 1, &Low);
+        MeFJointGetReal(Joint, 0, &High);
+        MeFJointGetReal(Joint, 25, &Reference);
+        MdtCarWheelSetSuspension(Wheel, Stiffness, Damping, Softness, Low, High, Reference);
+    }
+    else if (Type == 7)
+    {
+        // the hinge's limit setup again
+        MdtLimit* Limit = MdtPrismaticGetLimit(MdtConstraintDCastPrismatic(Constraint));
+        MdtSingleLimit* Upper = MdtLimitGetUpperLimit(Limit);
+        MdtSingleLimit* Lower = MdtLimitGetLowerLimit(Limit);
+        FLOAT Real = 0.f;
+        FLOAT MaxForce = 0.f;
+        INT Int = 0;
+        MeFJointGetReal(Joint, 0, &Real);
+        MdtSingleLimitSetStop(Upper, Real);
+        MeFJointGetReal(Joint, 1, &Real);
+        MdtSingleLimitSetStop(Lower, Real);
+        MeFJointGetReal(Joint, 3, &Real);
+        MdtSingleLimitSetStiffness(Upper, Real);
+        MeFJointGetReal(Joint, 4, &Real);
+        MdtSingleLimitSetStiffness(Lower, Real);
+        MeFJointGetInt(Joint, 15, &Int);
+        MdtLimitSetLimited(Limit, Int);
+        MeFJointGetReal(Joint, 23, &Real);
+        MeFJointGetReal(Joint, 17, &MaxForce);
+        MdtLimitSetLimitedForceMotor(Limit, Real, MaxForce);
+        MeFJointGetInt(Joint, 16, &Int);
+        MdtLimitActivateMotor(Limit, Int);
+    }
+    else if (Type == 10)
+    {
+        MdtSpring6* Spring = MdtConstraintDCastSpring6(Constraint);
+        // the joint's values 3 to 14 in threes: linear stiffness, angular stiffness, linear damping, angular damping
+        void (*const Setters[4])(MdtSpring6*, INT, FLOAT) = { MdtSpring6SetLinearStiffness, MdtSpring6SetAngularStiffness,
+            MdtSpring6SetLinearDamping, MdtSpring6SetAngularDamping };
+        FLOAT Values[3] = { 0.f, 0.f, 0.f };
+        for (INT s = 0; s < 4; s++)
+        {
+            for (INT i = 0; i < 3; i++)
+                MeFJointGetReal(Joint, 3 + s * 3 + i, &Values[i]);
+            for (INT i = 0; i < 3; i++)
+                Setters[s](Spring, i, Values[i]);
+        }
+    }
+    else if (Type == 9)
+    {
+        MdtAngular3* Angular = MdtConstraintDCastAngular3(Constraint);
+        INT Int = 0;
+        FLOAT Real;
+        MeFJointGetInt(Joint, 28, &Int);
+        MdtAngular3EnableRotation(Angular, Int);
+        MeFJointGetReal(Joint, 3, &Real);
+        MdtAngular3SetStiffness(Angular, Real);
+        MeFJointGetReal(Joint, 9, &Real);
+        MdtAngular3SetDamping(Angular, Real);
     }
     else if (Type == 2)
     {

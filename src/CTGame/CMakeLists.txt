@@ -2,6 +2,10 @@ add_library(CTGame STATIC
     Src/CTBot.cpp
     Src/CTPawn.cpp
     Src/CTSquad.cpp
+    Src/CTMarker.cpp
+    Src/CTPlayer.cpp
+    Src/CTGoals.cpp
+    Src/CTStates.cpp
     Src/CTGameClasses.cpp
     Src/CTGameNativeStubs.cpp
 )

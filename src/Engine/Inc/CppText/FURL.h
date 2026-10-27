@@ -40,6 +40,8 @@
     static INT     DefaultPort;
 
     static void StaticInit();
+    // 0x000a98dc
+    static void StaticExit();
 
     // 0x000a975c
     friend FArchive& operator<<(FArchive& Ar, FURL& U);

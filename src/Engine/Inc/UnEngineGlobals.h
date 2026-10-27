@@ -73,6 +73,13 @@ public:
         LineColor.AddItem(Color);
     }
 
+    // 0x00089339. CT's name.
+    void AddBox(const FBox& Box, FColor Color)
+    {
+        BoxArray.AddItem(Box);
+        BoxColor.AddItem(Color);
+    }
+
     TArray<FVector> LineStart;
     TArray<FVector> LineEnd;
     TArray<FColor>  LineColor;
@@ -182,6 +189,11 @@ extern UEngine*            GEngine;
 extern UCubemapManager*    GCubemapManager;
 // 0x00461950. name invented. set by the xbox audio subsystem; null on the server.
 extern UAudioSubsystem*    GAudioSubsystem;
+// 0x004ab448, 0x004ab44c, 0x004ab450. names invented. the iMUSE music glue's state: whether the music was
+// started, the level it plays for, and the player's pawn. only the xbox audio subsystem starts it.
+extern UBOOL               GIMuseStarted;
+extern ALevelInfo*         GIMuseLevelInfo;
+extern APawn*              GIMusePlayerPawn;
 // 0x004ab4b4
 extern FStatGraph*         GStatGraph;
 // 0x0049f8c8

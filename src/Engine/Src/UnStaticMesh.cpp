@@ -492,6 +492,24 @@ void UStaticMesh::StaticConstructor()
     ShaderUsage = 0;
 }
 
+void KTermStaticMeshKarma(UStaticMesh* StaticMesh);
+
+// 0x000954f8. the karma shapes are only freed outside the exit purge.
+void UStaticMesh::Destroy()
+{
+    KTermStaticMeshKarma(this);
+    if (KarmaProps && !GExitPurge)
+    {
+        delete KarmaProps;
+        KarmaProps = nullptr;
+    }
+    // deletes each section's object; they are null after loading
+    for (INT i = 0; i < Sections.Num(); i++)
+        if (Sections[i].Unknown14)
+            NOT_DECOMPILED(0x000954f8);
+    UObject::Destroy();
+}
+
 // 0x00099217
 void UStaticMesh::Serialize(FArchive& Ar)
 {

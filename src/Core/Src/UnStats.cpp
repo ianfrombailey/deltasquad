@@ -122,6 +122,41 @@ void FStats::Clear()
     UnknownC.Empty();
 }
 
+void FStats::SaveContextHeader(FArchive& Ar)
+{
+    Ar.SerializeText(TEXT("BUILD,PLATFORM,DATE,TIME,NOTE,"));
+}
+
+void FStats::SaveContextData(FArchive& Ar, const FString& Note)
+{
+    Ar.SerializeText(GBuildLabel + TEXT(",") + GPlatformName + TEXT(",") + appTimestamp(1, 0) + TEXT(",") + appTimestamp(0, 1)
+        + TEXT(",") + Note + TEXT(","));
+}
+
+void FStats::SaveHistoryToFile(const FString& MapName, const FString& Note)
+{
+    if (!Unknown2 || !UnknownC.Num())
+        return;
+    // the name without a number is made and then always replaced
+    FString Filename(GOutDir * TEXT("!") + MapName + TEXT("_fps.csv"));
+    INT Index = 1;
+    do
+    {
+        Filename = GOutDir * TEXT("!") + MapName + TEXT("_fps_") + FString::Printf(TEXT("%d"), Index) + TEXT(".csv");
+    } while (GFileManager->FileSize(*Filename) >= 0 && ++Index < 0x10000);
+    FArchive* Ar = GFileManager->CreateFileWriter(*Filename, 1, GLogDetail);
+    if (!Ar)
+        return;
+    SaveContextHeader(*Ar);
+    Ar->SerializeText(TEXT("\r\n"));
+    SaveContextData(*Ar, Note);
+    Ar->SerializeText(TEXT("\r\n"));
+    for (INT i = 0; i < UnknownC.Num(); i++)
+        Ar->SerializeText(FString::Printf(TEXT("%d"), UnknownC[i]) + TEXT("\r\n"));
+    delete Ar;
+    UnknownC.Empty();
+}
+
 void FStats::Tick()
 {
     if (Unknown8 == 0.f)
