@@ -1467,7 +1467,7 @@ namespace
             Body->Torque[i] = Body->Torque[i] - Body->AngularVelocity[i] * Body->AngularDamping * Damping;
         for (INT i = 0; i < 3; i++)
             Body->Force[i] = (-(Body->LinearVelocity[i] * Body->LinearDamping) + Gravity[i]) * Body->Mass + Body->Force[i];
-        Body->Unknown230 = StepSize + Body->Unknown230;
+        Body->AliveTime = StepSize + Body->AliveTime;
         if (Body->HasImpulse)
         {
             const FLOAT InvStep = 1.f / StepSize;

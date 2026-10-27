@@ -245,16 +245,6 @@ namespace
 
     // ------------------------------------------------------------------------------------------ heap
 
-    // a binary heap of pointers with the item Less puts first on top (name invented)
-    struct McdHeap
-    {
-        // the items, 1-based in the original
-        void** Data;
-        INT    Max;
-        INT    Count;
-        INT    (*Less)(const void* A, const void* B);
-    };
-
     void*& McdHeapAt(McdHeap* Heap, INT Index)
     {
         return Heap->Data[Index - 1];
@@ -266,66 +256,70 @@ namespace
         return *static_cast<const INT*>(A) - *static_cast<const INT*>(B);
     }
 
-    // 0x001b3290
-    void McdHeapInit(McdHeap* Heap, void** Memory, INT Max, INT (*Less)(const void* A, const void* B))
-    {
-        Heap->Max = Max;
-        if (!Less)
-            Less = McdHeapDefaultLess;
-        Heap->Less = Less;
-        Heap->Data = Memory;
-        Heap->Count = 0;
-    }
+}
 
-    // 0x001b32c0. false when the heap is full.
-    UBOOL McdHeapPush(McdHeap* Heap, void* Item)
-    {
-        if (Heap->Count >= Heap->Max)
-            return 0;
-        INT i = ++Heap->Count;
-        McdHeapAt(Heap, i) = Item;
-        while (i >> 1 != 0 && Heap->Less(McdHeapAt(Heap, i), McdHeapAt(Heap, i >> 1)))
-        {
-            void* Swap = McdHeapAt(Heap, i);
-            McdHeapAt(Heap, i) = McdHeapAt(Heap, i >> 1);
-            McdHeapAt(Heap, i >> 1) = Swap;
-            i >>= 1;
-        }
-        return 1;
-    }
+// 0x001b3290
+void McdHeapInit(McdHeap* Heap, void** Memory, INT Max, INT (*Less)(const void* A, const void* B))
+{
+    Heap->Max = Max;
+    if (!Less)
+        Less = McdHeapDefaultLess;
+    Heap->Less = Less;
+    Heap->Data = Memory;
+    Heap->Count = 0;
+}
 
-    // 0x001b3330. the top item, or null when the heap is empty.
-    void* McdHeapPop(McdHeap* Heap)
+// 0x001b32c0. false when the heap is full.
+UBOOL McdHeapPush(McdHeap* Heap, void* Item)
+{
+    if (Heap->Count >= Heap->Max)
+        return 0;
+    INT i = ++Heap->Count;
+    McdHeapAt(Heap, i) = Item;
+    while (i >> 1 != 0 && Heap->Less(McdHeapAt(Heap, i), McdHeapAt(Heap, i >> 1)))
     {
-        if (Heap->Count < 1)
-            return nullptr;
-        void* Top = McdHeapAt(Heap, 1);
-        McdHeapAt(Heap, 1) = McdHeapAt(Heap, Heap->Count);
-        Heap->Count--;
-        INT i = 1;
-        for (INT Child = 2; Child <= Heap->Count; Child = i * 2)
+        void* Swap = McdHeapAt(Heap, i);
+        McdHeapAt(Heap, i) = McdHeapAt(Heap, i >> 1);
+        McdHeapAt(Heap, i >> 1) = Swap;
+        i >>= 1;
+    }
+    return 1;
+}
+
+// 0x001b3330. the top item, or null when the heap is empty.
+void* McdHeapPop(McdHeap* Heap)
+{
+    if (Heap->Count < 1)
+        return nullptr;
+    void* Top = McdHeapAt(Heap, 1);
+    McdHeapAt(Heap, 1) = McdHeapAt(Heap, Heap->Count);
+    Heap->Count--;
+    INT i = 1;
+    for (INT Child = 2; Child <= Heap->Count; Child = i * 2)
+    {
+        INT Pick;
+        if (!Heap->Less(McdHeapAt(Heap, i), McdHeapAt(Heap, Child)))
         {
-            INT Pick;
-            if (!Heap->Less(McdHeapAt(Heap, i), McdHeapAt(Heap, Child)))
-            {
-                Pick = Child;
-                if (Child + 1 <= Heap->Count && Heap->Less(McdHeapAt(Heap, Child + 1), McdHeapAt(Heap, Child)))
-                    Pick = Child + 1;
-            }
-            else
-            {
-                if (Child + 1 > Heap->Count || Heap->Less(McdHeapAt(Heap, i), McdHeapAt(Heap, Child + 1)))
-                    return Top;
+            Pick = Child;
+            if (Child + 1 <= Heap->Count && Heap->Less(McdHeapAt(Heap, Child + 1), McdHeapAt(Heap, Child)))
                 Pick = Child + 1;
-            }
-            void* Swap = McdHeapAt(Heap, Pick);
-            McdHeapAt(Heap, Pick) = McdHeapAt(Heap, i);
-            McdHeapAt(Heap, i) = Swap;
-            i = Pick;
         }
-        return Top;
+        else
+        {
+            if (Child + 1 > Heap->Count || Heap->Less(McdHeapAt(Heap, i), McdHeapAt(Heap, Child + 1)))
+                return Top;
+            Pick = Child + 1;
+        }
+        void* Swap = McdHeapAt(Heap, Pick);
+        McdHeapAt(Heap, Pick) = McdHeapAt(Heap, i);
+        McdHeapAt(Heap, i) = Swap;
+        i = Pick;
     }
+    return Top;
+}
 
+namespace
+{
     // ------------------------------------------------------------------------------------------ support points
 
     // 0x001b2570. the rounding radius around the shape's core: a sphere's or capsule's radius, a mesh's fatness.

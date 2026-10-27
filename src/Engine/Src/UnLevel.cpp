@@ -6,6 +6,7 @@
 
 void KInitActorKarma(AActor* Actor);
 void KInitLevelKarma(ULevel* Level);
+void KTermLevelKarma(ULevel* Level);
 void KTickLevelKarma(ULevel* Level, FLOAT DeltaSeconds);
 void KEndLevelTick();
 UBOOL KExec(const TCHAR* Cmd, FOutputDevice& Ar);
@@ -122,7 +123,7 @@ void ULevel::Destroy()
     if (Unknown1108.Num())
         NOT_DECOMPILED(0x000a6475);
     if (KarmaWorld && KarmaBridge)
-        NOT_DECOMPILED(0x0009085e);
+        KTermLevelKarma(this);
     GRenderUnknown.Reset();
     ULevelBase::Destroy();
 }
@@ -1379,7 +1380,18 @@ FCheckResult* ULevel::MultiPointCheck(FMemStack& Mem, const FVector& Location, c
     FCheckResult* Result = nullptr;
     // debug boxes
     if (Unknown1124 && GTempLineBatcher)
-        NOT_DECOMPILED(0x00089339);
+    {
+        FBox Box;
+        Box.Min = Location - Extent;
+        Box.Max = Location + Extent;
+        Box.IsValid = 1;
+        FColor Color;
+        Color.B = 255;
+        Color.G = 128;
+        Color.R = 0;
+        Color.A = 255;
+        GTempLineBatcher->AddBox(Box, Color);
+    }
     if (Level)
     {
         FCheckResult Hit(1.f);

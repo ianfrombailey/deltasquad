@@ -3683,6 +3683,64 @@ void AActor::execGetBoneRotation(FFrame& Stack, RESULT_DECL)
     }
 }
 
+namespace
+{
+    // the shared body of SetBoneLocation and SetBoneRotation: SPACE_Clear drops the bone's director (name invented)
+    void SetBonePlaceFromScript(AActor* Actor, FName BoneName, const FBonePlace& Place, INT Space)
+    {
+        USkeletalMeshInstance* Inst = Cast<USkeletalMeshInstance>(Actor->MeshInstance);
+        if (!Inst)
+            return;
+        if (Space == 2)
+        {
+            for (INT i = 0; i < Inst->Directors.Num(); i++)
+            {
+                const FDirectorBone& Bone = Inst->Directors[i].Bone;
+                if ((Bone.IsName() && Bone.Name() == BoneName) || Bone.Index() == Inst->MatchRefBone(BoneName))
+                {
+                    Inst->Directors.Remove(i);
+                    return;
+                }
+            }
+            return;
+        }
+        Inst->SetBonePlace(FBoneDirector(FDirectorBone::ByName(BoneName), Place, Space == 1, FDirectorBone::ByIndex(0), -1.f, -1.f));
+    }
+}
+
+// 0x000e8bf8
+void AActor::execSetBoneLocation(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_NAME(BoneName);
+    P_GET_STRUCT(FVector, BoneTrans);
+    P_GET_INT_OPTX(Space, 0);
+    P_FINISH;
+    SetBonePlaceFromScript(this, BoneName, FBonePlace(BoneTrans), Space);
+}
+
+// 0x000e8d8d
+void AActor::execSetBoneRotation(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_NAME(BoneName);
+    P_GET_STRUCT(FRotator, BoneTurn);
+    P_GET_INT_OPTX(Space, 0);
+    P_FINISH;
+    SetBonePlaceFromScript(this, BoneName, FBonePlace(BoneTurn), Space);
+}
+
+// 0x000e8f22. the bone always shrinks to nothing (see FBonePlace), and its ragdoll parts and those below it go.
+void AActor::execSetBoneScale(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_NAME(BoneName);
+    P_GET_FLOAT(BoneScale);
+    P_FINISH;
+    USkeletalMeshInstance* Inst = Cast<USkeletalMeshInstance>(MeshInstance);
+    if (!Inst || BoneName == NAME_None)
+        return;
+    Inst->SetBonePlace(FBoneDirector(FDirectorBone::ByName(BoneName), FBonePlace(BoneScale), 0, FDirectorBone::ByIndex(0), -1.f, -1.f));
+    KDestroyJointChain(Inst->MatchRefBone(BoneName));
+}
+
 // 0x0010c1bd
 void AActor::SetDrawType(BYTE NewDrawType)
 {

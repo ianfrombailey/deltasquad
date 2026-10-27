@@ -27,6 +27,20 @@ namespace
         return Buffers;
     }
 
+    // 0x00189020
+    void MstBridgeBuffersDestroy(MstBridgeBuffers* Buffers)
+    {
+        MeMemory.Destroy(Buffers->Buckets);
+        MeMemory.DestroyAligned(Buffers->TMs);
+        MeMemory.Destroy(Buffers->TMSlots);
+        MeMemory.Destroy(Buffers->Items);
+        MeMemory.Destroy(Buffers->Pairs);
+        for (INT i = 0; i < 17; i++)
+            MeMemory.Destroy(Buffers->ContactBuffers[i].Contacts);
+        MeMemory.Destroy(Buffers->ContactBuffers);
+        MeMemory.Destroy(Buffers);
+    }
+
     // a pair of materials in either order picks one entry of the triangle
     MstMaterialPair* MstBridgeGetPair(MstBridge* Bridge, DWORD Material1, DWORD Material2)
     {
@@ -37,6 +51,16 @@ namespace
         const DWORD High = Material1 < Material2 ? Material2 : Material1;
         return &Bridge->Pairs[High - static_cast<INT>((Low + 1) * Low) / 2 + Max * Low];
     }
+}
+
+// 0x0018d3f0
+void MstBridgeDestroy(MstBridge* Bridge)
+{
+    McdModelPairContainerDestroy(Bridge->Unknown0C);
+    MstBridgeBuffersDestroy(Bridge->Buffers);
+    MeMemory.Destroy(Bridge->Unknown14);
+    MeMemory.Destroy(Bridge->Pairs);
+    MeMemory.Destroy(Bridge);
 }
 
 // 0x0007f262

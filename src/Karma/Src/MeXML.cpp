@@ -1,5 +1,7 @@
 #include <cctype>
 #include <cmath>
+#include <cstdarg>
+#include <cstdio>
 #include <cstring>
 
 #include "Karma.h"
@@ -22,6 +24,106 @@ DWORD MeFileRead(void* Dest, DWORD ElementSize, DWORD Count, MeFile* File)
     memcpy(Dest, File->Buffer + File->Pos, Bytes);
     File->Pos += Bytes;
     return Count;
+}
+
+// 0x00197f90. a memory file grows to fit.
+DWORD MeFileWrite(const void* Src, DWORD ElementSize, DWORD Count, MeFile* File)
+{
+    if (!File)
+        return 0;
+    if (File->Type == 0)
+        return static_cast<DWORD>(fwrite(Src, ElementSize, Count, File->Handle));
+    const DWORD Bytes = ElementSize * Count;
+    if (File->Pos + Bytes > File->Capacity)
+    {
+        const DWORD NewCapacity = File->GrowByDoubling && File->Capacity > Bytes ? File->Capacity * 2 : File->Capacity + Bytes;
+        BYTE* Buffer = static_cast<BYTE*>(MeMemory.Create(static_cast<INT>(NewCapacity)));
+        memcpy(Buffer, File->Buffer, File->Size);
+        MeMemory.Destroy(File->Buffer);
+        File->Buffer = Buffer;
+        File->Capacity = NewCapacity;
+    }
+    memcpy(File->Buffer + File->Pos, Src, Bytes);
+    const DWORD Left = File->Size - File->Pos + 1;
+    File->Pos += Bytes;
+    if (Bytes >= Left)
+        File->Size = File->Size - Left + 1 + Bytes;
+    return Count;
+}
+
+namespace
+{
+    // 0x001cf710. the element's name is the first word of Text.
+    void MeXMLOutputPushTag(MeXMLOutput* Output, const char* Text)
+    {
+        char Name[1024];
+        strncpy(Name, Text, sizeof(Name));
+        strtok(Name, " ");
+        MeXMLOutputTag* Tag = static_cast<MeXMLOutputTag*>(MeMemory.Create(sizeof(MeXMLOutputTag)));
+        Tag->Name = static_cast<char*>(MeMemory.Create(static_cast<INT>(strlen(Name)) + 1));
+        strcpy(Tag->Name, Name);
+        Tag->State = 2;
+        Tag->Next = Output->Stack;
+        Output->Stack = Tag;
+        Output->Depth++;
+    }
+
+    // 0x001cf7b0
+    void MeXMLOutputIndent(MeXMLOutput* Output)
+    {
+        MeFileWrite("\n", 1, 1, Output->File);
+        for (INT i = 0; i < Output->Depth - 1; i++)
+            MeFileWrite("\t", 1, 1, Output->File);
+    }
+
+    // 0x001cf7f0. closes the innermost element, on its own line when it has children.
+    void MeXMLOutputPopTag(MeXMLOutput* Output)
+    {
+        if (Output->Stack->State == 0)
+            MeXMLOutputIndent(Output);
+        MeFileWrite("</", 2, 1, Output->File);
+        MeFileWrite(Output->Stack->Name, static_cast<DWORD>(strlen(Output->Stack->Name)), 1, Output->File);
+        MeFileWrite(">", 1, 1, Output->File);
+        MeXMLOutputTag* Next = Output->Stack->Next;
+        MeMemory.Destroy(Output->Stack->Name);
+        MeMemory.Destroy(Output->Stack);
+        Output->Stack = Next;
+        Output->Depth--;
+    }
+}
+
+// 0x001cf870. closes the elements deeper than Depth and opens one inside it; returns the new depth.
+INT MeXMLOutputOpenElement(MeXMLOutput* Output, INT Depth, const char* Fmt, ...)
+{
+    while (Output->Depth > Depth)
+        MeXMLOutputPopTag(Output);
+    if (Output->Stack)
+        Output->Stack->State = 0;
+    MeXMLOutputPushTag(Output, Fmt);
+    char Text[1024];
+    va_list Args;
+    va_start(Args, Fmt);
+    vsnprintf(Text, sizeof(Text), Fmt, Args);
+    va_end(Args);
+    if (Depth)
+        MeXMLOutputIndent(Output);
+    MeFileWrite("<", 1, 1, Output->File);
+    MeFileWrite(Text, static_cast<DWORD>(strlen(Text)), 1, Output->File);
+    MeFileWrite(">", 1, 1, Output->File);
+    return Output->Depth;
+}
+
+// 0x001cf930. writes the innermost element's value and closes it.
+void MeXMLOutputWriteValue(MeXMLOutput* Output, const char* Fmt, ...)
+{
+    char Text[1024];
+    va_list Args;
+    va_start(Args, Fmt);
+    vsnprintf(Text, sizeof(Text), Fmt, Args);
+    va_end(Args);
+    MeFileWrite(Text, static_cast<DWORD>(strlen(Text)), 1, Output->File);
+    Output->Stack->State = 1;
+    MeXMLOutputPopTag(Output);
 }
 
 // 0x00197e90

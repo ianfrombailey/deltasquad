@@ -93,6 +93,8 @@
     void preKarmaStep_skeletal(FLOAT DeltaTime);
     // 0x000834a7
     void postKarmaStep_skeletal();
+    // 0x0008ade7. destroys the ragdoll joint and part of the bone and of every bone below it.
+    void KDestroyJointChain(INT Bone);
     // 0x00084357. the script adds Force and Torque to the body.
     void KApplyForce(FVector& Force, FVector& Torque)
     {

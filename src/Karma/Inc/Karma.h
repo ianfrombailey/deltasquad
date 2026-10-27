@@ -231,6 +231,21 @@ struct McdModelPairContainer
 McdModelPairContainer* McdModelPairContainerCreate(INT Size);
 void  McdModelPairContainerDestroy(McdModelPairContainer* Container);
 void  McdModelPairContainerReset(McdModelPairContainer* Container);
+void  McdModelPairContainerRemovePair(McdModelPairContainer* Container, McdModelPair** Slot);
+
+// a binary heap of pointers with the item Less puts first on top (name invented)
+struct McdHeap
+{
+    // the items, 1-based in the original
+    void** Data;
+    INT    Max;
+    INT    Count;
+    INT    (*Less)(const void* A, const void* B);
+};
+
+void  McdHeapInit(McdHeap* Heap, void** Memory, INT Max, INT (*Less)(const void* A, const void* B));
+UBOOL McdHeapPush(McdHeap* Heap, void* Item);
+void* McdHeapPop(McdHeap* Heap);
 INT   McdModelPairContainerGetHelloCount(McdModelPairContainer* Container);
 INT   McdModelPairContainerGetStayingCount(McdModelPairContainer* Container);
 UBOOL McdModelPairContainerInsertStayingPair(McdModelPairContainer* Container, McdModelPair* Pair);
@@ -245,13 +260,34 @@ struct MeFile
     INT   Type;
     FILE* Handle;
     BYTE* Buffer;
-    INT   Unknown10;
-    INT   Unknown14;
+    // a full buffer doubles when set, else grows by what is written (names invented)
+    UBOOL GrowByDoubling;
+    DWORD Capacity;
     DWORD Size;
     DWORD Pos;
 };
 
 DWORD MeFileRead(void* Dest, DWORD ElementSize, DWORD Count, MeFile* File);
+DWORD MeFileWrite(const void* Src, DWORD ElementSize, DWORD Count, MeFile* File);
+
+// an open element of the xml writer; State is 2 when new, 0 once it has children, 1 once it has a value
+struct MeXMLOutputTag
+{
+    char*           Name;
+    INT             State;
+    MeXMLOutputTag* Next;
+};
+
+// writes xml with tab indents (names invented)
+struct MeXMLOutput
+{
+    MeFile*         File;
+    INT             Depth;
+    MeXMLOutputTag* Stack;
+};
+
+INT  MeXMLOutputOpenElement(MeXMLOutput* Output, INT Depth, const char* Fmt, ...);
+void MeXMLOutputWriteValue(MeXMLOutput* Output, const char* Fmt, ...);
 void  MeFileDestroy(MeFile* File);
 
 // ---------------------------------------------------------------------------------------------- xml
@@ -414,6 +450,7 @@ struct MeIDPool
 };
 
 MeIDPool* MeIDPoolCreate();
+void      MeIDPoolDestroy(MeIDPool* Pool);
 INT       MeIDPoolRequestID(MeIDPool* Pool);
 void      MeIDPoolReset(MeIDPool* Pool);
 void      MeIDPoolReturnID(MeIDPool* Pool, INT Id);
@@ -528,6 +565,7 @@ void* MeHashInsert(const void* Key, void* Data, MeHash* Hash);
 void* MeHashLookup(const void* Key, MeHash* Hash);
 
 MeFAsset*     MeFAssetCreate(const char* Id, INT AssetId);
+void          MeFAssetDestroy(MeFAsset* Asset);
 void          MeFAssetInsertGeometry(MeFAsset* Asset, MeFGeometry* Geometry);
 void          MeFAssetInsertModel(MeFAsset* Asset, MeFModel* Model);
 void          MeFAssetInsertPart(MeFAsset* Asset, MeFPart* Part);
@@ -600,6 +638,7 @@ struct MeAssetDB
 };
 
 MeAssetDB* MeAssetDBCreate();
+void       MeAssetDBDestroy(MeAssetDB* DB);
 void       MeAssetDBInsertAsset(MeAssetDB* DB, MeFAsset* Asset);
 void       MeAssetDBRemoveAsset(MeFAsset* Asset);
 INT        MeAssetDBGetAssetCount(MeAssetDB* DB);
@@ -616,6 +655,7 @@ struct MeAssetFactory
 
 MeAssetFactory* MeAssetFactoryCreate(McdFramework* Framework);
 void            MeAssetFactoryDestroy(MeAssetFactory* Factory);
+INT             MeAssetFactoryGetGeometryCount(MeAssetFactory* Factory);
 // the collision geometry of an asset's geometry: an aggregate of its primitives
 McdGeometry*    McdGMCreateGeometry(MeAssetFactory* Factory, MeFGeometry* Geometry, const char* AssetId);
 void            McdGMDestroyGeometry(MeAssetFactory* Factory, McdGeometry* Geometry);
@@ -665,7 +705,7 @@ struct MeAssetDBXMLFormat
     const char*    Version;
     MeXMLElementFn ReadKarma;
     MeFAsset*      (*CreateAsset)(MeAssetDB* DB, void* Unknown, MeXMLNode* Node);
-    void*          (*WriteAsset)(void* Output, MeFAsset* Asset, void* Unknown);
+    INT            (*WriteAsset)(MeXMLOutput* Output, MeFAsset* Asset, INT Depth);
 };
 
 extern MeAssetDBXMLFormat MeAssetDBXML;
@@ -831,6 +871,7 @@ struct MeChunk
 };
 
 void  MeChunkInit(MeChunk* Chunk, INT Alignment);
+void  MeChunkTerm(MeChunk* Chunk);
 void* MeChunkGetMem(MeChunk* Chunk, INT Size);
 void  MeChunkPutMem(MeChunk* Chunk, void* Mem);
 
@@ -945,13 +986,16 @@ struct MdtWorld
     FLOAT       AutoDisableAliveWindow;
     // a partition with more rows than this is split up (name invented)
     INT         MaxPartitionRows;
-    INT         Unknown1AC;
-    FLOAT       Unknown1B0;
-    FLOAT       Unknown1B4;
-    FLOAT       Unknown1B8;
-    FLOAT       Unknown1BC;
-    FLOAT       Unknown1C0;
-    FLOAT       Unknown1C4;
+    // how the splitter ranks a partition's constraints, highest first: a contact group, one with the world, each
+    // row, the mean penetration and normal speed of its contacts, and having a body that is awake. below the
+    // friction share of contacts it drops frictionless contacts before friction. (names invented)
+    FLOAT       SplitFrictionShare;
+    FLOAT       SplitGroupPriority;
+    FLOAT       SplitWorldPriority;
+    FLOAT       SplitRowPriority;
+    FLOAT       SplitPenetrationPriority;
+    FLOAT       SplitVelocityPriority;
+    FLOAT       SplitAwakePriority;
     INT         Unknown1C8;
     MdtBodyCB   BodyEnableCB;
     MdtBodyCB   BodyDisableCB;
@@ -966,6 +1010,13 @@ struct MdtWorld
 };
 
 MdtWorld* MdtWorldCreate(INT MaxBodies, INT MaxConstraints, FLOAT LengthScale, FLOAT MassScale);
+void MdtWorldDestroy(MdtWorld* World);
+INT MdtWorldGetTotalBodies(MdtWorld* World);
+INT MdtWorldGetEnabledBodies(MdtWorld* World);
+INT MdtWorldGetTotalConstraints(MdtWorld* World);
+INT MdtWorldGetEnabledConstraints(MdtWorld* World);
+struct MdtBody* MdtWorldGetFirstBody(MdtWorld* World);
+void MdtWorldForAllConstraints(MdtWorld* World, void (*Fn)(struct MdtConstraint* Constraint, void* Context), void* Context);
 void MdtWorldSetEpsilon(MdtWorld* World, FLOAT Epsilon);
 FLOAT MdtWorldGetEpsilon(MdtWorld* World);
 void MdtWorldSetAutoDisable(MdtWorld* World, UBOOL AutoDisable);
@@ -1031,10 +1082,12 @@ struct MdtBody
     FLOAT        AngularDamping;
     // the constraints on this body
     MeDict       Constraints;
-    // reset whenever the body is enabled or disabled
-    INT          Unknown230;
+    // the time the body has been stepped since it was last enabled or disabled (name invented)
+    FLOAT        AliveTime;
     McdModel*    Model;
     FLOAT        Unknown238;
+    // the group the partition splitter put the body in (name invented)
+    INT          SplitGroup;
 };
 
 MdtBody* MdtBodyCreate(MdtWorld* World);
@@ -1157,7 +1210,10 @@ struct MdtConstraint
     }           Frame[2];
     FLOAT       Unknown13C[3];
     FLOAT       Unknown148[3];
-    INT         Unknown154[3];
+    // while a partition is split: the group the constraint went to, the rows it was given and its rank (names invented)
+    INT         SplitGroup;
+    INT         SplitRows;
+    FLOAT       SplitPriority;
 };
 
 // one end of a limit
@@ -1385,6 +1441,7 @@ UBOOL            MdtContactGroupIsSwapped(MdtContactGroup* Group);
 void             MdtContactGroupSetPair(MdtContactGroup* Group, struct McdModelPair* Pair);
 MdtContact*      MdtContactGroupCreateContact(MdtContactGroup* Group);
 void             MdtContactGroupDestroyContact(MdtContactGroup* Group, MdtContact* Contact);
+void             MdtContactGroupDestroy(MdtContactGroup* Group);
 void             MdtConstraintSetSortKey(MdtConstraint* Constraint, INT Key);
 
 // what the constraint pool hands out; every type fits. the xbox entries are 0x1ec bytes.
@@ -1432,6 +1489,7 @@ void          MdtRPROJointSetAngularMaxForce(MdtRPROJoint* Joint, FLOAT X, FLOAT
 MdtConeLimit* MdtConstraintDCastConeLimit(MdtConstraint* Constraint);
 void          MdtConeLimitSetConeHalfAngle(MdtConeLimit* Joint, FLOAT Angle);
 void          MdtConeLimitSetStiffness(MdtConeLimit* Joint, FLOAT Stiffness);
+void          MdtConeLimitSetDamping(MdtConeLimit* Joint, FLOAT Damping);
 MdtAngular3*  MdtConstraintDCastAngular3(MdtConstraint* Constraint);
 MdtCarWheel*  MdtCarWheelCreate(MdtWorld* World);
 MdtCarWheel*  MdtConstraintDCastCarWheel(MdtConstraint* Constraint);
@@ -1502,6 +1560,11 @@ struct MdtPartitionOutput
 };
 
 MdtPartitionOutput* MdtPartitionOutputCreateInChunk(MeChunk* Chunk, INT MaxBodies, INT MaxConstraints);
+// the xbox passes these the world's auto disable and split settings (World + 0x190); the port passes the world
+void  MdtAutoDisableLastPartition(MdtPartitionOutput* Output, const MdtWorld* World);
+void  MdtSplitLastPartition(MdtPartitionOutput* Output, const MdtWorld* World);
+UBOOL MdtBodyIsMoving(const MdtBody* Body, const MdtWorld* World);
+void  MdtContactGetRelativeVelocity(MdtContact* Contact, FLOAT* Velocity);
 
 // ---------------------------------------------------------------------------------------------- solver
 
@@ -1604,6 +1667,7 @@ struct McdModelPair
 };
 
 McdModelPair* McdModelPairCreate(McdModel* Model1, McdModel* Model2);
+void          McdModelPairDestroy(McdModelPair* Pair);
 void          McdModelPairGetModels(McdModelPair* Pair, McdModel** Model1, McdModel** Model2);
 
 // a point where two models touch. Dims has the dimension of each model's touching feature, 2 for a face, in its low
@@ -1966,6 +2030,7 @@ struct MstBridge
 };
 
 MstBridge*        MstBridgeCreate(McdFramework* Framework, INT MaxMaterials);
+void              MstBridgeDestroy(MstBridge* Bridge);
 void              MstBridgeSetUnknown0C(MstBridge* Bridge, INT Max);
 MdtContactParams* MstBridgeGetContactParams(MstBridge* Bridge, DWORD Material1, DWORD Material2);
 void              MstBridgeSetPerContactCB(MstBridge* Bridge, DWORD Material1, DWORD Material2, MstPerContactCB Fn);

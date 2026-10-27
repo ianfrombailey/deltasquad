@@ -260,6 +260,16 @@ python3 tools/gen_layouts.py layouts.json generate Core Engine Gameplay CTGame C
 - Animation tracks older than version 141 get extra keys for gaps over 255 frames. Each new key is blended from the keys on both sides of it, without checking that the track has that many rotation or position keys. A track with fewer of those keys than times reads past the end of the array.
 - `UModel::Serialize` reads the zone count from the package and loads that many zones into a fixed array of 64 without checking the count.
 - Karma collision data before version 113 reads the sphere array twice. The second read replaces the first.
+- `SetBoneScale` ignores its scale. The scaling place is built from a zero vector, so the bone always shrinks to nothing. Every script call passes 0.
+- A bone place given in world space is moved into mesh space with a w of 0, so `SetBoneLocation` in world space does not take off the mesh's translation. `UAnimNotify_BreakJoint` with `DestroyChildren` uses this with a zero location, which puts the bone at the mesh origin.
+- A bone director whose turn is cut short by its turn rate or largest angle drops the actor's draw scale for that bone.
+- `AActor::KDestroyJointChain` recurses into every bone below the given one, and each of those recurses again, so deeper bones are visited many times.
+- `MdtContactGroupDestroy` calls the world's contact group destroy callback, then `MdtConstraintDestroy` calls it again.
+- The pair container's remove (0x18a990) checks the slot with "or", so any slot at or after the start of the array passes.
+- `KTermLevelKarma` reports each body left in the world as the world's first body.
+- `KTermSkeletonKarma` adds the actor back to the collision hash even when it did not take it out.
+- The asset xml writer passes each element's attribute text to its element writer as the printf format, so a `%` in a name would be read as a format.
+- The partition splitter drops a contact group that would overflow the two groups it joins, and a body whose constraints are all dropped is left out of every partition.
 - The game's aligned allocator for Karma rounds the size up to the alignment but returns an unaligned block.
 - The game's Karma message handler sends info, warning and debug messages to the info output, and checks them all against the info level.
 - `AController::CanHear` treats a noise past its full-volume range as `(distance - range) * loudness / (max range - range)`, which grows with distance up to the max range.
@@ -309,6 +319,7 @@ python3 tools/gen_layouts.py layouts.json generate Core Engine Gameplay CTGame C
 
 ## Other port deviations
 
+- The bone place made from a location (0x426b4) leaves its other rows uninitialized on the Xbox. The port zeroes them. Only the location row is used.
 - `qh_option` bounds its 200 byte buffer. The Xbox writes the option text into it unbounded.
 - `McdError` bounds its 512 byte message buffer. The Xbox writes into it with `sprintf`.
 - `FName::StaticExit` logs memory use from sizes it adds up itself. The Xbox gets them from `FArchiveCountMem`, which asks the Xbox allocator.

@@ -34,6 +34,13 @@ MeIDPool* MeIDPoolCreate()
     return Pool;
 }
 
+// the xbox frees the pool with McdModelPairContainerDestroy (0x0018a910), which has the same code (name invented)
+void MeIDPoolDestroy(MeIDPool* Pool)
+{
+    MeMemory.Destroy(Pool->Bits);
+    MeMemory.Destroy(Pool);
+}
+
 // 0x001ca360. the first free id from the word last searched, high bit first. a full pool grows by 32 ids, though
 // its word count comes from an odd formula and only the first new word is cleared.
 INT MeIDPoolRequestID(MeIDPool* Pool)
@@ -392,6 +399,109 @@ namespace
         Geometry->PrimitiveCount--;
         Primitive->Owner = nullptr;
     }
+}
+
+namespace
+{
+    // 0x001b3660
+    void MeFPrimitiveDestroy(MeFPrimitive* Primitive)
+    {
+        if (!Primitive)
+            return;
+        MeMemory.Destroy(Primitive->Vertices);
+        MeMemory.Destroy(Primitive->Name);
+        MeMemory.Destroy(Primitive);
+    }
+
+    // 0x00191f00. destroys its primitives too.
+    void MeFGeometryDestroy(MeFGeometry* Geometry)
+    {
+        if (!Geometry)
+            return;
+        while (MeFPrimitive* Primitive = static_cast<MeFPrimitive*>(Geometry->Primitives->Next->Item))
+        {
+            RemovePrimitive(Primitive);
+            MeFPrimitiveDestroy(Primitive);
+        }
+        MeMemory.Destroy(Geometry->Name);
+        MeMemory.Destroy(Geometry->Primitives);
+        if (Geometry->Graphic)
+            MeMemory.Destroy(Geometry->Graphic);
+        MeMemory.Destroy(Geometry);
+    }
+
+    // 0x0018ce50
+    void MeFModelDestroy(MeFModel* Model)
+    {
+        MeMemory.Destroy(Model->Name);
+        if (Model->Geometry)
+            MeMemory.Destroy(Model->Geometry);
+        MeMemory.Destroy(Model);
+    }
+
+    // 0x0018d160
+    void MeFPartDestroy(MeFPart* Part)
+    {
+        MeMemory.Destroy(Part->Name);
+        MeMemory.Destroy(Part->Model);
+        if (Part->Graphic)
+            MeMemory.Destroy(Part->Graphic);
+        if (Part->Parent)
+            MeMemory.Destroy(Part->Parent);
+        MeMemory.Destroy(Part);
+    }
+
+    // 0x00191380
+    void MeFJointDestroy(MeFJoint* Joint)
+    {
+        MeMemory.Destroy(Joint->Parts[0]);
+        if (Joint->Parts[1])
+            MeMemory.Destroy(Joint->Parts[1]);
+        MeMemory.Destroy(Joint->Name);
+        MeMemory.Destroy(Joint);
+    }
+}
+
+// 0x001910b0. destroys everything in the asset.
+void MeFAssetDestroy(MeFAsset* Asset)
+{
+    while (MeFJoint* Joint = static_cast<MeFJoint*>(Asset->Joints->Next->Item))
+    {
+        RemoveJoint(Joint);
+        MeFJointDestroy(Joint);
+    }
+    while (MeFPart* Part = static_cast<MeFPart*>(Asset->Parts->Next->Item))
+    {
+        RemovePart(Part);
+        MeFPartDestroy(Part);
+    }
+    while (MeFModel* Model = static_cast<MeFModel*>(Asset->Models->Next->Item))
+    {
+        RemoveModel(Model);
+        MeFModelDestroy(Model);
+    }
+    while (MeFGeometry* Geometry = static_cast<MeFGeometry*>(Asset->Geometries->Next->Item))
+    {
+        RemoveGeometry(Geometry);
+        MeFGeometryDestroy(Geometry);
+    }
+    if (Asset->Id)
+        MeMemory.Destroy(Asset->Id);
+    if (Asset->Graphic)
+        MeMemory.Destroy(Asset->Graphic);
+    if (Asset->RefPart)
+        MeMemory.Destroy(Asset->RefPart);
+    MeMemory.Destroy(Asset->Geometries);
+    MeMemory.Destroy(Asset->Models);
+    MeMemory.Destroy(Asset->Parts);
+    MeMemory.Destroy(Asset->Joints);
+    MeHashDestroy(Asset->GeometryHash);
+    MeHashDestroy(Asset->ModelHash);
+    MeHashDestroy(Asset->PartHash);
+    MeHashDestroy(Asset->JointHash);
+    MeIDPoolDestroy(Asset->PartIDs);
+    MeMemory.Destroy(Asset->NoCollision);
+    MeMemory.Destroy(Asset);
 }
 
 // 0x00190bd0

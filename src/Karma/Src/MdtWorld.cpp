@@ -1,5 +1,6 @@
 #include <cfloat>
 #include <cmath>
+#include <cstdlib>
 
 #include "Core.h"
 #include "Karma.h"
@@ -40,11 +41,11 @@ namespace
         World->AutoDisableAngularVelocityThreshold = 0.001f;
         World->AutoDisableAliveWindow = 0.2f;
         World->AutoDisableAngularAccelerationThreshold = 0.05f;
-        World->Unknown1AC = 0;
-        World->Unknown1B0 = 150.f;
-        World->Unknown1B4 = 100.f;
-        World->Unknown1B8 = 40.f;
-        World->Unknown1C4 = 40.f;
+        World->SplitFrictionShare = 0.f;
+        World->SplitGroupPriority = 150.f;
+        World->SplitWorldPriority = 100.f;
+        World->SplitRowPriority = 40.f;
+        World->SplitAwakePriority = 40.f;
         World->MaxPartitionRows = 0x7ffffffc;
         World->AutoDisable = 1;
         World->Gravity[0] = 0.f;
@@ -65,9 +66,59 @@ namespace
         World->KeaParameters.Tolerance = World->LengthScale * 0.03f;
         World->AutoDisableVelocityThreshold = World->LengthScale * 0.02f;
         World->AutoDisableAccelerationThreshold = World->LengthScale * 0.05f;
-        World->Unknown1BC = World->LengthScale * 15.f;
-        World->Unknown1C0 = World->LengthScale * 6.5f;
+        World->SplitPenetrationPriority = World->LengthScale * 15.f;
+        World->SplitVelocityPriority = World->LengthScale * 6.5f;
     }
+}
+
+// 0x00192230
+void MdtWorldDestroy(MdtWorld* World)
+{
+    MeChunkTerm(&World->UnknownDC);
+    MePools.Destroy(&World->BodyPool);
+    MeChunkTerm(&World->Unknown14C);
+    MePools.Destroy(&World->ConstraintPool);
+    MeChunkTerm(&World->Unknown134);
+    MeChunkTerm(&World->Unknown9C);
+    MeMemory.Destroy(World);
+}
+
+// 0x001923f0
+INT MdtWorldGetTotalBodies(MdtWorld* World)
+{
+    return World->BodyCount;
+}
+
+// 0x00192400
+INT MdtWorldGetEnabledBodies(MdtWorld* World)
+{
+    return World->EnabledBodyCount;
+}
+
+// 0x00192410
+INT MdtWorldGetTotalConstraints(MdtWorld* World)
+{
+    return MePools.GetUsed(&World->ConstraintPool);
+}
+
+// 0x00192430
+INT MdtWorldGetEnabledConstraints(MdtWorld* World)
+{
+    return World->EnabledConstraintCount;
+}
+
+// 0x00185ba0 (name invented). the first body of the world, or null.
+MdtBody* MdtWorldGetFirstBody(MdtWorld* World)
+{
+    MeDictNode* Node = MeDictFirst(&World->Bodies);
+    return Node ? static_cast<MdtBody*>(Node->Data) : nullptr;
+}
+
+// 0x00192560. calls Fn on each enabled constraint.
+void MdtWorldForAllConstraints(MdtWorld* World, void (*Fn)(MdtConstraint* Constraint, void* Context), void* Context)
+{
+    for (MeDictNode* Node = MeDictFirst(&World->EnabledConstraints); Node; Node = MeDictNext(&World->EnabledConstraints, Node))
+        Fn(static_cast<MdtConstraint*>(Node->Data), Context);
 }
 
 // 0x001925a0
@@ -403,4 +454,374 @@ void MdtBodyResetImpulses(MdtBody* Body)
         Body->Impulse[i] = 0.f;
         Body->AngularImpulse[i] = 0.f;
     }
+}
+
+// ---------------------------------------------------------------------------------------------- partition split
+
+// 0x001864d0 (name invented). the same test as the game's KBodyIsAwake.
+UBOOL MdtBodyIsMoving(const MdtBody* Body, const MdtWorld* World)
+{
+    auto LengthSquared = [](const FLOAT* V) { return V[0] * V[0] + V[1] * V[1] + V[2] * V[2]; };
+    if (LengthSquared(Body->LinearVelocity) > World->AutoDisableVelocityThreshold
+        || LengthSquared(Body->AngularVelocity) > World->AutoDisableAngularVelocityThreshold
+        || LengthSquared(Body->Acceleration) > World->AutoDisableAccelerationThreshold
+        || LengthSquared(Body->AngularAcceleration) > World->AutoDisableAngularAccelerationThreshold)
+        return 1;
+    return World->AutoDisableAliveWindow > Body->AliveTime && !(Body->EnabledFlags & 4);
+}
+
+// 0x00188410 (name invented). the first body's velocity at the contact less the second's. the xbox also works out the
+// contact's offset from each body's centre of mass and does not use it.
+void MdtContactGetRelativeVelocity(MdtContact* Contact, FLOAT* Velocity)
+{
+    MdtBody* Body1 = MdtConstraintGetBody(&Contact->Base, 0);
+    MdtBody* Body2 = MdtConstraintGetBody(&Contact->Base, 1);
+    FLOAT V1[3];
+    MdtBodyGetVelocityAtPoint(Body1, Contact->Position, V1);
+    FLOAT V2[3] = { 0.f, 0.f, 0.f };
+    if (Body2)
+        MdtBodyGetVelocityAtPoint(Body2, Contact->Position, V2);
+    Velocity[0] = V1[0] - V2[0];
+    Velocity[1] = V1[1] - V2[1];
+    Velocity[2] = V1[2] - V2[2];
+}
+
+namespace
+{
+    // a set of bodies and the constraints between them, with the rows they take (name invented)
+    struct MdtSplitGroup
+    {
+        INT             Rows;
+        MdtBody**       Bodies;
+        INT             NumBodies;
+        MdtConstraint** Constraints;
+        INT             NumConstraints;
+    };
+
+    // 0x0018b980. the higher rank goes first.
+    INT MdtSplitHigherPriority(const void* A, const void* B)
+    {
+        return static_cast<const MdtConstraint*>(B)->SplitPriority < static_cast<const MdtConstraint*>(A)->SplitPriority;
+    }
+
+    // 0x0018b9b0. the shallowest contact first.
+    INT MdtSplitComparePenetration(const void* A, const void* B)
+    {
+        const FLOAT PA = (*static_cast<MdtContact* const*>(A))->Penetration;
+        const FLOAT PB = (*static_cast<MdtContact* const*>(B))->Penetration;
+        if (PA < PB)
+            return -1;
+        if (PB < PA)
+            return 1;
+        return 0;
+    }
+
+    // 0x0018b830. a joint always goes first and an empty contact group last.
+    FLOAT MdtSplitConstraintPriority(MdtConstraint* Constraint, const MdtWorld* World)
+    {
+        MdtBody* Body1 = Constraint->Body[0];
+        MdtBody* Body2 = Constraint->Body[1];
+        MdtContactGroup* Group = reinterpret_cast<MdtContactGroup*>(MdtConstraintDCastContactGroup(Constraint));
+        if (!Group)
+            return FLT_MAX;
+        if (!Group->Count)
+            return -FLT_MAX;
+        FLOAT Base = (Group->Base.Body[1] ? 0.f : World->SplitWorldPriority) + World->SplitGroupPriority
+            + static_cast<FLOAT>(Group->Base.MaxRows) * World->SplitRowPriority;
+        if (Body1->AliveTime > 0.f || !(Body1->EnabledFlags & 4) || (Body2 && (Body2->AliveTime > 0.f || !(Body2->EnabledFlags & 4))))
+            Base += World->SplitAwakePriority;
+        FLOAT Penetration = 0.f;
+        FLOAT Speed = 0.f;
+        for (MdtContact* Contact = Group->First; Contact; Contact = Contact->Next)
+        {
+            Penetration += Contact->Penetration;
+            FLOAT V[3];
+            MdtContactGetRelativeVelocity(Contact, V);
+            Speed = V[1] * Contact->Normal[1] + V[2] * Contact->Normal[2] + V[0] * Contact->Normal[0] + Speed;
+        }
+        const DOUBLE Count = Group->Count;
+        return static_cast<FLOAT>(Penetration * World->SplitPenetrationPriority / Count + Base + Speed * World->SplitVelocityPriority / Count);
+    }
+
+    // inlined. puts the body in the group.
+    void MdtSplitAddBody(MdtSplitGroup* Groups, INT Index, MdtBody* Body)
+    {
+        MdtSplitGroup& Group = Groups[Index];
+        Group.Bodies = static_cast<MdtBody**>(MeMemory.Resize(Group.Bodies, Group.NumBodies * static_cast<INT>(sizeof(MdtBody*)) + static_cast<INT>(sizeof(MdtBody*))));
+        Body->SplitGroup = Index;
+        Group.Bodies[Group.NumBodies++] = Body;
+    }
+
+    // 0x0018bc90. gives the constraint to the group: a joint all its rows, a contact group one more row while the group
+    // has room, going back on the heap while it has rows left. false when there is no room.
+    UBOOL MdtSplitAddConstraint(MdtSplitGroup* Groups, INT Index, MdtConstraint* Constraint, const MdtWorld* World, McdHeap* Heap)
+    {
+        MdtSplitGroup& Group = Groups[Index];
+        if (!MdtConstraintDCastContactGroup(Constraint))
+        {
+            Constraint->SplitRows = Constraint->MaxRows;
+            Group.Rows += Constraint->MaxRows;
+        }
+        else
+        {
+            if (Group.Rows >= World->MaxPartitionRows)
+                return 0;
+            if (!Constraint->SplitRows)
+                Constraint->SplitPriority -= World->SplitGroupPriority;
+            Constraint->SplitRows++;
+            Constraint->SplitPriority -= World->SplitRowPriority;
+            Group.Rows++;
+            if (Constraint->SplitRows < Constraint->MaxRows)
+                McdHeapPush(Heap, Constraint);
+        }
+        if (Constraint->SplitGroup == -1)
+        {
+            Group.Constraints = static_cast<MdtConstraint**>(MeMemory.Resize(Group.Constraints,
+                Group.NumConstraints * static_cast<INT>(sizeof(MdtConstraint*)) + static_cast<INT>(sizeof(MdtConstraint*))));
+            Constraint->SplitGroup = Index;
+            Group.Constraints[Group.NumConstraints++] = Constraint;
+        }
+        return 1;
+    }
+
+    // 0x0018bb90. moves everything in group From to group To.
+    void MdtSplitMergeGroups(MdtSplitGroup* Groups, INT To, INT From)
+    {
+        MdtSplitGroup& Dest = Groups[To];
+        MdtSplitGroup& Source = Groups[From];
+        Dest.Bodies = static_cast<MdtBody**>(MeMemory.Resize(Dest.Bodies, (Dest.NumBodies + Source.NumBodies) * static_cast<INT>(sizeof(MdtBody*))));
+        Dest.Constraints = static_cast<MdtConstraint**>(MeMemory.Resize(Dest.Constraints,
+            (Source.NumConstraints + Dest.NumConstraints) * static_cast<INT>(sizeof(MdtConstraint*))));
+        for (INT i = 0; i < Source.NumBodies; i++)
+        {
+            Dest.Bodies[Dest.NumBodies] = Source.Bodies[i];
+            Dest.Bodies[Dest.NumBodies]->SplitGroup = To;
+            Dest.NumBodies++;
+        }
+        for (INT i = 0; i < Source.NumConstraints; i++)
+        {
+            Dest.Constraints[Dest.NumConstraints] = Source.Constraints[i];
+            Dest.Constraints[Dest.NumConstraints]->SplitGroup = To;
+            Dest.NumConstraints++;
+        }
+        Dest.Rows += Source.Rows;
+        if (Source.Bodies)
+        {
+            MeMemory.Destroy(Source.Bodies);
+            Source.Bodies = nullptr;
+        }
+        Source.NumBodies = 0;
+        if (Source.Constraints)
+        {
+            MeMemory.Destroy(Source.Constraints);
+            Source.Constraints = nullptr;
+        }
+        Source.NumConstraints = 0;
+        Source.Rows = 0;
+    }
+
+    // 0x0018ba00. cuts a contact group down to the rows it was given, shallowest contacts first: while few of its
+    // contacts have friction (or none do) a frictionless contact goes, otherwise a contact loses its friction. the
+    // xbox keeps both lists on the stack and does not bound its searches.
+    void MdtSplitTrimContactGroup(MdtConstraint* Constraint, const MdtWorld* World)
+    {
+        MdtContactGroup* Group = reinterpret_cast<MdtContactGroup*>(MdtConstraintDCastContactGroup(Constraint));
+        if (!Group)
+            return;
+        INT Count = Group->Count;
+        TArray<MdtContact*> Contacts;
+        TArray<INT> Removed;
+        INT WithFriction = 0;
+        for (MdtContact* Contact = Group->First; Contact; Contact = Contact->Next)
+        {
+            if (Contact->Params.Type)
+                WithFriction++;
+            Contacts.AddItem(Contact);
+            Removed.AddItem(0);
+        }
+        const INT Total = Contacts.Num();
+        qsort(Contacts.GetData(), Count, sizeof(MdtContact*), MdtSplitComparePenetration);
+        for (INT Rows = Group->Base.MaxRows; Rows > Group->Base.SplitRows;)
+        {
+            if (static_cast<FLOAT>(WithFriction) / static_cast<FLOAT>(Count) < World->SplitFrictionShare || !WithFriction)
+            {
+                INT i = 0;
+                while (i < Total && (Contacts[i]->Params.Type || Removed[i] == 1))
+                    i++;
+                if (i == Total)
+                    break;
+                MdtContactGroupDestroyContact(Group, Contacts[i]);
+                Count--;
+                Removed[i] = 1;
+                Rows--;
+            }
+            else
+            {
+                INT i = 0;
+                while (i < Total && (!Contacts[i]->Params.Type || Removed[i] == 1))
+                    i++;
+                if (i == Total)
+                    break;
+                Rows -= Contacts[i]->Params.Type == 1 ? 1 : 2;
+                WithFriction--;
+                Contacts[i]->Params.Type = 0;
+            }
+        }
+    }
+}
+
+// 0x0018bd50 (name invented). splits the last partition, which has too many rows, into groups that fit: the
+// constraints are taken highest rank first and join, or merge, the groups of their bodies. a contact group that
+// would overflow two groups it joins is left out, and so is a body whose constraints all are. each group becomes a
+// partition, and those that fit are offered to auto disable.
+void MdtSplitLastPartition(MdtPartitionOutput* Output, const MdtWorld* World)
+{
+    const INT P = Output->NumPartitions - 1;
+    MdtBody** Bodies = reinterpret_cast<MdtBody**>(Output->Bodies + Output->BodiesStart[P]);
+    const INT NumBodies = Output->BodiesSize[P];
+    MdtConstraint** Constraints = reinterpret_cast<MdtConstraint**>(Output->Constraints + Output->ConstraintsStart[P]);
+    const INT NumConstraints = Output->ConstraintsSize[P];
+    // the xbox keeps the heap and the groups on the stack
+    TArray<void*> HeapMemory;
+    HeapMemory.AddZeroed(NumConstraints + 1);
+    McdHeap Heap;
+    McdHeapInit(&Heap, HeapMemory.GetData(), NumConstraints + 1, MdtSplitHigherPriority);
+    TArray<MdtSplitGroup> Groups;
+    Groups.AddZeroed(NumBodies);
+    INT NumGroups = 0;
+    for (INT i = 0; i < NumBodies; i++)
+        Bodies[i]->SplitGroup = -1;
+    for (INT i = 0; i < NumConstraints; i++)
+    {
+        MdtConstraint* Constraint = Constraints[i];
+        Constraint->SplitGroup = -1;
+        Constraint->SplitRows = 0;
+        MdtConstraint* Group = MdtConstraintDCastContactGroup(Constraint);
+        if (Group)
+            Constraint->MaxRows = MdtConstraintGetRowCount(Constraint);
+        Constraint->SplitPriority = MdtSplitConstraintPriority(Constraint, World);
+        if (!Group || Group->MaxRows > 0)
+            McdHeapPush(&Heap, Constraint);
+    }
+    while (MdtConstraint* Constraint = static_cast<MdtConstraint*>(McdHeapPop(&Heap)))
+    {
+        MdtBody* Body1 = Constraint->Body[0];
+        MdtBody* Body2 = Constraint->Body[1];
+        const INT Group1 = Body1->SplitGroup;
+        if (!Body2 || Body2->SplitGroup == Group1)
+        {
+            if (Group1 != -1)
+                MdtSplitAddConstraint(Groups.GetData(), Group1, Constraint, World, &Heap);
+            else
+            {
+                const INT New = NumGroups++;
+                if (MdtSplitAddConstraint(Groups.GetData(), New, Constraint, World, &Heap))
+                {
+                    MdtSplitAddBody(Groups.GetData(), New, Body1);
+                    if (Body2)
+                        MdtSplitAddBody(Groups.GetData(), New, Body2);
+                }
+            }
+            continue;
+        }
+        const INT Group2 = Body2->SplitGroup;
+        if (Group1 == -1)
+        {
+            if (MdtSplitAddConstraint(Groups.GetData(), Group2, Constraint, World, &Heap))
+                MdtSplitAddBody(Groups.GetData(), Group2, Body1);
+        }
+        else if (Group2 == -1)
+        {
+            if (MdtSplitAddConstraint(Groups.GetData(), Group1, Constraint, World, &Heap))
+                MdtSplitAddBody(Groups.GetData(), Group1, Body2);
+        }
+        else if (Groups[Group2].Rows + Groups[Group1].Rows + 1 < World->MaxPartitionRows || !MdtConstraintDCastContactGroup(Constraint))
+        {
+            MdtSplitMergeGroups(Groups.GetData(), Group1, Group2);
+            MdtSplitAddConstraint(Groups.GetData(), Group1, Constraint, World, &Heap);
+        }
+    }
+
+    // the old partition goes and each group is added in its place
+    Output->NumPartitions--;
+    Output->TotalBodies -= Output->BodiesSize[P];
+    Output->TotalConstraints -= Output->ConstraintsSize[P];
+    Output->TotalRows -= Output->Info[P].RowCount;
+    Output->TotalJoints -= Output->Info[P].JointCount;
+    Output->TotalContacts -= Output->Info[P].ContactCount;
+    for (INT g = 0; g < NumGroups; g++)
+    {
+        MdtSplitGroup& Group = Groups[g];
+        if (Group.NumBodies <= 0)
+            continue;
+        const INT N = Output->NumPartitions;
+        Output->BodiesSize[N] = 0;
+        Output->ConstraintsSize[N] = 0;
+        MdtPartitionInfoReset(&Output->Info[N]);
+        Output->BodiesStart[N] = Output->TotalBodies;
+        Output->ConstraintsStart[N] = Output->TotalConstraints;
+        for (INT i = 0; i < Group.NumBodies; i++)
+        {
+            MdtBody* Body = Group.Bodies[i];
+            Body->Unknown1E8 = Output->BodiesSize[N];
+            Body->Unknown1E4 = Output->BodiesSize[N] + Output->BodiesStart[N];
+            Body->Unknown1E0 = N;
+            Output->Bodies[Output->TotalBodies++] = Body;
+            Output->BodiesSize[N]++;
+        }
+        for (INT i = 0; i < Group.NumConstraints; i++)
+        {
+            MdtConstraint* Constraint = Group.Constraints[i];
+            MdtSplitTrimContactGroup(Constraint, World);
+            Output->Constraints[Output->TotalConstraints++] = Constraint;
+            Output->ConstraintsSize[N]++;
+            MdtPartitionInfoAddConstraint(&Output->Info[N], Constraint);
+        }
+        MdtPartitionInfo& Info = Output->Info[N];
+        if (Info.RowCount % 4)
+            Info.RowCount = Info.RowCount - Info.RowCount % 4 + 4;
+        Output->TotalRows += Info.RowCount;
+        Output->TotalContacts += Info.ContactCount;
+        Output->TotalJoints += Info.JointCount;
+        Output->NumPartitions++;
+        if (Info.RowCount <= World->MaxPartitionRows)
+            MdtAutoDisableLastPartition(Output, World);
+    }
+    for (INT g = 0; g < NumGroups; g++)
+    {
+        if (Groups[g].Bodies)
+            MeMemory.Destroy(Groups[g].Bodies);
+        if (Groups[g].Constraints)
+            MeMemory.Destroy(Groups[g].Constraints);
+    }
+}
+
+// 0x0018e7f0. karma's partition callback: a partition with no moving body is disabled and taken back out, a moving
+// one with too many rows is split.
+void MdtAutoDisableLastPartition(MdtPartitionOutput* Output, const MdtWorld* World)
+{
+    const INT P = Output->NumPartitions - 1;
+    UBOOL Moving = !World->AutoDisable;
+    for (INT i = Output->BodiesStart[P]; !Moving && i < Output->BodiesStart[P] + Output->BodiesSize[P]; i++)
+        if (MdtBodyIsMoving(static_cast<MdtBody*>(Output->Bodies[i]), World))
+            Moving = 1;
+    if (Moving)
+    {
+        if (Output->Info[P].RowCount > World->MaxPartitionRows)
+            MdtSplitLastPartition(Output, World);
+        return;
+    }
+    for (INT i = Output->BodiesStart[P]; i < Output->BodiesStart[P] + Output->BodiesSize[P]; i++)
+    {
+        MdtBody* Body = static_cast<MdtBody*>(Output->Bodies[i]);
+        MdtBodyDisable(Body);
+        MdtBodyResetForces(Body);
+        MdtBodyResetImpulses(Body);
+    }
+    Output->NumPartitions--;
+    Output->TotalBodies -= Output->BodiesSize[P];
+    Output->TotalConstraints -= Output->ConstraintsSize[P];
+    Output->TotalRows -= Output->Info[P].RowCount;
+    Output->TotalJoints -= Output->Info[P].JointCount;
+    Output->TotalContacts -= Output->Info[P].ContactCount;
 }

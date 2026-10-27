@@ -71,7 +71,8 @@ namespace
         McdFramework* Framework;
         MeAssetDB*      AssetDB;
         MeAssetFactory* AssetFactory;
-        INT           Unknown15018;
+        // set by UGameEngine::Destroy; KTermGameKarma only ends karma once it is
+        UBOOL         bGameEnding;
         // the length of the current karma step
         FLOAT         TimeStep;
         // debug drawing flags toggled by KDRAW
@@ -339,6 +340,48 @@ void KInitGameKarma()
     KGData->Unknown15034 = 0;
     KGData->Unknown15038 = 0;
     KCreateAssetDB(&KGData->AssetDB, &KGData->AssetFactory);
+}
+
+// 0x00086ac8. ends karma once the game is ending and the last model and geometry are gone.
+void KTermGameKarma()
+{
+    if (!KGData || !KGData->bGameEnding || !KGData->AssetFactory)
+        return;
+    if (MeAssetFactoryGetGeometryCount(KGData->AssetFactory) > 0 || KGData->Unknown15038 > 0 || KGData->Unknown15034 > 0)
+        return;
+    if (MeAssetFactoryGetGeometryCount(KGData->AssetFactory) < 0)
+        GLog->Log(TEXT("(Karma): Negative GeometryManager Geometry Count on Shutdown."));
+    if (KGData->Unknown15038 < 0)
+        GLog->Log(TEXT("(Karma): Negative Geometry Count on Shutdown."));
+    if (KGData->Unknown15034 < 0)
+        GLog->Log(TEXT("(Karma): Negative Model Count on Shutdown."));
+    GLog->Log(TEXT("(Karma): Ending Karma for game."));
+    if (KGData->Unknown15054)
+    {
+        McdModelPairContainerDestroy(KGData->Unknown15054);
+        KGData->Unknown15054 = nullptr;
+    }
+    if (KGData->AssetFactory)
+    {
+        GLog->Log(TEXT("(Karma): Destroying Geometry Manager."));
+        MeAssetFactoryDestroy(KGData->AssetFactory);
+        KGData->AssetFactory = nullptr;
+    }
+    if (KGData->AssetDB)
+    {
+        GLog->Log(TEXT("(Karma): Destroying Asset Database."));
+        MeAssetDBDestroy(KGData->AssetDB);
+        KGData->AssetDB = nullptr;
+    }
+    if (KGData->Framework)
+    {
+        GLog->Log(TEXT("(Karma): Destroying Framework."));
+        McdTerm(KGData->Framework);
+        KGData->Framework = nullptr;
+    }
+    KGData->~KarmaGlobals();
+    appFree(KGData);
+    KGData = nullptr;
 }
 
 // ---------------------------------------------------------------------------------------------- level karma
@@ -1442,7 +1485,7 @@ namespace
             || LengthSquared(Body->Acceleration) > World->AutoDisableAccelerationThreshold
             || LengthSquared(Body->AngularAcceleration) > World->AutoDisableAngularAccelerationThreshold)
             return 1;
-        return World->AutoDisableAliveWindow > Body->Unknown230 && !(Body->EnabledFlags & 4);
+        return World->AutoDisableAliveWindow > Body->AliveTime && !(Body->EnabledFlags & 4);
     }
 
     // 0x00081efa. called after each partition is built; Karma's MdtAutoDisableLastPartition does the same. a partition
@@ -1459,7 +1502,7 @@ namespace
         if (Awake)
         {
             if (Output->Info[P].RowCount > World->MaxPartitionRows)
-                NOT_DECOMPILED(0x0018bd50);
+                MdtSplitLastPartition(Output, World);
             return;
         }
         for (INT i = Output->BodiesStart[P]; i < Output->BodiesStart[P] + Output->BodiesSize[P]; i++)
@@ -2184,6 +2227,7 @@ void KTermActorDynamics(AActor* Actor)
 }
 
 void KTermActorCollision(AActor* Actor);
+void KTermSkeletonKarma(USkeletalMeshInstance* Inst);
 
 // 0x000907b2. name invented. undoes KInitActorKarma.
 void KTermActorKarma(AActor* Actor)
@@ -2198,7 +2242,7 @@ void KTermActorKarma(AActor* Actor)
     }
     if (Actor->MeshInstance && Actor->MeshInstance->IsA(USkeletalMeshInstance::StaticClass()))
     {
-        NOT_DECOMPILED(0x00090393);
+        KTermSkeletonKarma(static_cast<USkeletalMeshInstance*>(Actor->MeshInstance));
         return;
     }
     if (AKConstraint* Constraint = Cast<AKConstraint>(Actor))
@@ -2351,6 +2395,26 @@ namespace
     }
 }
 
+// 0x000875b4. name invented. destroys the karma geometry made for each scale of the mesh, counted against the second
+// memory stat.
+void KTermStaticMeshKarma(UStaticMesh* StaticMesh)
+{
+    if (KGData)
+        KGData->UseMemStat2 = 1;
+    for (INT i = 0; i < StaticMesh->KarmaGeometries.Num(); i++)
+    {
+        if (McdGeometry* Geometry = StaticMesh->KarmaGeometries[i])
+        {
+            McdGeometryDecrementReferenceCount(Geometry);
+            KGMDestroyGeometry(KGData->AssetFactory, Geometry);
+            StaticMesh->KarmaGeometries[i] = nullptr;
+        }
+    }
+    if (KGData)
+        KGData->UseMemStat2 = 0;
+    KTermGameKarma();
+}
+
 // 0x0008ca26. builds the ragdoll of an actor whose karma params are UKarmaParamsSkel, once: a model for each bone
 // with a part of the same name in the KSkeleton asset, and the joint named after it. the bodies start disabled.
 void KInitSkeletonKarma(USkeletalMeshInstance* Instance)
@@ -2487,14 +2551,37 @@ namespace
         Body = Model ? McdModelGetBody(Model) : nullptr;
     }
 
+    // 0x00088e37. name invented. forgets an open pair, destroys its contact group and the pair, and takes it out of
+    // the pairs waiting for KHandleCollisions.
+    void KClosePair(McdModelPair* Pair, ULevel* Level)
+    {
+        Level->Unknown1150.Remove(KMakeModelPair(Pair->Model1, Pair->Model2));
+        if (MdtContactGroup* Group = Pair->ContactGroup)
+        {
+            MdtContactGroupReset(Group);
+            MdtContactGroupDestroy(Group);
+            Pair->ContactGroup = nullptr;
+        }
+        McdGoodbye(Pair);
+        static_cast<KModelData*>(McdModelGetUserData(Pair->Model1))->PairedModels.RemoveItem(Pair->Model2);
+        static_cast<KModelData*>(McdModelGetUserData(Pair->Model2))->PairedModels.RemoveItem(Pair->Model1);
+        McdModelPairContainer* Pending = KGData->Unknown15054;
+        for (INT i = Pending->HelloFirst; i < Pending->StayingEnd; i++)
+        {
+            if (Pending->Array[i] == Pair)
+            {
+                McdModelPairContainerRemovePair(Pending, &Pending->Array[i]);
+                break;
+            }
+        }
+        McdModelPairDestroy(Pair);
+    }
+
     // 0x00088eea. name invented. closes the collision bridge's pair for the two models, if it has one open.
     void KCloseModelPair(McdModel* Model1, McdModel* Model2, ULevel* Level)
     {
-        FKModelPair Pair;
-        Pair.A = Model1 < Model2 ? Model2 : Model1;
-        Pair.B = Model1 < Model2 ? Model1 : Model2;
-        if (Level->Unknown1150.Find(Pair))
-            NOT_DECOMPILED(0x00088e37);
+        if (McdModelPair** Pair = Level->Unknown1150.Find(KMakeModelPair(Model1, Model2)))
+            KClosePair(*Pair, Level);
     }
 
     // 0x0008c548. name invented. turns off collision between the two models.
@@ -2532,6 +2619,53 @@ namespace
 }
 
 // 0x00088f50. name invented. closes the collision pairs of the actor's model, or of each part of its ragdoll.
+namespace
+{
+    // 0x000894d8. name invented. destroys a model with its user data, transform and geometry, then ends karma if
+    // that was the last.
+    void KDestroyModel(McdModel* Model)
+    {
+        FLOAT* TM = McdModelGetTransformPtr(Model);
+        McdGeometry* Geometry = McdModelGetGeometry(Model);
+        KModelData* Data = static_cast<KModelData*>(McdModelGetUserData(Model));
+        Data->~KModelData();
+        KMemDestroy(Data);
+        McdModelDestroy(Model);
+        KGData->Unknown15034--;
+        MeMemory.DestroyAligned(TM);
+        if (static_cast<BYTE>(Geometry->TypeId))
+            KGMDestroyGeometry(KGData->AssetFactory, Geometry);
+        KTermGameKarma();
+    }
+
+    // 0x0008ad41. name invented. destroys a ragdoll part's model and its body; the transform is the body's when it has one.
+    void KDestroyRagdollModel(McdModel* Model, ULevel* Level)
+    {
+        if (!Model)
+            return;
+        FLOAT* TM = nullptr;
+        KCloseModelPairs(Model, Level);
+        if (MdtBody* Body = McdModelGetBody(Model))
+        {
+            KTermBodyConstraints(Body);
+            MdtBodyDisable(Body);
+            MdtBodyDestroy(Body);
+        }
+        else
+            TM = McdModelGetTransformPtr(Model);
+        McdGeometry* Geometry = McdModelGetGeometry(Model);
+        KModelData* Data = static_cast<KModelData*>(McdModelGetUserData(Model));
+        Data->~KModelData();
+        KMemDestroy(Data);
+        McdModelDestroy(Model);
+        KGData->Unknown15034--;
+        if (TM)
+            MeMemory.DestroyAligned(TM);
+        if (static_cast<BYTE>(Geometry->TypeId))
+            KGMDestroyGeometry(KGData->AssetFactory, Geometry);
+    }
+}
+
 void KCloseActorPairs(AActor* Actor)
 {
     McdModel* Model;
@@ -2570,8 +2704,153 @@ void KTermActorCollision(AActor* Actor)
         KTermActorDynamics(Actor);
     }
     KCloseModelPairs(Model, Actor->XLevel);
-    NOT_DECOMPILED(0x000894d8);
+    KDestroyModel(Model);
     Actor->KParams->KarmaData = nullptr;
+}
+
+// 0x00090393. name invented. undoes KInitSkeletonKarma: the lifters, joints and part models go.
+void KTermSkeletonKarma(USkeletalMeshInstance* Inst)
+{
+    if (!KGData || !Inst || (!Inst->KSkelJoints.Num() && !Inst->KSkelModels.Num()))
+        return;
+    AActor* Actor = Inst->GetActor();
+    if (!Actor)
+        return;
+    ULevel* Level = Actor->XLevel;
+    UKarmaParamsSkel* Params = Cast<UKarmaParamsSkel>(Actor->KParams);
+    if (!Params)
+        return;
+    if (Actor->bCollideActors && Level && Level->Hash && Actor->OctreeNodes.Num() > 0)
+        Level->Hash->RemoveActor(Actor);
+    if (Params->KTriList)
+    {
+        KMemDestroy(Params->KTriList);
+        Params->KTriList = nullptr;
+    }
+    for (INT i = 0; i < Inst->KBoneLifters.Num(); i++)
+    {
+        MdtContactGroup* Group = Inst->KBoneLifters[i].LiftContact;
+        MdtConstraintDisable(&Group->Base);
+        MdtContactGroupDestroy(Group);
+    }
+    Inst->KBoneLifters.Empty();
+    INT First = Max(Inst->KSkelFirstBone, 0);
+    INT Last = Min(Inst->KSkelLastBone, Inst->KSkelJoints.Num() - 1);
+    for (INT i = First; i <= Last; i++)
+    {
+        if (MdtConstraint* Joint = Inst->KSkelJoints[i])
+        {
+            MdtConstraintDisable(Joint);
+            MdtConstraintDestroy(Joint);
+            Inst->KSkelJoints[i] = nullptr;
+        }
+    }
+    First = Max(Inst->KSkelFirstBone, 0);
+    Last = Min(Inst->KSkelLastBone, Inst->KSkelJoints.Num() - 1);
+    for (INT i = First; i <= Last; i++)
+    {
+        if (McdModel* Model = Inst->KSkelModels[i])
+        {
+            KDestroyRagdollModel(Model, Level);
+            Inst->KSkelModels[i] = nullptr;
+            KTermGameKarma();
+        }
+    }
+    Inst->KSkelJoints.Empty();
+    Inst->KSkelModels.Empty();
+    Inst->KSkelLastBone = -1;
+    Inst->KSkelFirstBone = -1;
+    Inst->Unknown178 = 0;
+    // added back even when it was not taken out above
+    if (Actor->bCollideActors && Level && Level->Hash)
+        Level->Hash->AddActor(Actor);
+    if (Actor->XLevel)
+        Actor->XLevel->Unknown1138.RemoveItem(Actor);
+    if (Actor->bCollideActors)
+        Actor->XLevel->Unknown1148.RemoveItem(Actor);
+}
+
+namespace
+{
+    // 0x0007d5aa. name invented. logs what kind of constraint was left in the world.
+    void KLogConstraintType(MdtConstraint* Constraint, void* Context)
+    {
+        const TCHAR* Type;
+        if (MdtConstraintDCastHinge(Constraint))
+            Type = TEXT("(Karma:) Hinge");
+        else if (MdtConstraintDCastSkeletal(Constraint))
+            Type = TEXT("(Karma:) Skeletal");
+        else if (MdtConstraintDCastContactGroup(Constraint))
+            Type = TEXT("(Karma:) Contact Group");
+        else if (MdtConstraintDCastBSJoint(Constraint))
+            Type = TEXT("(Karma:) Ball and Socket");
+        else
+            Type = TEXT("(Karma:) Other Constraint");
+        GLog->Log(Type);
+    }
+}
+
+// 0x0009085e. CT's name (from its log lines). undoes KInitLevelKarma. the bodies left are all reported as the first one.
+void KTermLevelKarma(ULevel* Level)
+{
+    if (!KGData || !Level->KarmaWorld || !Level->KarmaBridge)
+        return;
+    GLog->Log(TEXT("(Karma): Terminating Karma for Level."));
+    for (INT i = 0; i < Level->Actors.Num(); i++)
+        if (Level->Actors[i])
+            KTermActorKarma(Level->Actors[i]);
+    if (McdModel* Model = Level->KarmaLevelModel)
+    {
+        KCloseModelPairs(Model, Level);
+        McdGeometry* Geometry = McdModelGetGeometry(Model);
+        FLOAT* TM = McdModelGetTransformPtr(Model);
+        KModelData* Data = static_cast<KModelData*>(McdModelGetUserData(Model));
+        Data->~KModelData();
+        KMemDestroy(Data);
+        McdModelDestroy(Model);
+        KGData->Unknown15034--;
+        Level->KarmaLevelModel = nullptr;
+        McdGeometryDestroy(Geometry);
+        KGData->Unknown15038--;
+        MeMemory.DestroyAligned(TM);
+    }
+    if (Level->KarmaBridge)
+    {
+        MstBridgeDestroy(Level->KarmaBridge);
+        Level->KarmaBridge = nullptr;
+    }
+    if (MdtWorld* World = Level->KarmaWorld)
+    {
+        const INT Bodies = MdtWorldGetTotalBodies(World);
+        MdtWorldGetEnabledBodies(World);
+        if (Bodies)
+        {
+            for (INT i = 0; i < Bodies; i++)
+            {
+                MdtBody* Body = MdtWorldGetFirstBody(World);
+                if (Body)
+                    if (AActor* Actor = KBodyGetActor(Body))
+                        GLog->Logf(TEXT("(Karma:) KTermLevelKarma: Body %d owed by %s"), i, Actor->GetName());
+            }
+            GLog->Logf(TEXT("(Karma:) KTermLevelKarma: %d Bodies left in MdtWorld."), Bodies);
+        }
+        const INT Constraints = MdtWorldGetTotalConstraints(World);
+        MdtWorldGetEnabledConstraints(World);
+        if (Constraints)
+        {
+            GLog->Logf(TEXT("(Karma:) KTermLevelKarma: %d Constraints left in MdtWorld."), Constraints);
+            MdtWorldForAllConstraints(World, KLogConstraintType, nullptr);
+        }
+        MdtWorldDestroy(World);
+        Level->KarmaWorld = nullptr;
+    }
+    if (Level->KarmaFactory)
+    {
+        appFree(Level->KarmaFactory);
+        Level->KarmaFactory = nullptr;
+    }
+    KTermGameKarma();
+    GLog->Log(TEXT("(Karma): Level Karma Terminated."));
 }
 
 // 0x00089095. name invented. adds the point unless one within 0.01 is already there.
@@ -3842,7 +4121,116 @@ void AActor::postKarmaStep()
 
 void AActor::postKarmaStep_skeletal()
 {
-    NOT_DECOMPILED(0x000834a7);
+    USkeletalMesh* SkelMesh = Cast<USkeletalMesh>(Mesh);
+    if (!SkelMesh)
+    {
+        GLog->Logf(TEXT("postKarmaStep_skeletal: No skelMesh."));
+        return;
+    }
+    USkeletalMeshInstance* Inst = static_cast<USkeletalMeshInstance*>(SkelMesh->MeshGetInstance(this));
+    if (!Inst)
+    {
+        GLog->Logf(TEXT("postKarmaStep_skeletal: No USkeletalMeshInstance."));
+        return;
+    }
+    Inst->IgnoreMeshOffset(1);
+    UBOOL bFirst = 1;
+    const INT First = Max(Inst->KSkelFirstBone, 0);
+    const INT Last = Min(Inst->KSkelLastBone, Inst->KSkelJoints.Num() - 1);
+    for (INT i = First; i <= Last; i++)
+    {
+        if (!Inst->KSkelModels[i])
+            continue;
+        MdtBody* Body = McdModelGetBody(Inst->KSkelModels[i]);
+        FLOAT TM[16];
+        MdtBodyGetTransform(Body, TM);
+        FMatrix BoneTM;
+        memcpy(&BoneTM, TM, sizeof(BoneTM));
+        BoneTM.M[3][0] *= K_ME2UScale;
+        BoneTM.M[3][1] *= K_ME2UScale;
+        BoneTM.M[3][2] *= K_ME2UScale;
+        BoneTM.M[3][3] = 1.f;
+        // the first part with a body carries the actor
+        if (bFirst)
+        {
+            FCheckResult Hit(1.f);
+            const FVector Delta = FVector(BoneTM.M[3][0], BoneTM.M[3][1], BoneTM.M[3][2]) - Location;
+            XLevel->MoveActor(this, Delta, FRotator(0, 0, 0), Hit, 0, 0, 0, 0, 0);
+            if (!Inst->Actor || Inst->Actor->bDeleteMe || !Inst->Unknown178)
+                return;
+            FVector V;
+            MdtBodyGetLinearVelocity(Body, &V.X);
+            Velocity = V * K_ME2UScale;
+        }
+        FBonePlace Place;
+        Place.Matrix = BoneTM;
+        Place.bLocation = 1;
+        Place.bRotation = 1;
+        Place.bScale = 0;
+        Inst->SetBonePlace(FBoneDirector(FDirectorBone::ByIndex(i), Place, 0, FDirectorBone::ByIndex(0), -1.f, -1.f));
+        FLOAT V[3];
+        MdtBodyGetLinearVelocity(Body, V);
+        if (MaxKarmaSpeed * MaxKarmaSpeed < V[0] * V[0] + V[1] * V[1] + V[2] * V[2])
+        {
+            MeVector3Normalize(V);
+            MdtBodySetLinearVelocity(Body, MaxKarmaSpeed * V[0], MaxKarmaSpeed * V[1], MaxKarmaSpeed * V[2]);
+        }
+        bFirst = 0;
+    }
+    if (bCollideActors && XLevel && XLevel->Hash)
+    {
+        XLevel->Hash->RemoveActor(this);
+        KUpdateRagdollBox(Inst);
+        XLevel->Hash->AddActor(this);
+    }
+}
+
+void AActor::KDestroyJointChain(INT Bone)
+{
+    USkeletalMesh* SkelMesh = static_cast<USkeletalMesh*>(Mesh);
+    USkeletalMeshInstance* Inst = static_cast<USkeletalMeshInstance*>(MeshInstance);
+    if (!SkelMesh || !Inst || Bone < 0 || Bone >= SkelMesh->RefSkeleton.Num())
+        return;
+    // NumChildren counts every bone below, so the deeper ones are visited more than once
+    for (INT i = 0; i < SkelMesh->RefSkeleton[Bone].NumChildren; i++)
+        KDestroyJointChain(Bone + 1 + i);
+    if (Bone >= Inst->KSkelJoints.Num())
+        return;
+    if (MdtConstraint* Joint = Inst->KSkelJoints[Bone])
+    {
+        MdtConstraintDisable(Joint);
+        MdtConstraintDestroy(Joint);
+        Inst->KSkelJoints[Bone] = nullptr;
+    }
+    if (McdModel* Model = Inst->KSkelModels[Bone])
+    {
+        KDestroyRagdollModel(Model, XLevel);
+        Inst->KSkelModels[Bone] = nullptr;
+    }
+}
+
+// in this file for KGData. DestroyChildren also moves the bone's place to the origin.
+void UAnimNotify_BreakJoint::Notify(UMeshInstance* Instance, AActor* Owner)
+{
+    if (!KGData || Bone == NAME_None || !Instance || !Owner)
+        return;
+    USkeletalMeshInstance* Inst = Cast<USkeletalMeshInstance>(Instance);
+    if (!Inst)
+        return;
+    const INT BoneIndex = Inst->MatchRefBone(Bone);
+    if (BoneIndex < 0)
+        return;
+    if (DestroyChildren)
+    {
+        Inst->SetBonePlace(FBoneDirector(FDirectorBone::ByName(Bone), FBonePlace(FVector(0.f, 0.f, 0.f)), 0, FDirectorBone::ByIndex(0), -1.f, -1.f));
+        Owner->KDestroyJointChain(BoneIndex);
+        return;
+    }
+    if (BoneIndex >= Inst->KSkelJoints.Num() || !Inst->KSkelJoints[BoneIndex])
+        return;
+    MdtConstraintDisable(Inst->KSkelJoints[BoneIndex]);
+    MdtConstraintDestroy(Inst->KSkelJoints[BoneIndex]);
+    Inst->KSkelJoints[BoneIndex] = nullptr;
 }
 
 void AKHinge::KUpdateConstraintParams()
@@ -3896,7 +4284,13 @@ void AKHinge::preKarmaStep(FLOAT DeltaTime)
 
 void AKConeLimit::KUpdateConstraintParams()
 {
-    // sets the cone half angle, stiffness and damping through 0x001852e0, 0x00185300, 0x0018d7e0 and 0x00185330
-    if (!bDeleteMe && KConstraintData)
-        NOT_DECOMPILED(0x0007d752);
+    if (bDeleteMe || !KConstraintData)
+        return;
+    MdtConeLimit* Cone = MdtConstraintDCastConeLimit(getKConstraint());
+    if (!Cone)
+        return;
+    // unreal angle units to radians
+    MdtConeLimitSetConeHalfAngle(Cone, KHalfAngle * (3.14159265f / 32768.f));
+    MdtConeLimitSetStiffness(Cone, KStiffness);
+    MdtConeLimitSetDamping(Cone, KDamping);
 }

@@ -1070,16 +1070,24 @@ void USkeletalMeshInstance::SetMesh(UMesh* InMesh)
 void USkeletalMeshInstance::UpdateAnimation(FLOAT DeltaSeconds)
 {
     ULodMeshInstance::UpdateAnimation(DeltaSeconds);
-    if (Directors.Num())
-        NOT_DECOMPILED(0x000434d7);
+    for (INT i = 0; i < Directors.Num(); i++)
+        if (Directors[i].TurnRate >= 0.f)
+            Directors[i].AllowedTurn += Directors[i].TurnRate * DeltaSeconds;
 }
 
-// 0x00047f6b. clearing also drops the directors that aren't kept (+0x4a).
+// 0x00047f6b. clearing also drops every director but the scaling ones.
 void USkeletalMeshInstance::StopAnimating(UBOOL ClearAllButBase)
 {
     ULodMeshInstance::StopAnimating(ClearAllButBase);
-    if (ClearAllButBase && Directors.Num())
-        NOT_DECOMPILED(0x00047f7d);
+    if (!ClearAllButBase)
+        return;
+    for (INT i = 0; i < Directors.Num();)
+    {
+        if (!Directors[i].Place.bScale)
+            Directors.Remove(i);
+        else
+            i++;
+    }
 }
 
 // 0x0004a914
@@ -1450,8 +1458,16 @@ void USkeletalMeshInstance::ApplyAnimation(const AActor* Owner, UBOOL bRootOnly)
         // children of the root motion bone stay where they are
         if (i > 0 && Parent != SkelMesh->MoveBone)
             Base = Base * SpaceBases[Parent];
-        if (Directors.Num())
-            NOT_DECOMPILED(0x00045d17); // ApplyDirector on the bone's director when one of its flags at +0x48 is set
+        // the first director of this bone that uses any part of its place
+        for (INT j = 0; j < Directors.Num(); j++)
+        {
+            FBoneDirectorTrack& Track = Directors[j];
+            if (Track.Bone.Index() == i && (Track.Place.bLocation || Track.Place.bRotation || Track.Place.bScale))
+            {
+                ApplyDirector(Track);
+                break;
+            }
+        }
         const FVector Origin(Base.M[3][0], Base.M[3][1], Base.M[3][2]);
         if (i == FirstBoxBone)
         {
@@ -1486,6 +1502,110 @@ void USkeletalMeshInstance::ApplyAnimation(const AActor* Owner, UBOOL bRootOnly)
     bTween = 1;
     Unknown61 = 1;
     Unknown179 = 0;
+}
+
+// 0x0004c37f
+bool USkeletalMeshInstance::SetBonePlace(const FBoneDirector& Director)
+{
+    FBoneDirector D = Director;
+    if (D.Bone.IsName())
+        D.Bone = FDirectorBone::ByIndex(MatchRefBone(D.Bone.Name()));
+    const INT BoneIndex = D.Bone.Index();
+    if (BoneIndex < 0 || BoneIndex >= static_cast<USkeletalMesh*>(Mesh)->RefSkeleton.Num())
+        return false;
+    Unknown61 = 0;
+    if (D.ChainStart.IsName())
+        D.ChainStart = FDirectorBone::ByIndex(MatchRefBone(D.ChainStart.Name()));
+    if (D.ChainStart.Index() < 0)
+        D.ChainStart = FDirectorBone::ByIndex(BoneIndex);
+    for (INT i = 0; i < Directors.Num(); i++)
+    {
+        if (Directors[i].Bone.Index() == BoneIndex)
+        {
+            static_cast<FBoneDirector&>(Directors[i]) = D;
+            return true;
+        }
+    }
+    Directors.AddItem(FBoneDirectorTrack(D));
+    return true;
+}
+
+// 0x00045d17. a place in world space is moved into mesh space with the pose's MeshToWorld; the scale applies per column.
+void USkeletalMeshInstance::ApplyDirector(FBoneDirectorTrack& Track)
+{
+    FVector Scale(1.f, 1.f, 1.f);
+    if (Actor)
+        Scale = Actor->DrawScale3D * Actor->DrawScale;
+    const INT BoneIndex = Track.Bone.Index();
+    FMatrix& Base = SpaceBases[BoneIndex];
+    FMatrix M = Track.Place.Matrix;
+    if (!(Track.Flags & 1))
+        M = M * CachedMeshToWorld.Inverse();
+    if (Track.Place.bRotation)
+    {
+        if (!Track.bHaveLastQuat)
+        {
+            Track.LastQuat = FQuat(Base);
+            Track.bHaveLastQuat = 1;
+        }
+        FQuat Q(M);
+        // a turn cut short also drops the actor's scale
+        if (Track.TurnRate >= 0.f)
+        {
+            const FLOAT Angle = FQuatError(Track.LastQuat, Q);
+            if (Angle > Track.AllowedTurn)
+            {
+                Q = FQuat::Slerp(Track.LastQuat, Q, Track.AllowedTurn / Angle);
+                M = FQuatRotationTranslationMatrix(Q, FVector(M.M[3][0], M.M[3][1], M.M[3][2]));
+                Scale = FVector(1.f, 1.f, 1.f);
+            }
+            Track.AllowedTurn = 0.f;
+        }
+        if (Track.MaxAngle >= 0.f)
+        {
+            const FLOAT Angle = Q.RotationAngleFast();
+            if (Angle > Track.MaxAngle)
+            {
+                Q = Q ^ (Track.MaxAngle / Angle);
+                M = FQuatRotationTranslationMatrix(Q, FVector(M.M[3][0], M.M[3][1], M.M[3][2]));
+                Scale = FVector(1.f, 1.f, 1.f);
+            }
+        }
+        Track.LastQuat = Q;
+        if (Track.Flags & 2)
+            M = Base * M;
+        for (INT i = 0; i < 3; i++)
+        {
+            Base.M[i][0] = Scale.X * M.M[i][0];
+            Base.M[i][1] = Scale.Y * M.M[i][1];
+            Base.M[i][2] = Scale.Z * M.M[i][2];
+            Base.M[i][3] = M.M[i][3] * 0.f;
+        }
+        // the bones from ChainStart up to the bone each take a growing share of the turn
+        const INT Start = Track.ChainStart.Index();
+        if (Start < BoneIndex && (Track.Flags & 2))
+        {
+            const FLOAT Shares = static_cast<FLOAT>(BoneIndex - Start + 1);
+            for (INT j = BoneIndex - 1; j >= Start; j--)
+            {
+                const FMatrix Turn = FQuatRotationTranslationMatrix(Q ^ (static_cast<FLOAT>(j - Start + 1) / Shares), FVector(0.f, 0.f, 0.f));
+                FMatrix& Other = SpaceBases[j];
+                for (INT r = 0; r < 3; r++)
+                {
+                    const FLOAT Row[4] = { Other.M[r][0], Other.M[r][1], Other.M[r][2], Other.M[r][3] };
+                    for (INT c = 0; c < 4; c++)
+                        Other.M[r][c] = Row[0] * Turn.M[0][c] + Row[1] * Turn.M[1][c] + Row[2] * Turn.M[2][c] + Row[3] * Turn.M[3][c];
+                }
+            }
+        }
+    }
+    if (Track.Place.bLocation)
+        for (INT c = 0; c < 4; c++)
+            Base.M[3][c] = M.M[3][c];
+    if (Track.Place.bScale)
+        for (INT r = 0; r < 3; r++)
+            for (INT c = 0; c < 4; c++)
+                Base.M[r][c] *= M.M[r][c];
 }
 
 // 0x000436a3
@@ -1907,11 +2027,6 @@ void FMeshAnimSeq::UpdateOldNotifies(UObject* Outer)
 void UAnimNotify_AnimLoopEnd::Notify(UMeshInstance* Instance, AActor* Owner)
 {
     NOT_DECOMPILED(0x0004452d);
-}
-
-void UAnimNotify_BreakJoint::Notify(UMeshInstance* Instance, AActor* Owner)
-{
-    NOT_DECOMPILED(0x000506f9);
 }
 
 void UAnimNotify_CreateProjectile::Notify(UMeshInstance* Instance, AActor* Owner)

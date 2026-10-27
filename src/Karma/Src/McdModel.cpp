@@ -377,6 +377,12 @@ McdModelPair* McdModelPairCreate(McdModel* Model1, McdModel* Model2)
     return Pair;
 }
 
+// 0x001cf2e0, a jump to MeMemory.Destroy shared with MeAssetDBXMLInputDestroy
+void McdModelPairDestroy(McdModelPair* Pair)
+{
+    MeMemory.Destroy(Pair);
+}
+
 // 0x0018cd60
 McdInteraction* McdFrameworkGetInteraction(McdFramework* Framework, INT TypeA, INT TypeB)
 {

@@ -2368,6 +2368,12 @@ void MdtConeLimitSetStiffness(MdtConeLimit* Joint, FLOAT Stiffness)
     Joint->Stiffness = Stiffness;
 }
 
+// 0x00185330
+void MdtConeLimitSetDamping(MdtConeLimit* Joint, FLOAT Damping)
+{
+    Joint->Damping = Damping;
+}
+
 // 0x0018d720
 MdtAngular3* MdtConstraintDCastAngular3(MdtConstraint* Constraint)
 {
@@ -2850,4 +2856,18 @@ void MdtContactGroupDestroyContact(MdtContactGroup* Group, MdtContact* Contact)
 {
     MdtContactGroupRemoveContact(Group, Contact);
     MdtConstraintDestroy(&Contact->Base);
+}
+
+// 0x001847e0. destroys the contacts too. the world's destroy callback runs twice, here and in MdtConstraintDestroy.
+void MdtContactGroupDestroy(MdtContactGroup* Group)
+{
+    for (MdtContact* Contact = Group->First; Contact;)
+    {
+        MdtContact* Next = Contact->Next;
+        MdtConstraintDestroy(&Contact->Base);
+        Contact = Next;
+    }
+    if (Group->Base.World->ContactGroupDestroyCB)
+        Group->Base.World->ContactGroupDestroyCB(Group);
+    MdtConstraintDestroy(&Group->Base);
 }

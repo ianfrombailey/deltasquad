@@ -430,8 +430,30 @@ struct FQuat
         }
     }
 
+    // 0x00136011. the angle turned, from the axis part.
+    FLOAT RotationAngle() const
+    {
+        FLOAT Sine = appSqrt(X * X + Y * Y + Z * Z);
+        if (Sine > 1.f)
+            Sine = 1.f;
+        return static_cast<FLOAT>(asin(static_cast<DOUBLE>(Sine)) * 2.0);
+    }
+    // 0x000443f2. the angle turned, from W.
+    FLOAT RotationAngleFast() const
+    {
+        FLOAT Cosine = W < 0.f ? 0.f - W : W;
+        if (Cosine > 1.f)
+            Cosine = 1.f;
+        return static_cast<FLOAT>(acos(static_cast<DOUBLE>(Cosine)) * 2.0);
+    }
+    // 0x001360c6. the same rotation with its angle scaled by Alpha.
+    FQuat operator^(FLOAT Alpha) const;
+
     // 0x00134a1c
     static FQuat Slerp(const FQuat& A, const FQuat& B, FLOAT Alpha);
+
+    // at 0x00432230 on the xbox
+    static const FQuat Identity;
 };
 
 // copied as 16 raw bytes

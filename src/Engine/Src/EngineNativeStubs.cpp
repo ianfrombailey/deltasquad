@@ -51,24 +51,6 @@ void AActor::execBoneRefresh(FFrame& Stack, RESULT_DECL)
     NOT_DECOMPILED(0x000e8b75);
 }
 
-// 0x000e8bf8
-void AActor::execSetBoneLocation(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e8bf8);
-}
-
-// 0x000e8d8d
-void AActor::execSetBoneRotation(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e8d8d);
-}
-
-// 0x000e8f22
-void AActor::execSetBoneScale(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e8f22);
-}
-
 // 0x000e5a39
 void AActor::execGetAnimParams(FFrame& Stack, RESULT_DECL)
 {

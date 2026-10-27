@@ -346,6 +346,16 @@ MeDictNode* MeDictNext(MeDict* Dict, MeDictNode* Node)
     return Parent == Nil ? nullptr : Parent;
 }
 
+// 0x0018f4d0
+void MeChunkTerm(MeChunk* Chunk)
+{
+    if (!Chunk->Data)
+        return;
+    MeMemory.DestroyAligned(Chunk->Data);
+    Chunk->Data = nullptr;
+    Chunk->Size = 0;
+}
+
 // 0x0018f4a0
 void MeChunkInit(MeChunk* Chunk, INT Alignment)
 {

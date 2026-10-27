@@ -134,7 +134,7 @@ void MdtBodyReset(MdtBody* Body)
     Body->EnabledFlags = 0;
     Body->LinearDamping = 0.f;
     Body->AngularDamping = 0.f;
-    Body->Unknown230 = 0;
+    Body->AliveTime = 0.f;
     Body->UserData = nullptr;
     Body->Unknown238 = FLT_MAX;
 }
@@ -179,7 +179,7 @@ void MdtBodyEnable(MdtBody* Body)
         if (Body->World->BodyEnableCB)
             Body->World->BodyEnableCB(Body);
     }
-    Body->Unknown230 = 0;
+    Body->AliveTime = 0.f;
     Body->EnabledFlags &= ~4;
 }
 
@@ -190,7 +190,7 @@ void MdtBodyDisable(MdtBody* Body)
         return;
     MeDictDelete(&Body->World->EnabledBodies, &Body->EnabledNode);
     Body->EnabledFlags &= ~5;
-    Body->Unknown230 = 0;
+    Body->AliveTime = 0.f;
     Body->Unknown1E0 = -1;
     Body->World->EnabledBodyCount--;
     if (Body->World->BodyDisableCB)

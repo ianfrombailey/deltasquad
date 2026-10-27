@@ -188,6 +188,27 @@ MeAssetDB* MeAssetDBCreate()
     return DB;
 }
 
+namespace
+{
+    // 0x0018e390 (name invented)
+    void MeAssetDBDestroyAssets(MeAssetDB* DB)
+    {
+        while (MeFAsset* Asset = DB->Assets->Next->Asset)
+        {
+            MeAssetDBRemoveAsset(Asset);
+            MeFAssetDestroy(Asset);
+        }
+    }
+}
+
+// 0x0018e4b0. the assets are destroyed with it.
+void MeAssetDBDestroy(MeAssetDB* DB)
+{
+    MeAssetDBDestroyAssets(DB);
+    MeMemory.Destroy(DB->Assets);
+    MeMemory.Destroy(DB);
+}
+
 // 0x0018e400. kept sorted by id.
 void MeAssetDBInsertAsset(MeAssetDB* DB, MeFAsset* Asset)
 {
@@ -262,6 +283,12 @@ MeAssetFactory* MeAssetFactoryCreate(McdFramework* Framework)
     MeHashSetKeyFreeFunction(Factory->GeometryByName, MeMemory.Destroy);
     Factory->NullGeometry = McdNullCreate(Framework);
     return Factory;
+}
+
+// 0x0018d930. the geometry the factory has made and not destroyed.
+INT MeAssetFactoryGetGeometryCount(MeAssetFactory* Factory)
+{
+    return Factory->NameByGeometry->Count;
 }
 
 // 0x0018d900. the null geometry is left to the framework.
