@@ -6,6 +6,8 @@ add_library(CTGame STATIC
     Src/CTPlayer.cpp
     Src/CTGoals.cpp
     Src/CTStates.cpp
+    Src/CTMoveMode.cpp
+    Src/CTAttack.cpp
     Src/CTGameClasses.cpp
     Src/CTGameNativeStubs.cpp
 )

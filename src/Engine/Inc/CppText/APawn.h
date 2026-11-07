@@ -145,3 +145,45 @@
     // 0x000eb718. CT's name. the EHealthLevel for a fraction of full health: red at none, orange below a half,
     // yellow below 0.91, else green.
     BYTE CalcHealthLevel(FLOAT HealthRatio);
+    // 0x000eb82b. CT's name.
+    FLOAT GetMaxSpeed() const;
+    // 0x000ebfd4. CT's name. the controller's time limit for a move of MoveSize.
+    void setMoveTimer(FLOAT MoveSize);
+    // 0x000edea6. CT's name. Dir is the way to the destination, GoalActor what stands there if anything.
+    UBOOL ReachedDestination(const FVector& Dir, AActor* GoalActor);
+    // 0x000eb7e1. CT's name.
+    void SetAnchor(ANavigationPoint* NewAnchor);
+    // 0x000f06ee. CT's name. steers towards Dest; true when the move is over.
+    virtual UBOOL moveToward(const FVector& Dest, AActor* GoalActor);
+    // 0x000f651f. CT's name. adds the links from End back to Start to Path; the length of the path, negative for none.
+    FLOAT FindPath(ANavigationPoint* Start, ANavigationPoint* End, TArray<UReachSpec*>& Path, UBOOL bIgnoreBlocked);
+    // 0x000ed550. whether the audio table has a sound list for the cue.
+    UBOOL HasCue(BYTE Cue) const;
+    // 0x00032712. CT's name. the eyes.
+    FVector LOSTestLocation() const override { return FVector(Location.X, Location.Y, Location.Z + BaseEyeHeight); }
+    // 0x000ebde0. CT's name. the player replication info's team when it has one, else TeamIndex.
+    void SetTeamIndex(INT NewTeam);
+    // 0x000edb00. CT's name. shrinks to the crouch size unless that would leave it inside something.
+    // 0x000eb84b (name invented). the reach flags this pawn can follow; 256 (R_FORCED) is always on.
+    INT calcMoveFlags() const;
+    void Crouch(UBOOL bClientSimulation);
+    // 0x000edd17 (name invented). stands back up unless that would leave it inside something.
+    void UnCrouch(UBOOL bClientSimulation);
+    // 0x00118cef
+    void performPhysics(FLOAT DeltaSeconds) override;
+    // 0x0011103f (name invented). evens out pitch and roll; the yaw comes from the controller.
+    void physicsPawnRotation(FLOAT DeltaTime);
+    // 0x000ebafd
+    void eventEndCrouch(FLOAT HeightAdjust)
+    {
+        static FName NAME_EndCrouch(TEXT("EndCrouch"), FNAME_Intrinsic);
+        struct { FLOAT HeightAdjust; } Parms{HeightAdjust};
+        ProcessEvent(FindFunctionChecked(NAME_EndCrouch), &Parms);
+    }
+    // 0x000ebb47
+    void eventStartCrouch(FLOAT HeightAdjust)
+    {
+        static FName NAME_StartCrouch(TEXT("StartCrouch"), FNAME_Intrinsic);
+        struct { FLOAT HeightAdjust; } Parms{HeightAdjust};
+        ProcessEvent(FindFunctionChecked(NAME_StartCrouch), &Parms);
+    }

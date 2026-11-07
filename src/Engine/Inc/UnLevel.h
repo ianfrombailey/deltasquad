@@ -29,6 +29,9 @@ enum EPollSlotType
     EPOLL_FinishInterpolation = 302,
     EPOLL_Sleep               = 384,
     EPOLL_FinishAnim          = 385,
+    EPOLL_FinishRotation      = 509,
+    EPOLL_MoveToward          = 513,
+    EPOLL_WaitForLanding      = 528,
 };
 
 // the net code's callbacks into a level or pending level

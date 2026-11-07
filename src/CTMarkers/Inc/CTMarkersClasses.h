@@ -41,6 +41,8 @@ class AMarkerDemolitionNative : public ACTMarker
     DECLARE_CLASS(AMarkerDemolitionNative, ACTMarker, 0x0, UObject)
 public:
     FName PlaceEvent;
+
+#include "CppText/AMarkerDemolitionNative.h"
 };
 
 class AMarkerDisarmTrapNative : public ACTMarker
@@ -122,6 +124,8 @@ public:
     FRotator StartRotation;
     FVector StartLocation;
     BITFIELD bNormalRifle : 1;
+
+#include "CppText/UStateMarkerAttack.h"
 };
 
 // native classes without script. their members are added when their code is decompiled.

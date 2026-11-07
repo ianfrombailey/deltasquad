@@ -5,6 +5,7 @@
 #include "Core.h"
 #include "UnMath.h"
 #include "GameplayClasses.h"
+#include "CTMoveMode.h"
 
 // the classes members point at, declared ahead
 class APawn;
@@ -692,6 +693,8 @@ public:
     FLOAT ToleranceSquared;
     BITFIELD bMatchOrientation : 1;
     BITFIELD bPathComplete : 1;
+
+#include "CppText/UGOAL_GotoCautious.h"
 };
 
 class UGOAL_GotoPointBlind : public UGoalObject
@@ -716,6 +719,8 @@ public:
     BITFIELD bBackToWall : 1;
     BITFIELD bAtNode : 1;
     BITFIELD bKnockoverCover : 1;
+
+#include "CppText/UGOAL_GotoSpecial.h"
 };
 
 class UGOAL_HealOther : public UGoalObject
@@ -746,6 +751,8 @@ class UGOAL_LaunchMissiles : public UGoalObject
 {
     DECLARE_CLASS(UGOAL_LaunchMissiles, UGoalObject, 0x0, UObject)
 public:
+
+#include "CppText/UGOAL_LaunchMissiles.h"
 };
 
 class UGOAL_ManTurret : public UGoalObject
@@ -963,6 +970,8 @@ public:
     FLOAT LastUpdateTime;
     FLOAT ClosestEnemyDistSqr;
     AActor* BestTarget;
+
+#include "CppText/ULocalSituation.h"
 };
 
 class AMarkerGetBactaNative : public ACTMarker
@@ -1114,7 +1123,7 @@ public:
     BITFIELD Melee : 1;
     BITFIELD FallBackFromEnemy : 1;
     INT LastManuver;
-    INT CurMoveMode;
+    FMoveMode* CurMoveMode;
 
 #include "CppText/UStateAbstractAttack.h"
 };
@@ -1141,6 +1150,8 @@ class UStateAttack : public UStateAbstractAttack
 {
     DECLARE_CLASS(UStateAttack, UStateAbstractAttack, 0x0, UObject)
 public:
+
+#include "CppText/UStateAttack.h"
 };
 
 class UStateBattleDroidAttack : public UStateAbstractAttack
@@ -1150,6 +1161,8 @@ public:
     FLOAT NextManuverTime;
     FLOAT MaxManuverTime;
     FLOAT MoveIntervalDist;
+
+#include "CppText/UStateBattleDroidAttack.h"
 };
 
 class UStateBerserk : public UStateAbstractAttack
@@ -1159,6 +1172,8 @@ public:
     FLOAT BerserkThreshold;
     FLOAT MaxBerserkRange;
     FLOAT BerserkDamageFactor;
+
+#include "CppText/UStateBerserk.h"
 };
 
 class UStateDispensing : public UStateObject
@@ -1173,6 +1188,8 @@ class UStateDroidekaAttack : public UStateAbstractAttack
 {
     DECLARE_CLASS(UStateDroidekaAttack, UStateAbstractAttack, 0x0, UObject)
 public:
+
+#include "CppText/UStateDroidekaAttack.h"
 };
 
 class UStateDroneAttack : public UStateAbstractAttack
@@ -1181,6 +1198,8 @@ class UStateDroneAttack : public UStateAbstractAttack
 public:
     FLOAT LungeDist;
     BITFIELD IsMeleeAttacking : 1;
+
+#include "CppText/UStateDroneAttack.h"
 };
 
 class UStateFlyingAttack : public UStateAbstractAttack
@@ -1208,6 +1227,8 @@ public:
     FLOAT Time;
     FLOAT EndTime;
     UClass* DeathDamageType;
+
+#include "CppText/UStateFreakOut.h"
 };
 
 class UStateGeonosianWarriorAttack : public UStateAbstractAttack
@@ -1221,6 +1242,8 @@ public:
     FLOAT DefensiveJumpProbabilityForPlayer;
     BITFIELD IsMeleeAttacking : 1;
     BITFIELD MustDoDefensiveJump : 1;
+
+#include "CppText/UStateGeonosianWarriorAttack.h"
 };
 
 class UStateHeavyAttack : public UStateAbstractAttack
@@ -1329,6 +1352,8 @@ class UStateSimpleAttack : public UStateAbstractAttack
 {
     DECLARE_CLASS(UStateSimpleAttack, UStateAbstractAttack, 0x0, UObject)
 public:
+
+#include "CppText/UStateSimpleAttack.h"
 };
 
 class UStateSpiderDroidAttack : public UStateAbstractAttack
@@ -1348,6 +1373,8 @@ public:
     FRange BlinkInterval;
     FLOAT NextBlinkTime;
     AAccessory* Scanner;
+
+#include "CppText/UStateSpiderDroidAttack.h"
 };
 
 class UStateSquad : public UStateObject
@@ -1364,6 +1391,8 @@ class UStateSquadAttack : public UStateAbstractAttack
     DECLARE_CLASS(UStateSquadAttack, UStateAbstractAttack, 0x0, UObject)
 public:
     TArrayNoInit<ANavigationPoint*> BadCombatPts;
+
+#include "CppText/UStateSquadAttack.h"
 };
 
 class UStateStationaryAttack : public UStateAbstractAttack
@@ -1423,6 +1452,8 @@ class UStateWookieeAttack : public UStateAbstractAttack
 {
     DECLARE_CLASS(UStateWookieeAttack, UStateAbstractAttack, 0x0, UObject)
 public:
+
+#include "CppText/UStateWookieeAttack.h"
 };
 
 // native classes without script. their members are added when their code is decompiled.

@@ -41,6 +41,10 @@
     void Destroy() override;
     // 0x001937f7
     FBox GetCollisionBoundingBox(const AActor* Owner) const override;
+    // 0x00041fba
+    FBox GetRenderBoundingBox(const AActor* Owner) override { return BoundingBox; }
+    // 0x00095059
+    FSphere GetRenderBoundingSphere(const AActor* Owner) override { return BoundingSphere; }
     // 0x00192700
     UBOOL UseCylinderCollision(const AActor* Owner) override { return Owner->bUseCylinderCollision; }
     // 0x001960bf

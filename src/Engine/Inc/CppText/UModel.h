@@ -30,6 +30,8 @@
     void BuildRenderData();
     // 0x0017b9a0
     FBox GetCollisionBoundingBox(const AActor* Owner) const override;
+    // 0x00041fba
+    FBox GetRenderBoundingBox(const AActor* Owner) override { return BoundingBox; }
     // 0x0017e441
     UBOOL PointCheck(FCheckResult& Result, AActor* Owner, const FVector& Location, const FVector& Extent, DWORD ExtraNodeFlags) override;
     // 0x00181389

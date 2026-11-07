@@ -235,6 +235,45 @@ UBOOL UTerrainPrimitive::PointCheck(FCheckResult& Result, AActor* Owner, const F
     return Info->PointCheck(Result, Location, Extent, 0);
 }
 
+FBox UPrimitive::GetRenderBoundingBox(const AActor* Owner)
+{
+    if (!Owner)
+        return BoundingBox;
+    const FLOAT R = Owner->CollisionRadius + 1.f;
+    const FLOAT H = Owner->CollisionHeight + 1.f;
+    FBox Box;
+    Box.Min = FVector(0.f - R, 0.f - R, 0.f - H);
+    Box.Max = FVector(R, R, H);
+    Box.IsValid = 1;
+    return Box;
+}
+
+FSphere UPrimitive::GetRenderBoundingSphere(const AActor* Owner)
+{
+    if (!Owner)
+        return BoundingSphere;
+    return FSphere(FVector(0.f, 0.f, 0.f), appSqrt(Owner->CollisionHeight * Owner->CollisionHeight + Owner->CollisionRadius * Owner->CollisionRadius));
+}
+
+FBox UTerrainPrimitive::GetRenderBoundingBox(const AActor* Owner)
+{
+    FBox Box;
+    Box.Min = Owner->Location;
+    Box.Max = Owner->Location;
+    Box.IsValid = 1;
+    return Box;
+}
+
+FBox UFluidSurfacePrimitive::GetRenderBoundingBox(const AActor* Owner)
+{
+    return Info->FluidBoundingBox;
+}
+
+FSphere UFluidSurfacePrimitive::GetRenderBoundingSphere(const AActor* Owner)
+{
+    return FSphere(&Info->FluidBoundingBox.Min, 2);
+}
+
 FBox UFluidSurfacePrimitive::GetCollisionBoundingBox(const AActor* Owner) const
 {
     return Info->FluidBoundingBox.TransformBy(Owner->ToWorld());

@@ -1,4 +1,5 @@
 add_library(CTMarkers STATIC
+    Src/CTMarkers.cpp
     Src/CTMarkersClasses.cpp
     Src/CTMarkersNativeStubs.cpp
 )

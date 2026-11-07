@@ -2910,6 +2910,8 @@ public:
     FLOAT minDotProduct;
 
     DECLARE_FUNCTION(execIsValidForTarget)
+
+#include "CppText/ACoverPoint.h"
 };
 
 class UTexture : public UBitmapMaterial
@@ -3212,6 +3214,8 @@ class AEngineBattleVolume : public AVolume
 {
     DECLARE_CLASS(AEngineBattleVolume, AVolume, 0x0, UObject)
 public:
+
+#include "CppText/AEngineBattleVolume.h"
 };
 
 class UFadeColor : public UConstantMaterial
@@ -3235,7 +3239,7 @@ class AFileLog : public AInfo
 {
     DECLARE_CLASS(AFileLog, AInfo, 0x0, UObject)
 public:
-    INT LogAr;
+    FArchive* LogAr;
     FStringNoInit LogFileName;
 
     DECLARE_FUNCTION(execOpenLog)

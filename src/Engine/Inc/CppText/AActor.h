@@ -222,6 +222,8 @@
     UBOOL IsEncroacher();
     // 0x0002f064. scales by DrawScale and DrawScale3D about PrePivot, rotates and moves to Location.
     virtual FMatrix LocalToWorld() const;
+    // 0x000eed67. the launch velocity that lands on Dest from Start.
+    FVector SuggestFallVelocity(const FVector& Dest, const FVector& Start, FLOAT XYSpeed, FLOAT BaseZ, FLOAT JumpZ, FLOAT MaxXYSpeed);
     // 0x0002e7e1. coordinates that move a local point into the world: UnitCoords * Location * Rotation.
     virtual FCoords ToWorld() const;
     // 0x0002f358. the inverse of LocalToWorld.
@@ -381,6 +383,8 @@
     void SetStaticMesh(UStaticMesh* NewStaticMesh);
     // 0x000fd652. CT's name.
     UBOOL IsValidEnemy() const { return bValidEnemy && !bDeleteMe; }
+    // 0x0002df29, slot 0x84. CT's name. the point line of sight checks aim at.
+    virtual FVector LOSTestLocation() const { return FVector(Location.X, Location.Y, Location.Z + AutoAimOffset); }
     // 0x00070cad. CT's name. the navigation point the actor is at or moving from.
     virtual ANavigationPoint* GetAnchor() { return nullptr; }
     // 0x0010b128. CT's name. a sound that every player but the one owning the actor hears.
@@ -478,3 +482,9 @@
         static FName NAME_SetInitialState(TEXT("SetInitialState"), FNAME_Intrinsic);
         ProcessEvent(FindFunctionChecked(NAME_SetInitialState), nullptr);
     }
+    // 0x000e5c1d. CT's name. the size in the class defaults.
+    void ResetCollisionSize();
+    // 0x000ebe5b. CT's name. with no player, whether it was drawn in the last half second.
+    UBOOL TestCanSeeMe(APlayerController* Player);
+    // 0x0010a788. CT's name. raises the speed in steps of 1.5 until the shot is in an arc, up to four times.
+    FVector CalcTrajectoryVelocity(const FVector& Start, const FVector& Target, FLOAT Speed, UBOOL bAllowFlat);

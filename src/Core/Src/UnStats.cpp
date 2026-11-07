@@ -133,6 +133,49 @@ void FStats::SaveContextData(FArchive& Ar, const FString& Note)
         + TEXT(",") + Note + TEXT(","));
 }
 
+FString FStatRecord::GetFullName() const
+{
+    return Parent ? Parent->GetFullName() + TEXT(".") + Tag : FString(Tag);
+}
+
+void FStats::SaveStatsHeader(FArchive& Ar)
+{
+    Ar.SerializeText(TEXT("X,Y,Z,YAW,PITCH,AVG MODE,AVG INTERVAL,FPS,"));
+    for (FStatIterator It(&FStatRecord::Main()); It; ++It)
+        if (*It->Tag)
+            Ar.SerializeText(It->GetFullName() + TEXT(","));
+}
+
+void FStats::SaveStatsRow(FArchive& Ar)
+{
+    Ar.SerializeText(FString(Unknown1 ? TEXT("PEAK") : TEXT("AVG")) + TEXT(",") + FString::Printf(TEXT("%g"), Unknown4) + TEXT(","));
+    Ar.SerializeText(FString::Printf(TEXT("%.2f, "), 1.0 / (static_cast<DOUBLE>(FStatRecord::Main().Pad1) * GSecondsPerCycle)));
+    for (FStatIterator It(&FStatRecord::Main()); It; ++It)
+        if (*It->Tag)
+            Ar.SerializeText(FString::Printf(TEXT("%.2f, "), static_cast<DOUBLE>(It->Pad1) * GSecondsPerCycle * 1000.0));
+}
+
+void FStats::SaveStatsToFile(const FString& MapName, const FString& Note, const FString& Position)
+{
+    const FString Filename = MapName + TEXT("_time_") + FString::Printf(TEXT("%d"), ENGINE_BUILD) + TEXT(".csv");
+    const UBOOL bExists = GFileManager->FileSize(*Filename) > 0;
+    // 0x10 appends
+    FArchive* Ar = GFileManager->CreateFileWriter(*Filename, 0x10, GLogDetail);
+    if (!Ar)
+        return;
+    if (!bExists)
+    {
+        SaveContextHeader(*Ar);
+        SaveStatsHeader(*Ar);
+        Ar->SerializeText(TEXT("\r\n"));
+    }
+    SaveContextData(*Ar, Note);
+    Ar->SerializeText(Position + TEXT(","));
+    SaveStatsRow(*Ar);
+    Ar->SerializeText(TEXT("\r\n"));
+    delete Ar;
+}
+
 void FStats::SaveHistoryToFile(const FString& MapName, const FString& Note)
 {
     if (!Unknown2 || !UnknownC.Num())

@@ -1,11 +1,13 @@
     // 0x0020569e. CT's name.
     void Update(FLOAT DeltaTime);
+    // 0x00202741. CT's name. the bot's reserved node while still good, else cover, else a combat node.
+    ANavigationPoint* FindIdleSpot(ACTBot* Bot);
     // 0x00202713. CT's name.
     UClass* DefaultStanceClass() override;
     // 0x00203a1e. CT's name. plays the next queued voice line once the current one ends.
     void UpdateVoice(FLOAT DeltaTime);
     // 0x00204117. CT's name.
-    virtual void AssignMovementRoles(UBOOL bForce);
+    void AssignMovementRoles(UBOOL bForce) override;
     // 0x00204338. CT's name. bCommanded is a direct order; some stance types stand for the last commanded stance.
     void ChangeStance(UClass* NewStance, UBOOL bCommanded, AActor* Argument);
     // 0x00202597. CT's name. the member nearest an explosion calls it out, once per stimulus.
@@ -88,7 +90,32 @@ public:
     void RemoveAssignmentsByOwnerAll(UObject* Owner) { RemoveAssignmentsByOwner(Owner, nullptr); }
     // 0x002054a4. CT's name, a virtual of ASquad (slot 0x200). the member's hud icon and action text: from its
     // current goal, its state, or else the hud stance.
-    void UpdateSquadActionInfo(APawn* Member);
+    void UpdateSquadActionInfo(APawn* Member) override;
     // 0x0020483b. CT's name. a finished marker goal counts its participant out; the last one done completes the
     // marker. a failed leader order gets a refusal line.
     void GoalDeletionCallback(UGoalObject* Goal);
+    // 0x00202e91. a member fired or had a battle stimulus lately, within the stance's restriction time.
+    UBOOL IsBattleRestricted();
+    // 0x00203017. CT's name (slot 0x1ec). the first bot with the same reserved node pairs up
+    // with the member: the one nearer its enemy leads (role 2), the other stacks (role 3).
+    BYTE AssignStackingRole(APawn* Member) override;
+    // 0x00202531. CT's name (slot 0x1e0). an incapacitated leader cancels his active marker.
+    void IncapMaintainOrders(APawn* Member) override;
+    // 0x00202873. CT's name (slot 0x1e4). the closest member comes to revive the leader through the leader's marker.
+    void IncapReviveSquadLeader(APawn* Member) override;
+    // 0x0020526d. CT's name (slot 0x1e8). the squad turns on the player; the closest member takes over.
+    void PlayerWentBerserk(APawn* Player) override;
+    // 0x00202842. CT's name (slot 0x1f0).
+    void MakeFreeAgent(APawn* Member) override;
+    // 0x0020280f. CT's name (slot 0x1f8). a bot leaving decides again.
+    void RemoveFromSquad(APawn* Member) override;
+    // 0x00204cd3, slot 0x1f4. CT's name. the initiate lines, unless the marker was used in the last 2 seconds.
+    void InitiateMarker(ASquadMarker* Marker, APawn* Instigator) override;
+    // 0x002024e8. CT's name (slot 0x1fc). the stance's HUD icon on the member.
+    void AssignStanceIcon(APawn* Member) override;
+    // 0x00202af3. CT's name (slot 0x20c). the next goto's actor after the current objective.
+    AActor* GetFutureObjective() override;
+    // 0x00202562. CT's name. who tethers or prevents: 1 the leader, 2 the formation focus, 3 the member's anchor.
+    AActor* GetTetherObject(APawn* Member, BYTE Type);
+    // 0x00204c4b. CT's name. a parallel goal does not count towards the marker's participants at the goal.
+    UGoalObject* AddMarkerGoal(APawn* Member, FLOAT Priority, UGoalObject* Goal, ACTMarker* Marker, UBOOL bParallel);

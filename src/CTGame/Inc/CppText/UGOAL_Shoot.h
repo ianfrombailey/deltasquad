@@ -1,4 +1,16 @@
     UGOAL_Shoot() = default;
+    // 0x002073c6. the shot count doubles as the time (-2 fires until stopped).
+    explicit UGOAL_Shoot(INT InNumShots)
+    {
+        Time = (FLOAT)InNumShots;
+        NumShots = InNumShots;
+    }
+    // 0x00226e2d. a burst for this long.
+    explicit UGOAL_Shoot(FLOAT InTime)
+    {
+        Time = InTime;
+        NumShots = -2;
+    }
     // 0x002073ea
     UGOAL_Shoot(FLOAT InTime, INT InNumShots)
     {

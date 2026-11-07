@@ -129,9 +129,12 @@ UBOOL AActor::SetRotation(const FRotator& NewRotation)
 
 void APawn::NotifyBumpEx(AActor* Other)
 {
-    // the xbox posts an AI stimulus and asks the controller's NotifyBump first
     if (Controller)
-        NOT_DECOMPILED(0x0012c069);
+    {
+        Other->PostStimulusToIndividual(0x17, Controller);
+        if (Controller->eventNotifyBump(Other))
+            return;
+    }
     eventBump(Other);
 }
 
@@ -3130,10 +3133,31 @@ FRotator AController::GetFocusRotation()
     return (FocusLocation - Pawn->Location).Rotation();
 }
 
+// 0x000fdc2b
 UBOOL AController::WantsLedgeCheck()
 {
-    NOT_DECOMPILED(0x000fdc2b);
-    return 0;
+    if (!Pawn)
+        return 0;
+    // a pawn that may fall off ledges on a latent MoveToward (503) can drop when its target is down there
+    if (Pawn->bCanLedgeFall && MoveTarget && GetStateFrame()->LatentAction == 503)
+    {
+        if (Pawn->CurrentLink && Pawn->CurrentLink->End == MoveTarget)
+        {
+            const FVector LinkStart = Pawn->CurrentLink->Start->Location;
+            const FVector Offset = Pawn->Location - LinkStart;
+            const FLOAT Along = (Pawn->CurrentLinkDir | Offset);
+            const FVector Side = Pawn->Location - (LinkStart + Pawn->CurrentLinkDir * Along);
+            if (Side.SizeSquared() < Pawn->CollisionRadius * 0.5f) // faithful: the squared distance against half the radius, not squared
+                return 0;
+        }
+        if (MoveTarget->Physics != 2)
+        {
+            const FVector Jump = Pawn->SuggestFallVelocity(MoveTarget->Location, Pawn->Location, Pawn->GroundSpeed, 0.f, Pawn->JumpZ * 2.f, Pawn->GroundSpeed);
+            if (Jump.Z < Pawn->JumpZ)
+                return 0;
+        }
+    }
+    return !Pawn->bCanFly;
 }
 
 void APawn::physSwimming(FLOAT DeltaTime, INT Iterations)
@@ -3141,9 +3165,69 @@ void APawn::physSwimming(FLOAT DeltaTime, INT Iterations)
     NOT_DECOMPILED(0x00118446);
 }
 
+// 0x00115895
 void APawn::physFlying(FLOAT DeltaTime, INT Iterations)
 {
-    NOT_DECOMPILED(0x00115895);
+    if (bCollideWorld && Region.ZoneNumber == 0 && !bIgnoreOutOfWorld)
+    {
+        if (!Controller || !Controller->bIsPlayer)
+        {
+            GLog->Logf(TEXT("%s flew out of the world!"), GetName());
+            XLevel->DestroyActor(this, 0);
+        }
+        return;
+    }
+
+    const FVector AccelDir = Acceleration.IsZero() ? Acceleration : Acceleration.SafeNormal();
+    calcVelocity(AccelDir, DeltaTime, AirSpeed, CurrentPhysicsVolume->FluidFriction * 0.5f, 0, 0, 0);
+    bJustTeleported = 0;
+    const FVector OldLoc = Location;
+    FLOAT OldLocZ = Location.Z;
+    // AI ignores slow zone velocity
+    const FVector ZoneVel = IsHumanControlled() || CurrentPhysicsVolume->ZoneVelocity.SizeSquared() > 90000.f
+        ? CurrentPhysicsVolume->ZoneVelocity : FVector(0.f, 0.f, 0.f);
+    const FVector Adjusted = (Velocity + ZoneVel) * DeltaTime;
+    FCheckResult Hit(1.f);
+    XLevel->MoveActor(this, Adjusted, Rotation, Hit);
+    if (Hit.Time >= 1.f)
+    {
+        Floor = FVector(0.f, 0.f, 1.f);
+    }
+    else
+    {
+        Floor = Hit.Normal;
+        const FVector GravDir(0.f, 0.f, CurrentPhysicsVolume->Gravity.Z > 0.f ? 1.f : -1.f);
+        const FVector DesiredDir = Adjusted.SafeNormal();
+        const FVector VelDir = Velocity.SafeNormal();
+        const FLOAT UpDown = VelDir | GravDir;
+        if (Abs(Hit.Normal.Z) < 0.2f && UpDown < 0.5f && UpDown > -0.2f)
+        {
+            const FLOAT StepZ = Location.Z;
+            stepUp(GravDir, DesiredDir, Adjusted * (1.f - Hit.Time), Hit);
+            OldLocZ = OldLocZ - StepZ + Location.Z;
+        }
+        else
+        {
+            processHitWall(Hit.Normal, Hit.Actor, Hit.TypeOfMaterial);
+            FVector Delta = (Adjusted - Hit.Normal * (Adjusted | Hit.Normal)) * (1.f - Hit.Time);
+            const FVector OldHitNormal = Hit.Normal;
+            if ((Delta | Adjusted) >= 0.f)
+            {
+                XLevel->MoveActor(this, Delta, Rotation, Hit);
+                if (Hit.Time < 1.f)
+                {
+                    processHitWall(Hit.Normal, Hit.Actor, Hit.TypeOfMaterial);
+                    TwoWallAdjust(DesiredDir, Delta, Hit.Normal, OldHitNormal, Hit.Time);
+                    XLevel->MoveActor(this, Delta, Rotation, Hit);
+                }
+            }
+        }
+    }
+    if (!bJustTeleported && !bNoVelocityUpdate)
+        Velocity = FVector(Location.X - OldLoc.X, Location.Y - OldLoc.Y, Location.Z - OldLocZ) * (1.f / DeltaTime);
+    bNoVelocityUpdate = 0;
+    if (Location != OldLoc)
+        UpdateSphyll();
 }
 
 void APawn::physSpider(FLOAT DeltaTime, INT Iterations)
@@ -3941,12 +4025,6 @@ void APlayerController::CheckHearSound(AActor* SoundMaker, USound* Sound, INT Fl
     NOT_DECOMPILED(0x000e903b);
 }
 
-ANavigationPoint* APawn::GetAnchor()
-{
-    NOT_DECOMPILED(0x00143359);
-    return nullptr;
-}
-
 // 0x000dfc87
 void AActor::execSetDrawScale(FFrame& Stack, RESULT_DECL)
 {
@@ -4382,4 +4460,493 @@ void UParticleEmitter::execTrigger(FFrame& Stack, RESULT_DECL)
         Disabled = !Disabled;
     if (ResetOnTrigger)
         Reset();
+}
+
+// 0x000e8b75
+void AActor::execBoneRefresh(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    if (Cast<USkeletalMesh>(Mesh))
+        static_cast<USkeletalMeshInstance*>(Mesh->MeshGetInstance(this))->ForceBoneRefresh();
+    else
+        GLog->Logf(TEXT("Actor %s has no valid skeletal mesh yet !!!"), GetName());
+}
+
+// 0x000e5a39
+void AActor::execGetAnimParams(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_NAME(BoneName);
+    P_GET_REF(FName, OutSeqName, FName(NAME_None));
+    P_GET_FLOAT_REF(OutAnimFrame);
+    P_FINISH;
+    *OutSeqName = NAME_None;
+    *OutAnimFrame = 0.f;
+    if (Mesh)
+    {
+        Mesh->MeshGetInstance(this);
+        const FPlayAnim Anim = MeshInstance->GetActiveAnim(BoneName);
+        *OutSeqName = Anim.Sequence;
+        *OutAnimFrame = Anim.Frame;
+    }
+}
+
+// 0x000e5b62
+void AActor::execAnimIsInGroup(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_NAME(BoneName);
+    P_GET_NAME(GroupName);
+    P_FINISH;
+    *static_cast<DWORD*>(Result) = 0;
+    if (Mesh)
+    {
+        // reads the instance without asking the mesh for it first, so it must already exist
+        const FPlayAnim Anim = MeshInstance->GetActiveAnim(BoneName);
+        if (Anim.Sequence != NAME_None)
+        {
+            const FMeshAnimSeq* Seq = Mesh->GetAnimNamed(Anim.Sequence, 1);
+            INT Index;
+            if (Seq)
+                *static_cast<DWORD*>(Result) = Seq->Groups.FindItem(GroupName, Index);
+        }
+    }
+}
+
+// 0x000e4ebc
+void AActor::execGetCollisionCenter(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    const FMatrix ToWorld = DrawType == 2 /* DT_Mesh */ && Mesh ? Mesh->MeshGetInstance(this)->MeshToWorld() : LocalToWorld();
+    const FBox Local = GetPrimitive()->GetCollisionBoundingBox(this);
+    FBox World{};
+    for (INT X = 0; X < 2; X++)
+        for (INT Y = 0; Y < 2; Y++)
+            for (INT Z = 0; Z < 2; Z++)
+                World += ToWorld.TransformFVector(FVector(
+                    X ? Local.Max.X : Local.Min.X, Y ? Local.Max.Y : Local.Min.Y, Z ? Local.Max.Z : Local.Min.Z));
+    *static_cast<FVector*>(Result) = World.GetCenter();
+}
+
+// 0x000eed67
+FVector AActor::SuggestFallVelocity(const FVector& Dest, const FVector& Start, FLOAT XYSpeed, FLOAT BaseZ, FLOAT JumpZ, FLOAT MaxXYSpeed)
+{
+    const FLOAT DeltaZ = Dest.Z - Start.Z;
+    const FLOAT DeltaX = Dest.X - Start.X;
+    const FLOAT DeltaY = Dest.Y - Start.Y;
+    const FLOAT XYDist = appSqrt(DeltaX * DeltaX + DeltaY * DeltaY);
+    if (XYDist == 0.f || XYSpeed == 0.f)
+        return FVector(0.f, 0.f, Max(BaseZ, JumpZ));
+
+    const FLOAT InvDist = 1.f / XYDist;
+    const FLOAT GravityZ = CurrentPhysicsVolume->Gravity.Z;
+    if (!(GravityZ < 0.f))
+        return FVector(InvDist * DeltaX * XYSpeed, InvDist * DeltaY * XYSpeed, 0.f);
+
+    const FLOAT DefaultGravityZ = static_cast<APhysicsVolume*>(CurrentPhysicsVolume->GetClass()->GetDefaultObject())->Gravity.Z;
+    const FLOAT HalfGravity = GravityZ * 0.5f;
+    FLOAT Time = XYDist / XYSpeed;
+    if (DeltaZ < 0.f && GravityZ > DefaultGravityZ)
+        Time -= appSqrt(DeltaZ / HalfGravity);
+    FLOAT NewZ = DeltaZ / Time - Time * HalfGravity;
+    if (DeltaZ > 0.f && GravityZ <= DefaultGravityZ)
+        NewZ += 50.f;
+    if (BaseZ <= NewZ)
+    {
+        const FLOAT MaxZ = BaseZ + JumpZ;
+        if (MaxZ < NewZ)
+        {
+            XYSpeed = (MaxZ / NewZ) * XYSpeed;
+            NewZ = MaxZ;
+        }
+    }
+    else
+    {
+        // falling at BaseZ: how long until it reaches the destination's height
+        FLOAT FallTime = (appSqrt(HalfGravity * DeltaZ * 4.f + BaseZ * BaseZ) - BaseZ) / (HalfGravity * 2.f);
+        if (FallTime < 0.05f)
+            FallTime = 0.05f;
+        XYSpeed = XYDist / FallTime < MaxXYSpeed ? XYDist / FallTime : MaxXYSpeed;
+        NewZ = BaseZ;
+    }
+    return FVector(InvDist * DeltaX * XYSpeed, InvDist * DeltaY * XYSpeed, NewZ);
+}
+
+// 0x000ffdbe
+void AActor::execSuggestFallVelocity(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STRUCT(FVector, Destination);
+    P_GET_STRUCT(FVector, StartLoc);
+    P_GET_FLOAT(MaxZ);
+    P_GET_FLOAT(MaxXYSpeed);
+    P_FINISH;
+    *static_cast<FVector*>(Result) = SuggestFallVelocity(Destination, StartLoc, MaxXYSpeed, 0.f, MaxZ, MaxXYSpeed);
+}
+
+// 0x000e7f12
+void AActor::execGetSocketBoneName(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_NAME(SocketName);
+    P_FINISH;
+    // a miss leaves the result alone, and the last matching alias wins
+    USkeletalMesh* SkelMesh = Cast<USkeletalMesh>(Mesh);
+    if (SkelMesh)
+        for (INT i = 0; i < SkelMesh->AttachAliases.Num(); i++)
+            if (SkelMesh->AttachAliases[i].Alias == SocketName)
+                *static_cast<FName*>(Result) = SkelMesh->AttachAliases[i].BoneName;
+}
+
+// 0x000e0f45
+void AActor::execFindNearestBone(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STRUCT(FVector, Target);
+    P_FINISH;
+    USkeletalMesh* SkelMesh = Cast<USkeletalMesh>(Mesh);
+    if (!SkelMesh)
+        return;
+    USkeletalMeshInstance* Instance = static_cast<USkeletalMeshInstance*>(SkelMesh->MeshGetInstance(this));
+    FLOAT BestDistSq = 1e10f;
+    INT Best = -1;
+    for (INT i = 0; i < Instance->SpaceBases.Num(); i++)
+    {
+        const FMatrix Coords = Instance->GetBoneCoords(i, 0);
+        const FLOAT DX = Target.X - Coords.M[3][0];
+        const FLOAT DY = Target.Y - Coords.M[3][1];
+        const FLOAT DZ = Target.Z - Coords.M[3][2];
+        const FLOAT DistSq = DZ * DZ + DY * DY + DX * DX;
+        if (DistSq < BestDistSq)
+        {
+            Best = i;
+            BestDistSq = DistSq;
+        }
+    }
+    if (Best >= 0)
+        *static_cast<FName*>(Result) = SkelMesh->RefSkeleton[Best].Name;
+}
+
+// 0x000ea61f
+void AActor::execDrawDebugLine(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STRUCT(FVector, LineStart);
+    P_GET_STRUCT(FVector, LineEnd);
+    P_GET_BYTE(R);
+    P_GET_BYTE(G);
+    P_GET_BYTE(B);
+    P_FINISH;
+    GTempLineBatcher->AddLine(LineStart, LineEnd, FColor{B, G, R, 255});
+}
+
+// 0x00110912
+void AActor::execAutonomousPhysics(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_FLOAT(DeltaSeconds);
+    P_FINISH;
+    // velocity keeps one decimal of precision, so client and server agree
+    Velocity.X = static_cast<FLOAT>(static_cast<INT>(Velocity.X * 10.f)) * 0.1f;
+    Velocity.Y = static_cast<FLOAT>(static_cast<INT>(Velocity.Y * 10.f)) * 0.1f;
+    Velocity.Z = static_cast<FLOAT>(static_cast<INT>(Velocity.Z * 10.f)) * 0.1f;
+    if (Physics != 0 /* PHYS_None */)
+        performPhysics(DeltaSeconds);
+}
+
+// 0x000e4c83
+void AActor::execGetRenderBoundingSphere(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    const FMatrix ToWorld = DrawType == 2 /* DT_Mesh */ && Mesh ? Mesh->MeshGetInstance(this)->MeshToWorld() : LocalToWorld();
+    const FSphere Local = GetPrimitive()->GetRenderBoundingSphere(this);
+    // scaled by the longest axis of the matrix
+    const FLOAT ScaleSq = Max(Max(
+        ToWorld.M[2][0] * ToWorld.M[2][0] + ToWorld.M[2][1] * ToWorld.M[2][1] + ToWorld.M[2][2] * ToWorld.M[2][2],
+        ToWorld.M[1][0] * ToWorld.M[1][0] + ToWorld.M[1][1] * ToWorld.M[1][1] + ToWorld.M[1][2] * ToWorld.M[1][2]),
+        ToWorld.M[0][0] * ToWorld.M[0][0] + ToWorld.M[0][1] * ToWorld.M[0][1] + ToWorld.M[0][2] * ToWorld.M[0][2]);
+    *static_cast<FSphere*>(Result) = FSphere(ToWorld.TransformFVector(FVector(Local.X, Local.Y, Local.Z)), Local.W * appSqrt(ScaleSq));
+}
+
+// 0x00104378
+void AActor::execGetMapName(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STR(NameEnding);
+    P_GET_STR(MapName);
+    P_GET_INT(Dir);
+    P_FINISH;
+    FString& Out = *static_cast<FString*>(Result);
+    Out = TEXT("");
+
+    TCHAR Wildcard[256];
+    appSprintf(Wildcard, TEXT("*.%s"), *FURL::DefaultMapExt);
+    TArray<FString> Maps;
+    const INT Passes = GCdPath[0] ? 2 : 1;
+    for (INT Pass = 0; Pass < Passes; Pass++)
+    {
+        for (INT i = 0; i < GSys->Paths.Num(); i++)
+        {
+            if (!appStrstr(*GSys->Paths[i], Wildcard))
+                continue;
+            TCHAR Search[256] = {};
+            if (Pass)
+            {
+                appStrcat(Search, GCdPath);
+                appStrcat(Search, TEXT("System\\"));
+            }
+            appStrcat(Search, *GSys->Paths[i]);
+            *appStrstr(Search, Wildcard) = 0;
+            appStrcat(Search, *NameEnding);
+            appStrcat(Search, Wildcard);
+            const TArray<FString> Files = GFileManager->FindFiles(Search, 1, 0);
+            for (INT j = 0; j < Files.Num(); j++)
+            {
+                INT k = 0;
+                for (; k < Maps.Num(); k++)
+                    if (!appStricmp(*Maps[k], *Files[j]))
+                        break;
+                if (k == Maps.Num())
+                    Maps.AddItem(Files[j]);
+            }
+        }
+    }
+
+    // bare names, with no directories
+    const FString Separator = FString::Printf(TEXT("\\"));
+    for (INT i = 0; i < Maps.Num(); i++)
+        while (Maps[i].InStr(*Separator) >= 0)
+            Maps[i] = Maps[i].Right(Maps[i].Len() - (Maps[i].InStr(*Separator) + 1));
+
+    for (INT i = 0; i < Maps.Num(); i++)
+    {
+        if (!appStricmp(*Maps[i], *MapName))
+        {
+            INT Index = Dir + i;
+            if (Index < 0)
+                Index = Maps.Num() - 1;
+            else if (Index >= Maps.Num())
+                Index = 0;
+            Out = Maps[Index];
+            return;
+        }
+    }
+    if (Maps.Num() > 0)
+        Out = Maps[0];
+}
+
+// 0x001040d8
+void AActor::execGetNextSkin(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STR(Prefix);
+    P_GET_STR(CurrentSkin);
+    P_GET_INT(Dir);
+    P_GET_STRUCT_REF(FString, SkinName);
+    P_GET_STRUCT_REF(FString, SkinDesc);
+    P_FINISH;
+    TArray<FRegistryObjectInfo> List;
+    UObject::GetRegistryObjects(List, UTexture::StaticClass(), nullptr, 0);
+
+    // the skin after or before the current one among those with the prefix, wrapping around
+    const INT PrefixLen = appStrlen(*Prefix);
+    INT First = -1;
+    INT Last = -1;
+    INT Found = -1;
+    UBOOL bPassedCurrent = 0;
+    for (INT i = 0; i < List.Num(); i++)
+    {
+        if (appStrnicmp(*List[i].Object, *Prefix, PrefixLen))
+            continue;
+        if (bPassedCurrent)
+        {
+            Found = i;
+            break;
+        }
+        if (First == -1)
+            First = i;
+        if (!appStricmp(*List[i].Object, *CurrentSkin))
+        {
+            if (Dir == -1)
+            {
+                Found = Last;
+                break;
+            }
+            if (Dir == 0)
+            {
+                Found = i;
+                break;
+            }
+            bPassedCurrent = 1;
+        }
+        Last = i;
+    }
+    if (Found == -1 && bPassedCurrent)
+        Found = First;
+    if (Found == -1)
+        Found = Last;
+    if (Found >= 0 && Found < List.Num())
+    {
+        *SkinName = List[Found].Object;
+        *SkinDesc = List[Found].Description;
+    }
+    else
+    {
+        *SkinName = TEXT("");
+        *SkinDesc = TEXT("");
+    }
+}
+
+// 0x00103c02
+void AActor::execGetNextInt(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STR(ClassName);
+    P_GET_INT(Num);
+    P_FINISH;
+    UClass* MetaClass = Cast<UClass>(UObject::StaticFindObjectChecked(UClass::StaticClass(), ANY_PACKAGE, *ClassName, 0));
+    TArray<FRegistryObjectInfo> List;
+    UObject::GetRegistryObjects(List, UClass::StaticClass(), MetaClass, 0);
+    *static_cast<FString*>(Result) = Num < List.Num() ? List[Num].Object : FString(TEXT(""));
+}
+
+// 0x00103cf2
+void AActor::execGetNextIntDesc(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STR(ClassName);
+    P_GET_INT(Num);
+    P_GET_STRUCT_REF(FString, Entry);
+    P_GET_STRUCT_REF(FString, Description);
+    P_FINISH;
+    UClass* MetaClass = Cast<UClass>(UObject::StaticFindObjectChecked(UClass::StaticClass(), ANY_PACKAGE, *ClassName, 0));
+    TArray<FRegistryObjectInfo> List;
+    UObject::GetRegistryObjects(List, UClass::StaticClass(), MetaClass, 0);
+    *Entry = Num < List.Num() ? List[Num].Object : FString(TEXT(""));
+    *Description = Num < List.Num() ? List[Num].Description : FString(TEXT(""));
+}
+
+void APawn::performPhysics(FLOAT DeltaSeconds)
+{
+    if (Physics == 0)
+    {
+        physRootMotion(DeltaSeconds);
+        return;
+    }
+    AZoneInfo* Zone = Region.Zone;
+    const FLOAT KillZ = Zone->bSoftKillZ && Physics != 1 ? Zone->KillZ - 2500.f : Zone->KillZ;
+    if (KillZ > Location.Z && (Controller || Zone->KillZType != 2))
+    {
+        eventFellOutOfWorld(Zone->KillZType);
+        if (bDeleteMe)
+            return;
+    }
+    if (bCollideWorld && Region.ZoneNumber == 0 && !bIgnoreOutOfWorld)
+    {
+        GLog->Logf(TEXT("%s fell out of the world!"), GetName());
+        eventFellOutOfWorld(0);
+        return;
+    }
+
+    OldZ = Location.Z;
+    if (Physics == 1)
+    {
+        if (bWantsToCrouch && bCanCrouch)
+        {
+            if (!bIsCrouched)
+                Crouch(0);
+            else if (bTryToUncrouch)
+            {
+                UncrouchTime -= DeltaSeconds;
+                if (UncrouchTime <= 0.f)
+                {
+                    bWantsToCrouch = 0;
+                    bTryToUncrouch = 0;
+                }
+            }
+        }
+    }
+    else if (bIsCrouched)
+    {
+        UnCrouch(0);
+    }
+    startNewPhysics(DeltaSeconds, 0);
+    bSimulateGravity = Physics == 2 || Physics == 1;
+    if (bIsCrouched && (Physics != 1 || !bWantsToCrouch))
+        UnCrouch(0);
+    if (Controller)
+    {
+        Controller->MoveTimer -= DeltaSeconds;
+        if (!bInterpolating && !bIncapacitated && Physics != 13 && Physics != 14)
+            physicsPawnRotation(DeltaSeconds);
+    }
+    OldAcceleration = Acceleration;
+    AvgPhysicsTime = AvgPhysicsTime * 0.8f + DeltaSeconds * 0.2f;
+    if (PendingTouch)
+    {
+        PendingTouch->eventPostTouch(this);
+        if (PendingTouch)
+        {
+            AActor* Touched = PendingTouch;
+            PendingTouch = Touched->PendingTouch;
+            Touched->PendingTouch = nullptr;
+        }
+    }
+}
+
+void APawn::physicsPawnRotation(FLOAT DeltaTime)
+{
+    if (MeshInstance && MeshInstance->GetMoveCoords(nullptr, 0))
+        return;
+    FRotator NewRotation = Rotation;
+    bFixedRotationDir = 0;
+    if (bRollToDesired)
+    {
+        if (DesiredRotation.Roll != NewRotation.Roll)
+            NewRotation.Roll = fixedTurn(NewRotation.Roll, DesiredRotation.Roll, 0);
+    }
+    else if (bCrawler)
+    {
+        if (Physics == 1)
+        {
+            NewRotation = FindSlopeRotation(Floor, NewRotation);
+        }
+        else
+        {
+            const INT Rate = static_cast<INT>(static_cast<FLOAT>(RotationRate.Yaw) * DeltaTime);
+            NewRotation.Pitch = fixedTurn(NewRotation.Pitch, 0, Rate);
+            NewRotation.Roll = fixedTurn(NewRotation.Roll, 0, Rate);
+        }
+    }
+    if (NewRotation != Rotation)
+    {
+        FCheckResult Hit(1.f);
+        XLevel->MoveActor(this, FVector(0.f, 0.f, 0.f), NewRotation, Hit);
+    }
+}
+
+void APawn::UnCrouch(UBOOL bClientSimulation)
+{
+    AActor* Default = static_cast<AActor*>(GetClass()->GetDefaultObject());
+    const FLOAT HeightAdjust = Default->CollisionHeight - CollisionHeight;
+    SetCollisionSize(Default->CollisionRadius, Default->CollisionHeight);
+    UBOOL bBlocked = 0;
+    if (!bClientSimulation)
+    {
+        FMemMark Mark(GMem);
+        const FVector Test(Location.X, Location.Y, Location.Z + HeightAdjust);
+        for (FCheckResult* Link = XLevel->Hash->ActorEncroachmentCheck(GMem, this, Test, Rotation, 0x13, 0); Link; Link = Link->GetNext())
+        {
+            if (Link->Actor != this && IsBlockedBy(Link->Actor))
+            {
+                bBlocked = 1;
+                break;
+            }
+        }
+        Mark.Pop();
+    }
+    if (!bBlocked)
+    {
+        const FVector Raised(Location.X, Location.Y, Location.Z + HeightAdjust);
+        if (XLevel->FarMoveActor(this, Raised, bClientSimulation, 0, 1))
+        {
+            if (bClientSimulation)
+                return;
+            PrePivot = Default->PrePivot;
+            bNetDirty = 1;
+            bIsCrouched = 0;
+            eventEndCrouch(HeightAdjust);
+            return;
+        }
+    }
+    SetCollisionSize(CrouchRadius, CrouchHeight);
 }

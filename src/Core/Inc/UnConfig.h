@@ -16,6 +16,7 @@ struct FConfigValue
     // 0x000115df
     FConfigValue(const TCHAR* InText) : Text(InText) {}
     const TCHAR* operator*() const { return *Text; }
+    friend FArchive& operator<<(FArchive& Ar, FConfigValue& Value) { return Ar << Value.Text; }
 };
 
 // one [section] of an ini file. keys may repeat, as array entries do.

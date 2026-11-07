@@ -6,6 +6,7 @@ add_library(Engine STATIC
     Src/UnFont.cpp
     Src/UnActor.cpp
     Src/UnGame.cpp
+    Src/UnIMuse.cpp
     Src/UnLevel.cpp
     Src/UnKarma.cpp
     Src/UnModel.cpp
@@ -14,6 +15,7 @@ add_library(Engine STATIC
     Src/UnURL.cpp
     Src/UnRenderResource.cpp
     Src/UnSkeletalMesh.cpp
+    Src/UnPath.cpp
     Src/UnSquad.cpp
     Src/UnStaticMesh.cpp
     Src/UnStimulus.cpp

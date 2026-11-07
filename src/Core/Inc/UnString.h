@@ -116,6 +116,10 @@ UBOOL ParseParam(const TCHAR* Stream, const TCHAR* Param);
 UBOOL Parse(const TCHAR* Stream, const TCHAR* Match, TCHAR* Value, INT MaxLen);
 UBOOL Parse(const TCHAR* Stream, const TCHAR* Match, FString& Value);
 UBOOL Parse(const TCHAR* Stream, const TCHAR* Match, INT& Value);
+// 0x0003537d
+UBOOL Parse(const TCHAR* Stream, const TCHAR* Match, class FName& Name);
+// 0x0003547d. the parsed word is true when it is On, True, the localized True, or 1 (name invented).
+UBOOL ParseBool(const TCHAR* Stream, const TCHAR* Match, UBOOL& Value);
 // the next word, or quoted string, of Str; moves Str past it. false if there was none.
 UBOOL ParseToken(const TCHAR*& Str, TCHAR* Result, INT MaxLen, UBOOL UseEscape);
 // 0x00035597. whether Stream starts with the command word Match; moves Stream past it and the spaces after.

@@ -369,3 +369,51 @@ python3 tools/gen_layouts.py layouts.json generate Core Engine Gameplay CTGame C
 - Squad members use cue 99 when a player kills themselves.
 - `APawn::PostScriptDestroyed` takes the pawn out of the iMUSE music's `mBattleBaddies`, or clears the music's player pawn. Only the Xbox audio subsystem starts iMUSE, so on the server it does nothing.
 - On a dedicated server a dying pawn that is torn off gets `LifeSpan = 1` in `Dying.BeginState`, so ragdolls are destroyed after one second.
+
+## AI natives and pathing
+
+- `AController::execMoveToward` reads its arguments and starts a latent action whose poll ends it on the next tick. The poll asks controller vtable slot 0x224, which returns true in every class. Bots move through CTGame's goals, which call `APawn::moveToward` directly.
+- `AController::execPickTarget`: a pawn just short of the best aim only counts when a trace to it is blocked. The tests look inverted, and the code keeps them.
+- `AController::LineOfSightTo` ranks the target's cylinder corners by their size in world space, then only tries the first three of the four.
+- `FPathHeap` never clears `bOpen` when a node is popped, so a cheaper path found later updates the cost without reopening the node.
+- `ASquadMarker::FillParticipants` builds a list of members on cancelable markers in a local array that nothing reads.
+- `APlayerController::SetAnchor` (0x100cd7) holds the anchor in `OccupiedNode`. Controllers that are not players do nothing.
+
+## CTGame
+
+- `FMoveMode` objects are static singletons, and `UStateAbstractAttack::CurMoveMode` holds a pointer to one even though script declares an int.
+- `ACTBot::MoveWithinRange`: the Y difference uses the pawn's own Y, so it is always zero.
+- `DoCornerStep` and `DoCornerReturn`: any direction other than 4 plays the right animation.
+- `ACTPlayer::CrossesLineOfFire` compares a squared distance with an unsquared radius, and an unnormalized dot with 0.965.
+- `UStateAbstractAttack`: `ComputeMoveMode` leaves `Excluded` unused, and `UpdateSelf` does not recheck `CurMoveMode` before `CanShoot`.
+- `ACTBot::SafeToShoot`: the target direction's normalized Z is divided by the distance again before `asin`.
+- `UGOAL_GotoSpecial::Replan`: with `bEndInCrouch` and a far goal, the crouch goal is added twice.
+- `ACTSquadNative::InitiateMarker` calls marker slot 0x1e0 and ignores the result.
+- Missing null checks kept as they are: `IncapReviveSquadLeader` (closest member), `PlayerWentBerserk` (member controllers), `UGOAL_GotoCautious::Replan` and `UStateTether::Plan` (the pawn's squad), Investigate case 6 (the instigator).
+
+## iMUSE
+
+- The library keeps a list of 0x118 byte states, one for each `USoundStreamed` loaded. A file name ending in `_ep` is an episode and `_ol` an overlay. Anything else is a state.
+- Only the Xbox audio subsystem starts it (`SetViewport` 0x7564d) and ticks it (`Update` 0x75b00). The channel helpers 0x1a6672 to 0x1a6a17 and 0x1a6cb0 read the subsystem's channels directly, so they are left undecompiled.
+- `EndBattle` with a lost battle and no lost music sets the room to none, then falls through to the room path with no room.
+
+## More CTGame
+
+- `ACTBot::DoStandingDodge`: the aim test passes when either yaw or pitch is within `MaxDodgeAngle`. The length is taken with Z, then Z is dropped without renormalizing.
+- `UStateWookieeAttack::UpdateSelf`: bit 0x200 of the maneuver mask is always set and never picked, and bit 8 is overridden by every other bit.
+- `FindBestIdleCover` tests the radius from the focus to the pawn, not to the node, so every node passes or fails together.
+- `FindClosestBactaDispenser` checks `SquadMarker` on the nav spot, not on the dispenser.
+- `UStateIdleSquad::EstimateUtility` only seeks cover when `TimeBeforeSeekingCover` is under 0.1.
+- `ACTBot::CanStep` measures the right vector with the same sign for both step directions. Only the reach comparison differs.
+- The random walk 0xf7107 crashes on a path with no end, and retries forever on a node whose paths all lead back to the previous one.
+- Missing null checks kept as they are: the weapon in `UStateSimpleAttack`, the battle droid's `UpdateSelf` and `UStateStationaryAttack::UpdateSelf`; the enemy in `UStateDroidekaAttack::OnActivate`; the instigator in `UStateTurretAttack::ProcessStimulus`.
+
+## Pawn physics and travel
+
+- `APawn::performPhysics` (`0x118cef`) is what walks a pawn. Without it pawns take the actor version and never reach `physWalking`.
+- `AController::WantsLedgeCheck` compares a squared distance against half the collision radius, not half of it squared.
+- `AActor::execAnimIsInGroup` reads the mesh instance without asking the mesh for it, so it must already exist.
+- `AActor::execGetSocketBoneName` keeps looping after a match, so the last matching alias wins. A miss leaves the result untouched.
+- The Xbox's `execMoveToward` drops its arguments. CTGame's goals do the moving through `0x102a24`. The latent action only waits on `ACTBot`'s scripted goals (slot `0x224`).
+- A bot sent through a door calls `WaitForMover` from script and waits with `bPreparingMove` set until the mover finishes. A door in `TriggerControl` holds it there until the level's trigger fires.
+- `UObject::CacheDrivers` reads each `.int` file's `[Public]` section. `Core.*` files with an extension other than `.dll`, `.u` or `.ilk` are registered as languages.

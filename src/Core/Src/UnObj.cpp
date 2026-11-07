@@ -29,9 +29,9 @@ UBOOL                GNoGC;
 DOUBLE               GTime;
 FExec*               GExec;
 INT                  GGarbageRefCount;
-// the preference and driver lists aren't decompiled yet; StaticExit stops if they were ever filled
-INT                  GObjPreferencesNum;
-INT                  GObjDriversNum;
+TArray<FRegistryObjectInfo> GObjDrivers;
+TArray<FPreferencesInfo>    GObjPreferences;
+TCHAR                GCdPath[256];
 TArray<UObject*>     GObjLoaded;
 // set first thing in StaticInit and cleared while a package binds its native code; exact role unknown
 UBOOL                GObjStaticInitStarted;
@@ -660,6 +660,76 @@ void UObject::StaticInit()
     GLog->Logf(NAME_Init, TEXT("Object subsystem initialized"));
 }
 
+// walks references, clearing the marks on everything it reaches. the xbox's vtable is 0x003b52e0.
+class FArchiveTagUsed : public FArchive
+{
+public:
+    // 0x00025798. every object is marked unreachable and untraced, and every name unreachable.
+    FArchiveTagUsed()
+        : Context(nullptr)
+    {
+        GGarbageRefCount = 0;
+        ArUnknown12 = 1;
+        for (INT i = 0; i < GObjObjects.Num(); i++)
+            if (GObjObjects[i])
+                GObjObjects[i]->SetFlags(RF_Unreachable | RF_TagGarbage);
+        for (INT i = 0; i < FName::GetMaxNames(); i++)
+            if (FNameEntry* Entry = FName::GetEntry(i))
+                Entry->Flags |= RF_Unreachable;
+    }
+
+    // 0x00025817. a reference to an object flagged 0x400 is cleared.
+    FArchive& operator<<(UObject*& Object) override
+    {
+        GGarbageRefCount++;
+        if (!Object)
+            return *this;
+        if (Object->GetFlags() & 0x400)
+        {
+            Object = nullptr;
+            return *this;
+        }
+        if (!(Object->GetFlags() & RF_Unreachable))
+            return *this;
+        Object->ClearFlags(RF_Unreachable | RF_DebugSerialize);
+        if (Object->GetFlags() & RF_TagGarbage)
+        {
+            UObject* OldContext = Context;
+            Context = Object;
+            Object->Serialize(*this);
+            if (!(Object->GetFlags() & RF_DebugSerialize))
+                GError->Logf(TEXT("%s failed to route Serialize"), Object->GetFullName());
+            Context = OldContext;
+        }
+        return *this;
+    }
+
+    // 0x000258a4. the xbox also logs names flagged 0x80000000 with the context's name.
+    FArchive& operator<<(FName& Name) override
+    {
+        FName::GetEntry(Name.GetIndex())->Flags &= ~RF_Unreachable;
+        return *this;
+    }
+
+    UObject* Context;
+};
+
+void UObject::CollectGarbage(DWORD KeepFlags, UBOOL bOnlyFlagged)
+{
+    GLog->Logf(NAME_Log, TEXT("Collecting garbage"));
+    FArchiveTagUsed TagUsed;
+    // 0x00025736. the root set, the config cache, then whatever carries KeepFlags.
+    TagUsed << GObjRoot;
+    GConfig->Serialize(TagUsed);
+    for (INT i = 0; i < GObjObjects.Num(); i++)
+    {
+        UObject* Object = GObjObjects[i];
+        if (Object && (Object->GetFlags() & KeepFlags) && (Object->GetFlags() & RF_TagGarbage))
+            TagUsed << Object;
+    }
+    PurgeGarbage(bOnlyFlagged);
+}
+
 // 0x00027453
 void UObject::StaticExit()
 {
@@ -685,13 +755,114 @@ void UObject::StaticExit()
     GObjLoaders.Empty();
     GObjRoot.Empty();
     GObjRegistrants.Empty();
-    if (GObjPreferencesNum || GObjDriversNum)
-        NOT_DECOMPILED(0x00026858);
+    GObjPreferences.Empty();
+    GObjDrivers.Empty();
 
     delete GObjPackageRemap;
     GObjPackageRemap = nullptr;
     GObjInitialized = 0;
     GLog->Logf(NAME_Exit, TEXT("Object subsystem successfully closed."));
+}
+
+void UObject::CacheDrivers(UBOOL ForceRefresh)
+{
+    static TCHAR CachedLanguage[32];
+    if (!ForceRefresh && !appStricmp(CachedLanguage, GetLanguage()))
+        return;
+    appStrcpy(CachedLanguage, GetLanguage());
+    GObjPreferences.Empty();
+    GObjDrivers.Empty();
+
+    TCHAR Filename[256];
+    TCHAR Section[0x7b0c];
+    for (INT i = 0; i < GSys->Paths.Num(); i++)
+    {
+        appSprintf(Filename, TEXT("%s%s"), appBaseDir(), *GSys->Paths[i]);
+        // the name part of the path is overwritten with each file in turn
+        TCHAR* NamePart = appStrstr(Filename, TEXT("*."));
+        if (!NamePart)
+            continue;
+        appSprintf(NamePart, TEXT("*.int"));
+        const TArray<FString> Files = GFileManager->FindFiles(Filename, 1, 0);
+        for (INT j = 0; j < Files.Num(); j++)
+        {
+            appSprintf(NamePart, TEXT("%s%s"), appBaseDir(), *Files[j]);
+            TCHAR* Ext = NamePart + appStrlen(NamePart) - 4;
+            appSprintf(Ext, TEXT(".%s"), GetLanguage());
+            if (!GConfig->GetSection(TEXT("Public"), Section, ARRAY_COUNT(Section), NamePart))
+            {
+                appSprintf(Ext, TEXT(".int"));
+                if (!GConfig->GetSection(TEXT("Public"), Section, ARRAY_COUNT(Section), NamePart))
+                    continue;
+            }
+            // key=value strings, each with its terminator, ending on an empty string
+            TCHAR* Line = Section;
+            while (*Line)
+            {
+                TCHAR* Next = Line + appStrlen(Line) + 1;
+                TCHAR* Equals = appStrstr(Line, TEXT("="));
+                if (Equals)
+                {
+                    *Equals = 0;
+                    TCHAR* Value = Equals + 1;
+                    if (*Value == '(')
+                    {
+                        *Value = 0;
+                        Value = Equals + 2;
+                    }
+                    if (*Value && Value[appStrlen(Value) - 1] == ')')
+                        Value[appStrlen(Value) - 1] = 0;
+                    if (!appStricmp(Line, TEXT("Object")))
+                    {
+                        FRegistryObjectInfo& Info = GObjDrivers[GObjDrivers.AddZeroed(1)];
+                        Parse(Value, TEXT("Name="), Info.Object);
+                        Parse(Value, TEXT("Class="), Info.Class);
+                        Parse(Value, TEXT("MetaClass="), Info.MetaClass);
+                        Parse(Value, TEXT("Description="), Info.Description);
+                        Parse(Value, TEXT("Autodetect="), Info.Autodetect);
+                    }
+                    else if (!appStricmp(Line, TEXT("Preferences")))
+                    {
+                        FPreferencesInfo& Info = GObjPreferences[GObjPreferences.AddZeroed(1)];
+                        Parse(Value, TEXT("Caption="), Info.Caption);
+                        Parse(Value, TEXT("Parent="), Info.ParentCaption);
+                        Parse(Value, TEXT("Class="), Info.Class);
+                        Parse(Value, TEXT("Category="), Info.Category);
+                        ParseBool(Value, TEXT("Immediate="), Info.Immediate);
+                        FName::GetEntry(Info.Category.GetIndex())->Flags |= RF_Native;
+                    }
+                }
+                Line = Next;
+            }
+        }
+    }
+
+    // each localized copy of Core is a language
+    const TArray<FString> Languages = GFileManager->FindFiles(TEXT("Core.*"), 1, 0);
+    for (INT i = 0; i < Languages.Num(); i++)
+    {
+        const INT Dot = Languages[i].InStr(TEXT("."), 1);
+        if (Dot < 0)
+            continue;
+        const FString Ext = Languages[i].Mid(Dot);
+        if (Ext != TEXT(".dll") && Ext != TEXT(".u") && Ext != TEXT(".ilk"))
+        {
+            FRegistryObjectInfo& Info = GObjDrivers[GObjDrivers.AddZeroed(1)];
+            Info.Object = appStrstr(*Languages[i], TEXT(".")) + 1;
+            Info.Class = TEXT("Class");
+            Info.MetaClass = ULanguage::StaticClass()->GetPathName();
+        }
+    }
+}
+
+void UObject::GetRegistryObjects(TArray<FRegistryObjectInfo>& Results, UClass* Class, UClass* MetaClass, UBOOL ForceRefresh)
+{
+    CacheDrivers(ForceRefresh);
+    const TCHAR* ClassName = Class->GetName();
+    const FString MetaName = MetaClass ? MetaClass->GetPathName() : FString(TEXT(""));
+    for (INT i = 0; i < GObjDrivers.Num(); i++)
+        if (!appStricmp(*GObjDrivers[i].Class, ClassName) && !appStricmp(*GObjDrivers[i].MetaClass, *MetaName))
+            Results.AddItem(GObjDrivers[i]);
 }
 
 // 0x000fa0c0 (TArray::RemoveItem on GObjRoot)

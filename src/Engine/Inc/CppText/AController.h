@@ -4,6 +4,19 @@
     FRotator GetFocusRotation();
     // 0x000fdc2b. CT's name.
     virtual UBOOL WantsLedgeCheck();
+    // slot 0x224 (name invented). whether a latent MoveToward may end; only ACTBot says no.
+    virtual UBOOL ScriptedGoalsFinished() { return 1; }
+    // 0x00102a24 (name invented). points the pawn at Target and starts the move timer. CTGame's goals move this way.
+    void MoveToActor(AActor* Target, FLOAT Offset, UBOOL bWalk);
+    // 0x00102751
+    void eventPrepareForMove(ANavigationPoint* Goal, UReachSpec* Path)
+    {
+        if (IsProbing(FName(NAME_PrepareForMove)))
+        {
+            struct { ANavigationPoint* Goal; UReachSpec* Path; } Parms{Goal, Path};
+            ProcessEvent(FindFunctionChecked(FName(NAME_PrepareForMove)), &Parms);
+        }
+    }
     // 0x0003ed42. CT's name. does nothing.
     virtual void AdjustFromWall(const FVector& HitNormal, AActor* HitActor) {}
     // 0x0005ec28. CT's name. does nothing.
@@ -78,4 +91,58 @@
     {
         static FName NAME_NotifyJumpApex(TEXT("NotifyJumpApex"), FNAME_Intrinsic);
         ProcessEvent(FindFunctionChecked(NAME_NotifyJumpApex), nullptr);
+    }
+    // 0x0005ec28. CT's name. does nothing.
+    virtual void SetAnchor(ANavigationPoint* NewAnchor) {}
+    // 0x000eba81
+    void eventNotifyMissedJump()
+    {
+        static FName NAME_NotifyMissedJump(TEXT("NotifyMissedJump"), FNAME_Intrinsic);
+        ProcessEvent(FindFunctionChecked(NAME_NotifyMissedJump), nullptr);
+    }
+    // 0x000fdb95, slot 0x1e4. CT's name. true when the enemy changed.
+    virtual UBOOL SetEnemy(AActor* NewEnemy);
+    // 0x000fdabd. drops the focus actor and turns to the point.
+    void SetFocalPoint(const FVector& Point);
+    // 0x000fda7e. turns to the rotation.
+    void SetFocalRotation(const FRotator& NewRotation);
+    // 0x001000b2. a pawn based on a turret does not aim.
+    void EnableTurning(UBOOL bAim, UBOOL bTurn, UBOOL bExact);
+    // 0x000fd5cf, slot 0x1f4. CT's name. the pawn, else the controller.
+    virtual AActor* GetViewTarget();
+    // 0x001002ee. CT's name. bUseLOSFlag is not read on the xbox.
+    UBOOL LineOfSightTo(AActor* Other, INT bUseLOSFlag);
+    // 0x00102396. within sight radius, inside the pawn's peripheral vision and in line of sight.
+    UBOOL CanSee(AActor* Other, INT bUseLOSFlag);
+    // 0x00100db3, slot 0x204. while firing at an enemy, whether the line from Start to End crosses the line of fire.
+    virtual UBOOL CrossesLineOfFire(const FVector& Start, const FVector& End);
+    DECLARE_FUNCTION(execPollMoveToward)
+    DECLARE_FUNCTION(execPollFinishRotation)
+    DECLARE_FUNCTION(execPollWaitForLanding)
+    // 0x000fd666
+    void eventLongFall()
+    {
+        static FName NAME_LongFall(TEXT("LongFall"), FNAME_Intrinsic);
+        ProcessEvent(FindFunctionChecked(NAME_LongFall), nullptr);
+    }
+    // 0x000fd51a. CT's name. the focus, or a point 1000 units along the pawn's view.
+    FVector GetFocusLocation();
+    // slot 0x1f0. CT's name. a trace from Start reaches Target or hits nothing friendly.
+    virtual UBOOL SafeToShoot(AActor* Target, const FVector& Start);
+    // 0x000fd5dc. from the weapon's muzzle.
+    UBOOL SafeToShootFromPawn(AActor* Target);
+    // 0x00052bf0, slot 0x1f8. does nothing.
+    virtual void WeaponFired() {}
+    // 0x0010254d, slot 0x1fc. a turret's muzzle, the weapon's fire start, else the pawn.
+    virtual FVector GetWeaponStart();
+    // 0x00101039
+    FVector eventGetMuzzleLocation();
+    // 0x00129b6e. a state that doesn't probe NotifyBump skips the call.
+    UBOOL eventNotifyBump(AActor* Other)
+    {
+        if (!IsProbing(FName(NAME_NotifyBump)))
+            return 0;
+        struct { AActor* Other; UBOOL ReturnValue; } Parms{Other, 0};
+        ProcessEvent(FindFunctionChecked(FName(NAME_NotifyBump)), &Parms);
+        return Parms.ReturnValue;
     }

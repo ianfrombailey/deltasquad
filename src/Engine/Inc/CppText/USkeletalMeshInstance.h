@@ -68,6 +68,12 @@
     FVector GetBonePosition(FName BoneName, INT Space);
     // 0x0004c082
     void GetFrame(AActor* Owner, FLevelSceneNode* SceneNode, FVector* Verts, INT Size, INT& LODRequest, DWORD TaskFlag);
+    // 0x00041fba
+    FBox GetRenderBoundingBox(const AActor* Owner) override { return BoundingBox; }
+    // 0x00095059
+    FSphere GetRenderBoundingSphere(const AActor* Owner) override { return BoundingSphere; }
+    // 0x00041f69 (name invented). rebuilds the pose for the owner now.
+    void ForceBoneRefresh();
     // 0x0004adcb. poses the bones into SpaceBases; bRootOnly poses only the root bone.
     void ApplyAnimation(const AActor* Owner, UBOOL bRootOnly);
     // 0x0004c37f. adds or replaces the bone's director; false when the bone is not in the mesh.

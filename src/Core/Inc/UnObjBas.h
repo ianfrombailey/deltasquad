@@ -152,6 +152,8 @@ inline INT GetObjectHash(FName ObjName)
 }
 
 // the base of every script-visible object. 40 bytes on the xbox.
+struct FRegistryObjectInfo;
+
 class UObject
 {
     DECLARE_BASE_CLASS(UObject, UObject, 0x0001, UObject)
@@ -242,9 +244,15 @@ public:
     static void BeginLoad(const FString& Context = FString());
     static void EndLoad();
     static const TCHAR* GetLanguage();
+    // 0x000284d9. fills the driver and preference lists from the .int files; does nothing while the language is unchanged.
+    static void CacheDrivers(UBOOL ForceRefresh);
+    // 0x00028a73
+    static void GetRegistryObjects(TArray<FRegistryObjectInfo>& Results, UClass* Class, UClass* MetaClass, UBOOL ForceRefresh);
     static void SetLanguage(const TCHAR* LanguageExt);
     static void ResetLoaders(UObject* Pkg, UBOOL DynamicOnly, UBOOL ForceLazyLoad);
     static void PurgeGarbage(UBOOL OnlyFlagged = 0);
+    // 0x00025946. marks what the root set and KeepFlags objects reach, then purges the rest.
+    static void CollectGarbage(DWORD KeepFlags, UBOOL bOnlyFlagged = 0);
     // 0x00029bea. allocator, object and name debugging commands, GET and SET.
     static UBOOL StaticExec(const TCHAR* Cmd, FOutputDevice& Ar);
     // 0x00028fea. sets the property in the class's defaults and saves its config; Immediate also sets it in
@@ -631,6 +639,29 @@ extern FExec*               GExec;
 extern DOUBLE               GTime;
 extern INT                  GGarbageRefCount;
 extern TArray<UObject*>     GObjLoaded;
+// one Object= line of an .int file's [Public] section
+struct FRegistryObjectInfo
+{
+    FString Object;
+    FString Class;
+    FString MetaClass;
+    FString Description;
+    FString Autodetect;
+};
+// one Preferences= line of an .int file's [Public] section
+struct FPreferencesInfo
+{
+    FString Caption;
+    FString ParentCaption;
+    FString Class;
+    FName   Category = NAME_None;
+    UBOOL   Immediate = 0;
+};
+// 0x0043dd7c and 0x0043dd74
+extern TArray<FRegistryObjectInfo> GObjDrivers;
+extern TArray<FPreferencesInfo>    GObjPreferences;
+// 0x0045a608 (name invented). a second place to look for maps; nothing in the port sets it.
+extern TCHAR GCdPath[256];
 extern UBOOL                GObjStaticInitStarted;
 extern TMap<FName, FName>*  GObjPackageRemap;
 extern UObject*             GAutoRegister;

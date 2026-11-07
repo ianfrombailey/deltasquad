@@ -4,6 +4,9 @@
     UTerrainPrimitive() {}
     UTerrainPrimitive(ATerrainInfo* InInfo) : Info(InInfo) {}
 
+    // 0x00062328. only the owner's location.
+    FBox GetRenderBoundingBox(const AActor* Owner) override;
+
     // 0x00069648
     UBOOL PointCheck(FCheckResult& Result, AActor* Owner, const FVector& Location, const FVector& Extent, DWORD ExtraNodeFlags) override;
     // 0x00069628

@@ -1,5 +1,6 @@
 #include "CTGamePrivate.h"
 #include "UnEngineGlobals.h"
+#include "UnPath.h"
 
 using namespace CTGame;
 
@@ -147,7 +148,7 @@ void UGoalQueue::PopFront()
         Head = Head->NextGoal;
     }
     if (bActionChanged)
-        UpdateSquadActionInfo(Bot->Pawn->Squad, Bot->Pawn);
+        Bot->Pawn->Squad->UpdateSquadActionInfo(Bot->Pawn);
     delete Front;
 }
 
@@ -284,9 +285,187 @@ UClass* ACTSquadNative::DefaultStanceClass()
     return UStanceSearchAndDestroy::StaticClass();
 }
 
+namespace
+{
+    struct FMemberDistance
+    {
+        INT Index;
+        FLOAT DistSq;
+    };
+}
+
 void ACTSquadNative::AssignMovementRoles(UBOOL bForce)
 {
-    NOT_DECOMPILED(0x00204117);
+    if (!FormationFocus)
+    {
+        for (INT i = 1; i < SquadMembers.Num(); i++)
+        {
+            APawn* Member = SquadMembers[i].Pawn;
+            if (Member && Member->Controller && Member->Controller->IsAvailable())
+                SquadMembers[i].MovementRole = 2;
+        }
+        ResetTethers();
+        return;
+    }
+    // members that move get roles 3 and up, nearest the focus first
+    TArray<FMemberDistance> Movers;
+    for (INT i = 0; i < SquadMembers.Num(); i++)
+    {
+        APawn* Member = SquadMembers[i].Pawn;
+        if (!Member || !Member->Controller || Member->Controller->bIsPlayer || Member->AppearsDead()
+            || !Member->Controller->IsAvailable())
+        {
+            SquadMembers[i].MovementRole = 0;
+        }
+        else if (SquadMembers[i].MovementRole != 2 || (bForce && !Member->Controller->InAttackState))
+        {
+            FMemberDistance& Entry = Movers[Movers.Add(1)];
+            Entry.Index = i;
+            Entry.DistSq = (Member->Location - FormationFocus->Location).SizeSquared();
+            SquadMembers[i].MovementRole = 1;
+        }
+    }
+    if (!Movers.Num())
+        return;
+    Sort(&Movers[0], Movers.Num(), [](const FMemberDistance& A, const FMemberDistance& B) { return B.DistSq < A.DistSq ? 1 : -1; });
+    for (INT i = 0; i < Movers.Num(); i++)
+        SquadMembers[Movers[i].Index].MovementRole = static_cast<BYTE>(i + 3);
+    ResetTethers();
+}
+
+BYTE ACTSquadNative::AssignStackingRole(APawn* Member)
+{
+    const INT Index = GetMemberIndex(Member);
+    ACTBot* MyBot = static_cast<ACTBot*>(Member->Controller);
+    for (INT i = 0; i < SquadMembers.Num(); i++)
+    {
+        APawn* OtherPawn = SquadMembers[i].Pawn;
+        if (i == Index || !OtherPawn)
+            continue;
+        ACTBot* OtherBot = Cast<ACTBot>(OtherPawn->Controller);
+        if (!OtherBot || OtherBot->ReservedNode != MyBot->ReservedNode)
+            continue;
+        const FLOAT MyDist = MyBot->Enemy ? (MyBot->Enemy->Location - Member->Location).SizeSquared() : 1e10f;
+        const FLOAT OtherDist = OtherBot->Enemy ? (OtherBot->Enemy->Location - OtherPawn->Location).SizeSquared() : 1e10f;
+        if (OtherDist <= MyDist)
+        {
+            SquadMembers[i].CombatRole = 2;
+            SquadMembers[Index].CombatRole = 3;
+        }
+        else
+        {
+            SquadMembers[Index].CombatRole = 2;
+            SquadMembers[i].CombatRole = 3;
+        }
+        return SquadMembers[Index].CombatRole;
+    }
+    SquadMembers[Index].CombatRole = 2;
+    return 2;
+}
+
+void ACTSquadNative::IncapMaintainOrders(APawn* Member)
+{
+    if (Member == SquadLeader && Member->SquadMarker && Member->SquadMarker->bMarkerActive)
+        Member->SquadMarker->CancelMarker(Member);
+}
+
+// a member's active marker that may be cancelled once underway is cancelled
+static void CancelCancellableMarker(APawn* Member)
+{
+    ASquadMarker* Marker = Member->SquadMarker;
+    if (Marker && Marker->bMarkerActive && Marker->bCanCancelAfterUnderway)
+        Marker->CancelMarker(nullptr);
+}
+
+void ACTSquadNative::IncapReviveSquadLeader(APawn* Member)
+{
+    if (Member != SquadLeader || !Member->SquadMarker)
+        return;
+    APawn* Closest = GetClosestSquadMemberTo(Member, 0, 0, 1e10f);
+    ASquadMarker* Marker = Member->SquadMarker;
+    if (Marker->bMarkerActive && Closest != Marker->Participants[0].Member)
+    {
+        Marker->CancelMarker(nullptr);
+        // missing null check on the closest member, as on the Xbox
+        CancelCancellableMarker(Closest);
+    }
+    if (!Member->SquadMarker->bMarkerActive)
+    {
+        Member->PlayOwnedCue(0xbd, -1.f);
+        if (Closest)
+            CancelCancellableMarker(Closest);
+        static_cast<ACTMarker*>(Member->SquadMarker)->eventExecuteMarker(Member);
+    }
+}
+
+void ACTSquadNative::PlayerWentBerserk(APawn* Player)
+{
+    static FName NAME_PlayerBerserk(TEXT("PlayerBerserk"), FNAME_Intrinsic);
+    if (Player != SquadLeader)
+        return;
+    Player->eventTriggerEvent(NAME_PlayerBerserk, Player, Player);
+    APawn* Closest = GetClosestSquadMemberTo(Player->Location, nullptr, 0, 1, 1e10f);
+    if (Closest)
+        AddVoiceLine(Closest, 0x66, nullptr, -1.f);
+    for (INT i = 0; i < SquadMembers.Num(); i++)
+    {
+        APawn* Member = SquadMembers[i].Pawn;
+        if (Member != SquadLeader)
+            Member->Controller->SetEnemy(SquadLeader);
+    }
+    SquadLeader = Closest;
+    ChangeStance(UStanceFormUp::StaticClass(), 0, nullptr);
+}
+
+void ACTSquadNative::RemoveFromSquad(APawn* Member)
+{
+    ASquad::RemoveFromSquad(Member);
+    if (ACTBot* Bot = Cast<ACTBot>(Member->Controller))
+        Bot->ForceDecision();
+}
+
+void ACTSquadNative::MakeFreeAgent(APawn* Member)
+{
+    FMemberInfo& Info = SquadMembers[GetMemberIndex(Member)];
+    if (Info.MovementRole != 2)
+    {
+        Info.MovementRole = 2;
+        AssignMovementRoles(0);
+    }
+}
+
+void ACTSquadNative::InitiateMarker(ASquadMarker* Marker, APawn* Instigator)
+{
+    if (Instigator == SquadLeader && Level->TimeSeconds - Marker->LastActivateTime > 2.f)
+    {
+        if (!Marker->CustomInitiateSound)
+            AddVoiceLineWithTimeout(SquadLeader, Marker->InitiateCue, Marker, 2.f, 6.f);
+        else
+            AddVoiceLine(SquadLeader, Marker->CustomInitiateSound, nullptr, -1.f);
+        AddVoiceLine(Marker->Participants[0].Member, Marker->ConfirmCue, Marker, -1.f);
+    }
+    if (Marker->InitiateStance)
+        ChangeStance(Marker->InitiateStance, 0, nullptr);
+    Marker->LastActivateTime = Level->TimeSeconds;
+    AssignMovementRoles(0);
+    Marker->IsLastStage();
+}
+
+void ACTSquadNative::AssignStanceIcon(APawn* Member)
+{
+    if (USquadStance* Params = GetHUDStanceParams())
+        AssignMemberIcon(Member, Params->HUDIconX, Params->HUDIconY);
+}
+
+AActor* ACTSquadNative::GetFutureObjective()
+{
+    for (INT i = CurrentObjective + 1; i < Objectives.Num(); i++)
+    {
+        const BYTE Type = Objectives[i].ObjectiveType;
+        if (Type == 0 || Type == 2)
+            return Objectives[i].Actor;
+    }
+    return nullptr;
 }
 
 // 0x00205a59
@@ -937,7 +1116,31 @@ void ACTSquadNative::SetupTethers(USquadStance* Params)
 
 void ACTSquadNative::SetupMemberTether(APawn* Member, USquadStance* Params)
 {
-    NOT_DECOMPILED(0x00203347);
+    if (ACTBot* Bot = Cast<ACTBot>(Member->Controller))
+    {
+        Bot->SetPreventTether(GetTetherObject(Member, Params->PreventType), Params->PreventRange, Params->PreventTetherOneWayOnly);
+        Bot->SetTetherTarget(GetTetherObject(Member, Params->TetherType));
+        UBOOL bLeapFrog = Params->bLeapFrog;
+        if (bLeapFrog && NextGoto < Objectives.Num())
+            bLeapFrog = Objectives[NextGoto].bLeapFrog;
+        Bot->bLeapFrog = bLeapFrog;
+    }
+    UpdateSquadActionInfo(Member);
+}
+
+AActor* ACTSquadNative::GetTetherObject(APawn* Member, BYTE Type)
+{
+    switch (Type)
+    {
+    case 1:
+        return SquadLeader;
+    case 2:
+        return FormationFocus;
+    case 3:
+        return Member->GetAnchor();
+    default:
+        return nullptr;
+    }
 }
 
 void ACTSquadNative::PurgeStanceOrderLines()
@@ -1132,16 +1335,18 @@ void ACTSquadNative::execEngageTarget(FFrame& Stack, RESULT_DECL)
     EngageTarget(Target);
 }
 
+// 0x0020325c. MaxDist is unused.
 ANavigationPoint* ACTSquadNative::FindEngageLocation(const FVector& Location, FLOAT MaxDist)
 {
-    // the leader's anchor to every enabled nav point with bit 16 of its flags set, sorted by distance to Location
-    // through the engine's FSortedPathList (addPath 0x00143287, findStartAnchor 0x00142f45)
-    ANavigationPoint* Start = SquadLeader->GetAnchor();
-    (void)Start;
-    (void)Location;
     (void)MaxDist;
-    NOT_DECOMPILED(0x0020325c);
-    return nullptr;
+    ANavigationPoint* Start = SquadLeader->GetAnchor();
+    FSortedPathList List;
+    for (ANavigationPoint* Nav = Level->NavigationPointList; Nav; Nav = Nav->nextNavigationPoint)
+    {
+        if (!Nav->bBlocked && Nav->bValidSecurePosition && Level->Reachable(Start, Nav, SquadLeader, 0))
+            List.addPath(Nav, static_cast<INT>((Location - Nav->Location).SizeSquared()));
+    }
+    return List.numPoints > 0 ? List.findStartAnchor(SquadLeader) : nullptr;
 }
 
 UBOOL ACTSquadNative::EngageLocation(const FVector& Location)
@@ -1258,7 +1463,7 @@ void ACTSquadNative::ReviveOrder(APawn* Incapacitated)
     if (Index > 0)
         RemoveAssignment(Index, 1);
     ANavigationPoint* End = Incapacitated->GetAnchor();
-    if (!Reachable(Level, Medic->GetAnchor(), End, Medic, 0))
+    if (!Level->Reachable(Medic->GetAnchor(), End, Medic, 0))
     {
         Medic->PlayOwnedCue(0x5d, 5.f);
         return;
@@ -1344,7 +1549,7 @@ void ACTSquadNative::UpdateSquadActionInfo(APawn* Member)
     INT IconY = 0;
     if (Member->IsIncapacitated())
     {
-        AssignMemberIcon(this, Member, 1, 0);
+        AssignMemberIcon(Member, 1, 0);
         Member->ActionString = TEXT("Incapacitated");
         return;
     }
@@ -1359,12 +1564,44 @@ void ACTSquadNative::UpdateSquadActionInfo(APawn* Member)
     }
     if (!bSet)
     {
-        if (USquadStance* Params = GetHUDStanceParams(this))
+        if (USquadStance* Params = GetHUDStanceParams())
         {
             IconX = Params->HUDIconX;
             IconY = Params->HUDIconY;
             Member->ActionString = Params->StanceName;
         }
     }
-    AssignMemberIcon(this, Member, IconX, IconY);
+    AssignMemberIcon(Member, IconX, IconY);
+}
+
+ANavigationPoint* ACTSquadNative::FindIdleSpot(ACTBot* Bot)
+{
+    const FLOAT Range = GetStanceParams()->IdlePreventRange;
+    if (AActor* Objective = GetFutureObjective())
+        Level->CalculateCostsToGoal(Objective->GetAnchor());
+    ANavigationPoint* Reserved = Bot->ReservedNode;
+    if (Reserved && (Reserved->bCombatNode || Reserved->bCoverPoint) && Reserved->referenceCount < 2 && !Bot->OutsidePreventTether(Reserved))
+        return Reserved;
+    AActor* CoverFocus = Bot->TetherTarget ? Bot->TetherTarget : Bot->Pawn;
+    if (ANavigationPoint* Cover = Bot->FindBestIdleCover(CoverFocus->Location, Range, 1, 1))
+        return Cover;
+    AActor* CombatFocus = Bot->PreventTether ? Bot->PreventTether : Bot->Pawn;
+    return Bot->FindSquadIdleCombatPoint(CombatFocus->Location, Range);
+}
+
+// 0x00204c4b
+UGoalObject* ACTSquadNative::AddMarkerGoal(APawn* Member, FLOAT Priority, UGoalObject* Goal, ACTMarker* Marker, UBOOL bParallel)
+{
+    ACTBot* Bot = Cast<ACTBot>(Member->Controller);
+    if (!Bot)
+        return nullptr;
+    UStateObject* State = Bot->GetStateObject(UStateMarker::StaticClass(), 1);
+    Goal->TopLevel = 1;
+    Goal->Utility = Priority;
+    State->AddGoal(Goal);
+    if (!bParallel)
+        Marker->MarkerGoals++;
+    AddAssignment(Member, Goal, Marker, UStateMarker::StaticClass(), bParallel);
+    Goal->FailuresLeft = 100000;
+    return Goal;
 }

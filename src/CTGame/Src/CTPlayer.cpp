@@ -147,12 +147,12 @@ void ACTPlayer::execAssignSquadMembers(FFrame& Stack, RESULT_DECL)
     if (!Pawn->Squad)
         Pawn->Squad = Cast<ASquad>(XLevel->SpawnActor(SquadClass));
     Pawn->Squad->SquadLeader = Pawn;
-    NOT_DECOMPILED(0x000fa168); // Pawn->Squad->AddToSquad(Pawn)
+    Pawn->Squad->AddToSquad(Pawn);
     if (Level->Game->bPlayerDeath)
         Pawn->bCannotDie = 0;
     for (AController* C = Level->ControllerList; C; C = C->nextController)
         if (C->Pawn && C->Pawn->bCanBeSquadMember)
-            NOT_DECOMPILED(0x000fa209); // ASquad::AssignToSquad(C->Pawn)
+            ASquad::AssignToSquad(C->Pawn);
 }
 
 // 0x00201dd5
@@ -168,4 +168,24 @@ void UGoalQueue::execClear(FFrame& Stack, RESULT_DECL)
 {
     P_FINISH;
     Clear();
+}
+
+UBOOL ACTPlayer::CrossesLineOfFire(const FVector& Start, const FVector& End)
+{
+    if (!bFire && (!Enemy || !Enemy->IsValidEnemy()))
+        return 0;
+    if ((End - HitLocation).SizeSquared() < Pawn->CollisionRadius)
+        return 1;
+    const FVector Aim = HitLocation - Pawn->Location;
+    if (!bFire && ((Enemy->Location - Pawn->Location) | Aim) < 0.965f)
+        return 0;
+    const FVector ToStart = Start - Pawn->Location;
+    const FVector ToEnd = End - Pawn->Location;
+    if ((ToStart | Aim) < 0.f && (ToEnd | Aim) < 0.f)
+        return 0;
+    const FLOAT T = Clamp(((End | Aim) - (Pawn->Location | Aim)) * (1.f / (Aim | Aim)), 0.f, 1.f);
+    if ((Pawn->Location + Aim * T - End).SizeSquared() < Pawn->CollisionRadius * Pawn->CollisionRadius)
+        return 1;
+    // the ends lie on opposite sides of the aim, in the plane
+    return (ToEnd.Y * Aim.X - ToEnd.X * Aim.Y) * (ToStart.Y * Aim.X - ToStart.X * Aim.Y) < 0.f;
 }
