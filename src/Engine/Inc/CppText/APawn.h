@@ -164,7 +164,22 @@
     // 0x000ebde0. CT's name. the player replication info's team when it has one, else TeamIndex.
     void SetTeamIndex(INT NewTeam);
     // 0x000edb00. CT's name. shrinks to the crouch size unless that would leave it inside something.
+    // 0x000eb84b (name invented). the reach flags this pawn can follow; 256 (R_FORCED) is always on.
+    INT calcMoveFlags() const;
     void Crouch(UBOOL bClientSimulation);
+    // 0x000edd17 (name invented). stands back up unless that would leave it inside something.
+    void UnCrouch(UBOOL bClientSimulation);
+    // 0x00118cef
+    void performPhysics(FLOAT DeltaSeconds) override;
+    // 0x0011103f (name invented). evens out pitch and roll; the yaw comes from the controller.
+    void physicsPawnRotation(FLOAT DeltaTime);
+    // 0x000ebafd
+    void eventEndCrouch(FLOAT HeightAdjust)
+    {
+        static FName NAME_EndCrouch(TEXT("EndCrouch"), FNAME_Intrinsic);
+        struct { FLOAT HeightAdjust; } Parms{HeightAdjust};
+        ProcessEvent(FindFunctionChecked(NAME_EndCrouch), &Parms);
+    }
     // 0x000ebb47
     void eventStartCrouch(FLOAT HeightAdjust)
     {

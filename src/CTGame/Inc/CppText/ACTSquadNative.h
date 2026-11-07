@@ -117,3 +117,5 @@ public:
     AActor* GetFutureObjective() override;
     // 0x00202562. CT's name. who tethers or prevents: 1 the leader, 2 the formation focus, 3 the member's anchor.
     AActor* GetTetherObject(APawn* Member, BYTE Type);
+    // 0x00204c4b. CT's name. a parallel goal does not count towards the marker's participants at the goal.
+    UGoalObject* AddMarkerGoal(APawn* Member, FLOAT Priority, UGoalObject* Goal, ACTMarker* Marker, UBOOL bParallel);

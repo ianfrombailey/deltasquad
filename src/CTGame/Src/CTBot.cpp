@@ -189,14 +189,24 @@ void UStateObject::OnSetup()
 // 0x00222942
 UBOOL UStateScriptWrapper::OnActivate()
 {
-    NOT_DECOMPILED(0x00222942);
+    Bot->SetEnemy(nullptr);
+    Bot->SetFocus(Bot->Pawn);
+    if (Bot->Pawn && Bot->Pawn->bDebugAI)
+        GLog->Logf(TEXT("Script state change: GotoState %s"), *WrappedState);
+    if (Bot->GotoState(WrappedState) == GOTOSTATE_Success)
+        Bot->GotoLabel(NAME_Begin);
     return 1;
 }
 
 // 0x002228c0
 UBOOL UStateScriptWrapper::OnShutdown()
 {
-    NOT_DECOMPILED(0x002228c0);
+    static FName NAME_BotAI(TEXT("BotAI"), FNAME_Intrinsic);
+    Goals->Clear();
+    Bot->GotoState(NAME_BotAI);
+    Bot->ScriptedFocus = nullptr;
+    if (Bot->Pawn && Bot->Pawn->bDebugAI)
+        GLog->Logf(TEXT("Script state change: GotoState BotAI"));
     return 1;
 }
 
@@ -1331,4 +1341,661 @@ UBOOL ACTBot::CanStep(INT Dir, ACoverPoint* Cover)
     FCheckResult Hit(1.f);
     XLevel->SingleLineCheck(Hit, Pawn, Enemy->LOSTestLocation(), Dest, 0x286, FVector(0.f, 0.f, 0.f));
     return !Hit.Actor;
+}
+
+ANavigationPoint* ACTBot::FindNearestNavNode(const FVector& Location, UClass* Class, FLOAT Radius, UBOOL bCheckClear, UBOOL bReachable, UBOOL bSameZone)
+{
+    ANavigationPoint* Start = nullptr;
+    if (bReachable)
+    {
+        Start = Pawn->GetAnchor();
+        if (!Start)
+            return nullptr;
+    }
+    ANavigationPoint* Best = nullptr;
+    FLOAT BestDist = 1e10f;
+    const FLOAT RadiusSq = Radius * Radius;
+    for (ANavigationPoint* Nav = Level->NavigationPointList; Nav; Nav = Nav->nextNavigationPoint)
+    {
+        if (!Nav->bEnabled || !Nav->IsNodeFree())
+            continue;
+        if (bSameZone && Nav->Region.Zone != Pawn->Region.Zone)
+            continue;
+        if (Class && !Nav->IsA(Class))
+            continue;
+        const FLOAT DistSq = (Nav->Location - Location).SizeSquared();
+        if (!(DistSq < RadiusSq) || !(DistSq < BestDist))
+            continue;
+        if (bReachable && !Level->Reachable(Start, Nav, Pawn, 0))
+            continue;
+        if (bCheckClear && !IsClearTo(Nav->Location, 1, 0, FVector(0.f, 0.f, 0.f), nullptr))
+            continue;
+        Best = Nav;
+        BestDist = DistSq;
+    }
+    return Best;
+}
+
+UBOOL ACTBot::CanJumpTo(const FVector& Dest)
+{
+    APawn* P = Pawn;
+    if (!P->bCanJump)
+        return 0;
+    FVector Dir(Dest.X - P->Location.X, Dest.Y - P->Location.Y, 0.f);
+    const FLOAT LenSq = Dir.X * Dir.X + Dir.Y * Dir.Y;
+    if (LenSq != 0.f)
+        Dir = Dir * (1.f / appSqrt(LenSq));
+    const FVector Side(-Dir.Y, Dir.X, 0.f);
+    const FVector Root = P->GetAnimRootTranslation(FName(NAME_TakeOff));
+    const FVector Start = P->Location + Side * Root.Y + Dir * Root.X + FVector(0.f, 0.f, Root.Z);
+    const FVector Speed = P->CalcTrajectoryVelocity(Start, Dest, P->AirSpeed, 1);
+    const FLOAT Time = appSqrt(Speed.Z / P->CurrentPhysicsVolume->Gravity.Z * -2.f);
+    const FVector Apex = P->Location + Speed * Time;
+    FCheckResult Hit(1.f);
+    XLevel->SingleLineCheck(Hit, P, Apex, P->Location, 0x10086, FVector(0.f, 0.f, 0.f));
+    if (Hit.Actor)
+        return 0;
+    XLevel->SingleLineCheck(Hit, P, Dest, Apex, 0x10086, FVector(0.f, 0.f, 0.f));
+    return !Hit.Actor;
+}
+
+// 0x0020a624
+void ACTBot::ResetMovement()
+{
+    EnableTurning(0, 1, 0);
+    Crouch(0);
+    Run(1);
+    Pawn->bDecelerateOnArrival = 0;
+}
+
+// 0x0020db08
+void ACTBot::StateChanged()
+{
+    InAttackState = 0;
+    // faithful: the Xbox stores UStateObject's class itself, not the old state's class.
+    LastStateClass = CurrentState ? UStateObject::StaticClass() : nullptr;
+    LastStateLength = Level->TimeSeconds - StateActivationTime;
+    StateActivationTime = Level->TimeSeconds;
+    MainGoals->Clear();
+    bLookDirectorEnabled = 0;
+    SetGestureSuite(0);
+    ResetMovement();
+    Stop();
+    bAutoSelectRunOrWalk = 0;
+    StopShooting();
+    if (Pawn)
+        Pawn->bDisableFireAnims = 0;
+    // faithful: no null test on the pawn here.
+    if (Pawn->Squad)
+        Pawn->Squad->AssignStanceIcon(Pawn);
+}
+
+// 0x0020f294
+void ACTBot::DecideNextState()
+{
+    if (ReflexGoals->Head)
+        return;
+    StateWasForced = 0;
+    BestUtility = -1.f;
+    UStateObject* Best = nullptr;
+    CacheStrongestStimulus();
+    Situation->Update(this, Pawn->SightRadius);
+    for (INT i = 0; i < States.Num(); i++)
+    {
+        // 0x0020751c is inlined here: a disabled state scores -1.
+        UStateObject* State = States[i];
+        const FLOAT Utility = State->Enabled ? State->EstimateUtility(this, Situation) : -1.f;
+        if (Utility > BestUtility)
+        {
+            BestUtility = Utility;
+            Best = State;
+        }
+    }
+    if (Best == CurrentState)
+        return;
+    NextState = Best;
+    if (Pawn && Pawn->bDebugAI)
+        GLog->Logf(TEXT("StateChange: Next state for Pawn %s is '%s'"), Pawn->GetName(), Best->GetClass()->GetName());
+    if (CurrentState)
+        Phase = 3;
+}
+
+// 0x0020f3ba
+void ACTBot::PostDiedOrIncapacitatedCleanup()
+{
+    if (CurrentState)
+    {
+        if (Pawn)
+            CurrentState->OnShutdown();
+        CurrentState = nullptr;
+    }
+    if (Pawn)
+    {
+        Pawn->CurrentLink = nullptr;
+        SetFocus(Pawn);
+        StopShooting();
+        if (Pawn->Squad)
+            Pawn->Squad->AssignMemberIcon(Pawn, 1, 0);
+        Pawn->ActionString = Pawn->IsIncapacitated() ? TEXT("Incapacitated") : TEXT("Dead");
+        // an empty sequence stops the animation on channel 3.
+        FPlayAnim Anim;
+        Anim.Channel = 3;
+        Pawn->PlayAnim(Anim);
+    }
+    bLookDirectorEnabled = 0;
+    ReserveNode(nullptr);
+    ClearUnprocessedStimuli();
+    if (StrongestStimulus && --StrongestStimulus->RefCount < 1)
+        delete StrongestStimulus;
+    StrongestStimulus = nullptr;
+    WaitForEventGoal = nullptr;
+    CurrentShootGoal = nullptr;
+    SetGestureSuite(0);
+    SetEnemy(nullptr);
+    CanDodgeNow = 0;
+    if (!Pawn || !Pawn->bIncapacitatedOnTurret)
+        ReflexGoals->Clear();
+    GestureGoals->Clear();
+    MainGoals->Clear();
+}
+
+// 0x0020e4c9
+void ACTBot::UpdateCombat(FLOAT DeltaSeconds)
+{
+    if (!Enemy || !Enemy->IsValidEnemy())
+        SelectEnemy();
+    if (Enemy && IsSquadInCombat())
+    {
+        FVector Dir = Enemy->Location - Pawn->Location;
+        Dir = Dir * (1.f / appSqrt(Dir.SizeSquared()));
+        const FLOAT Dot = Dir | Pawn->Rotation.Vector();
+        if (!(0.4 > Dot))
+        {
+            // faithful: the enemy is read as a pawn with no type check before the IsA below.
+            if (bBotCombatAllowsMelee && !Machine && bEnemyIsPawn && !static_cast<APawn*>(Enemy)->bNeverMeleeMe
+                && 22500.f > (Pawn->Location - Enemy->Location).SizeSquared())
+            {
+                StopShooting();
+                if (Enemy->IsA(ACTPawn::StaticClass()))
+                    ReflexGoals->AddGoal(new(GetOuter()) UGOAL_FinishingMove(static_cast<ACTPawn*>(Enemy)));
+                else
+                    DoMeleeAnim(Enemy, ReflexGoals);
+                return;
+            }
+            SetFocus(Enemy);
+            EnableTurning(1, 1, 0);
+            SetShotCounter(BurstCount);
+            return;
+        }
+    }
+    EnableTurning(0, 1, 0);
+    StopShooting();
+}
+
+// 0x0020a84f
+void ACTBot::UpdateGunSafety(FLOAT DeltaSeconds)
+{
+    UBOOL bClear = bFire;
+    if (!Enemy)
+        bClear = 0;
+    else if (Level->TimeSeconds > NextGunSafetyCheck)
+    {
+        const FVector Start = GetWeaponStart();
+        NextGunSafetyCheck = Level->TimeSeconds + 0.5f;
+        if (!bIgnoreFF && !SafeToShoot(Enemy, Start))
+            bClear = 0;
+        else
+        {
+            const FVector End = Enemy->LOSTestLocation();
+            FCheckResult Hit(1.f);
+            UBOOL bMachineBlocks = 1;
+            if (Machine)
+            {
+                bMachineBlocks = Machine->bBlockZeroExtentTraces;
+                Machine->bBlockZeroExtentTraces = 0;
+            }
+            XLevel->SingleLineCheck(Hit, Pawn, End, Start, 0x10286, FVector(0.f, 0.f, 0.f));
+            if (Machine)
+                Machine->bBlockZeroExtentTraces = bMachineBlocks;
+            ATurret* Turret = Cast<ATurret>(Hit.Actor);
+            if (Hit.Actor == Enemy || !Hit.Actor || (Turret && Turret->Gunner == Enemy))
+            {
+                LastClearShotTime = Level->TimeSeconds;
+                bClear = 1;
+            }
+            else
+                bClear = Level->TimeSeconds >= LastClearShotTime + PostWorldCheckFireDuration ? 0 : 1;
+        }
+    }
+    bLastSafeToShoot = bClear;
+    if (bClear != bFire)
+        PauseShooting(!bClear);
+}
+
+// 0x002078b3
+AActor* ACTBot::FindLocalActorOfInterest()
+{
+    const FVector Forward = Pawn->Rotation.Vector();
+    AActor* Best = nullptr;
+    for (AActor* A = Level->SquadInterestList; A; A = A->NextSquadInterestActor)
+    {
+        if (!(Level->TimeSeconds - A->LastTimeLookedAt >= 15.f))
+            continue;
+        FVector Dir = A->Location - Pawn->Location;
+        const FLOAT DistSq = Dir.SizeSquared();
+        if (!(DistSq <= 1048576.f))
+            continue;
+        Dir = Dir * (1.f / appSqrt(DistSq));
+        if ((Dir | Forward) >= 0.5f && (!Best || (Best->bSquadExamined && !A->bSquadExamined)))
+            Best = A;
+    }
+    if (Best)
+        Best->LastTimeLookedAt = Level->TimeSeconds;
+    return Best;
+}
+
+// 0x00209317
+UBOOL ACTBot::GetLookDirectorGestures()
+{
+    static FName NAME_LookPointBody(TEXT("LookPointBody"), FNAME_Intrinsic);
+    if (Enemy || !(Level->TimeSeconds > NextLookDirectorTime))
+        return 0;
+    ASquad* Squad = Pawn->Squad;
+    if (Squad && !(Level->TimeSeconds - Squad->LastExamineTime > 5.f))
+        return 0;
+    AActor* Interest = FindLocalActorOfInterest();
+    NextLookDirectorTime = Level->TimeSeconds + 0.5f;
+    if (!Interest)
+        return 0;
+    SetFocus(Interest);
+    if (Squad)
+        Squad->LastExamineTime = Level->TimeSeconds;
+    EnableTurning(1, 0, 1);
+    if (!Interest->bSquadExamined)
+    {
+        GestureGoals->AddGoal(new(GetOuter()) UGOAL_Sleep(0.5f, 1.f));
+        GestureGoals->AddGoal(new(GetOuter()) UGOAL_PlayAnim(NAME_LookPointBody, FName(TEXT("spine1"), FNAME_Intrinsic), 0, 1e10f, 0, 3));
+        GestureGoals->AddGoal(new(GetOuter()) UGOAL_ChangeAimTurn(Pawn, 1, 0, 1, 0));
+        GestureGoals->AddGoal(new(GetOuter()) UGOAL_Sleep(3.f, 8.f));
+        Interest->bSquadExamined = 1;
+    }
+    else
+    {
+        GestureGoals->AddGoal(new(GetOuter()) UGOAL_Sleep(3.f, 5.f));
+        GestureGoals->AddGoal(new(GetOuter()) UGOAL_ChangeAimTurn(Pawn, 1, 0, 1, 0));
+    }
+    GestureGoals->AddGoal(new(GetOuter()) UGOAL_Sleep(3.f, 5.f));
+    return 1;
+}
+
+// 0x0020dbb2
+void ACTBot::AddNextAutoIdleSequence()
+{
+    static FName NAME_LookDown(TEXT("LookDown"), FNAME_Intrinsic);
+    static FName NAME_LookUp(TEXT("LookUp"), FNAME_Intrinsic);
+    static FName NAME_LookRight(TEXT("LookRight"), FNAME_Intrinsic);
+    static FName NAME_LookLeft(TEXT("LookLeft"), FNAME_Intrinsic);
+    static FName NAME_LookDownRelax(TEXT("LookDownRelax"), FNAME_Intrinsic);
+    static FName NAME_LookUpRelax(TEXT("LookUpRelax"), FNAME_Intrinsic);
+    static FName NAME_LookRightRelax(TEXT("LookRightRelax"), FNAME_Intrinsic);
+    static FName NAME_LookLeftRelax(TEXT("LookLeftRelax"), FNAME_Intrinsic);
+    static FName NAME_RelaxBreatheIdle(TEXT("RelaxBreatheIdle"), FNAME_Intrinsic);
+    static FName NAME_WoundedBreatheIdle(TEXT("WoundedBreatheIdle"), FNAME_Intrinsic);
+    const UBOOL bWounded = Pawn && Pawn->UseWoundedAnims();
+    if (Pawn->bIsCrouched)
+        return;
+    // 3 and 4 are the squad's left and right sides, 5 anywhere else.
+    INT Side = 5;
+    if (Pawn->Squad)
+    {
+        const INT Role = Pawn->Squad->GetMovementRole(Pawn);
+        if (Role == 4)
+            Side = 4;
+        else if (Role == 5)
+            Side = 3;
+    }
+    FName Sequence = NAME_None;
+    UBOOL bOnSpine = 1;
+    switch (Pawn->CurrentIdleState)
+    {
+    case 1:
+    {
+        NextIdleGestureTime = appRand() * (1.f / 32767.f) * 6.f + Level->TimeSeconds + 5.f;
+        if (bWounded)
+        {
+            Sequence = NAME_WoundedBreatheIdle;
+            bOnSpine = 0;
+            break;
+        }
+        const FLOAT R = appRand() * (1.f / 32767.f);
+        if (Side == 5)
+        {
+            if (R > 0.8f)
+                Sequence = NAME_LookRightRelax;
+            else if (R > 0.6f)
+                Sequence = NAME_LookLeftRelax;
+            else if (0.05f > R)
+                Sequence = NAME_LookDownRelax;
+            else if (0.15f > R)
+                Sequence = NAME_LookUpRelax;
+            else
+                Sequence = NAME_RelaxBreatheIdle;
+        }
+        else if (R > 0.9f)
+            Sequence = NAME_LookDownRelax;
+        else if (0.3f > R)
+            Sequence = Side == 3 ? NAME_LookLeftRelax : NAME_LookRightRelax;
+        else if (0.8f > R)
+            Sequence = NAME_RelaxBreatheIdle;
+        else
+            Sequence = NAME_LookUpRelax;
+        if (Sequence == NAME_RelaxBreatheIdle)
+            bOnSpine = 0;
+        break;
+    }
+    case 2:
+    {
+        NextIdleGestureTime = (appRand() * (1.f / 32767.f) + 1.f) * 6.f + Level->TimeSeconds;
+        if (bWounded)
+            return;
+        const FLOAT R = appRand() * (1.f / 32767.f);
+        if (Side == 5)
+        {
+            if (R > 0.9f)
+                Sequence = NAME_LookDown;
+            else if (0.3f > R)
+                Sequence = NAME_LookLeft;
+            else if (0.6f > R)
+                Sequence = NAME_LookRight;
+            else
+                Sequence = NAME_LookUp;
+        }
+        else if (0.7f > R)
+            Sequence = Side == 3 ? NAME_LookLeft : NAME_LookRight;
+        else if (0.9f > R)
+            Sequence = NAME_LookUp;
+        else
+            Sequence = NAME_LookDown;
+        break;
+    }
+    case 9:
+    {
+        NextIdleGestureTime = appRand() * (1.f / 32767.f) * 8.f + Level->TimeSeconds + 10.f;
+        SetFocus(Pawn);
+        const INT Dir = DoCornerStep(7, GestureGoals);
+        if (Dir == 3 || Dir == 4)
+        {
+            GestureGoals->AddGoal(new(GetOuter()) UGOAL_Sleep(2.5f));
+            DoCornerReturn(Dir, GestureGoals);
+        }
+        return;
+    }
+    default:
+        return;
+    }
+    GestureGoals->AddGoal(new(GetOuter()) UGOAL_PlayAnim(Sequence, bOnSpine ? FName(TEXT("spine1"), FNAME_Intrinsic) : FName(NAME_None), 0, 1e10f, 0, bOnSpine ? 3 : 0));
+}
+
+// 0x0020e164
+void ACTBot::UpdateGestures(FLOAT DeltaSeconds)
+{
+    static FName NAME_ImmobileBreatheIdle(TEXT("ImmobileBreatheIdle"), FNAME_Intrinsic);
+    if (!GestureGoals)
+        return;
+    if (GestureGoals->Head)
+    {
+        GestureGoals->UpdateSubgoals(DeltaSeconds);
+        return;
+    }
+    if (bFire)
+        return;
+    if (bLookDirectorEnabled && GetLookDirectorGestures())
+        return;
+    if (NextIdleGestureTime > Level->TimeSeconds)
+        return;
+    switch (GestureSuite)
+    {
+    case 1:
+        CurrentState->UpdateGestures(DeltaSeconds);
+        break;
+    case 2:
+        AddNextAutoIdleSequence();
+        break;
+    case 3:
+        GestureGoals->AddGoal(new(GetOuter()) UGOAL_PlaySound(0x23, 12.f, 0));
+        GestureGoals->AddGoal(new(GetOuter()) UGOAL_PlayAnim(NAME_ImmobileBreatheIdle, NAME_None, 0, 1e10f, 0, 3));
+        NextIdleGestureTime = (appRand() * (1.f / 32767.f) + 1.f) * 4.f + Level->TimeSeconds;
+        break;
+    }
+}
+
+// 0x0020fb6b
+void ACTBot::Update(FLOAT DeltaSeconds)
+{
+    if (!Pawn || Pawn->eventIsDeadOrIncapacitated() || bDeleteMe)
+    {
+        if (CurrentState)
+        {
+            PostDiedOrIncapacitatedCleanup();
+            GestureSuite = 3;
+            return;
+        }
+        if (!Pawn)
+            return;
+        if (Pawn->bIncapacitatedOnTurret && ReflexGoals->Head)
+        {
+            ReflexGoals->UpdateSubgoals(DeltaSeconds);
+            bWasProcessingReflexes = 1;
+            return;
+        }
+        if (Pawn->IsIncapacitated())
+            UpdateGestures(DeltaSeconds);
+        return;
+    }
+    NextDecisionTime -= DeltaSeconds;
+    if (ReflexGoals->Head)
+    {
+        ReflexGoals->UpdateSubgoals(DeltaSeconds);
+        bWasProcessingReflexes = 1;
+        return;
+    }
+    if (bWasProcessingReflexes)
+    {
+        if (CurrentState)
+            CurrentState->OnResume();
+        bWasProcessingReflexes = 0;
+    }
+    if (!CurrentState || (0.f > NextDecisionTime && !ExecutingCriticalGoal && CurrentState->CanShutdown()))
+    {
+        DecideNextState();
+        NextDecisionTime = (appRand() * (0.4f / 32767.f) + 0.8f) * DecisionInterval;
+    }
+    else if (StateWasForced && (UnprocessedStimuli.Num() >= 10 || Level->TimeSeconds - TimeOfLastStimulus > 2.f))
+        ClearUnprocessedStimuli();
+    if (!CurrentState && NextState)
+    {
+        StateChanged();
+        CurrentState = NextState;
+        Phase = 1;
+    }
+    if (CurrentState)
+    {
+        if (Phase == 1 && CurrentState->OnActivate())
+        {
+            if (Pawn->Squad)
+                Pawn->Squad->UpdateSquadActionInfo(Pawn);
+            Phase = 2;
+        }
+        if (Phase == 2)
+            CurrentState->Update(DeltaSeconds);
+        else if (Phase == 3 && CurrentState->OnShutdown())
+        {
+            Phase = 0;
+            StateChanged();
+            CurrentState = NextState;
+            Phase = 1;
+            if (!ReflexGoals->Head && CurrentState->OnActivate())
+            {
+                if (Pawn->Squad)
+                    Pawn->Squad->UpdateSquadActionInfo(Pawn);
+                Phase = 2;
+            }
+        }
+    }
+    if (bBotCombatEnabled)
+        UpdateCombat(DeltaSeconds);
+    if (bWantsToFire)
+        UpdateGunSafety(DeltaSeconds);
+    UpdateGestures(DeltaSeconds);
+}
+
+// 0x002100ea
+void ACTBot::TickAuthoritative(FLOAT DeltaSeconds)
+{
+    Update(DeltaSeconds);
+    AActor::TickAuthoritative(DeltaSeconds);
+}
+
+// 0x0020f536
+void ACTBot::Destroy()
+{
+    if (!GExitPurge)
+        PostDiedOrIncapacitatedCleanup();
+    SetEnemy(nullptr);
+    CurrentState = nullptr;
+    NextState = nullptr;
+    delete Situation;
+    Situation = nullptr;
+    delete MainGoals;
+    MainGoals = nullptr;
+    delete ScriptedGoals;
+    ScriptedGoals = nullptr;
+    delete SquadGoals;
+    SquadGoals = nullptr;
+    delete ReflexGoals;
+    ReflexGoals = nullptr;
+    delete GestureGoals;
+    GestureGoals = nullptr;
+    for (INT i = 0; i < States.Num(); i++)
+    {
+        UStateObject* State = States[i];
+        States[i] = nullptr;
+        delete State;
+    }
+    ClearUnprocessedStimuli();
+    if (StrongestStimulus && --StrongestStimulus->RefCount < 1)
+        delete StrongestStimulus;
+    StrongestStimulus = nullptr;
+    States.Empty();
+    // faithful: goes straight to UObject's, past AActor's.
+    UObject::Destroy();
+}
+
+// 0x0020e959
+void ACTBot::DebugOutputSelf(FOutputDevice& Ar)
+{
+    UObject::DebugOutputSelf(Ar);
+    if (Enemy)
+        Ar.Logf(TEXT("Enemy: %s\n"), Enemy->GetName());
+    else
+        Ar.Logf(TEXT("Enemy: NULL\n"));
+    Ar.Logf(TEXT("Wants to Fire: %d  Firing: %d\n"), (INT)bWantsToFire, (INT)bFire);
+    if (Target)
+        Ar.Logf(TEXT("Target: %s\n"), Target->GetName());
+    else
+        Ar.Logf(TEXT("Target: NULL\n"));
+    if (Focus == Pawn)
+        Ar.Logf(TEXT("Focus: Self\n"));
+    else if (Focus)
+        Ar.Logf(TEXT("Focus: %s\n"), Focus->GetClass()->GetName());
+    else
+        Ar.Logf(TEXT("Focus: NULL\n"));
+    const FLOAT AnalogSpeed = Pawn->bUseAnalogSpeed ? Pawn->AnalogSpeed : 0.f;
+    Ar.Logf(TEXT("Speed: %.2f\t Analog Speed: %.2f\t Acceleration: %.2f,%.2f,%.2f\n"), (DOUBLE)Pawn->Velocity.Size(), (DOUBLE)AnalogSpeed,
+        (DOUBLE)Pawn->Acceleration.X, (DOUBLE)Pawn->Acceleration.Y, (DOUBLE)Pawn->Acceleration.Z);
+    Ar.Logf(TEXT("MoveTarget: %s MoveTimer: %.2f\n"), MoveTarget ? MoveTarget->GetName() : TEXT("NULL"), (DOUBLE)MoveTimer);
+    if (ReflexGoals && ReflexGoals->Head)
+    {
+        Ar.Logf(TEXT("Reflex Goals:\n"));
+        ReflexGoals->DebugOutput(Ar);
+    }
+    if (CurrentState)
+    {
+        Ar.Logf(TEXT("Utility: %f\n"), (DOUBLE)BestUtility);
+        CurrentState->DebugOutput(Ar);
+    }
+}
+
+// 0x00207533
+void ACTBot::FixupSubObjectPointers()
+{
+    if (Situation)
+        Situation->GetClass()->CleanupDestroyed(reinterpret_cast<BYTE*>(Situation));
+    for (INT i = 0; i < States.Num(); i++)
+        States[i]->FixupSubObjectPointers();
+    for (INT i = 0; i < UnprocessedStimuli.Num(); i++)
+        UnprocessedStimuli[i]->GetClass()->CleanupDestroyed(reinterpret_cast<BYTE*>(UnprocessedStimuli[i]));
+    if (StrongestStimulus)
+        StrongestStimulus->GetClass()->CleanupDestroyed(reinterpret_cast<BYTE*>(StrongestStimulus));
+    if (MainGoals)
+        MainGoals->FixupSubObjectPointers();
+    if (ScriptedGoals)
+        ScriptedGoals->FixupSubObjectPointers();
+    if (SquadGoals)
+        SquadGoals->FixupSubObjectPointers();
+    if (ReflexGoals)
+        ReflexGoals->FixupSubObjectPointers();
+    if (GestureGoals)
+        GestureGoals->FixupSubObjectPointers();
+}
+
+// 0x00207de3
+void ACTBot::WeaponFired()
+{
+    if (bCheckFavoriteWeapon && ReservedNode && Pawn->Weapon)
+    {
+        if (Pawn->Weapon->InventoryGroup == 2)
+            ReservedNode->bSniperUsed = 1;
+        else if (Pawn->Weapon->InventoryGroup == 3)
+            ReservedNode->bAntiArmorUsed = 1;
+        bCheckFavoriteWeapon = 0;
+    }
+    if (ShotCounter > 0 && --ShotCounter == 0)
+        Pawn->Weapon->eventServerStopFire();
+}
+
+// 0x00207ff8
+void ACTBot::DebugDraw(FLineBatcher& Batcher)
+{
+    const FColor Magenta{ 0xff, 0x00, 0xff, 0xff };
+    const FColor Green{ 0x00, 0xff, 0x00, 0xff };
+    if (Pawn && Pawn->Weapon)
+    {
+        const FVector Start = GetWeaponStart();
+        if (AllyInWay && Enemy)
+        {
+            const FVector Dir = Enemy->Location + FVector(0.f, 0.f, Enemy->CollisionHeight) - Start;
+            CTGame::BatcherAddCylinder(Batcher, Start, Dir, Magenta, AllyInWayRadius, Dir.Size(), 8);
+            CTGame::BatcherAddLine(Batcher, AllyInWay->Location, Start, Magenta);
+        }
+        else if (Enemy)
+            CTGame::BatcherAddLine(Batcher, Enemy->Location, Start, Green);
+    }
+    if (CurrentState)
+        CurrentState->DebugDraw(Batcher);
+}
+
+// 0x0020768f
+UBOOL ACTBot::ScriptedGoalsFinished()
+{
+    return !ScriptedGoals || !ScriptedGoals->Head;
+}
+
+// 0x00207a33
+FVector ACTBot::GetOffsetLocation(const AActor* Target) const
+{
+    FLOAT Offset = Target->CollisionRadius - Pawn->CollisionRadius;
+    if (60.f <= Offset)
+        Offset = 60.f;
+    return Target->Location + Pawn->MovementOffsetDir * Offset;
 }

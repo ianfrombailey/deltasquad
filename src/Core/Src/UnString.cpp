@@ -467,6 +467,24 @@ UBOOL Parse(const TCHAR* Stream, const TCHAR* Match, INT& Value)
     return 1;
 }
 
+UBOOL Parse(const TCHAR* Stream, const TCHAR* Match, FName& Name)
+{
+    TCHAR Temp[64];
+    if (!Parse(Stream, Match, Temp, ARRAY_COUNT(Temp)))
+        return 0;
+    Name = FName(Temp);
+    return 1;
+}
+
+UBOOL ParseBool(const TCHAR* Stream, const TCHAR* Match, UBOOL& Value)
+{
+    TCHAR Temp[16];
+    if (!Parse(Stream, Match, Temp, ARRAY_COUNT(Temp)))
+        return 0;
+    Value = !appStricmp(Temp, TEXT("On")) || !appStricmp(Temp, TEXT("True")) || !appStricmp(Temp, GTrue) || !appStricmp(Temp, TEXT("1"));
+    return 1;
+}
+
 const TCHAR* appSpc(INT Num)
 {
     static TCHAR Spaces[256];

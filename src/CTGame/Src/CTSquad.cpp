@@ -1588,3 +1588,20 @@ ANavigationPoint* ACTSquadNative::FindIdleSpot(ACTBot* Bot)
     AActor* CombatFocus = Bot->PreventTether ? Bot->PreventTether : Bot->Pawn;
     return Bot->FindSquadIdleCombatPoint(CombatFocus->Location, Range);
 }
+
+// 0x00204c4b
+UGoalObject* ACTSquadNative::AddMarkerGoal(APawn* Member, FLOAT Priority, UGoalObject* Goal, ACTMarker* Marker, UBOOL bParallel)
+{
+    ACTBot* Bot = Cast<ACTBot>(Member->Controller);
+    if (!Bot)
+        return nullptr;
+    UStateObject* State = Bot->GetStateObject(UStateMarker::StaticClass(), 1);
+    Goal->TopLevel = 1;
+    Goal->Utility = Priority;
+    State->AddGoal(Goal);
+    if (!bParallel)
+        Marker->MarkerGoals++;
+    AddAssignment(Member, Goal, Marker, UStateMarker::StaticClass(), bParallel);
+    Goal->FailuresLeft = 100000;
+    return Goal;
+}

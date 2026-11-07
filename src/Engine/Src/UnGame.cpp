@@ -659,7 +659,22 @@ ULevel* UGameEngine::LoadMap(const FURL& URL, UPendingLevel* Pending, const TMap
     // the xbox logs its allocator's peak use here; the port's allocator keeps none
     GLog->Logf(TEXT("Pre load memory watermark: %d"), 0);
     if (GLevel)
-        NOT_DECOMPILED(0x0012414d);
+    {
+        if (bAutoSaveStats)
+        {
+            {
+                const FString Label(TEXT("ENDLEVEL"));
+                const FString MapName(GLevel->GetOutermostPackage()->GetName());
+                // GEngineStats.SaveMem(MapName, Label)
+                NOT_DECOMPILED(0x0016bd9d);
+            }
+            const FString Position(TEXT(",,,,"));
+            const FString Label(TEXT("ENDLEVEL"));
+            const FString MapName(GLevel->GetOutermostPackage()->GetName());
+            GStats.SaveStatsToFile(MapName, Label, Position);
+        }
+        GStats.SaveHistoryToFile(FString(GLevel->GetOutermostPackage()->GetName()), FString(TEXT("ENDLEVEL")));
+    }
 
     FFileStats Stats = GFileManager->GetFileStats(1);
     if (Stats.Reads)

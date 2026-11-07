@@ -4,6 +4,19 @@
     FRotator GetFocusRotation();
     // 0x000fdc2b. CT's name.
     virtual UBOOL WantsLedgeCheck();
+    // slot 0x224 (name invented). whether a latent MoveToward may end; only ACTBot says no.
+    virtual UBOOL ScriptedGoalsFinished() { return 1; }
+    // 0x00102a24 (name invented). points the pawn at Target and starts the move timer. CTGame's goals move this way.
+    void MoveToActor(AActor* Target, FLOAT Offset, UBOOL bWalk);
+    // 0x00102751
+    void eventPrepareForMove(ANavigationPoint* Goal, UReachSpec* Path)
+    {
+        if (IsProbing(FName(NAME_PrepareForMove)))
+        {
+            struct { ANavigationPoint* Goal; UReachSpec* Path; } Parms{Goal, Path};
+            ProcessEvent(FindFunctionChecked(FName(NAME_PrepareForMove)), &Parms);
+        }
+    }
     // 0x0003ed42. CT's name. does nothing.
     virtual void AdjustFromWall(const FVector& HitNormal, AActor* HitActor) {}
     // 0x0005ec28. CT's name. does nothing.
@@ -124,3 +137,12 @@
     virtual FVector GetWeaponStart();
     // 0x00101039
     FVector eventGetMuzzleLocation();
+    // 0x00129b6e. a state that doesn't probe NotifyBump skips the call.
+    UBOOL eventNotifyBump(AActor* Other)
+    {
+        if (!IsProbing(FName(NAME_NotifyBump)))
+            return 0;
+        struct { AActor* Other; UBOOL ReturnValue; } Parms{Other, 0};
+        ProcessEvent(FindFunctionChecked(FName(NAME_NotifyBump)), &Parms);
+        return Parms.ReturnValue;
+    }

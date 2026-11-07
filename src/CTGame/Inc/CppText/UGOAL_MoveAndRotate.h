@@ -7,6 +7,14 @@
         bUseRotator = 0;
         bExact = bInExact;
     }
+    // 0x00226deb. turns to the rotation.
+    UGOAL_MoveAndRotate(const FVector& InLocation, const FRotator& InRotation, UBOOL bInExact)
+    {
+        Location = InLocation;
+        Rotation = InRotation;
+        bUseRotator = 1;
+        bExact = bInExact;
+    }
     // 0x00216a38. looks at the point or turns to the rotation while moving.
     void OnActivate() override;
     // 0x0021694a

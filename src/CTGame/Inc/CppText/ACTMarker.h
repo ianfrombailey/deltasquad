@@ -16,3 +16,9 @@
     void UnderwayCallback() override;
     // ASquadMarker slot 0x214, empty here (CT's name). CTMarkers overrides it.
     virtual void ParticipantResume(APawn* Member, UGoalObject* Goal) {}
+    // 0x00225239. CT's name.
+    UGoalObject* AddMarkerGoal(APawn* Member, FLOAT Priority, UGoalObject* Goal);
+    // 0x00227c1b. CT's name.
+    void AddMarkerCue(APawn* Member, BYTE Cue, FLOAT Timeout);
+    // 0x0020230a. CT's name. a pawn's bot also reserves the node.
+    static void SnapActorToNavPt(AActor* Other, ANavigationPoint* Nav);

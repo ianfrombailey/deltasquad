@@ -867,9 +867,11 @@ void AController::execMoveToward(FFrame& Stack, RESULT_DECL)
         GetStateFrame()->LatentAction = EPOLL_MoveToward;
 }
 
-// 0x000ffef6. ends at once: the xbox asks slot 0x224, true in every class.
+// 0x000ffef6
 void AController::execPollMoveToward(FFrame& Stack, RESULT_DECL)
 {
+    if (Pawn && !ScriptedGoalsFinished())
+        return;
     GetStateFrame()->LatentAction = 0;
 }
 IMPLEMENT_FUNCTION(AController, EPOLL_MoveToward, execPollMoveToward)
@@ -1942,6 +1944,29 @@ UReachSpec* ANavigationPoint::GetLinkTowardsObjective()
     return Best;
 }
 
+// 0x000f7107 (name invented). walks random paths for WalkLength and returns where it ends, when that is not this
+// node and at least MinDist away. a node whose paths all lead back to the previous one retries forever, as on the xbox.
+ANavigationPoint* ANavigationPoint::RandomWalk(FLOAT MinDist, FLOAT WalkLength)
+{
+    if (!(WalkLength > 0.f))
+        return nullptr;
+    ANavigationPoint* Nav = this;
+    ANavigationPoint* Prev = nullptr;
+    while (WalkLength > 0.f && Nav && Nav->PathList.Num())
+    {
+        UReachSpec* Spec = Nav->PathList[appRand() % Nav->PathList.Num()];
+        if (Nav->PathList.Num() == 1 || Spec->End != Prev)
+        {
+            WalkLength -= Spec->Distance;
+            Prev = Nav;
+            Nav = Spec->End;
+        }
+    }
+    if (Nav != this && (Location - Nav->Location).SizeSquared() >= MinDist * MinDist)
+        return Nav;
+    return nullptr;
+}
+
 // 0x000f6e40. walks towards the objective for Distance.
 ANavigationPoint* ANavigationPoint::GetNodeCloserToObjective(FLOAT Distance)
 {
@@ -2444,4 +2469,44 @@ void AActor::execRemoveURLOption(FFrame& Stack, RESULT_DECL)
     FURL Parsed(*URL);
     Parsed.RemoveOption(*Option);
     *static_cast<FString*>(Result) = Parsed.String(0);
+}
+
+INT APawn::calcMoveFlags() const
+{
+    return bCanWalk | (bCanFly << 1) | (bCanSwim << 2) | (bCanJump << 3) | (Controller->bCanOpenDoors << 4)
+        | (Controller->bCanDoSpecial << 5) | (bCanClimbLadders << 6) | 256 | (Controller->bIsPlayer << 9) | (bCanPerch << 11);
+}
+
+void AController::MoveToActor(AActor* Target, FLOAT Offset, UBOOL bWalk)
+{
+    Pawn->MaximumDesiredSpeed = 1e10f;
+    Pawn->NextAvoidanceTime = 0.f;
+    if (bWalk != Pawn->bIsWalking)
+        Pawn->eventSetWalking(bWalk);
+    const FVector Dir = Target->Location - Pawn->Location;
+    MoveTarget = Target;
+    if (Target->IsA(APawn::StaticClass()))
+        MoveTimer = 1.2f;
+    else
+        Pawn->setMoveTimer(Dir.Size());
+    Destination = MoveTarget->Location;
+    bAdjusting = 0;
+    bPreparingMove = 0;
+    AdjustLoc = Destination;
+    if (ANavigationPoint* Nav = Cast<ANavigationPoint>(Target))
+    {
+        if (Nav->bSpecialMove)
+            Nav->eventSuggestMovePreparation(Pawn);
+        if (UReachSpec* Link = Pawn->CurrentLink)
+        {
+            const FLOAT Radius = static_cast<FLOAT>(static_cast<INT>(Pawn->CollisionRadius));
+            const FLOAT Height = static_cast<FLOAT>(static_cast<INT>(Pawn->CollisionHeight));
+            const INT MoveFlags = Pawn->calcMoveFlags();
+            if (Link->Start->CollisionRadius < Radius || Link->End->CollisionRadius < Radius
+                || Link->Start->CollisionHeight < Height || Link->End->CollisionHeight < Height
+                || (Link->reachFlags & MoveFlags) != Link->reachFlags)
+                eventPrepareForMove(Nav, Link);
+        }
+    }
+    Pawn->DestinationOffset = Offset;
 }

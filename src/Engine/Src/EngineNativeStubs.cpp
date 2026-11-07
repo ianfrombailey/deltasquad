@@ -3,60 +3,6 @@
 
 #include "EngineClasses.h"
 
-// 0x00110912
-void AActor::execAutonomousPhysics(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x00110912);
-}
-
-// 0x000e8b75
-void AActor::execBoneRefresh(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e8b75);
-}
-
-// 0x000e5a39
-void AActor::execGetAnimParams(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e5a39);
-}
-
-// 0x000e5b62
-void AActor::execAnimIsInGroup(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e5b62);
-}
-
-// 0x000e7f12
-void AActor::execGetSocketBoneName(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e7f12);
-}
-
-// 0x000e0f45
-void AActor::execFindNearestBone(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e0f45);
-}
-
-// 0x000e4c83
-void AActor::execGetRenderBoundingSphere(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e4c83);
-}
-
-// 0x000ea61f
-void AActor::execDrawDebugLine(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000ea61f);
-}
-
-// 0x000e4ebc
-void AActor::execGetCollisionCenter(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e4ebc);
-}
-
 // 0x000e0299
 void AActor::execStopAllMusic(FFrame& Stack, RESULT_DECL)
 {
@@ -91,36 +37,6 @@ void AActor::execStopFeedbackEffect(FFrame& Stack, RESULT_DECL)
 void AActor::execForceFeedbackSupported(FFrame& Stack, RESULT_DECL)
 {
     NOT_DECOMPILED(0x000e9c66);
-}
-
-// 0x000ffdbe
-void AActor::execSuggestFallVelocity(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000ffdbe);
-}
-
-// 0x00104378
-void AActor::execGetMapName(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x00104378);
-}
-
-// 0x001040d8
-void AActor::execGetNextSkin(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x001040d8);
-}
-
-// 0x00103c02
-void AActor::execGetNextInt(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x00103c02);
-}
-
-// 0x00103cf2
-void AActor::execGetNextIntDesc(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x00103cf2);
 }
 
 // 0x001047c1

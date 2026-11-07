@@ -12,7 +12,8 @@ extern FString GInvalidIniDir;
 class FConfigFile : public TMap<FString, FConfigSection>
 {
 public:
-    explicit FConfigFile(UBOOL InUnknown13 = 0);
+    FConfigFile() : FConfigFile(0) {}
+    explicit FConfigFile(UBOOL InUnknown13);
 
     void Read(const TCHAR* Filename);
     // marks the file, its sections and their values unchanged

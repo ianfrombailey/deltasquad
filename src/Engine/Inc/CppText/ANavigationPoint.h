@@ -42,3 +42,4 @@
     UReachSpec* GetLinkTowardsObjective();
     // 0x000f6e40. CT's name.
     ANavigationPoint* GetNodeCloserToObjective(FLOAT Distance);
+    ANavigationPoint* RandomWalk(FLOAT MinDist, FLOAT WalkLength);

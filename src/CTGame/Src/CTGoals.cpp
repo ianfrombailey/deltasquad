@@ -183,6 +183,470 @@ BYTE UGOAL_Follow::PreUpdate(FLOAT DeltaTime)
     return GS_InProgress;
 }
 
+void UGOAL_LaunchMissiles::OnActivate()
+{
+    Bot->StartLaunchMissiles();
+}
+
+BYTE UGOAL_LaunchMissiles::UpdateSelf(FLOAT DeltaTime)
+{
+    if (Bot->Enemy && Bot->Pawn)
+    {
+        APawn* P = Bot->Pawn;
+        const FRotator Aim = (Bot->Enemy->Location - P->Location).Rotation();
+        const FVector Dir = P->Rotation.Vector();
+        // one missile leaves on each side, up and at 500. a failed spawn is not tested.
+        for (FLOAT Up = 1.f; Up >= -1.f; Up -= 2.f)
+        {
+            UClass* Class = static_cast<AWeapon*>(P->CurrentGrenade)->AmmoType->ProjectileClass;
+            AProjectile* Missile = static_cast<AProjectile*>(Bot->XLevel->SpawnActor(Class, NAME_None, P->Location, Aim, nullptr, 0, 0, P, P));
+            Missile->DesiredRotation = Aim;
+            Missile->Velocity = Dir ^ FVector(0.f, 0.f, Up);
+            Missile->Velocity.Z += 2.f;
+            Missile->Velocity = Missile->Velocity * 500.f;
+            Missile->Target = Bot->Enemy;
+        }
+    }
+    return GS_Success;
+}
+
+void ACTBot::StartLaunchMissiles()
+{
+    Pawn->PlayOwnedCue(0x14, 5.f);
+    ReflexGoals->AddGoal(new(GetOuter()) UGOAL_PlayAnim(NAME_ThrowGrenade, NAME_None, 0, 1e10f, 0, 3));
+    NextGrenadeTime = Level->TimeSeconds + MinGrenadeTime;
+}
+
+void UGOAL_FinishingMove::Deactivate()
+{
+    Bot->bGodMode = bWasGodMode;
+    Bot->ExecutingCriticalGoal = 0;
+    if (!ExecutedMove || !Bot)
+        return;
+    APawn* P = Bot->Pawn;
+    if (!P || Bot->bDeleteMe || P->bDeleteMe || !(P->Health > 0.f))
+        return;
+
+    const FVector Down(P->Location.X, P->Location.Y, P->Location.Z - P->CollisionHeight * 1.5f);
+    FCheckResult Hit;
+    Bot->XLevel->SingleLineCheck(Hit, P, Down, P->Location, 0x86, FVector(0.f, 0.f, 0.f));
+    if (Hit.Actor)
+    {
+        FVector Spot = Hit.Location;
+        Spot.Z += P->CollisionHeight;
+        if (Bot->XLevel->FindSpot(FVector(P->CollisionRadius, P->CollisionRadius, P->CollisionHeight), Spot))
+        {
+            P->SetLocation(Spot, 0);
+            return;
+        }
+    }
+    P->SetLocation(StartPos, 0);
+}
+
+void UGOAL_FinishingMove::OnActivate()
+{
+    ExecutedMove = 0;
+    APawn* Victim = Target && Target->IsA(APawn::StaticClass()) ? Target : nullptr;
+    bWasGodMode = Bot->bGodMode;
+    if (!TryFinishingMove(Victim))
+    {
+        AddGoal(new(GetOuter()) UGOAL_TurnTo(Victim, 1));
+        AddGoal(new(GetOuter()) UGOAL_PlayAnim(NAME_MeleeAttack, NAME_None, 0, 1e10f, 0, 3));
+    }
+}
+
+UBOOL UGOAL_FinishingMove::TryFinishingMove(APawn* Victim)
+{
+    if (!Victim || Victim->bDeleteMe || !(Victim->Health > 0.f) || Victim->Physics != 1)
+        return 0;
+    AController* VictimController = Victim->Controller;
+    if (!VictimController || VictimController->bDeleteMe || VictimController->bGodMode
+        || VictimController->IsA(APlayerController::StaticClass()))
+        return 0;
+    // the Xbox reads the goal lists of any controller that is not a player's.
+    ACTBot* VictimBot = static_cast<ACTBot*>(VictimController);
+    if (!VictimBot->ReflexGoals || VictimBot->ReflexGoals->Head)
+        return 0;
+
+    APawn* P = Bot->Pawn;
+    FVector VictimFeet = Victim->Location;
+    VictimFeet.Z -= Victim->CollisionHeight;
+    const FVector MyFeet(P->Location.X, P->Location.Y, P->Location.Z - P->CollisionHeight);
+    const FLOAT HeightDiff = MyFeet.Z - VictimFeet.Z;
+    if (!(25.f >= Abs(HeightDiff)))
+        return 0;
+
+    // which side of the victim the pawn stands on: 3 and 4 along its Y axis, 5 and 6 along its X axis.
+    const FVector Local = Victim->WorldToLocal().TransformFVector(P->Location);
+    const FMatrix Facing = FRotationTranslationMatrix(Victim->Rotation, FVector(0.f, 0.f, 0.f));
+    BYTE Side;
+    FVector Axis;
+    if (Abs(Local.X) > Abs(Local.Y))
+    {
+        Side = Local.X > 0.f ? 5 : 6;
+        Axis = FVector(Facing.M[0][0], Facing.M[0][1], Facing.M[0][2]);
+    }
+    else
+    {
+        Side = Local.Y > 0.f ? 4 : 3;
+        Axis = FVector(Facing.M[1][0], Facing.M[1][1], Facing.M[1][2]);
+    }
+    if (Side == 4 || Side == 5)
+        Axis = Axis * -1.f;
+
+    const FFinishingMove* Move = nullptr;
+    for (INT i = 0; i < Victim->FinishingMoves.Num() && !Move; i++)
+    {
+        if (Victim->FinishingMoves[i].DirectionFromEnemy != Side)
+            continue;
+        for (UClass* Class = P->GetClass(); Class; Class = Class->GetSuperClass())
+        {
+            if (Class->GetFName() == Victim->FinishingMoves[i].EnemyClass)
+            {
+                Move = &Victim->FinishingMoves[i];
+                break;
+            }
+        }
+    }
+    if (!Move)
+        return 0;
+    if (!P->Mesh->GetAnimNamed(Move->Animation, 1) || !Victim->Mesh->GetAnimNamed(Move->Animation, 1))
+        return 0;
+
+    FVector Spot = VictimFeet + Facing.TransformNormal(Move->OffsetFromEnemy);
+    Spot.Z += P->CollisionHeight;
+    if ((MyFeet - VictimFeet).SizeSquared() > (Move->OffsetFromEnemy | Move->OffsetFromEnemy) * 2.f)
+        return 0;
+    if (!Bot->XLevel->FindSpot(FVector(P->CollisionRadius, P->CollisionRadius, P->CollisionHeight), Spot))
+        return 0;
+    if (!Bot->IsClearTo(Victim->Location, 1, 1, FVector(0.f, 0.f, 0.f), Victim))
+        return 0;
+
+    Victim->SetCollision(0, 0, 0);
+    if (Victim->Weapon)
+        Victim->Weapon->eventServerStopFire();
+    Victim->Velocity = FVector(0.f, 0.f, 0.f);
+    Victim->Acceleration = FVector(0.f, 0.f, 0.f);
+    VictimBot->Tag = NAME_None;
+    Victim->Tag = VictimBot->Tag;
+    VictimBot->MainGoals->Clear();
+    VictimBot->ReflexGoals->Clear();
+    VictimBot->ScriptedGoals->Clear();
+    static FName NAME_BotAI(TEXT("BotAI"), FNAME_Intrinsic);
+    VictimBot->GotoState(NAME_BotAI);
+
+    // stops whatever plays on channel 3, then on the fire channel.
+    FPlayAnim Stop;
+    Stop.Channel = 3;
+    Stop.BlendAlpha = 1.f;
+    Stop.BlendRate = 0.f;
+    Stop.Rate = 1.f;
+    Stop.Frame = -1.f;
+    Victim->PlayAnim(Stop);
+    Stop.Bone = NAME_Fire;
+    Victim->PlayAnim(Stop);
+
+    VictimBot->ReflexGoals->AddGoal(new(GetOuter()) UGOAL_PlayAnim(Move->Animation, NAME_None, 0, 1e10f, 1, 0));
+    VictimBot->bControlAnimations = 1;
+    VictimBot->CanDodgeNow = 0;
+    VictimBot->ExecutingCriticalGoal = 1;
+    VictimBot->Pawn->bPerceivedAsThreat = 0;
+
+    StartPos = P->Location;
+    Bot->bGodMode = 1;
+    FRotator Turn = Axis.Rotation();
+    Turn.Pitch = 0;
+    Turn.Roll = 0;
+    Bot->StopShooting();
+    Bot->FullStop();
+    P->SetRotation(Turn);
+    P->SetLocation(Spot, 0);
+    AddGoal(new(GetOuter()) UGOAL_PlayAnim(Move->Animation, NAME_None, 0, 1e10f, 0, 3));
+    Bot->ExecutingCriticalGoal = 1;
+    Bot->CanDodgeNow = 0;
+    ExecutedMove = 1;
+    return 1;
+}
+
+static void RestoreDefaultCollision(APawn* P)
+{
+    const AActor* Default = static_cast<AActor*>(P->GetClass()->GetDefaultObject());
+    P->SetCollision(Default->bCollideActors, Default->bBlockActors, Default->bBlockPlayers);
+}
+
+// the pawn stands level again.
+static void LevelPawnRotation(APawn* P)
+{
+    FRotator Level = P->Rotation;
+    Level.Pitch = 0;
+    Level.Roll = 0;
+    P->SetRotation(Level);
+}
+
+void UGOAL_JumpTo::OnActivate()
+{
+    APawn* P = Bot->Pawn;
+    FLOAT Tolerance = P->CollisionRadius;
+    if (Goal)
+    {
+        Destination = Goal->Location;
+        if (Goal->IsA(APawn::StaticClass()))
+            Tolerance = (P->CollisionRadius + Goal->CollisionRadius) * 1.2f;
+    }
+    ToleranceSquared = Tolerance * Tolerance;
+    Bot->FullStop();
+
+    const UBOOL bToPerch = Goal && Goal->IsA(APerch::StaticClass());
+    FPhysicsData Data;
+    Data.Physics = 2;
+    Data.IdleState = 2;
+    if (P->CurrentIdleState == 4)
+    {
+        Data.Velocity = FVector(0.f, 0.f, 0.f);
+        AddGoal(new(GetOuter()) UGOAL_PlayAnim(NAME_CeilingDetach, NAME_None, 0, 1e10f, 0, 3));
+    }
+    else if (P->CurrentIdleState == 5)
+    {
+        const FVector Root = P->GetAnimRootTranslation(NAME_WallDetach);
+        const FVector Offset = FRotationTranslationMatrix(P->Rotation, FVector(0.f, 0.f, 0.f)).TransformNormal(Root);
+        Data.Velocity = P->CalcTrajectoryVelocity(P->Location + Offset, Destination, P->AirSpeed, bToPerch);
+        AddGoal(new(GetOuter()) UGOAL_PlayAnim(NAME_WallDetach, NAME_None, 0, 1e10f, 0, 3));
+    }
+    else
+    {
+        const FVector Dir = FVector(Destination.X - P->Location.X, Destination.Y - P->Location.Y, 0.f).SafeNormal();
+        const FVector Up(0.f, 0.f, 1.f);
+        const FVector Side = Up ^ Dir;
+        const FVector Root = P->GetAnimRootTranslation(NAME_TakeOff);
+        const FVector Start = P->Location + Dir * Root.X + Side * Root.Y + Up * Root.Z;
+        Data.Velocity = P->CalcTrajectoryVelocity(Start, Destination, P->AirSpeed, bToPerch);
+        AddGoal(new(GetOuter()) UGOAL_TurnTo(Destination, 1));
+        AddGoal(new(GetOuter()) UGOAL_PlayAnim(NAME_TakeOff, NAME_None, 0, 1e10f, 0, 3));
+    }
+    // flags 1, 4 and 0x10: physics, idle state and velocity.
+    AddGoal(new(GetOuter()) UGOAL_ChangePhysics(0x15, Data));
+    if (bToPerch)
+        Bot->ReserveNode(static_cast<ANavigationPoint*>(Goal));
+}
+
+BYTE UGOAL_JumpTo::PreUpdate(FLOAT DeltaTime)
+{
+    APawn* P = Bot->Pawn;
+    const UBOOL bToPerch = Goal && Goal->IsA(APerch::StaticClass());
+    if (P->Physics == 2)
+    {
+        if (!StartedJump)
+        {
+            if (bToPerch || (Goal && Goal->IsA(AJumpDest::StaticClass())))
+                P->SetCollision(1, 0, 0);
+            else
+                RestoreDefaultCollision(P);
+        }
+        StartedJump = 1;
+
+        FRotator Want = P->Rotation;
+        if (bToPerch)
+        {
+            Want = Goal->Rotation;
+        }
+        else
+        {
+            Want = FVector(Destination.X - P->Location.X, Destination.Y - P->Location.Y, 0.f).Rotation();
+            Want.Roll = 0;
+        }
+        if (Want != P->Rotation)
+        {
+            // each axis takes the short way round, at most RotationRate.
+            const FRotator Limit = P->RotationRate * DeltaTime;
+            const INT Pitch = Clamp<INT>((SWORD)(Want.Pitch - P->Rotation.Pitch), -Limit.Pitch, Limit.Pitch);
+            const INT Yaw = Clamp<INT>((SWORD)(Want.Yaw - P->Rotation.Yaw), -Limit.Yaw, Limit.Yaw);
+            const INT Roll = Clamp<INT>((SWORD)(Want.Roll - P->Rotation.Roll), -Limit.Roll, Limit.Roll);
+            P->SetRotation(P->Rotation + FRotator(Pitch, Yaw, Roll));
+        }
+    }
+
+    const FLOAT DistSq = (Destination - P->Location).SizeSquared();
+    const UBOOL bNear = ToleranceSquared > DistSq;
+    const UBOOL bLanded = StartedJump && P->Physics == 1 && bNear && !bToPerch;
+    const UBOOL bReachedPerch = bToPerch && bNear;
+    if (!CompletedJump && (bLanded || bReachedPerch))
+    {
+        if (bToPerch)
+        {
+            FPhysicsData Data;
+            Data.Physics = 0xc;
+            AddGoal(new(GetOuter()) UGOAL_ChangePhysics(1, Data));
+            const UBOOL bCeiling = static_cast<APerch*>(Goal)->bCeiling;
+            AddGoal(new(GetOuter()) UGOAL_PlayAnim(bCeiling ? NAME_CeilingAttach : NAME_WallAttach, NAME_None, 0, 1e10f, 0, 3));
+            Bot->SetPawnIdle(bCeiling ? 4 : 5);
+            Bot->SetFocus(P);
+            P->SetAnchor(static_cast<ANavigationPoint*>(Goal));
+        }
+        else
+        {
+            LevelPawnRotation(P);
+            AddGoal(new(GetOuter()) UGOAL_PlayAnim(NAME_Land, NAME_None, 0, 1e10f, 0, 3));
+            Bot->SetPawnIdle(2);
+            Bot->ReserveNode(nullptr);
+        }
+        Bot->FullStop();
+        CompletedJump = 1;
+        RestoreDefaultCollision(P);
+    }
+
+    // landed short of the goal.
+    if (StartedJump && !CompletedJump && P->Physics == 1 && DistSq > ToleranceSquared)
+    {
+        LevelPawnRotation(P);
+        Bot->FullStop();
+        Bot->ReserveNode(nullptr);
+        Bot->SetPawnIdle(2);
+        RestoreDefaultCollision(P);
+        return GS_PlanFailure;
+    }
+    return GS_InProgress;
+}
+
+BYTE UGOAL_Follow::UpdateSelf(FLOAT DeltaTime)
+{
+    APawn* P = Bot->Pawn;
+    FVector Loc = FollowTarget->Location;
+    const FVector Dir = GetFollowDirection(Loc);
+
+    // lead a moving target by the time to its closest point to the pawn, within a quarter to five seconds.
+    const FVector TargetVel = FollowTarget->Velocity;
+    const FLOAT VelSq = TargetVel | TargetVel;
+    const FLOAT Lead = VelSq == 0.f ? 1e10f : -(((Loc - P->Location) | TargetVel) / VelSq);
+    Loc = Loc + TargetVel * (0.25f > Lead ? 0.25f : (5.f > Lead ? Lead : 5.f));
+    Bot->FinalDestination = Loc;
+
+    const FLOAT Dist = (P->Location - Loc).Size();
+    ANavigationPoint* Anchor = P->GetAnchor();
+    if (Bot->ReservedNode && Bot->ReservedNode != Anchor)
+        Bot->ReserveNode(nullptr);
+
+    const UBOOL bMove = Formation
+        || (Anchor && (Anchor->IsA(AJumpDest::StaticClass()) || Anchor->IsA(APerch::StaticClass())))
+        || Dist > MaximumDistance
+        || (!P->Velocity.IsZero() && Dist > MinimumDistance)
+        || (SucceedOnApproach && Dist >= MinimumDistance);
+
+    if (bMove)
+    {
+        const FLOAT Moved = (P->Location - PreviousLocation).Size();
+        if (10.f > Moved / DeltaTime)
+            StuckTime += DeltaTime;
+        else
+            StuckTime = 0.f;
+        PreviousLocation = P->Location;
+
+        ANavigationPoint* GoalAnchor = GetFollowAnchor();
+        if (Anchor && GoalAnchor && Anchor != GoalAnchor && P->CollisionRadius > GoalAnchor->CollisionRadius)
+            GoalAnchor = Bot->Level->GetReachableNeighbor(Anchor, GoalAnchor, P);
+
+        const UBOOL bTryDirect = (Formation ? 512.f > Dist : Anchor == GoalAnchor) || P->Physics == 4;
+        if (bTryDirect && Bot->Level->TimeSeconds >= LastCanMoveToCheck + 0.5f)
+        {
+            LastCanMoveToCheck = Bot->Level->TimeSeconds;
+            bCanMoveDirect = Bot->CanMoveTo(Loc, FollowTarget) ? 1 : 0;
+        }
+        if (!(bTryDirect && bCanMoveDirect))
+        {
+            bFollowAnchor = GoalAnchor != nullptr;
+            bAnchor = Anchor != nullptr;
+            if (!Anchor || !GoalAnchor || !Bot->Level->Reachable(Anchor, GoalAnchor, P, 0))
+            {
+                if (SucceedOnApproach)
+                    return GS_PlanFailure;
+                bNoPath = 1;
+                Bot->Stop();
+                AddGoal(new(GetOuter()) UGOAL_Sleep(2.f));
+                return GS_InProgress;
+            }
+            if (Anchor != GoalAnchor)
+            {
+                TArray<UReachSpec*> Path;
+                const FLOAT Length = P->FindPath(Anchor, GoalAnchor, Path, 0);
+                // a failed search returns below zero.
+                if (!(Length >= 0.f))
+                {
+                    bNoPath = 1;
+                    Bot->Stop();
+                    if (SucceedOnApproach)
+                        return GS_PlanFailure;
+                    AddGoal(new(GetOuter()) UGOAL_Sleep(2.f));
+                    return GS_InProgress;
+                }
+                bNoPath = 0;
+                if (MatchSpeed)
+                {
+                    if (Length > 512.f)
+                        Bot->Run(1);
+                    else
+                        Bot->ComputeDesiredSpeed(Loc - P->Location, 0.f, FollowTarget->Velocity, 0);
+                }
+                ACTBot::GenerateGoalsFromPath(Path, this, Length, Length * (1.f / 3.f));
+                bMovedDirectLastTime = 0;
+                return GS_InProgress;
+            }
+        }
+    }
+
+    if (Formation)
+        Bot->SetFocalPoint(FollowTarget->Location + Dir * 3000.f);
+    else
+        Bot->SetFocus(FollowTarget);
+
+    if (!bMove)
+    {
+        if (!SucceedOnApproach)
+            return GS_InProgress;
+        Bot->FullStop();
+        return GS_Success;
+    }
+
+    if (P->Anchor && P->Anchor->IsA(APerch::StaticClass()) && P->bCanJump)
+    {
+        AddGoal(new(GetOuter()) UGOAL_JumpTo(FollowTarget));
+        return GS_InProgress;
+    }
+
+    if (bCanMoveDirect)
+    {
+        Bot->MoveTarget = FollowTarget;
+        if (MatchSpeed)
+            Bot->ComputeDesiredSpeed(Loc - P->Location, 0.f, FollowTarget->Velocity, 0);
+        Bot->Destination = Loc;
+        const UBOOL bReached = P->moveToward(Loc, nullptr);
+        bMovedDirectLastTime = 1;
+        if (SucceedOnApproach && (bReached || (StuckTime > 1.f && MaximumDistance > Dist)))
+        {
+            Bot->FullStop();
+            return GS_Success;
+        }
+        return GS_InProgress;
+    }
+
+    Bot->Stop();
+    if (SucceedOnApproach && MaximumDistance > Dist)
+    {
+        Bot->FullStop();
+        return GS_Success;
+    }
+    return GS_InProgress;
+}
+
+FLOAT ACTBot::ComputeDesiredSpeed(const FVector& Offset, FLOAT Distance, const FVector& Velocity, UBOOL bAllowNegative)
+{
+    Pawn->bDecelerateOnArrival = 0;
+    const FLOAT Size = Offset.Size();
+    FLOAT Speed = (Velocity | Offset) / Size + (Size - Distance) * 0.75f;
+    if (!bAllowNegative && !(Speed >= 0.f))
+        Speed = 0.f;
+    SetDesiredSpeed(Speed);
+    return Pawn->AnalogSpeed;
+}
+
 FVector UGOAL_SquadFollow::GetFollowOffset()
 {
     return Bot->Pawn->Squad->GetFormationOffset(Bot->Pawn, static_cast<APawn*>(FollowTarget));
@@ -191,6 +655,147 @@ FVector UGOAL_SquadFollow::GetFollowOffset()
 AActor* UGOAL_FollowLink::GetSubject() const
 {
     return Link->End;
+}
+
+void UGOAL_FollowLink::DebugDraw(FLineBatcher& Batcher)
+{
+    const FVector Dir = Destination - Link->Start->Location;
+    CTGame::BatcherAddCylinder(Batcher, Link->Start->Location, Dir, FColor{ 0x00, 0xff, 0x00, 0xff }, Bot->Pawn->CollisionRadius * 0.25f, Dir.Size(), 30);
+}
+
+void UGOAL_FollowLink::Deactivate()
+{
+    if (APawn* P = Bot->Pawn)
+    {
+        if (bCheatedCollision)
+        {
+            P->SetCollision(1, bOldBlockActors, bOldBlockPlayers);
+            const APawn* Default = static_cast<const APawn*>(P->GetClass()->GetDefaultObject());
+            P->SetCollisionSize(P->bIsCrouched ? Default->CrouchRadius : Default->CollisionRadius, P->CollisionHeight);
+            GLog->Logf(TEXT("Returned cheated collision for Pawn %s\n"), P->GetName());
+            bCheatedCollision = 0;
+        }
+        P->CurrentLink = nullptr;
+        P->bDecelerateOnArrival = 0;
+        P->bStopAtLedges = 1;
+    }
+    Bot->MoveTarget = nullptr;
+    UGoalObject::Deactivate();
+}
+
+void UGOAL_FollowLink::OnActivate()
+{
+    APawn* P = Bot->Pawn;
+    ANavigationPoint* End = Link->End;
+    if (P->bMustStopToTurn)
+        AddGoal(new(GetOuter()) UGOAL_TurnTo(End, 1));
+    if (!Bot->bBotCombatEnabled && !P->bIsCrouched && P->bHas180Turns && P->CurrentIdleState != 5 && P->CurrentIdleState != 4 && Bot->Focus == End)
+    {
+        const FRotator ToEnd = (End->Location - P->Location).Rotation();
+        INT Delta = static_cast<SWORD>(ToEnd.Yaw - P->Rotation.Yaw);
+        if (Delta < 0)
+            Delta = -Delta;
+        if (Delta > 0x8012 - static_cast<INT>(P->MaxAimYaw * 145.63556f))
+            AddGoal(new(GetOuter()) UGOAL_TurnTo(End, 0));
+    }
+    if (End)
+    {
+        P->CurrentLink = Link;
+        FVector Dir = End->Location - Link->Start->Location;
+        const FLOAT SizeSq = Dir.SizeSquared();
+        if (SizeSq != 0.f)
+            Dir = Dir * (1.f / appSqrt(SizeSq));
+        P->CurrentLinkDir = Dir;
+        P->AvoidanceDir = Dir;
+        Bot->MoveToActor(End, 0.f, Bot->bShouldWalk || !P->bCanRun);
+        Destination = Bot->GetOffsetLocation(End);
+    }
+    if (Link->bJump || Link->bPerch)
+    {
+        AddGoal(new(GetOuter()) UGOAL_JumpTo(End));
+        Bot->CanDodgeNow = 0;
+    }
+    else if (bLastLink && P->Physics != 4 && Bot->bCanDecelerate)
+        P->bDecelerateOnArrival = 1;
+    const UBOOL bCrossesFire = P->Squad ? P->Squad->LineCrossesMemberFire(P->Location, End->Location, P) : 0;
+    P->bWantsToCrouch = Bot->bShouldCrouch || bCrossesFire || P->CollisionHeight * 2.f > End->CeilingHeight + End->CollisionHeight
+        || (P->GetTeamIndex() == 2 && (End->bSquadShouldCrouch || Link->Start->bSquadShouldCrouch));
+}
+
+BYTE UGOAL_FollowLink::UpdateSelf(FLOAT DeltaTime)
+{
+    APawn* P = Bot->Pawn;
+    if (!Link)
+        return GS_PlanFailure;
+    if (Link->bJump)
+        return GS_Success;
+    ANavigationPoint* End = Link->End;
+    P->bStopAtLedges = !(P->Location.Z - P->CollisionHeight > End->Location.Z - End->CollisionHeight || P->Physics == 4);
+    if (!Bot->MoveTarget)
+    {
+        P->SetAnchor(End);
+        return GS_Success;
+    }
+    if (Bot->bPreparingMove)
+        return GS_InProgress;
+    if (!bLastLink)
+    {
+        const FLOAT Reach = End->CollisionRadius - P->CollisionRadius;
+        if (Reach * Reach > (P->Location - Destination).SizeSquared())
+        {
+            P->SetAnchor(End);
+            return GS_Success;
+        }
+    }
+    if (Bot->bAdjusting)
+    {
+        Bot->bAdjusting = !P->moveToward(Bot->AdjustLoc, Bot->MoveTarget);
+        return GS_InProgress;
+    }
+    Bot->Destination = Destination;
+    if (P->Physics == 4 && Bot->MoveTarget->IsA(APawn::StaticClass()))
+        Bot->Destination.Z += Bot->MoveTarget->CollisionHeight * 0.7f;
+    if (P->moveToward(Bot->Destination, Bot->MoveTarget))
+        return GS_Success;
+    if (0.f > Bot->MoveTimer && P->Physics != 2)
+    {
+        if (P->bOnPathFailNoCollision && !bCheatedCollision && !End->IsA(ADoor::StaticClass()))
+        {
+            P->SetCollisionSize(P->CollisionRadius * 0.5f, P->CollisionHeight);
+            bCheatedCollision = 1;
+            bOldBlockActors = P->bBlockActors;
+            bOldBlockPlayers = P->bBlockPlayers;
+            P->SetCollision(1, 0, 0);
+            P->setMoveTimer((End->Location - P->Location).Size());
+            return GS_InProgress;
+        }
+        if (!P->bOnPathFailTeleport)
+            return GS_ExecutionFailure;
+        FVector Spot = End->Location;
+        if (Bot->XLevel->FindSpot(FVector(P->CollisionRadius, P->CollisionRadius, P->CollisionHeight), Spot))
+        {
+            GLog->Logf(TEXT("Follow link %s failed for Pawn %s, pawn teleported near: %.2f, %.2f, %.2f   at: %.2f, %.2f, %.2f"), Link->GetName(), P->GetName(),
+                (DOUBLE)End->Location.X, (DOUBLE)End->Location.Y, (DOUBLE)End->Location.Z, (DOUBLE)Spot.X, (DOUBLE)Spot.Y, (DOUBLE)Spot.Z);
+            P->SetLocation(Spot, 0);
+        }
+        return GS_InProgress;
+    }
+    if (Bot->MoveTarget && P->Physics == 1)
+    {
+        const FVector Off = P->Location - Bot->Destination;
+        if (P->CollisionRadius * P->CollisionRadius > Off.X * Off.X + Off.Y * Off.Y)
+        {
+            Bot->MoveTimer -= P->AvgPhysicsTime;
+            if (Off.Z > P->CollisionRadius + 70.0)
+            {
+                FCheckResult Hit(1.f);
+                Bot->XLevel->SingleLineCheck(Hit, P, Bot->Destination, P->Location, 0x286, FVector(0.f, 0.f, 0.f));
+                if (1.f > Hit.Time && Hit.Actor != Bot->MoveTarget)
+                    return GS_ExecutionFailure;
+            }
+        }
+    }
+    return GS_InProgress;
 }
 
 // ---------------------------------------------------------------------------------------------- bacta and doors
@@ -327,7 +932,7 @@ UBOOL UGOAL_Goto::Replan()
         PathLength = Bot->GeneratePathingGoals(Anchor, Goal, this, bOverrideBlocked);
         bPathed = PathLength >= 0.f;
     }
-    // PHYS_Flying goes straight without a path
+    // 4 goes straight without a path
     if (!bPathed && Bot->Pawn->Physics != 4)
     {
         Status = GS_PlanFailure;
@@ -409,7 +1014,7 @@ BYTE UGOAL_GotoPointBlind::PreUpdate(FLOAT DeltaTime)
 BYTE UGOAL_GotoPointBlind::UpdateSelf(FLOAT DeltaTime)
 {
     Bot->MoveTimer -= Bot->Pawn->AvgPhysicsTime;
-    // PHYS_Falling keeps going
+    // 2 keeps going
     if (!Bot->Pawn->moveToward(Goal, nullptr) && (Bot->MoveTimer >= 0.f || Bot->Pawn->Physics == 2))
         return GS_InProgress;
     if (StopUponCompletion)
@@ -664,7 +1269,7 @@ BYTE UGOAL_WaitForLanding::UpdateSelf(FLOAT DeltaTime)
 {
     if (!Bot->Pawn)
         return GS_PlanFailure;
-    // PHYS_Falling
+    // 2
     return Bot->Pawn->Physics != 2 ? GS_Success : GS_InProgress;
 }
 

@@ -159,6 +159,94 @@ UBOOL UStateTether::OnShutdown()
 }
 
 // 0x0022357f. the point man follows the tether pawn or goes to the tether target; the others follow the point man.
+UBOOL UStateTether::OnActivate()
+{
+    static FName NAME_GestureSignalRoundUp(TEXT("GestureSignalRoundUp"), FNAME_Intrinsic);
+    static FName NAME_GestureSignalFast(TEXT("GestureSignalFast"), FNAME_Intrinsic);
+    ASquad* Squad = Bot->Pawn->Squad;
+    Bot->GestureGoals->Clear();
+    if (Squad)
+    {
+        const BYTE Role = Squad->GetMovementRole(Bot->Pawn);
+        if (Role == 0 || Role == 1 || Role == 2)
+        {
+            Squad->SquadMembers[Squad->GetMemberIndex(Bot->Pawn)].MovementRole = 1;
+            Squad->AssignMovementRoles(0);
+        }
+        if (Role == 3)
+        {
+            const FLOAT Now = Bot->Level->TimeSeconds;
+            if (1.f > Now - Squad->LastDirectCommandTime && (Squad->StanceType == 1 || Squad->StanceType == 3))
+            {
+                AddGestureGoal(new(GetOuter()) UGOAL_PlayAnim(NAME_GestureSignalRoundUp, FName(NAME_spine1), 0, 1e10f, 0, 3));
+            }
+            else if (Squad->StanceType == 5 && 1.f > Now - Squad->LastSDChangeTime)
+            {
+                Squad->AddVoiceLineWithTimeout(Bot->Pawn, 0x36, nullptr, 1.f, 300.f);
+                AddGestureGoal(new(GetOuter()) UGOAL_PlayAnim(NAME_GestureSignalFast, FName(NAME_spine1), 0, 1e10f, 0, 3));
+            }
+        }
+    }
+    Bot->CanDodgeNow = 1;
+    Bot->SetPawnIdle(2);
+    Bot->Run(1);
+    // faithful: Squad was tested above but not here.
+    Bot->bAutoSelectRunOrWalk = Squad->StanceType != 4;
+    if (Bot->TetherTarget)
+        Bot->EnableBotCombat(1);
+    return 1;
+}
+
+FLOAT UStateTether::EstimateUtility(ACTBot* InBot, const ULocalSituation* Situation)
+{
+    AActor* Target = Bot->TetherTarget;
+    if (!Target)
+        return 0.f;
+    ASquad* Squad = InBot->Pawn->Squad;
+    if (!Squad)
+        return 0.f;
+    UBOOL bFollowing = !Target->Velocity.IsZero();
+    const BYTE Role = Bot->Pawn->Squad->GetMovementRole(Bot->Pawn);
+    if (Role == 1 || Role == 0)
+        return 0.f;
+
+    const FLOAT DistSq = (InBot->Pawn->Location - Target->Location).SizeSquared();
+    const FLOAT Now = InBot->Level->TimeSeconds;
+    if (1.f > Now - Squad->LastSDChangeTime)
+        return Squad->TetherHighPriority;
+
+    if (IsActive() || 1.f > Now - Squad->LastDirectCommandTime)
+    {
+        if (Role != 3 && Goals->Head)
+        {
+            UGoalObject* Head = Goals->Head;
+            UGOAL_Follow* Follow = Head->IsA(UGOAL_Follow::StaticClass()) ? static_cast<UGOAL_Follow*>(Head) : nullptr;
+            APawn* Leader = Bot->Pawn->Squad->GetMember((BYTE)3);
+            if (Leader && Follow)
+            {
+                UStateObject* LeaderState = Follow->NeedsToMove() ? static_cast<ACTBot*>(Leader->Controller)->CurrentState : nullptr;
+                bFollowing = LeaderState && LeaderState->IsA(UStateTether::StaticClass());
+            }
+            else
+            {
+                bFollowing = !Head->IsA(UGOAL_Sleep::StaticClass());
+            }
+        }
+        if (DistSq > Squad->TetherHPDeactivateRadiusSqr)
+            return Squad->TetherHighPriority;
+        if (bFollowing || (Role == 3 && DistSq > Squad->TetherLPDeactivateRadiusSqr))
+            return Squad->TetherLowPriority;
+    }
+    else if (DistSq > Squad->TetherHPActivateRadiusSqr)
+    {
+        return Squad->TetherHighPriority;
+    }
+    // 0x0022332a inline.
+    if (DistSq > Squad->TetherLPActivateRadiusSqr && !Bot->ReservedNode)
+        return Squad->TetherLowPriority;
+    return 0.05f;
+}
+
 void UStateTether::Plan()
 {
     ASquad* Squad = Bot->Pawn->Squad;

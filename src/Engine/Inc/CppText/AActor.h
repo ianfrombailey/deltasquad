@@ -222,6 +222,8 @@
     UBOOL IsEncroacher();
     // 0x0002f064. scales by DrawScale and DrawScale3D about PrePivot, rotates and moves to Location.
     virtual FMatrix LocalToWorld() const;
+    // 0x000eed67. the launch velocity that lands on Dest from Start.
+    FVector SuggestFallVelocity(const FVector& Dest, const FVector& Start, FLOAT XYSpeed, FLOAT BaseZ, FLOAT JumpZ, FLOAT MaxXYSpeed);
     // 0x0002e7e1. coordinates that move a local point into the world: UnitCoords * Location * Rotation.
     virtual FCoords ToWorld() const;
     // 0x0002f358. the inverse of LocalToWorld.

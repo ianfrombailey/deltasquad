@@ -3,6 +3,9 @@
 
     // 0x00038369
     FBox GetCollisionBoundingBox(const AActor* Owner) const override;
+    // 0x00038335 and 0x0003834f. the mesh answers.
+    FBox GetRenderBoundingBox(const AActor* Owner) override { return Mesh->GetRenderBoundingBox(Owner); }
+    FSphere GetRenderBoundingSphere(const AActor* Owner) override { return Mesh->GetRenderBoundingSphere(Owner); }
     // 0x0003831d
     UBOOL PointCheck(FCheckResult& Result, AActor* Owner, const FVector& Location, const FVector& Extent, DWORD ExtraNodeFlags) override;
     // 0x00038329. the mesh answers.

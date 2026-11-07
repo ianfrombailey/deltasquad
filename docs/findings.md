@@ -407,3 +407,13 @@ python3 tools/gen_layouts.py layouts.json generate Core Engine Gameplay CTGame C
 - `ACTBot::CanStep` measures the right vector with the same sign for both step directions. Only the reach comparison differs.
 - The random walk 0xf7107 crashes on a path with no end, and retries forever on a node whose paths all lead back to the previous one.
 - Missing null checks kept as they are: the weapon in `UStateSimpleAttack`, the battle droid's `UpdateSelf` and `UStateStationaryAttack::UpdateSelf`; the enemy in `UStateDroidekaAttack::OnActivate`; the instigator in `UStateTurretAttack::ProcessStimulus`.
+
+## Pawn physics and travel
+
+- `APawn::performPhysics` (`0x118cef`) is what walks a pawn. Without it pawns take the actor version and never reach `physWalking`.
+- `AController::WantsLedgeCheck` compares a squared distance against half the collision radius, not half of it squared.
+- `AActor::execAnimIsInGroup` reads the mesh instance without asking the mesh for it, so it must already exist.
+- `AActor::execGetSocketBoneName` keeps looping after a match, so the last matching alias wins. A miss leaves the result untouched.
+- The Xbox's `execMoveToward` drops its arguments. CTGame's goals do the moving through `0x102a24`. The latent action only waits on `ACTBot`'s scripted goals (slot `0x224`).
+- A bot sent through a door calls `WaitForMover` from script and waits with `bPreparingMove` set until the mover finishes. A door in `TriggerControl` holds it there until the level's trigger fires.
+- `UObject::CacheDrivers` reads each `.int` file's `[Public]` section. `Core.*` files with an extension other than `.dll`, `.u` or `.ilk` are registered as languages.

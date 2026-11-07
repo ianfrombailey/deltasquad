@@ -88,6 +88,17 @@
     void Run(UBOOL bRun);
     // 0x00206a07. CT's name. a new suite other than 1 waits 4 to 8 seconds for its first idle gesture.
     void SetGestureSuite(BYTE Suite);
+    // 0x0020b107. name invented. the cue and throw animation; the missiles come from the goal.
+    void StartLaunchMissiles();
+    // 0x00206c0a. CT's name. the pawn moves at an analog speed from now on.
+    void SetDesiredSpeed(FLOAT Speed)
+    {
+        Pawn->bUseAnalogSpeed = 1;
+        Pawn->bUseSpeedScaler = 0;
+        Pawn->AnalogSpeed = Speed;
+    }
+    // 0x00207afd. CT's name. the speed that closes Offset down to Distance while keeping up with Velocity; the speed set.
+    FLOAT ComputeDesiredSpeed(const FVector& Offset, FLOAT Distance, const FVector& Velocity, UBOOL bAllowNegative);
     // 0x00206ada. CT's name. Stop, and the pawn's velocity too.
     void FullStop();
     // 0x0020967f. CT's name. queues FollowLink goals for the path from Start to End; the path length, -1 for none.
@@ -186,6 +197,10 @@
     // bCloser turns down nodes further from Focus than the pawn is, unless within 200 of it.
     ANavigationPoint* FindClosestCombatPoint(const FVector& Focus, const FVector& Location, FLOAT Radius, UBOOL bCloser);
     // 0x0020fe1c. CT's name. a random free nav point of the class within Radius.
+    // 0x0020a495. CT's name.
+    ANavigationPoint* FindNearestNavNode(const FVector& Location, UClass* Class, FLOAT Radius, UBOOL bCheckClear, UBOOL bReachable, UBOOL bSameZone);
+    // 0x0020b463. CT's name. traces the jump's two legs through its apex.
+    UBOOL CanJumpTo(const FVector& Dest);
     ANavigationPoint* FindRandomNavNode(const FVector& Location, UClass* Class, FLOAT Radius, UBOOL bCheckClear, UBOOL bReachable, UBOOL bSameZone);
     // 0x00207848. CT's name. a tether state replans.
     void ResetTether();
@@ -197,6 +212,8 @@
         PreventRange = Range;
         bPreventTetherOneWay = bOneWay;
     }
+    // 0x0020caa4. name invented. the airborne DoStandingDodge: a sideways dodge animation without falling.
+    void DoFlyingDodge(AActor* Attacker, UGoalQueue* Queue);
     // 0x0020c625. CT's name. dodges sideways out of Attacker's aim when it points near the bot.
     void DoStandingDodge(AActor* Attacker, UGoalQueue* Queue);
     // 0x00206c4e. CT's name.
@@ -205,5 +222,43 @@
     void CacheStrongestStimulus();
     // 0x0020ebe4. CT's name.
     void ClearUnprocessedStimuli();
+    // 0x00207a33. name invented. Target's spot moved along the pawn's movement offset, at most 60 units.
+    FVector GetOffsetLocation(const AActor* Target) const;
+    // 0x0020f536, slot 0x1c. CT's name.
+    void Destroy() override;
+    // 0x0020e959, slot 0x60. CT's name.
+    void DebugOutputSelf(FOutputDevice& Ar) override;
+    // 0x00207533, slot 0x9c. CT's name.
+    void FixupSubObjectPointers() override;
+    // 0x00207de3, slot 0x1f8. CT's name. marks the cover's sniper or anti armor use, and counts down the burst.
+    void WeaponFired() override;
+    // 0x00207ff8, slot 0x220. CT's name.
+    virtual void DebugDraw(class FLineBatcher& Batcher);
+    // 0x0020768f, slot 0x224. CT's name.
+    virtual UBOOL ScriptedGoalsFinished() override;
+    // 0x002100ea, slot 0x110. CT's name.
+    void TickAuthoritative(FLOAT DeltaSeconds) override;
+    // 0x0020fb6b. CT's name. reflexes, the state machine, combat and gestures, once per tick.
+    void Update(FLOAT DeltaSeconds);
+    // 0x0020f294. name invented. scores the enabled states and picks NextState.
+    void DecideNextState();
+    // 0x0020f3ba. CT's name.
+    void PostDiedOrIncapacitatedCleanup();
+    // 0x0020db08. CT's name. resets what the old state left behind, before a new one runs.
+    void StateChanged();
+    // 0x0020a624. name invented.
+    void ResetMovement();
+    // 0x0020e4c9. CT's name. faces and shoots the enemy, or starts a melee.
+    void UpdateCombat(FLOAT DeltaSeconds);
+    // 0x0020a84f. name invented. periodic check that the shot at the enemy is clear; holds fire if not.
+    void UpdateGunSafety(FLOAT DeltaSeconds);
+    // 0x0020e164. CT's name. runs the gesture goals and picks the next idle gesture.
+    void UpdateGestures(FLOAT DeltaSeconds);
+    // 0x00209317. CT's name. true when it queued a look at a nearby interesting actor.
+    UBOOL GetLookDirectorGestures();
+    // 0x002078b3. CT's name. the squad interest actor in front of the pawn, preferring unexamined ones.
+    AActor* FindLocalActorOfInterest();
+    // 0x0020dbb2. CT's name. a look or breathe animation by idle state and squad role.
+    void AddNextAutoIdleSequence();
     // 0x00206d6e. CT's name.
     UBOOL CanThrowGrenadeTo(const FVector& Dest);

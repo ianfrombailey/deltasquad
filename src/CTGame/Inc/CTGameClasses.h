@@ -751,6 +751,8 @@ class UGOAL_LaunchMissiles : public UGoalObject
 {
     DECLARE_CLASS(UGOAL_LaunchMissiles, UGoalObject, 0x0, UObject)
 public:
+
+#include "CppText/UGOAL_LaunchMissiles.h"
 };
 
 class UGOAL_ManTurret : public UGoalObject
@@ -1170,6 +1172,8 @@ public:
     FLOAT BerserkThreshold;
     FLOAT MaxBerserkRange;
     FLOAT BerserkDamageFactor;
+
+#include "CppText/UStateBerserk.h"
 };
 
 class UStateDispensing : public UStateObject
@@ -1194,6 +1198,8 @@ class UStateDroneAttack : public UStateAbstractAttack
 public:
     FLOAT LungeDist;
     BITFIELD IsMeleeAttacking : 1;
+
+#include "CppText/UStateDroneAttack.h"
 };
 
 class UStateFlyingAttack : public UStateAbstractAttack
@@ -1221,6 +1227,8 @@ public:
     FLOAT Time;
     FLOAT EndTime;
     UClass* DeathDamageType;
+
+#include "CppText/UStateFreakOut.h"
 };
 
 class UStateGeonosianWarriorAttack : public UStateAbstractAttack
@@ -1234,6 +1242,8 @@ public:
     FLOAT DefensiveJumpProbabilityForPlayer;
     BITFIELD IsMeleeAttacking : 1;
     BITFIELD MustDoDefensiveJump : 1;
+
+#include "CppText/UStateGeonosianWarriorAttack.h"
 };
 
 class UStateHeavyAttack : public UStateAbstractAttack
@@ -1363,6 +1373,8 @@ public:
     FRange BlinkInterval;
     FLOAT NextBlinkTime;
     AAccessory* Scanner;
+
+#include "CppText/UStateSpiderDroidAttack.h"
 };
 
 class UStateSquad : public UStateObject

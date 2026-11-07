@@ -678,6 +678,23 @@ void USkeletalMesh::Serialize(FArchive& Ar)
     }
 }
 
+FBox USkeletalMesh::GetRenderBoundingBox(const AActor* Owner)
+{
+    USkeletalMeshInstance* Instance = static_cast<USkeletalMeshInstance*>(MeshGetInstance(Owner));
+    FBox Box = Instance->GetRenderBoundingBox(Owner);
+    if (Box.Min.X == 0.f && Box.Min.Y == 0.f && Box.Min.Z == 0.f && Box.Max.X == 0.f && Box.Max.Y == 0.f && Box.Max.Z == 0.f)
+    {
+        Instance->ApplyAnimation(Owner, 0);
+        Box = Instance->GetRenderBoundingBox(Owner);
+    }
+    return Box;
+}
+
+FSphere USkeletalMesh::GetRenderBoundingSphere(const AActor* Owner)
+{
+    return MeshGetInstance(Owner)->GetRenderBoundingSphere(Owner);
+}
+
 FBox USkeletalMesh::GetCollisionBoundingBox(const AActor* Owner) const
 {
     // a skeletal instance can keep its own box
@@ -2245,4 +2262,15 @@ UBOOL USkeletalMesh::LineCheck(FCheckResult& Result, AActor* Owner, const FVecto
     Result.TypeOfMaterial = Owner->TypeOfMaterial;
     Instance->LastHitBone = BestBone;
     return 0;
+}
+
+// 0x00041f69
+void USkeletalMeshInstance::ForceBoneRefresh()
+{
+    AActor* Owner = GetActor();
+    if (Owner)
+    {
+        INT LODRequest;
+        GetFrame(Owner, nullptr, nullptr, 0, LODRequest, 2);
+    }
 }

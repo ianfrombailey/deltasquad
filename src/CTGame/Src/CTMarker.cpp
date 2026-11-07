@@ -133,3 +133,34 @@ void ACTBot::EnableBotCombat(UBOOL bEnable)
     }
     bBotCombatEnabled = bEnable;
 }
+
+// 0x00225239
+UGoalObject* ACTMarker::AddMarkerGoal(APawn* Member, FLOAT Priority, UGoalObject* Goal)
+{
+    if (!Member)
+        return nullptr;
+    return static_cast<ACTSquadNative*>(Squad)->AddMarkerGoal(Member, Priority, Goal, this, 0);
+}
+
+// 0x00227c1b
+void ACTMarker::AddMarkerCue(APawn* Member, BYTE Cue, FLOAT Timeout)
+{
+    Squad->AddVoiceLineWithTimeout(Member, Cue, this, Timeout, -1.f);
+}
+
+// 0x0020230a
+void ACTMarker::SnapActorToNavPt(AActor* Other, ANavigationPoint* Nav)
+{
+    // AActor slot 0x8c (0x00108692) is inline here: the engine does not declare it yet.
+    FVector Dest = Nav->Location;
+    Dest.Z += Other->CollisionHeight - Nav->CollisionHeight;
+    Other->XLevel->FarMoveActor(Other, Dest, 0, 1, 1);
+    Other->SetRotation(Nav->Rotation);
+    Other->Velocity = FVector(0.f, 0.f, 0.f);
+    Other->Acceleration = FVector(0.f, 0.f, 0.f);
+    if (Other->IsA(APawn::StaticClass()))
+    {
+        if (ACTBot* Bot = Cast<ACTBot>(static_cast<APawn*>(Other)->Controller))
+            Bot->ReserveNode(Nav);
+    }
+}

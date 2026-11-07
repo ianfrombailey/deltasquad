@@ -44,6 +44,10 @@
     FVector GetAnimRootTranslation(FName Sequence) override;
     // 0x0016834b
     FBox GetCollisionBoundingBox(const AActor* Owner) const override;
+    // 0x0004c4c9. the instance's box; an empty one poses the mesh first.
+    FBox GetRenderBoundingBox(const AActor* Owner) override;
+    // 0x00041f95. the instance's sphere.
+    FSphere GetRenderBoundingSphere(const AActor* Owner) override;
     // 0x001680d8. ragdolls (physics 14) collide with their bodies.
     UBOOL UseCylinderCollision(const AActor* Owner) override { return Owner->Physics != 14; }
     // 0x00168308

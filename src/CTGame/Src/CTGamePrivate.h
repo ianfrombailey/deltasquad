@@ -7,27 +7,16 @@
 
 namespace CTGame
 {
-    // ANavigationPoint 0x000f7107 (name invented): walks random paths for WalkLength. returns where it ended
-    // when that is not the start and at least MinDist away.
-    inline ANavigationPoint* RandomWalkFrom(ANavigationPoint* Start, FLOAT MinDist, FLOAT WalkLength)
+    // FLineBatcher 0x00156f68. the class is not decompiled yet.
+    inline void BatcherAddLine(FLineBatcher& Batcher, const FVector& Start, const FVector& End, FColor Color)
     {
-        if (!(WalkLength > 0.f))
-            return nullptr;
-        ANavigationPoint* Nav = Start;
-        ANavigationPoint* Prev = nullptr;
-        while (WalkLength > 0.f && Nav && Nav->PathList.Num())
-        {
-            UReachSpec* Spec = Nav->PathList[appRand() % Nav->PathList.Num()];
-            if (Nav->PathList.Num() == 1 || Spec->End != Prev)
-            {
-                WalkLength -= Spec->Distance;
-                Prev = Nav;
-                Nav = Spec->End;
-            }
-        }
-        if (Nav != Start && (Start->Location - Nav->Location).SizeSquared() >= MinDist * MinDist)
-            return Nav;
-        return nullptr;
+        NOT_DECOMPILED(0x00156f68);
+    }
+
+    // FLineBatcher 0x001579ef (name invented).
+    inline void BatcherAddCylinder(FLineBatcher& Batcher, const FVector& Start, const FVector& Dir, FColor Color, FLOAT Radius, FLOAT Length, INT Sides)
+    {
+        NOT_DECOMPILED(0x001579ef);
     }
 
     // ASquad 0x002081ad (name invented).
@@ -205,6 +194,14 @@ namespace CTGame
         struct { BYTE F; UBOOL bSilent; AWeapon* ReturnValue; } Parms{F, bSilent, nullptr};
         Inventory->ProcessEvent(Inventory->FindFunctionChecked(NAME_WeaponChange), &Parms);
         return Parms.ReturnValue;
+    }
+
+    // APawn::TossWeapon event, a CTGame copy at 0x00218915.
+    inline void TossWeapon(APawn* P, AWeapon* Weapon, const FVector& TossVel)
+    {
+        static FName NAME_TossWeapon(TEXT("TossWeapon"), FNAME_Intrinsic);
+        struct { AWeapon* Weapon; FVector TossVel; } Parms{Weapon, TossVel};
+        P->ProcessEvent(P->FindFunctionChecked(NAME_TossWeapon), &Parms);
     }
 
     // APawn::ChangedWeapon event, a CTGame copy at 0x002109de.

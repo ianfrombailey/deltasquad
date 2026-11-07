@@ -455,7 +455,7 @@ void FConfigCacheIni::Dump(FOutputDevice& Ar)
 // 0x00014861
 void FConfigCacheIni::Serialize(FArchive& Ar)
 {
-    NOT_DECOMPILED(0x00014861);
+    Ar << static_cast<TMap<FString, FConfigFile>&>(*this);
 }
 
 // 0x00014acd
