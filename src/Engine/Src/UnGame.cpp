@@ -158,8 +158,7 @@ void UGameEngine::Destroy()
             const FString Position(TEXT(",,,,"));
             const FString Label(TEXT("ENDLEVEL"));
             const FString MapName(GLevel->GetOutermostPackage()->GetName());
-            // GStats.SaveStatsToFile(MapName, Label, Position)
-            NOT_DECOMPILED(0x000606cb);
+            GStats.SaveStatsToFile(MapName, Label, Position);
         }
         GStats.SaveHistoryToFile(FString(GLevel->GetOutermostPackage()->GetName()), FString(TEXT("ENDGAME")));
     }
@@ -527,8 +526,7 @@ UBOOL UGameEngine::Exec(const TCHAR* Cmd, FOutputDevice& Ar)
             NOT_DECOMPILED(0x00123de3);
         const FString Label(*Cmd ? Cmd : TEXT("MANUAL"));
         const FString MapName(GLevel->GetOutermostPackage()->GetName());
-        // GStats.SaveStatsToFile(MapName, Label, Position)
-        NOT_DECOMPILED(0x000606cb);
+        GStats.SaveStatsToFile(MapName, Label, Position);
     }
     else
     {
@@ -590,11 +588,46 @@ FLOAT UGameEngine::GetMaxTickRate()
     return 0.f;
 }
 
+void KTermActorKarma(AActor* Actor);
+
 // 0x0011f1ac
 void UGameEngine::UnloadCurrentMap()
 {
+    // 0x0011e132, slot 0x114 on the xbox: the viewports forget their level, and the audio stops
     if (GLevel)
-        NOT_DECOMPILED(0x0011f1b5);
+    {
+        if (Client)
+            NOT_DECOMPILED(0x0011e132);
+        if (Audio)
+            NOT_DECOMPILED(0x0011e171);
+    }
+    // the viewports' controllers leave with the old level
+    if (Client && GLevel != GEntry)
+        NOT_DECOMPILED(0x0011f1ec);
+    if (GLevel)
+    {
+        if (GLevel != GEntry)
+            UObject::ResetLoaders(nullptr, 0, 0);
+        delete GLevel->NetDriver;
+        GLevel->NetDriver = nullptr;
+        delete GLevel->DemoRecDriver;
+        GLevel->DemoRecDriver = nullptr;
+        if (Audio)
+            NOT_DECOMPILED(0x0011f2dc);
+        if (Client)
+            NOT_DECOMPILED(0x0011dc21);
+        GLevel->CleanupDestroyed(1);
+        for (INT i = 0; i < GLevel->Actors.Num(); i++)
+            if (GLevel->Actors[i])
+                KTermActorKarma(GLevel->Actors[i]);
+        GEngineMem.Exit();
+        GLevel = nullptr;
+        // skeletal meshes drop their render data here on the xbox (0x00050b88), which the port does not have
+        UObject::CollectGarbage(0xc000000);
+        GLog->Logf(TEXT("FName Current Count: %d"), FName::GetNumNames());
+        // the xbox also compacts both allocators twice here when leaving a real level
+        Flush(0);
+    }
     GLevel = GEntry;
 }
 

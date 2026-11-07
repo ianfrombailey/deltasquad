@@ -22,3 +22,19 @@
     virtual void CancelPending();
     // 0x0011e2f0. redraws the loading screen.
     virtual void UpdateProgress();
+    // 0x001032a3
+    INT eventGetLevelProgressIdx(const FString& Level)
+    {
+        static FName NAME_GetLevelProgressIdx(TEXT("GetLevelProgressIdx"), FNAME_Intrinsic);
+        struct { FString Level; INT ReturnValue; } Parms{Level, 0};
+        ProcessEvent(FindFunctionChecked(NAME_GetLevelProgressIdx), &Parms);
+        return Parms.ReturnValue;
+    }
+    // 0x00103309
+    UBOOL eventHasReachedLevel(const FString& Level, INT Progress)
+    {
+        static FName NAME_HasReachedLevel(TEXT("HasReachedLevel"), FNAME_Intrinsic);
+        struct { FString Level; INT Progress; UBOOL ReturnValue; } Parms{Level, Progress, 0};
+        ProcessEvent(FindFunctionChecked(NAME_HasReachedLevel), &Parms);
+        return Parms.ReturnValue;
+    }

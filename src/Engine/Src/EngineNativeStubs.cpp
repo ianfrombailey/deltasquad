@@ -3,46 +3,10 @@
 
 #include "EngineClasses.h"
 
-// 0x000dfde2
-void AActor::execGetAnchor(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000dfde2);
-}
-
-// 0x000e52d0
-void AActor::execError(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e52d0);
-}
-
-// 0x000dfb69
-void AActor::execSetCollisionSize(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000dfb69);
-}
-
-// 0x0002b832
-void AActor::execResetCollisionSize(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x0002b832);
-}
-
-// 0x00112d22
-void AActor::execMoveSmooth(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x00112d22);
-}
-
 // 0x00110912
 void AActor::execAutonomousPhysics(FFrame& Stack, RESULT_DECL)
 {
     NOT_DECOMPILED(0x00110912);
-}
-
-// 0x000e9f2c
-void AActor::execGetMeshName(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e9f2c);
 }
 
 // 0x000e8b75
@@ -93,82 +57,10 @@ void AActor::execGetCollisionCenter(FFrame& Stack, RESULT_DECL)
     NOT_DECOMPILED(0x000e4ebc);
 }
 
-// 0x00240c94
-void AActor::execDebugClock(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x00240c94);
-}
-
-// 0x00240c94
-void AActor::execDebugUnclock(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x00240c94);
-}
-
-// 0x000dff54
-void AActor::execPlayMusic(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000dff54);
-}
-
-// 0x000e008b
-void AActor::execSetImuseState(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e008b);
-}
-
 // 0x000e0299
 void AActor::execStopAllMusic(FFrame& Stack, RESULT_DECL)
 {
     NOT_DECOMPILED(0x000e0299);
-}
-
-// 0x000e03ba
-void AActor::execEnableBattleEngine(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e03ba);
-}
-
-// 0x000e041b
-void AActor::execSetBattleEngineParams(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e041b);
-}
-
-// 0x000e01c2
-void AActor::execSetBattleMusicMulti(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e01c2);
-}
-
-// 0x000e0223
-void AActor::execForceBattleMusic(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e0223);
-}
-
-// 0x000e025e
-void AActor::execForceBattleFlourish(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e025e);
-}
-
-// 0x000e82ac
-void AActor::execTrace(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e82ac);
-}
-
-// 0x000e7fb7
-void AActor::execTraceColliding(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e7fb7);
-}
-
-// 0x000e10bc
-void AActor::execFastTrace(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e10bc);
 }
 
 // 0x000e05d8
@@ -201,24 +93,6 @@ void AActor::execForceFeedbackSupported(FFrame& Stack, RESULT_DECL)
     NOT_DECOMPILED(0x000e9c66);
 }
 
-// 0x0010a63c
-void AActor::execPostStimulusAtLocation(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x0010a63c);
-}
-
-// 0x0002b90d
-void AActor::execCalcTrajectoryVelocity(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x0002b90d);
-}
-
-// 0x000ed8b5
-void AActor::execPlayerCanSeeMe(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000ed8b5);
-}
-
 // 0x000ffdbe
 void AActor::execSuggestFallVelocity(FFrame& Stack, RESULT_DECL)
 {
@@ -235,24 +109,6 @@ void AActor::execGetMapName(FFrame& Stack, RESULT_DECL)
 void AActor::execGetNextSkin(FFrame& Stack, RESULT_DECL)
 {
     NOT_DECOMPILED(0x001040d8);
-}
-
-// 0x00103bc4
-void AActor::execGetURLMap(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x00103bc4);
-}
-
-// 0x00103ec7
-void AActor::execExpandRelativeURL(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x00103ec7);
-}
-
-// 0x00104009
-void AActor::execRemoveURLOption(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x00104009);
 }
 
 // 0x00103c02
@@ -279,126 +135,6 @@ void AActor::execMoveCacheEntry(FFrame& Stack, RESULT_DECL)
     NOT_DECOMPILED(0x001049b3);
 }
 
-// 0x000e380d
-void AActor::execTraceActors(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e380d);
-}
-
-// 0x000e3bcf
-void AActor::execRadiusActors(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e3bcf);
-}
-
-// 0x000e3df6
-void AActor::execVisibleActors(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e3df6);
-}
-
-// 0x000e40bb
-void AActor::execVisibleCollidingActors(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e40bb);
-}
-
-// 0x000e4968
-void AActor::execSubtract_ColorColor(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e4968);
-}
-
-// 0x000e484d
-void AActor::execMultiply_FloatColor(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e484d);
-}
-
-// 0x000e48f7
-void AActor::execAdd_ColorColor(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e48f7);
-}
-
-// 0x000e47a3
-void AActor::execMultiply_ColorFloat(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e47a3);
-}
-
-// 0x000fdb3f
-void AController::execSetEnemy(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000fdb3f);
-}
-
-// 0x000fff77
-void AController::execMoveToward(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000fff77);
-}
-
-// 0x0010004d
-void AController::execFinishRotation(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x0010004d);
-}
-
-// 0x0002b9fb
-void AController::execGetFocusRotation(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x0002b9fb);
-}
-
-// 0x0002ba3c
-void AController::execGetFocusLocation(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x0002ba3c);
-}
-
-// 0x00102254
-void AController::execLineOfSightTo(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x00102254);
-}
-
-// 0x000ff5d4
-void AController::execWaitForLanding(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000ff5d4);
-}
-
-// 0x00101892
-void AController::execPickTarget(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x00101892);
-}
-
-// 0x00101fb5
-void AController::execPickAnyTarget(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x00101fb5);
-}
-
-// 0x000fff1a
-void AController::execInLatentExecution(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000fff1a);
-}
-
-// 0x000ff4c8
-void AController::execStopWaiting(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000ff4c8);
-}
-
-// 0x000ff509
-void AController::execWeaponFired(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000ff509);
-}
-
 // 0x000ca738
 void UInteraction::execInitialize(FFrame& Stack, RESULT_DECL)
 {
@@ -423,100 +159,10 @@ void UInteraction::execScreenToWorld(FFrame& Stack, RESULT_DECL)
     NOT_DECOMPILED(0x000ca943);
 }
 
-// 0x000c5658
-void UParticleEmitter::execSpawnParticle(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000c5658);
-}
-
 // 0x000c56ff
 void UParticleEmitter::execSetStartLocationRange(FFrame& Stack, RESULT_DECL)
 {
     NOT_DECOMPILED(0x000c56ff);
-}
-
-// 0x0002ba7d
-void APlayerController::execGetNumFriendRequests(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x0002ba7d);
-}
-
-// 0x0002bab0
-void APlayerController::execSetNumFriendRequests(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x0002bab0);
-}
-
-// 0x0002bafe
-void APlayerController::execGetNumGameInvites(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x0002bafe);
-}
-
-// 0x0002bb31
-void APlayerController::execSetNumGameInvites(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x0002bb31);
-}
-
-// 0x0002bb7f
-void APlayerController::execGetLastNumFriendRequests(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x0002bb7f);
-}
-
-// 0x0002bbb2
-void APlayerController::execSetLastNumFriendRequests(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x0002bbb2);
-}
-
-// 0x0002bc00
-void APlayerController::execGetLastNumGameInvites(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x0002bc00);
-}
-
-// 0x0002bc33
-void APlayerController::execSetLastNumGameInvites(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x0002bc33);
-}
-
-// 0x0002bc81
-void APlayerController::execGetFriendRequestTimeout(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x0002bc81);
-}
-
-// 0x0002bcb4
-void APlayerController::execSetFriendRequestTimeout(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x0002bcb4);
-}
-
-// 0x0002bd06
-void APlayerController::execGetGameInviteTimeout(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x0002bd06);
-}
-
-// 0x0002bd39
-void APlayerController::execSetGameInviteTimeout(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x0002bd39);
-}
-
-// 0x0002bd8b
-void APlayerController::execGetNextMatchmakingQueryTime(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x0002bd8b);
-}
-
-// 0x0002bdbe
-void APlayerController::execSetNextMatchmakingQueryTime(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x0002bdbe);
 }
 
 // 0x000fde91
@@ -537,22 +183,10 @@ void APlayerController::execGetServerNetworkAddress(FFrame& Stack, RESULT_DECL)
     NOT_DECOMPILED(0x000e9d93);
 }
 
-// 0x00101679
-void APlayerController::execGetEntryLevel(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x00101679);
-}
-
 // 0x000ff2a4
 void APlayerController::execResetKeyboard(FFrame& Stack, RESULT_DECL)
 {
     NOT_DECOMPILED(0x000ff2a4);
-}
-
-// 0x001016b9
-void APlayerController::execSetViewTarget(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x001016b9);
 }
 
 // 0x000e5350
@@ -969,24 +603,6 @@ void APlayerController::execGetConfigValue(FFrame& Stack, RESULT_DECL)
     NOT_DECOMPILED(0x000f0364);
 }
 
-// 0x0002d923
-void APlayerController::execSetLevelProgress(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x0002d923);
-}
-
-// 0x0002d984
-void APlayerController::execHasReachedLevel(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x0002d984);
-}
-
-// 0x0002d9ea
-void APlayerController::execGetLevelIndex(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x0002d9ea);
-}
-
 // 0x00103aef
 void APlayerController::execGetNextLevel(FFrame& Stack, RESULT_DECL)
 {
@@ -1005,12 +621,6 @@ void APlayerController::execIsMoviePlaying(FFrame& Stack, RESULT_DECL)
     NOT_DECOMPILED(0x000ff2fc);
 }
 
-// 0x000ff349
-void APlayerController::execStartScreenFade(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000ff349);
-}
-
 // 0x000ff3c9
 void APlayerController::execNoHUDArms(FFrame& Stack, RESULT_DECL)
 {
@@ -1021,12 +631,6 @@ void APlayerController::execNoHUDArms(FFrame& Stack, RESULT_DECL)
 void APlayerController::execPassOnTacticalIntensity(FFrame& Stack, RESULT_DECL)
 {
     NOT_DECOMPILED(0x000ff43e);
-}
-
-// 0x000ff49a
-void APlayerController::execIsLevelLoading(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000ff49a);
 }
 
 // 0x000e5db4
@@ -1131,18 +735,6 @@ void APlayerController::execX_ServerValidationResponse(FFrame& Stack, RESULT_DEC
     NOT_DECOMPILED(0x0002dab1);
 }
 
-// 0x000fd82c
-void APlayerController::execCheckSpeedHack(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000fd82c);
-}
-
-// 0x000ff6c2
-void APlayerController::execFindStairRotation(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000ff6c2);
-}
-
 // 0x0002be10
 void APlayerController::execX_ClientHearSound(FFrame& Stack, RESULT_DECL)
 {
@@ -1231,12 +823,6 @@ void APlayerController::execGetMissionStart(FFrame& Stack, RESULT_DECL)
 void APlayerController::execReleaseAllButtons(FFrame& Stack, RESULT_DECL)
 {
     NOT_DECOMPILED(0x000e5116);
-}
-
-// 0x0002beb6
-void APlayerController::execUpdateRotation(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x0002beb6);
 }
 
 // 0x000e09b4
@@ -1395,34 +981,10 @@ void UConsole::execCleanupMenus(FFrame& Stack, RESULT_DECL)
     NOT_DECOMPILED(0x000ca5cf);
 }
 
-// 0x000f3932
-void ACoverPoint::execIsValidForTarget(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000f3932);
-}
-
 // 0x000fcc33
 void AEmitter::execKill(FFrame& Stack, RESULT_DECL)
 {
     NOT_DECOMPILED(0x000fcc33);
-}
-
-// 0x000fc958
-void AFileLog::execOpenLog(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000fc958);
-}
-
-// 0x000fc91d
-void AFileLog::execCloseLog(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000fc91d);
-}
-
-// 0x000fca69
-void AFileLog::execLogf(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000fca69);
 }
 
 // 0x000a2839
@@ -1443,12 +1005,6 @@ void AGameInfo::execGetNetworkNumber(FFrame& Stack, RESULT_DECL)
     NOT_DECOMPILED(0x000ea153);
 }
 
-// 0x000e4758
-void AGameInfo::execPreServerTravel(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e4758);
-}
-
 // 0x000ea1e1
 void AGameInfo::execParseKillMessage(FFrame& Stack, RESULT_DECL)
 {
@@ -1459,12 +1015,6 @@ void AGameInfo::execParseKillMessage(FFrame& Stack, RESULT_DECL)
 void AGameStats::execGetStatsIdentifier(FFrame& Stack, RESULT_DECL)
 {
     NOT_DECOMPILED(0x000fc82a);
-}
-
-// 0x000fc8e4
-void AGameStats::execGetMapFileName(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000fc8e4);
 }
 
 // 0x000e4a37
@@ -1521,24 +1071,6 @@ void ALevelInfo::execDetailChange(FFrame& Stack, RESULT_DECL)
     NOT_DECOMPILED(0x000df414);
 }
 
-// 0x000e9e72
-void ALevelInfo::execGetLocalURL(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e9e72);
-}
-
-// 0x000e9ec2
-void ALevelInfo::execGetAddressURL(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e9ec2);
-}
-
-// 0x000ea8d5
-void ALevelInfo::execGetLevelURL(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000ea8d5);
-}
-
 // 0x000c84de
 void UMovie::execPlay(FFrame& Stack, RESULT_DECL)
 {
@@ -1593,58 +1125,10 @@ void UMovieTexture::execInitializeMovie(FFrame& Stack, RESULT_DECL)
     NOT_DECOMPILED(0x000c8419);
 }
 
-// 0x0002c19b
-void APawn::execSetAnchor(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x0002c19b);
-}
-
-// 0x000f064c
-void APawn::execReachedDestination(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000f064c);
-}
-
-// 0x000f061d
-void APawn::execForceCrouch(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000f061d);
-}
-
 // 0x000ed678
 void APawn::execPlayJumpSoundOnCurrentMaterial(FFrame& Stack, RESULT_DECL)
 {
     NOT_DECOMPILED(0x000ed678);
-}
-
-// 0x000f0364
-void APawn::execGetConfigValue(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000f0364);
-}
-
-// 0x000ebd4d
-void APawn::execGetTeamIndex(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000ebd4d);
-}
-
-// 0x0002c216
-void APawn::execSetTeamIndex(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x0002c216);
-}
-
-// 0x000ed784
-void APawn::execGetRelationTowards(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000ed784);
-}
-
-// 0x000ebce3
-void APawn::execIsWounded(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000ebce3);
 }
 
 // 0x0007195d
@@ -1719,82 +1203,10 @@ void AShadowProjector::execUpdateShadow(FFrame& Stack, RESULT_DECL)
     NOT_DECOMPILED(0x0002c264);
 }
 
-// 0x0002bfda
-void ASquad::execAddToSquad(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x0002bfda);
-}
-
-// 0x000f83cb
-void ASquad::execRemoveFromSquad(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000f83cb);
-}
-
-// 0x0002c028
-void ASquad::execEnemyKilled(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x0002c028);
-}
-
-// 0x000fa803
-void ASquad::execAddVoiceLine(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000fa803);
-}
-
-// 0x000f84ec
-void ASquad::execPlayerWentBerserk(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000f84ec);
-}
-
-// 0x000fab15
-void ASquad::execPlayerShootingGhosts(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000fab15);
-}
-
-// 0x000f9ecc
-void ASquad::execCountAliveMembers(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000f9ecc);
-}
-
-// 0x000f8d2b
-void ASquad::execGetClosestMemberWithViewOf(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000f8d2b);
-}
-
-// 0x000f9f4e
-void ASquadMarker::execGetMarkerUsability(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000f9f4e);
-}
-
-// 0x000e50bb
-void ASquadMarker::execInitiate(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e50bb);
-}
-
-// 0x000f8572
-void ASquadMarker::execCancelMarker(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000f8572);
-}
-
 // 0x000e8939
 void ASquadMarker::execGetMarkerSpotLocation(FFrame& Stack, RESULT_DECL)
 {
     NOT_DECOMPILED(0x000e8939);
-}
-
-// 0x000f8542
-void ASquadMarker::execUnderwayCallback(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000f8542);
 }
 
 // 0x000e13ae

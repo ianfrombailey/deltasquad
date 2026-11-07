@@ -207,13 +207,13 @@ void UStateScriptWrapper::OnSetup()
 }
 
 // 0x00206cde
-UBOOL ACTBot::CanPathTo(APawn* Other)
+UBOOL ACTBot::CanPathTo(AActor* Other)
 {
     ANavigationPoint* Start = Pawn->GetAnchor();
     ANavigationPoint* End = Other->GetAnchor();
     if (!Start || !End)
         return 0;
-    return Reachable(Level, Start, End, Pawn, 0);
+    return Level->Reachable(Start, End, Pawn, 0);
 }
 
 void ACTBot::ReceiveStimulus(UStimulus* Stimulus)
@@ -665,6 +665,173 @@ void ACTBot::execUnForceState(FFrame& Stack, RESULT_DECL)
     }
 }
 
+void ACTBot::SetTetherTarget(AActor* Target)
+{
+    if (Target != TetherTarget)
+    {
+        TetherTarget = Target;
+        TetherPawn = Cast<APawn>(Target);
+    }
+    ResetTether();
+}
+
+void ACTBot::ResetTether()
+{
+    if (UStateTether* State = Cast<UStateTether>(CurrentState))
+        State->Replan();
+}
+
+FLOAT ACTBot::PreventTetherDistSqr(AActor* Other) const
+{
+    ANavigationPoint* OtherAnchor = Other->GetAnchor();
+    ANavigationPoint* TetherAnchor = OtherAnchor ? PreventTether->GetAnchor() : nullptr;
+    const FLOAT DistSq = (Other->Location - PreventTether->Location).SizeSquared();
+    if (!TetherAnchor)
+        return DistSq;
+    const FLOAT Separation = TetherAnchor->DistanceToNextObjective - OtherAnchor->DistanceToNextObjective;
+    return Max(DistSq, Separation * Separation * 0.5f);
+}
+
+UBOOL ACTBot::OutsidePreventTether(AActor* Other, FLOAT Range) const
+{
+    return PreventTether && PreventTetherDistSqr(Other) > Range * Range;
+}
+
+ANavigationPoint* ACTBot::FindSquadCoverOrCombat(const FVector& Focus, const FVector& Location, const TArray<ANavigationPoint*>& BadNodes,
+    FLOAT Radius, UBOOL bDistFromPawn, UBOOL bCheckCoverFit, UBOOL bFarSide, UBOOL bPreferTether, UBOOL bSameZone)
+{
+    ANavigationPoint* Start = Pawn->GetAnchor();
+    if (!Start)
+        return nullptr;
+    const UBOOL bHasStacker = Pawn->Squad && GetMemberWithCombatRole(Pawn->Squad, 3);
+    const FLOAT RadiusSq = Radius * Radius;
+    const FLOAT PawnToFocusSq = (Pawn->Location - Focus).SizeSquared();
+    FLOAT BestScore = 1e10f;
+    ANavigationPoint* Best = nullptr;
+    for (ANavigationPoint* Nav = Level->NavigationPointList; Nav; Nav = Nav->nextNavigationPoint)
+    {
+        if ((!Nav->bCombatNode && !Nav->bCoverPoint) || !Nav->IsNodeFree())
+            continue;
+        if (bSameZone && Nav->Region.Zone != Pawn->Region.Zone)
+            continue;
+        const FLOAT LocationDistSq = (Location - Nav->Location).SizeSquared();
+        INT BadIndex;
+        if (LocationDistSq > RadiusSq || BadNodes.FindItem(Nav, BadIndex))
+            continue;
+        if (!Level->Reachable(Start, Nav, Pawn, 0))
+            continue;
+        if (AActor* Keep = TetherTarget ? TetherTarget : Enemy)
+        {
+            ANavigationPoint* KeepAnchor = Keep->GetAnchor();
+            if (KeepAnchor && !Level->Reachable(KeepAnchor, Nav, 2))
+                continue;
+        }
+        if (Nav->bCoverPoint)
+        {
+            ACoverPoint* Cover = static_cast<ACoverPoint*>(Nav);
+            if (bCheckCoverFit && Cover->CoverHeight > Pawn->GunHeight && Pawn->StepDistance > Cover->StrafeDistLeft
+                && Pawn->StepDistance > Cover->StrafeDistRight)
+                continue;
+            if (!Nav->IsValidForTarget(Focus))
+                continue;
+        }
+        const FVector FromFocus = Nav->Location - Focus;
+        const FLOAT FocusDistSq = FromFocus.SizeSquared();
+        const FLOAT PawnDistSq = (Pawn->Location - Nav->Location).SizeSquared();
+        if (((Pawn->Location - Focus) | FromFocus) <= 0.f)
+            continue;
+        FLOAT TetherDistSq = PawnDistSq;
+        if (PreventTether)
+        {
+            TetherDistSq = PreventTetherDistSqr(Nav);
+            if (PreventRange * PreventRange < TetherDistSq
+                && (!bPreventTetherOneWay || TetherDistSq > (PreventTether->Location - Pawn->Location).SizeSquared()))
+                continue;
+        }
+        FLOAT Score = TetherDistSq;
+        if (!bPreferTether)
+            Score = bDistFromPawn ? PawnDistSq : LocationDistSq;
+        if (bFarSide && PawnToFocusSq < FocusDistSq && PawnDistSq > 40000.f)
+            Score *= 4.f;
+        if (Nav->bCombatNode)
+        {
+            FLOAT Scale = 4.f;
+            // a node a teammate holds alone is cheap to share
+            if (Nav->referenceCount == 1 && Nav->MostRecentOccupant && Nav->MostRecentOccupant->GetTeamIndex() == Pawn->GetTeamIndex())
+                Scale = 0.9f;
+            Score = Score * Scale + 360000.f;
+            if (bHasStacker)
+                Score *= 4.f;
+        }
+        if (Score < BestScore)
+        {
+            BestScore = Score;
+            Best = Nav;
+        }
+    }
+    return Best;
+}
+
+ANavigationPoint* ACTBot::FindBestCoverpoint(const FVector& Focus, const FVector& Location, FLOAT Radius, UBOOL bDistFromPawn, UBOOL bCheckCoverFit,
+    UBOOL bFarSide, UBOOL bPreferTether, UBOOL bSameZone)
+{
+    ANavigationPoint* Start = Pawn->GetAnchor();
+    if (!Start)
+        return nullptr;
+    const FLOAT RadiusSq = Radius * Radius;
+    const FLOAT PawnToFocusSq = (Pawn->Location - Focus).SizeSquared();
+    FLOAT BestScore = 1e20f;
+    ANavigationPoint* Best = nullptr;
+    for (ANavigationPoint* Nav = Level->NavigationPointList; Nav; Nav = Nav->nextNavigationPoint)
+    {
+        if (!Nav->IsNodeFree() || (bSameZone && Nav->Region.Zone != Pawn->Region.Zone) || !Nav->bCoverPoint)
+            continue;
+        if (!Level->Reachable(Start, Nav, Pawn, 0))
+            continue;
+        AActor* Keep = TetherTarget ? TetherTarget : Enemy;
+        ANavigationPoint* KeepAnchor = Keep ? Keep->GetAnchor() : nullptr;
+        if (KeepAnchor && !Level->Reachable(KeepAnchor, Nav, 2))
+            continue;
+        ACoverPoint* Cover = static_cast<ACoverPoint*>(Nav);
+        if (bCheckCoverFit && Cover->CoverHeight > Pawn->GunHeight && Pawn->StepDistance > Cover->StrafeDistLeft
+            && Pawn->StepDistance > Cover->StrafeDistRight)
+            continue;
+        const FLOAT LocationDistSq = (Location - Nav->Location).SizeSquared();
+        if (!(LocationDistSq < RadiusSq) || !Nav->IsValidForTarget(Focus))
+            continue;
+        const FVector FromFocus = Nav->Location - Focus;
+        const FLOAT PawnDistSq = (Pawn->Location - Nav->Location).SizeSquared();
+        if (!(((Pawn->Location - Focus) | FromFocus) > 0.f))
+            continue;
+        FLOAT TetherDistSq = PawnDistSq;
+        if (PreventTether)
+        {
+            TetherDistSq = PreventTetherDistSqr(Nav);
+            if (PreventRange * PreventRange < TetherDistSq
+                && (!bPreventTetherOneWay || TetherDistSq > (PreventTether->Location - Pawn->Location).SizeSquared()))
+                continue;
+        }
+        FLOAT Score = TetherDistSq;
+        if (!bPreferTether)
+            Score = bDistFromPawn ? PawnDistSq : LocationDistSq;
+        if (bFarSide && PawnToFocusSq < FromFocus.SizeSquared() && PawnDistSq > 40000.f)
+            Score *= 4.f;
+        if (Score < BestScore)
+        {
+            BestScore = Score;
+            Best = Nav;
+        }
+    }
+    return Best;
+}
+
+FLOAT ACTBot::GetStimulusPriority(UStimulus* Stimulus)
+{
+    if (!GetStimulusResponse(Stimulus))
+        return 0.f;
+    return StimulusPriority(Stimulus, Stimulus->IsHostile(Pawn));
+}
+
 void ACTBot::SetMarkerStatePriority(FLOAT Priority, UBOOL bCreate)
 {
     if (UStateMarker* State = static_cast<UStateMarker*>(GetStateObject(UStateMarker::StaticClass(), bCreate)))
@@ -716,7 +883,7 @@ void ACTBot::execAssignToSquad(FFrame& Stack, RESULT_DECL)
     P_GET_OBJECT(ACTBot, Bot);
     P_FINISH;
     if (!bDeleteMe)
-        NOT_DECOMPILED(0x000fa209); // ASquad::AssignToSquad(Bot->Pawn), the nearest friendly squad takes the pawn
+        ASquad::AssignToSquad(Bot->Pawn);
 }
 
 void ACTBot::EnableState(UClass* StateClass, UBOOL bEnable, UBOOL bCreate)
@@ -785,7 +952,7 @@ UBOOL ACTBot::SetEnemy(AActor* NewEnemy)
     if (NewEnemy == Enemy)
         return 0;
     NextGunSafetyCheck = 0.f;
-    ControllerSetEnemy(this, NewEnemy);
+    SetEnemy(NewEnemy);
     Target = Enemy;
     SetFocus(Enemy ? Enemy : Pawn);
     return 1;
@@ -862,7 +1029,8 @@ void ACTBot::execAdjustAim(FFrame& Stack, RESULT_DECL)
             // the head, when the pawn shelters behind low cover facing the bot
             if (P->CollisionHeight + P->AutoAimOffset < Cover->CoverHeight && Cover->CoverHeight < P->CollisionHeight * 2.f)
             {
-                NOT_DECOMPILED(0x0003226d); // Cover->IsValidForTarget(Pawn->Location), cover point slot 0x204
+                if (Cover->IsValidForTarget(Pawn->Location))
+                    ZOffset = P->EyeHeight;
             }
         }
     }
@@ -906,4 +1074,261 @@ void ACTBot::execAdjustAim(FFrame& Stack, RESULT_DECL)
     Aim.Yaw += static_cast<INT>((appRand() * (1.f / 32767.f) - 0.5f) * Error);
     Aim.Pitch += static_cast<INT>((appRand() * (1.f / 32767.f) - 0.5f) * Error * 0.2f);
     Out = Aim;
+}
+
+// 0x0020aa07. CT's name (controller slot 0x1f0). whether a shot from Start at Target misses every friendly pawn,
+// leading each by its speed unless the ammunition is instant hit.
+UBOOL ACTBot::SafeToShoot(AActor* Target, const FVector& Start)
+{
+    if (!Pawn || !Pawn->Weapon)
+        return 0;
+    AllyInWay = nullptr;
+    ClosestAllyAngle = 1e10f;
+    const FVector ToTargetTop(Start.X - Target->Location.X, Start.Y - Target->Location.Y, Start.Z - (Target->Location.Z + Target->CollisionHeight));
+    const FLOAT TargetDistSq = ToTargetTop.SizeSquared();
+    const FLOAT AimError = MaxAimError();
+    for (AController* C = Level->ControllerList; C; C = C->nextController)
+    {
+        if (C == this || !C->Pawn || Pawn->GetRelationTowards(C->Pawn) != 2)
+            continue;
+        APawn* Ally = C->Pawn;
+        if (Ally->AppearsDead())
+            continue;
+        FVector ToAlly = Ally->Location - Start;
+        // the height outside the ally's cylinder
+        ToAlly.Z = ToAlly.Z < 0.f ? Min(ToAlly.Z + Ally->CollisionHeight, 0.f) : Max(ToAlly.Z - Ally->CollisionHeight, 0.f);
+        const FLOAT ScaledRadius = Ally->CollisionRadius * 1.25f;
+        if (Abs(ToAlly.Z) < 1.f && ToAlly.SizeSquared() < ScaledRadius * ScaledRadius)
+        {
+            AllyInWay = Ally;
+            return 0;
+        }
+        FLOAT LeadTime = 0.f;
+        AWeapon* Weapon = Pawn->Weapon;
+        if (Weapon->AmmoType && !Weapon->AmmoType->bInstantHit)
+            LeadTime = ToAlly.Size() / static_cast<AProjectile*>(Weapon->AmmoType->ProjectileClass->GetDefaultObject())->Speed;
+        ToAlly = ToAlly + Ally->Velocity * LeadTime;
+        const FLOAT LeadDistance = Ally->Velocity.Size() * LeadTime;
+        const FLOAT AllyDistSq = ToAlly.SizeSquared();
+        if (!(TargetDistSq > AllyDistSq))
+            continue;
+        const FLOAT AllyDist = ToAlly.Size();
+        const FVector AllyDir = ToAlly.SafeNormal();
+        const FVector ToTarget = Target->Location - Start;
+        const FLOAT TargetDist = ToTarget.Size();
+        const FVector TargetDir = ToTarget.SafeNormal();
+        // faithful: the xbox divides the already normalized Z by the distance once more
+        const FLOAT PitchDifference = Abs(asinf(TargetDir.Z / TargetDist) + asinf(AllyDir.Z));
+        if (!(AimError > PitchDifference))
+            continue;
+        FLOAT AllyRadius = Ally->CollisionRadius * 1.25f + LeadDistance;
+        if (C->Machine && AllyRadius < C->Machine->CollisionRadius)
+            AllyRadius = C->Machine->CollisionRadius;
+        const FLOAT Angle = acosf(TargetDir | AllyDir);
+        if (AimError > Angle - atan2f(AllyRadius, AllyDist))
+        {
+            bLastSafeToShoot = 0;
+            ClosestAllyAngle = Angle;
+            AllyInWay = Ally;
+            AllyInWayRadius = AllyRadius;
+            return 0;
+        }
+        if (ClosestAllyAngle > Angle)
+            ClosestAllyAngle = Angle;
+    }
+    bLastSafeToShoot = 1;
+    return 1;
+}
+
+UBOOL ACTBot::InsidePreventTether(AActor* Other) const
+{
+    if (!PreventTether)
+        return 1;
+    const FLOAT DistSq = PreventTetherDistSqr(Other);
+    if (bPreventTetherOneWay && DistSq < (PreventTether->Location - Pawn->Location).SizeSquared())
+        return 1;
+    return DistSq < PreventRange * PreventRange;
+}
+
+ABactaDispenser* ACTBot::FindClosestBactaDispenser(const FVector& Location, FLOAT Range)
+{
+    ANavigationPoint* Start = Pawn->GetAnchor();
+    if (!Start)
+        return nullptr;
+    ABactaDispenser* Best = nullptr;
+    FLOAT BestDistSq = Range * Range;
+    for (ABactaDispenser* Item = static_cast<ABactaDispenser*>(Level->BactaDispenserList); Item; Item = Item->NextDispenser)
+    {
+        if (!Item->bIsUsable || !Item->NavPts.Num() || Item->User)
+            continue;
+        ANavigationPoint* Spot = Item->NavPts[0];
+        if (!Level->Reachable(Start, Spot, Pawn, 0) || !Level->Reachable(Start, Spot, 2) || Spot->referenceCount)
+            continue;
+        if (Spot->SquadMarker && Spot->SquadMarker->eventCurrentMarkerAction() != 1)
+            continue;
+        if (OutsidePreventTether(Spot, Range))
+            continue;
+        const FLOAT DistSq = (Location - Spot->Location).SizeSquared();
+        if (DistSq < BestDistSq)
+        {
+            Best = Item;
+            BestDistSq = DistSq;
+        }
+    }
+    return Best;
+}
+
+ANavigationPoint* ACTBot::FindBestIdleCover(const FVector& Focus, FLOAT Radius, UBOOL bDistFromPawn, UBOOL bCheckCoverFit)
+{
+    ANavigationPoint* Start = Pawn->GetAnchor();
+    if (!Start)
+        return nullptr;
+    const FLOAT RadiusSq = Radius * Radius;
+    FLOAT BestScore = 1e10f;
+    ANavigationPoint* Best = nullptr;
+    for (ANavigationPoint* Nav = Level->NavigationPointList; Nav; Nav = Nav->nextNavigationPoint)
+    {
+        if (!Nav->IsNodeFree() || !Nav->IsA(ACoverPoint::StaticClass()))
+            continue;
+        if (!Level->Reachable(Start, Nav, Pawn, 0) || !Level->Reachable(Start, Nav, 2))
+            continue;
+        // the radius is tested on the pawn, not the node
+        if ((Focus - Pawn->Location).SizeSquared() > RadiusSq)
+            continue;
+        ACoverPoint* Cover = static_cast<ACoverPoint*>(Nav);
+        if (bCheckCoverFit && Cover->CoverHeight > Pawn->GunHeight && Pawn->StepDistance > Cover->StrafeDistLeft
+            && Pawn->StepDistance > Cover->StrafeDistRight)
+            continue;
+        if (!Cover->IsValidAlongPath())
+            continue;
+        FLOAT Score = 0.f;
+        if (PreventTether)
+        {
+            Score = PreventTetherDistSqr(Nav);
+            if (Score > PreventRange * PreventRange)
+                continue;
+        }
+        if (bDistFromPawn || !PreventTether)
+            Score += (Pawn->Location - Nav->Location).SizeSquared();
+        if (BestScore > Score)
+        {
+            BestScore = Score;
+            Best = Nav;
+        }
+    }
+    return Best;
+}
+
+// 0x0020a204. distance from Location without a prevent tether, else nodes outside the tether are out; held nodes too.
+static FLOAT IdleCombatPointCost(const ACTBot* Bot, const ANavigationPoint* Nav, const FVector& Location)
+{
+    FLOAT Cost = 0.f;
+    if (!Bot->PreventTether)
+        Cost = (Nav->Location - Location).SizeSquared();
+    else if ((Nav->Location - Bot->PreventTether->Location).SizeSquared() > Bot->PreventRange * Bot->PreventRange)
+        return 1e10f;
+    return Nav->referenceCount ? 1e10f : Cost;
+}
+
+ANavigationPoint* ACTBot::FindClosestIdleCombatPoint(const FVector& Location, FLOAT Radius)
+{
+    ANavigationPoint* Start = Pawn->GetAnchor();
+    if (!Start)
+        return nullptr;
+    FLOAT BestCost = 1e10f;
+    ANavigationPoint* Best = nullptr;
+    for (ANavigationPoint* Nav = Level->NavigationPointList; Nav; Nav = Nav->nextNavigationPoint)
+    {
+        if (!Nav->bCombatNode || !Level->Reachable(Start, Nav, Pawn, 0) || !Level->Reachable(Start, Nav, 2))
+            continue;
+        if (!((Location - Nav->Location).SizeSquared() < Radius * Radius))
+            continue;
+        const FLOAT Cost = IdleCombatPointCost(this, Nav, Location);
+        if (BestCost > Cost)
+        {
+            BestCost = Cost;
+            Best = Nav;
+        }
+    }
+    return Best;
+}
+
+ANavigationPoint* ACTBot::FindClosestCombatPoint(const FVector& Focus, const FVector& Location, FLOAT Radius, UBOOL bCloser)
+{
+    ANavigationPoint* Start = Pawn->GetAnchor();
+    if (!Start)
+        return nullptr;
+    FLOAT BestCost = 1e10f;
+    ANavigationPoint* Best = nullptr;
+    const FVector PawnFromFocus = Pawn->Location - Focus;
+    const FLOAT PawnDistSq = PawnFromFocus.SizeSquared();
+    for (ANavigationPoint* Nav = Level->NavigationPointList; Nav; Nav = Nav->nextNavigationPoint)
+    {
+        if (!Nav->bCombatNode || !Level->Reachable(Start, Nav, Pawn, 0) || !Level->Reachable(Start, Nav, 2))
+            continue;
+        if (!((Location - Nav->Location).SizeSquared() < Radius * Radius))
+            continue;
+        const FVector NavFromFocus = Nav->Location - Focus;
+        const FLOAT NavDistSq = NavFromFocus.SizeSquared();
+        if (bCloser && NavDistSq > PawnDistSq && NavDistSq > 200.f)
+            continue;
+        if (!((PawnFromFocus | NavFromFocus) > 0.f))
+            continue;
+        // 0x0020a1ac
+        const FLOAT Cost = !Nav->referenceCount && InsidePreventTether(Nav) ? (Nav->Location - Location).SizeSquared() : 1e10f;
+        if (Cost < BestCost)
+        {
+            BestCost = Cost;
+            Best = Nav;
+        }
+    }
+    return Best;
+}
+
+ANavigationPoint* ACTBot::FindRandomNavNode(const FVector& Location, UClass* Class, FLOAT Radius, UBOOL bCheckClear, UBOOL bReachable, UBOOL bSameZone)
+{
+    ANavigationPoint* Start = nullptr;
+    if (bReachable)
+    {
+        Start = Pawn->GetAnchor();
+        if (!Start)
+            return nullptr;
+    }
+    TArray<ANavigationPoint*> Candidates;
+    for (ANavigationPoint* Nav = Level->NavigationPointList; Nav; Nav = Nav->nextNavigationPoint)
+    {
+        if (!Nav->IsNodeFree() || Nav->bDontIdleHere)
+            continue;
+        if (bSameZone && Nav->Region.Zone != Pawn->Region.Zone)
+            continue;
+        if (Class && !Nav->IsA(Class))
+            continue;
+        if (!((Nav->Location - Location).SizeSquared() < Radius * Radius))
+            continue;
+        if (bReachable && !Level->Reachable(Start, Nav, Pawn, 0))
+            continue;
+        if (bCheckClear && !IsClearTo(Nav->Location, 1, 0, FVector(0.f, 0.f, 0.f), nullptr))
+            continue;
+        Candidates.AddItem(Nav);
+    }
+    return Candidates.Num() > 0 ? Candidates[appRand() % Candidates.Num()] : nullptr;
+}
+
+UBOOL ACTBot::CanStep(INT Dir, ACoverPoint* Cover)
+{
+    if (!Pawn || !Pawn->bCanSideStep)
+        return 0;
+    const FVector Forward = (Cover ? Cover->Rotation : Pawn->Rotation).Vector();
+    const FVector Right = FVector(Forward.Y, -Forward.X, 0.f).SafeNormal();
+    const FLOAT StepY = Pawn->GetAnimRootTranslation(FName(Dir == 3 ? NAME_StepLeft : NAME_StepRight)).Y;
+    const FVector Dest = Pawn->Location + Right * -StepY;
+    if (!Cover)
+        return CanMoveTo(Dest, nullptr);
+    const FLOAT Side = Dir == 3 ? Cover->StrafeDistLeft : Cover->StrafeDistRight;
+    const FLOAT Reach = Dir == 3 ? -StepY : StepY;
+    if (!(Side > Pawn->CollisionRadius + Reach))
+        return 0;
+    FCheckResult Hit(1.f);
+    XLevel->SingleLineCheck(Hit, Pawn, Enemy->LOSTestLocation(), Dest, 0x286, FVector(0.f, 0.f, 0.f));
+    return !Hit.Actor;
 }

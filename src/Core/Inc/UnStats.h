@@ -35,6 +35,8 @@ struct FStatRecord
     // 0x0005fbe1. moves each counter Fraction of the way towards its last shown value.
     void UpdateAverage(FLOAT Fraction);
 
+    // 0x00060063. the tags from the top down, joined by dots.
+    FString GetFullName() const;
     // 0x0005fce4
     static FStatRecord& Main();
     // 0x0005fd30. cycles counted here are left out of their parent's sum.
@@ -71,6 +73,13 @@ public:
     // 0x0006083a. writes the kept frame rates to the first free <map>_fps_<n>.csv in the out directory, then
     // empties them.
     void SaveHistoryToFile(const FString& MapName, const FString& Note);
+
+    // 0x000606cb. adds a row to <map>_time_<build>.csv; Position is the csv's first five columns.
+    void SaveStatsToFile(const FString& MapName, const FString& Note, const FString& Position);
+    // 0x00060409
+    void SaveStatsHeader(FArchive& Ar);
+    // 0x00060551
+    void SaveStatsRow(FArchive& Ar);
 
     // only ticks while set
     BYTE         Unknown0;

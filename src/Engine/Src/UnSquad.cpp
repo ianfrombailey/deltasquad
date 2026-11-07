@@ -209,3 +209,440 @@ UBOOL ASquad::AddVoiceLineWithTimeout(APawn* Member, BYTE Cue, UObject* Subject,
         AddCueLine(Member, Cue, Subject, TriggerInterval, Level->TimeSeconds + Timeout);
     return 1;
 }
+
+// every squad in the level, 0x0047e8e0.
+static TArray<ASquad*> GAllSquads;
+
+void ASquad::PostBeginPlay()
+{
+    GAllSquads.AddItem(this);
+}
+
+void ASquad::Destroy()
+{
+    GAllSquads.RemoveItem(this);
+    Super::Destroy();
+}
+
+USquadStance* ASquad::GetHUDStanceParams() const
+{
+    return static_cast<USquadStance*>(HUDStance->GetDefaultObject());
+}
+
+INT ASquad::GetMemberIndex(const APawn* Member) const
+{
+    for (INT i = 0; i < SquadMembers.Num(); i++)
+        if (SquadMembers[i].Pawn == Member)
+            return i;
+    return -1;
+}
+
+void ASquad::AssignMemberIcon(APawn* Member, INT IconX, INT IconY)
+{
+    const INT Index = GetMemberIndex(Member);
+    if (Index > -1)
+    {
+        SquadMembers[Index].HUDIconX = IconX;
+        SquadMembers[Index].HUDIconY = IconY;
+    }
+}
+
+void ASquad::RemoveVoiceLinesRegardingSubject(UObject* Subject)
+{
+    for (INT i = 0; i < VoiceLines.Num(); i++)
+        if (VoiceLines[i].Subject == Subject)
+            VoiceLines[i].Sound = nullptr;
+}
+
+FVector ASquad::GetFormationOffset(APawn* Member, APawn* Leader)
+{
+    const INT Role = GetMovementRole(Member);
+    if (Role == 0 || Role == 3)
+        return FVector(0.f, 0.f, 0.f);
+
+    FLOAT Width = 170.f;
+    if (!Leader->CurrentLink)
+    {
+        ANavigationPoint* LeaderAnchor = Leader->GetAnchor();
+        const FLOAT AnchorRadius = LeaderAnchor ? LeaderAnchor->CollisionRadius : 0.f;
+        if (!(170.f < AnchorRadius))
+            Width = AnchorRadius;
+    }
+    else
+    {
+        const FLOAT MemberWidth = Leader->CurrentLink->LocalWidth(Member->Location);
+        if (MemberWidth <= Width)
+            Width = MemberWidth;
+        const FLOAT LeaderWidth = Leader->CurrentLink->LocalWidth(Leader->Location);
+        if (LeaderWidth <= Width)
+            Width = LeaderWidth;
+    }
+    ANavigationPoint* MemberAnchor = Member->GetAnchor();
+    if (MemberAnchor && MemberAnchor->CollisionRadius <= Width)
+        Width = MemberAnchor->CollisionRadius;
+
+    const FLOAT Side = Width - Member->CollisionRadius;
+    const FLOAT Room = Member->CollisionRadius * 2.5f;
+    if (Role == 4)
+        return Room < Side ? FVector(-192.f, Side, 0.f) : FVector(-192.f, 0.f, 0.f);
+    if (Role == 5)
+        return FVector(Side <= Room ? -384.f : -192.f, 0.f - Side, 0.f);
+    return FVector(0.f, 0.f, 0.f);
+}
+
+void ASquad::AddToSquad(APawn* Member)
+{
+    Member->bCannotDie = 1;
+    Member->Squad = this;
+    const USquadStance* Defaults = GetHUDStanceParams();
+    FMemberInfo Info;
+    Info.Pawn = Member;
+    Info.MovementRole = Member->Controller->bIsPlayer ? 0 : 3;
+    Info.CombatRole = 0;
+    Info.HUDIconX = Defaults->HUDIconX;
+    Info.HUDIconY = Defaults->HUDIconY;
+    SquadMembers.AddItem(Info);
+    AssignMovementRoles(0);
+}
+
+ASquad* ASquad::AssignToSquad(APawn* P)
+{
+    if (P->Squad)
+        return P->Squad;
+    ASquad* Best = nullptr;
+    FLOAT BestDistSq = 1e20f;
+    for (INT i = 0; i < GAllSquads.Num(); i++)
+    {
+        ASquad* Candidate = GAllSquads[i];
+        APawn* Leader = Candidate->SquadLeader;
+        if (Leader && P->GetRelationTowards(Leader) == 2)
+        {
+            const FLOAT DistSq = (Leader->Location - P->Location).SizeSquared();
+            if (DistSq < BestDistSq)
+            {
+                BestDistSq = DistSq;
+                Best = Candidate;
+            }
+        }
+    }
+    if (Best)
+        Best->AddToSquad(P);
+    return Best;
+}
+
+UBOOL AController::SetEnemy(AActor* NewEnemy)
+{
+    if (NewEnemy == Enemy)
+        return 0;
+    WhenEnemyChangedLast = Level->TimeSeconds;
+    if (Enemy && bEnemyIsPawn)
+        static_cast<APawn*>(Enemy)->TargetedByCount--;
+    Enemy = NewEnemy;
+    if (NewEnemy && NewEnemy->IsA(APawn::StaticClass()))
+    {
+        static_cast<APawn*>(NewEnemy)->TargetedByCount++;
+        bEnemyIsPawn = 1;
+    }
+    else
+    {
+        bEnemyIsPawn = 0;
+    }
+    return 1;
+}
+
+void AController::SetFocalPoint(const FVector& Point)
+{
+    FocalPoint = Point;
+    Focus = nullptr;
+    bRotateToDesired = 0;
+    if (Pawn)
+        Pawn->DesiredRotation = GetFocusRotation();
+}
+
+void AController::SetFocalRotation(const FRotator& NewRotation)
+{
+    DesiredRotation = NewRotation;
+    bRotateToDesired = 1;
+    if (Pawn)
+        Pawn->DesiredRotation = GetFocusRotation();
+}
+
+void AController::EnableTurning(UBOOL bAim, UBOOL bTurn, UBOOL bExact)
+{
+    if (Pawn->Base && Pawn->Base->IsA(ATurret::StaticClass()))
+        bAim = 0;
+    Pawn->bEnableAim = bAim ? 1 : 0;
+    Pawn->bEnableTurn = bTurn ? 1 : 0;
+    Pawn->bRotateToDesired = bExact ? 1 : 0;
+}
+
+APawn* ASquad::GetClosestMemberWithCue(const FVector& Location, BYTE Cue, APawn* Exclude, UBOOL bIncludeLeader, UBOOL bAvailableOnly, FLOAT MaxDist)
+{
+    APawn* Best = nullptr;
+    FLOAT BestDistSq = MaxDist * MaxDist;
+    // the leader is member 0
+    for (INT i = bIncludeLeader ? 0 : 1; i < SquadMembers.Num(); i++)
+    {
+        APawn* Member = SquadMembers[i].Pawn;
+        if (!Member || Member == Exclude || Member->AppearsDead())
+            continue;
+        if (bAvailableOnly && !Member->Controller->IsAvailable())
+            continue;
+        if (!Member->HasCue(Cue))
+            continue;
+        const FLOAT DistSq = (Member->Location - Location).SizeSquared();
+        if (DistSq < BestDistSq)
+        {
+            BestDistSq = DistSq;
+            Best = Member;
+        }
+    }
+    return Best;
+}
+
+void ASquadMarker::SwapParticipants(INT A, INT B)
+{
+    APawn* Member = Participants[A].Member;
+    Participants[A].Member = Participants[B].Member;
+    Participants[B].Member = Member;
+}
+
+FLOAT ASquadMarker::CalculateSetupDistance() const
+{
+    FLOAT Total = 0.f;
+    for (INT i = 0; i < TotalParticipants; i++)
+        Total += (Anchor->NavPts[i]->Location - Participants[i].Member->Location).Size();
+    return Total;
+}
+
+void ASquadMarker::MinimizeSetupDistance()
+{
+    if (TotalParticipants <= 1)
+        return;
+    const FLOAT Original = CalculateSetupDistance();
+    SwapParticipants(0, 1);
+    FLOAT Best = CalculateSetupDistance();
+    if (Original <= Best)
+    {
+        SwapParticipants(0, 1);
+        Best = Original;
+    }
+    if (TotalParticipants > 2)
+    {
+        SwapParticipants(1, 2);
+        if (Best < CalculateSetupDistance())
+            SwapParticipants(1, 2);
+        SwapParticipants(0, 2);
+        if (Best < CalculateSetupDistance())
+            SwapParticipants(0, 2);
+    }
+}
+
+void ASquadMarker::EnableAlternates(UBOOL bEnable)
+{
+    for (INT i = 0; i < 3; i++)
+        if (AlternateMarkers[i])
+            AlternateMarkers[i]->bDisabledByAlternate = !bEnable;
+}
+
+FLOAT ASquadMarker::ParticipantScore(APawn* Member) const
+{
+    FLOAT Score = (Member->Location - Location).SizeSquared();
+    // hurt members are worse picks, the preferred class a better one
+    if (Member->HealthLevel == 1)
+        Score *= 1.4f;
+    else if (Member->HealthLevel == 2)
+        Score *= 1.2f;
+    if (PreferredPawnClass && Member->GetClass() == PreferredPawnClass)
+        Score *= 0.7f;
+    return Score;
+}
+
+UBOOL ASquadMarker::SortParticipants(INT Count, INT Sorted)
+{
+    for (INT i = 0; i < Sorted; i++)
+    {
+        INT Best = i;
+        FLOAT BestScore = ParticipantScore(Participants[i].Member);
+        for (INT j = i + 1; j < Count; j++)
+        {
+            const FLOAT Score = ParticipantScore(Participants[j].Member);
+            if (Score < BestScore)
+            {
+                Best = j;
+                BestScore = Score;
+            }
+        }
+        if (Best != i)
+            SwapParticipants(i, Best);
+    }
+    return 1;
+}
+
+void ASquadMarker::CompleteMarker()
+{
+    static FName NAME_Completed(TEXT("Completed"), FNAME_Intrinsic);
+    FinishMarker();
+    GotoState(NAME_Completed);
+}
+
+void ASquadMarker::FillParticipants(INT& Available, INT& Busy, INT& Dead, UBOOL bCheckInitiate, UBOOL bAllowCancel)
+{
+    Available = 0;
+    Busy = 0;
+    Dead = 0;
+    for (INT i = 0; i < Squad->SquadMembers.Num(); i++)
+    {
+        APawn* Member = Squad->SquadMembers[i].Pawn;
+        if (!Member->bCanPerformSquadMarkers || !Member->Controller || Member->Controller->bIsPlayer)
+            continue;
+        if (!IsRelevantFor(Member) || (bCheckInitiate && !CanInitiateFor(Member)))
+            continue;
+        if (Member->AppearsDead())
+            Dead++;
+        else if (!Member->SquadMarker)
+            Participants[Available++].Member = Member;
+        else
+            // the xbox also lists members of cancelable markers when bAllowCancel, in a local array it never reads
+            Busy++;
+    }
+}
+
+BYTE ASquadMarker::GetMarkerUsability(APawn* Instigator, UBOOL bCheckInitiate)
+{
+    if (bMarkerActive)
+        return 4;
+    Squad = Instigator->Squad;
+    if (!bValidSetup)
+        return 0;
+    if (!Squad || !Anchor || Anchor->bDeleteMe || Instigator != Squad->SquadLeader)
+        return 1;
+    INT Others = 0;
+    for (INT i = 0; i < Squad->SquadMembers.Num(); i++)
+        if (Squad->SquadMembers[i].Pawn && Squad->SquadMembers[i].Pawn != Squad->SquadLeader)
+            Others++;
+    if (!Others)
+        return 1;
+
+    for (INT i = 0; i < 3; i++)
+        Participants[i].Member = nullptr;
+    TotalParticipants = 0;
+    INT Available = 0;
+    INT Busy = 0;
+    INT Dead = 0;
+    FillParticipants(Available, Busy, Dead, bCheckInitiate, Level->eventGetLocalPlayerController()->bAutoPullManeuvers);
+    TotalParticipants = Available < MaxMembers ? Available : MaxMembers;
+
+    INT Result = 4;
+    if (Available < MembersRequired)
+    {
+        if (Busy + Available < MembersRequired)
+        {
+            if (Dead == 0)
+                return 1;
+            Result = 2;
+        }
+        else
+        {
+            Result = 3;
+        }
+    }
+    for (INT i = 0; i < TotalParticipants; i++)
+        Participants[i].IconActor->CurrentColor = EnabledColor;
+    for (INT i = Available; i < MaxMembers; i++)
+    {
+        if (Busy)
+        {
+            Participants[i].IconActor->CurrentColor = OccupiedColor;
+            Busy--;
+        }
+        else if (Dead)
+        {
+            Participants[i].IconActor->CurrentColor = OmitColor;
+            Dead--;
+        }
+    }
+    if (Result != 4)
+        return Result;
+    if (bCheckInitiate && !SortParticipants(Available, TotalParticipants))
+        return 1;
+    return 4;
+}
+
+UBOOL ASquadMarker::Initiate(APawn* Instigator)
+{
+    static FName NAME_Setup(TEXT("Setup"), FNAME_Intrinsic);
+    const BYTE Usability = GetMarkerUsability(Instigator, 1);
+    if (Usability == 1)
+    {
+        if (!IrrelevantCue || !Squad)
+            return 0;
+        APawn* Speaker = Squad->GetClosestMemberWithCue(Squad->SquadLeader->Location, 0xaf, nullptr, 0, 0, 1e10f);
+        if (!Speaker)
+            return 0;
+        Squad->AddVoiceLineWithTimeout(Speaker, 0xaf, this, 1.f, 30.f);
+    }
+    if (Usability != 4)
+        return 0;
+
+    // members leave the markers they are on
+    for (INT i = 0; i < TotalParticipants; i++)
+        if (Participants[i].Member->SquadMarker)
+            Participants[i].Member->SquadMarker->CancelMarker(Instigator);
+    eventTriggerEvent(Event, this, Instigator);
+    bFailed = 0;
+    bMarkerActive = 1;
+    MarkerGoals = 0;
+    MarkerStage = 0;
+    if (Anchor->IsA(AActivateItem::StaticClass()))
+        static_cast<AActivateItem*>(Anchor)->bUsed = 1;
+    MinimizeSetupDistance();
+    for (INT i = 0; i < TotalParticipants; i++)
+    {
+        APawn* Member = Participants[i].Member;
+        Member->bBlockActors = 0;
+        Member->SquadMarker = this;
+        Member->ActionString = ActionString;
+    }
+    EnableAlternates(0);
+    Squad->InitiateMarker(this, Instigator);
+    GotoState(NAME_Setup);
+    return 1;
+}
+
+UBOOL APawn::HasCue(BYTE Cue) const
+{
+    if (!AudioTable)
+        return 0;
+    const UPawnAudioTable* Defaults = static_cast<UPawnAudioTable*>(AudioTable->GetDefaultObject());
+    return Cue < Defaults->Table.Num() && Defaults->Table[Cue] != nullptr;
+}
+
+void ASquad::RemoveFromSquad(APawn* Member)
+{
+    Member->Squad = nullptr;
+    for (INT i = 0; i < SquadMembers.Num(); i++)
+        if (SquadMembers[i].Pawn == Member)
+        {
+            SquadMembers.Remove(i);
+            RemoveAssignmentsByMember(Member);
+            return;
+        }
+    AssignMovementRoles(0);
+}
+
+// 0x0002bfda
+void ASquad::execAddToSquad(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(APawn, Member);
+    P_FINISH;
+    AddToSquad(Member);
+}
+
+// 0x000f83cb
+void ASquad::execRemoveFromSquad(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(APawn, Member);
+    P_FINISH;
+    RemoveFromSquad(Member);
+}

@@ -3,28 +3,78 @@
 #pragma once
 
 #include "CTGameClasses.h"
+#include "UnPath.h"
 
 namespace CTGame
 {
-    // AController::SetEnemy 0x000fdb95 (controller slot 0x1e4), not in the port's AController yet.
-    inline UBOOL ControllerSetEnemy(AController* C, AActor* NewEnemy)
+    // ANavigationPoint 0x000f7107 (name invented): walks random paths for WalkLength. returns where it ended
+    // when that is not the start and at least MinDist away.
+    inline ANavigationPoint* RandomWalkFrom(ANavigationPoint* Start, FLOAT MinDist, FLOAT WalkLength)
     {
-        if (NewEnemy == C->Enemy)
-            return 0;
-        C->WhenEnemyChangedLast = C->Level->TimeSeconds;
-        if (C->Enemy && C->bEnemyIsPawn)
-            static_cast<APawn*>(C->Enemy)->TargetedByCount--;
-        C->Enemy = NewEnemy;
-        if (NewEnemy && NewEnemy->IsA(APawn::StaticClass()))
+        if (!(WalkLength > 0.f))
+            return nullptr;
+        ANavigationPoint* Nav = Start;
+        ANavigationPoint* Prev = nullptr;
+        while (WalkLength > 0.f && Nav && Nav->PathList.Num())
         {
-            static_cast<APawn*>(NewEnemy)->TargetedByCount++;
-            C->bEnemyIsPawn = 1;
+            UReachSpec* Spec = Nav->PathList[appRand() % Nav->PathList.Num()];
+            if (Nav->PathList.Num() == 1 || Spec->End != Prev)
+            {
+                WalkLength -= Spec->Distance;
+                Prev = Nav;
+                Nav = Spec->End;
+            }
         }
-        else
+        if (Nav != Start && (Start->Location - Nav->Location).SizeSquared() >= MinDist * MinDist)
+            return Nav;
+        return nullptr;
+    }
+
+    // ASquad 0x002081ad (name invented).
+    inline void SetCombatRole(ASquad* Squad, const APawn* Member, BYTE Role)
+    {
+        for (INT i = 0; i < Squad->SquadMembers.Num(); i++)
         {
-            C->bEnemyIsPawn = 0;
+            if (Squad->SquadMembers[i].Pawn == Member)
+            {
+                Squad->SquadMembers[i].CombatRole = Role;
+                return;
+            }
+        }
+    }
+
+    // ASquad 0x000f879f (name invented): no member within 768 units of Point.
+    inline UBOOL SquadClearOfPoint(ASquad* Squad, const FVector& Point)
+    {
+        for (INT i = 0; i < Squad->SquadMembers.Num(); i++)
+        {
+            APawn* Member = Squad->SquadMembers[i].Pawn;
+            if (Member && (Member->Location - Point).SizeSquared() < 589824.f)
+                return 0;
         }
         return 1;
+    }
+
+    // ASquad 0x000f8889 (name invented).
+    inline BYTE GetCombatRole(const ASquad* Squad, const APawn* Member)
+    {
+        for (INT i = 0; i < Squad->SquadMembers.Num(); i++)
+        {
+            if (Squad->SquadMembers[i].Pawn == Member)
+                return Squad->SquadMembers[i].CombatRole;
+        }
+        return 0;
+    }
+
+    // ASquad 0x000f8459 (name invented).
+    inline APawn* GetMemberWithCombatRole(const ASquad* Squad, BYTE Role)
+    {
+        for (INT i = 0; i < Squad->SquadMembers.Num(); i++)
+        {
+            if (Squad->SquadMembers[i].CombatRole == Role)
+                return Squad->SquadMembers[i].Pawn;
+        }
+        return nullptr;
     }
 
     // APawn::GetWeaponRotation 0x002081ce, the script event.
@@ -34,6 +84,32 @@ namespace CTGame
         struct { FRotator ReturnValue; } Parms{FRotator(0, 0, 0)};
         P->ProcessEvent(P->FindFunctionChecked(NAME_GetWeaponRotation), &Parms);
         return Parms.ReturnValue;
+    }
+
+    // AInventory::WeaponChangeClass script function, a CTGame copy at 0x002248f5.
+    inline AWeapon* WeaponChangeClass(AInventory* Inventory, UClass* Class)
+    {
+        static FName NAME_WeaponChangeClass(TEXT("WeaponChangeClass"), FNAME_Intrinsic);
+        struct { UClass* Class; AWeapon* ReturnValue; } Parms{Class, nullptr};
+        Inventory->ProcessEvent(Inventory->FindFunctionChecked(NAME_WeaponChangeClass), &Parms);
+        return Parms.ReturnValue;
+    }
+
+    // 0x00206fe9. CT's name. nothing for a stimulus marked for a live instigator once that instigator is gone.
+    inline FLOAT StimulusPriority(const UStimulus* Stimulus, UBOOL bHostile)
+    {
+        const UStimulus::StimulusParams& P = UStimulus::Params[Stimulus->StimType];
+        if ((P.Flags & 4) && (!Stimulus->Instigator || Stimulus->Instigator->bDeleteMe || Stimulus->Instigator->IsDead()))
+            return 0.f;
+        return bHostile ? P.Unknown10 : P.Unknown14;
+    }
+
+    // 0x00217f56. the pawn's script event.
+    inline void PlaySpottedCue(APawn* P, AActor* Seen)
+    {
+        static FName NAME_PlaySpottedCue(TEXT("PlaySpottedCue"), FNAME_Intrinsic);
+        struct { AActor* Seen; } Parms = { Seen };
+        P->ProcessEvent(P->FindFunctionChecked(NAME_PlaySpottedCue), &Parms);
     }
 
     // AWeapon::ServerFire event, a CTGame copy at 0x00206eff.
@@ -62,35 +138,6 @@ namespace CTGame
         Color.B = Color.G = 0;
         Color.R = Color.A = 0xff;
         return Color;
-    }
-
-    // ALevelInfo's reachability test 0x000a6842: whether a pawn can path from Start to End through the region
-    // connections. bIgnoreBlocked also takes a blocked End.
-    inline UBOOL Reachable(ALevelInfo* LevelInfo, ANavigationPoint* Start, ANavigationPoint* End, APawn* P, UBOOL bIgnoreBlocked)
-    {
-        (void)LevelInfo;
-        (void)P;
-        (void)bIgnoreBlocked;
-        if (!Start || !End)
-            return 0;
-        NOT_DECOMPILED(0x000a6842);
-        return 0;
-    }
-
-    // ASquad::RemoveVoiceLinesRegardingSubject 0x000f8657: queued lines about the subject expire at once.
-    inline void RemoveVoiceLinesRegardingSubject(ASquad* Squad, UObject* Subject)
-    {
-        for (INT i = 0; i < Squad->VoiceLines.Num(); i++)
-            if (Squad->VoiceLines[i].Subject == Subject)
-                Squad->VoiceLines[i].TimeMustPlayBy = 0.f;
-    }
-
-    // ASquadMarker::EnableAlternates 0x000f8233.
-    inline void EnableAlternates(ASquadMarker* Marker, UBOOL bEnable)
-    {
-        for (INT i = 0; i < 3; i++)
-            if (Marker->AlternateMarkers[i])
-                Marker->AlternateMarkers[i]->bDisabledByAlternate = !bEnable;
     }
 
     // APawn::EyePosition event 0x00130e87.
@@ -151,69 +198,6 @@ namespace CTGame
         return nullptr;
     }
 
-    // ASquad::GetMemberIndex 0x000f8828.
-    inline INT GetMemberIndex(const ASquad* Squad, const APawn* Member)
-    {
-        for (INT i = 0; i < Squad->SquadMembers.Num(); i++)
-            if (Squad->SquadMembers[i].Pawn == Member)
-                return i;
-        return -1;
-    }
-
-    // ASquad::AssignMemberIcon 0x000f8858.
-    inline void AssignMemberIcon(ASquad* Squad, APawn* Member, INT IconX, INT IconY)
-    {
-        const INT Index = GetMemberIndex(Squad, Member);
-        if (Index >= 0)
-        {
-            Squad->SquadMembers[Index].HUDIconX = IconX;
-            Squad->SquadMembers[Index].HUDIconY = IconY;
-        }
-    }
-
-    // ASquad::GetHUDStanceParams 0x000f8703: the default object of the stance the hud shows.
-    inline USquadStance* GetHUDStanceParams(const ASquad* Squad)
-    {
-        return static_cast<USquadStance*>(Squad->HUDStance->GetDefaultObject());
-    }
-
-    // ASquad::UpdateSquadActionInfo (squad slot 0x200), empty in the engine; ACTSquadNative overrides it.
-    inline void UpdateSquadActionInfo(ASquad* Squad, APawn* Member)
-    {
-        if (ACTSquadNative* CTSquad = Cast<ACTSquadNative>(Squad))
-            CTSquad->UpdateSquadActionInfo(Member);
-    }
-
-    // AController::SetFocalPoint 0x000fdabd (name invented): no focus actor, the pawn turns to the point.
-    inline void SetFocalPoint(AController* C, const FVector& Point)
-    {
-        C->FocalPoint = Point;
-        C->Focus = nullptr;
-        C->bRotateToDesired = 0;
-        if (C->Pawn)
-            C->Pawn->DesiredRotation = C->GetFocusRotation();
-    }
-
-    // AController::SetFocalRotation 0x000fda7e (name invented): the controller turns to the rotation.
-    inline void SetFocalRotation(AController* C, const FRotator& Rotation)
-    {
-        C->DesiredRotation = Rotation;
-        C->bRotateToDesired = 1;
-        if (C->Pawn)
-            C->Pawn->DesiredRotation = C->GetFocusRotation();
-    }
-
-    // AController::EnableTurning 0x001000b2. a pawn based on a turret does not aim; bExact is the pawn's
-    // bRotateToDesired.
-    inline void EnableTurning(AController* C, UBOOL bAim, UBOOL bTurn, UBOOL bExact)
-    {
-        if (C->Pawn->Base && C->Pawn->Base->IsA(ATurret::StaticClass()))
-            bAim = 0;
-        C->Pawn->bEnableAim = bAim;
-        C->Pawn->bEnableTurn = bTurn;
-        C->Pawn->bRotateToDesired = bExact;
-    }
-
     // AInventory::WeaponChange script function, a CTGame copy at 0x00210989.
     inline AWeapon* WeaponChange(AInventory* Inventory, BYTE F, UBOOL bSilent)
     {
@@ -243,47 +227,6 @@ namespace CTGame
     {
         static FName NAME_AbortSetup(TEXT("AbortSetup"), FNAME_Intrinsic);
         Item->ProcessEvent(Item->FindFunctionChecked(NAME_AbortSetup), nullptr);
-    }
-
-    // APawn::moveToward 0x000f06ee (pawn slot 0x1e8): steers the pawn to Dest; true on arrival.
-    inline UBOOL MoveToward(APawn* P, const FVector& Dest, AActor* Target)
-    {
-        (void)P;
-        (void)Dest;
-        (void)Target;
-        NOT_DECOMPILED(0x000f06ee);
-        return 0;
-    }
-
-    // APawn::setMoveTimer 0x000ebfd4: the controller's MoveTimer for a move of MoveSize.
-    inline void SetMoveTimer(APawn* P, FLOAT MoveSize)
-    {
-        (void)P;
-        (void)MoveSize;
-        NOT_DECOMPILED(0x000ebfd4);
-    }
-
-    // the nav point nearest Dest that the pawn can reach from Anchor, within 1200 units, 0x000a6fb0 (an
-    // FSortedPathList search).
-    inline ANavigationPoint* FindNearestNavPoint(AActor* Searcher, APawn* P, const FVector& Dest, ANavigationPoint* Anchor)
-    {
-        (void)Searcher;
-        (void)P;
-        (void)Dest;
-        (void)Anchor;
-        NOT_DECOMPILED(0x000a6fb0);
-        return nullptr;
-    }
-
-    // the engine's path search 0x000f651f: the links from Start to End, and the path length, 0 or less for none.
-    inline FLOAT FindPath(ANavigationPoint* Start, ANavigationPoint* End, TArray<UReachSpec*>& Path, UBOOL bIgnoreBlocked)
-    {
-        (void)Start;
-        (void)End;
-        (void)Path;
-        (void)bIgnoreBlocked;
-        NOT_DECOMPILED(0x000f651f);
-        return 0.f;
     }
 
     // APawn::ChangeAnimation event 0x000ebb91.
@@ -322,17 +265,6 @@ namespace CTGame
     {
         P->PreDodgeLocation = P->Location;
         P->LastDodgeTime = P->Level->TimeSeconds;
-    }
-
-    // 0x000a692e: End when the pawn can reach it from Start, else the first end of End's paths it can reach.
-    inline ANavigationPoint* ReachableEndAnchor(ALevelInfo* LevelInfo, ANavigationPoint* Start, ANavigationPoint* End, APawn* P)
-    {
-        if (Reachable(LevelInfo, Start, End, P, 0))
-            return End;
-        for (INT i = 0; i < End->PathList.Num(); i++)
-            if (Reachable(LevelInfo, Start, End->PathList[i]->End, P, 0))
-                return End->PathList[i]->End;
-        return nullptr;
     }
 
     // APawn::DieAgain event, a CTGame copy at 0x00215f87.

@@ -24,13 +24,13 @@ void UGOAL_ChangeAimTurn::OnActivate()
             Bot->SetFocus(Focus);
         break;
     case 1:
-        SetFocalPoint(Bot, FocalPoint);
+        Bot->SetFocalPoint(FocalPoint);
         break;
     case 2:
-        SetFocalRotation(Bot, FocalDir);
+        Bot->SetFocalRotation(FocalDir);
         break;
     }
-    EnableTurning(Bot, EnableAim, EnableTurn, TurnExact);
+    Bot->EnableTurning(EnableAim, EnableTurn, TurnExact);
 }
 
 void UGOAL_ChangeWeapon::OnActivate()
@@ -185,9 +185,7 @@ BYTE UGOAL_Follow::PreUpdate(FLOAT DeltaTime)
 
 FVector UGOAL_SquadFollow::GetFollowOffset()
 {
-    // ASquad::GetFormationOffset(Bot->Pawn, FollowTarget)
-    NOT_DECOMPILED(0x000f8e12);
-    return FVector(0.f, 0.f, 0.f);
+    return Bot->Pawn->Squad->GetFormationOffset(Bot->Pawn, static_cast<APawn*>(FollowTarget));
 }
 
 AActor* UGOAL_FollowLink::GetSubject() const
@@ -248,7 +246,7 @@ void UGOAL_GetBacta::OnActivate()
     static FName NAME_BactaDispenserStart(TEXT("BactaDispenserStart"), FNAME_Intrinsic);
     Replan();
     if (Bot->Pawn->Squad)
-        UpdateSquadActionInfo(Bot->Pawn->Squad, Bot->Pawn);
+        Bot->Pawn->Squad->UpdateSquadActionInfo(Bot->Pawn);
 }
 
 BYTE UGOAL_GetBacta::PreUpdate(FLOAT DeltaTime)
@@ -291,10 +289,10 @@ void ACTBot::FullStop()
 FLOAT ACTBot::GeneratePathingGoals(ANavigationPoint* Start, ANavigationPoint* End, UGoalQueue* Queue, UBOOL bIgnoreBlocked)
 {
     FLOAT Length = -1.f;
-    if (Reachable(Level, Start, End, Pawn, bIgnoreBlocked))
+    if (Level->Reachable(Start, End, Pawn, bIgnoreBlocked))
     {
         TArray<UReachSpec*> Path;
-        Length = FindPath(Start, End, Path, bIgnoreBlocked);
+        Length = Pawn->FindPath(Start, End, Path, bIgnoreBlocked);
         if (Length > 0.f)
             GenerateGoalsFromPath(Path, Queue, Length, 1e20f);
     }
@@ -322,7 +320,7 @@ UBOOL UGOAL_Goto::Replan()
     Bot->FinalDestination = Destination;
     ANavigationPoint* Anchor = Bot->Pawn->GetAnchor();
     if (!Goal)
-        Goal = FindNearestNavPoint(Bot, Bot->Pawn, Destination, Anchor);
+        Goal = Bot->Level->FindBestEndAnchor(Bot->Pawn, Destination, Anchor);
     UBOOL bPathed = 0;
     if (Anchor && Goal)
     {
@@ -380,7 +378,7 @@ BYTE UGOAL_Goto::UpdateSelf(FLOAT DeltaTime)
         AddGoal(new(GetOuter()) UGOAL_Sleep(1.f));
         return GS_InProgress;
     }
-    if (!MoveToward(P, Destination, nullptr))
+    if (!P->moveToward(Destination, nullptr))
         return GS_InProgress;
     Bot->Stop();
     if (bMatchOrientation)
@@ -396,7 +394,7 @@ void UGOAL_GotoPointBlind::OnActivate()
 {
     Bot->MoveTarget = nullptr;
     Bot->Destination = Goal;
-    SetMoveTimer(Bot->Pawn, (Goal - Bot->Pawn->Location).Size());
+    Bot->Pawn->setMoveTimer((Goal - Bot->Pawn->Location).Size());
 }
 
 BYTE UGOAL_GotoPointBlind::PreUpdate(FLOAT DeltaTime)
@@ -412,7 +410,7 @@ BYTE UGOAL_GotoPointBlind::UpdateSelf(FLOAT DeltaTime)
 {
     Bot->MoveTimer -= Bot->Pawn->AvgPhysicsTime;
     // PHYS_Falling keeps going
-    if (!MoveToward(Bot->Pawn, Goal, nullptr) && (Bot->MoveTimer >= 0.f || Bot->Pawn->Physics == 2))
+    if (!Bot->Pawn->moveToward(Goal, nullptr) && (Bot->MoveTimer >= 0.f || Bot->Pawn->Physics == 2))
         return GS_InProgress;
     if (StopUponCompletion)
         Bot->FullStop();
@@ -593,9 +591,9 @@ void UGOAL_TurnTo::OnActivate()
     if (Other)
         Bot->SetFocus(Other);
     else if (bUseRotation)
-        SetFocalRotation(Bot, Rotation);
+        Bot->SetFocalRotation(Rotation);
     else
-        SetFocalPoint(Bot, Location);
+        Bot->SetFocalPoint(Location);
     Bot->Pawn->bRotateToDesired = bExact;
 }
 
@@ -637,7 +635,7 @@ void UGOAL_UseActor::OnActivate()
 {
     AddGoal(new(GetOuter()) UGOAL_Goto(Other->GetAnchor(), 0.f));
     if (Bot->Pawn->Squad && Other->IsA(APickup::StaticClass()))
-        UpdateSquadActionInfo(Bot->Pawn->Squad, Bot->Pawn);
+        Bot->Pawn->Squad->UpdateSquadActionInfo(Bot->Pawn);
 }
 
 BYTE UGOAL_UseActor::UpdateSelf(FLOAT DeltaTime)
@@ -696,11 +694,11 @@ BYTE UGOAL_WaitUntilNear::UpdateSelf(FLOAT DeltaTime)
 void UGOAL_MoveAndRotate::OnActivate()
 {
     if (bUseRotator)
-        SetFocalRotation(Bot, Rotation);
+        Bot->SetFocalRotation(Rotation);
     else
-        SetFocalPoint(Bot, LookAt);
+        Bot->SetFocalPoint(LookAt);
     Bot->Pawn->bRotateToDesired = bExact;
-    SetMoveTimer(Bot->Pawn, (Location - Bot->Pawn->Location).Size());
+    Bot->Pawn->setMoveTimer((Location - Bot->Pawn->Location).Size());
 }
 
 void UGOAL_MoveAndRotate::Deactivate()
@@ -715,7 +713,7 @@ BYTE UGOAL_MoveAndRotate::UpdateSelf(FLOAT DeltaTime)
     APawn* P = Bot->Pawn;
     if (!P->bEnableTurn)
         return GS_PlanFailure;
-    const UBOOL bArrived = MoveToward(P, Location, nullptr);
+    const UBOOL bArrived = P->moveToward(Location, nullptr);
     FLOAT Tolerance = 1024.f;
     if (!P->bRotateToDesired && P->bEnableAim && P->MaxAimYaw != 0.f)
         Tolerance = P->MaxAimYaw * 182.04445f;
@@ -754,8 +752,8 @@ BYTE UGOAL_MeleeAttack::PreUpdate(FLOAT DeltaTime)
             ANavigationPoint* Start = P->GetAnchor();
             ANavigationPoint* End = Target->GetAnchor();
             if (Start && End && Start != End && End->CollisionRadius < P->CollisionRadius)
-                End = ReachableEndAnchor(Bot->Level, Start, End, P);
-            if (!Reachable(Bot->Level, Start, End, P, 0))
+                End = Bot->Level->GetReachableNeighbor(Start, End, P);
+            if (!Bot->Level->Reachable(Start, End, P, 0))
                 return GS_Success;
         }
     }
@@ -813,7 +811,7 @@ void UGOAL_ManTurret::OnActivate()
         ReserveFor(Turret, P);
         if (!Turret->bResetTurret)
             Turret->GotoState(NAME_Resetting);
-        EnableTurning(Bot, 0, 1, 0);
+        Bot->EnableTurning(0, 1, 0);
     }
 }
 
@@ -878,7 +876,7 @@ BYTE UGOAL_ManTurret::UpdateSelf(FLOAT DeltaTime)
         Bot->bGodMode = bWasGodMode;
     if (Activate)
     {
-        EnableTurning(Bot, 0, 0, 0);
+        Bot->EnableTurning(0, 0, 0);
     }
     else
     {
@@ -910,7 +908,7 @@ UBOOL UGOAL_HealOther::Replan()
     AddGoal(Follow);
     APawn* P = Bot->Pawn;
     if (P->Squad)
-        UpdateSquadActionInfo(P->Squad, P);
+        P->Squad->UpdateSquadActionInfo(P);
     if (Bot->PreventTether != Other && P->Squad && P->Squad->StanceType == 5)
     {
         USquadStance* Params = P->Squad->GetStanceParams();
@@ -998,7 +996,7 @@ BYTE UGOAL_HealOther::UpdateSelf(FLOAT DeltaTime)
         Bot->EnableBotCombat(0);
         Bot->CanDodgeNow = 0;
         AMarkerReviveOther* Marker = Cast<AMarkerReviveOther>(Other->SquadMarker);
-        EnableTurning(Bot, 1, 1, 1);
+        Bot->EnableTurning(1, 1, 1);
         if (P->Location.Z - 5.f > Other->Location.Z)
             Bot->Crouch(1);
         if (P->SquadMarker == Marker && Marker->bMarkerActive)
@@ -1026,10 +1024,282 @@ BYTE UGOAL_HealOther::UpdateSelf(FLOAT DeltaTime)
         [[fallthrough]];
     }
     case 2:
-        EnableTurning(Bot, 1, 0, 0);
+        Bot->EnableTurning(1, 0, 0);
         Stage++;
         return GS_Success;
     default:
         return GS_InProgress;
     }
+}
+
+// ------------------------------------------------------------------------------------------------ GotoCautious
+
+// 0x00223fc8. cost so far over the link: free combat nodes at 0.3 of the distance, usable cover at 0.1.
+static INT CoverLinkCost(ANavigationPoint* Node, UReachSpec* Spec)
+{
+    const INT StartCost = Spec->Start->cost;
+    if (Node->bCombatNode && Node->referenceCount < 2)
+        return static_cast<INT>(StartCost + Spec->Distance * 0.3);
+    if (Node->IsA(ACoverPoint::StaticClass()) && Node->IsNodeFree() && static_cast<ACoverPoint*>(Node)->IsValidAlongPath())
+        return static_cast<INT>(static_cast<FLOAT>(StartCost) + static_cast<FLOAT>(Spec->Distance) * 0.1f);
+    return StartCost + Spec->Distance;
+}
+
+// 0x002242f5. FPathHeap::Add with the cost above.
+static void AddCoverWeighted(FPathHeap& Heap, ANavigationPoint* Node, UReachSpec* Spec)
+{
+    if (Node->PathSession == FPathHeap::Session)
+    {
+        const INT NewCost = Node->ExtraCost + CoverLinkCost(Node, Spec);
+        if (Node->cost <= NewCost)
+            return;
+        Node->cost = NewCost;
+        Node->prevLink = Spec;
+        if (Node->bOpen)
+        {
+            Heap.Update(Node);
+            return;
+        }
+    }
+    else
+    {
+        Node->PathSession = FPathHeap::Session;
+        const FLOAT ToGoal = (Node->Location - Heap.Goal->Location).Size();
+        Node->bOpen = 1;
+        Node->FutureCost = static_cast<INT>(static_cast<FLOAT>(Heap.Goal->ExtraCost) + ToGoal);
+        Node->prevLink = Spec;
+        Node->cost = Spec ? Node->ExtraCost + CoverLinkCost(Node, Spec) : 0;
+    }
+    Heap.Push(Node);
+}
+
+// 0x00224461. APawn::FindPath's search with those costs; links are in order end to start.
+static FLOAT SearchCoverWeighted(APawn* P, ANavigationPoint* Start, ANavigationPoint* End, TArray<UReachSpec*>& Path, UBOOL bIgnoreBlocked)
+{
+    static FPathHeap Heap;
+    Path.Empty(0x32);
+    if (Start == End)
+        return 0.f;
+    Heap.Start(End);
+    AddCoverWeighted(Heap, Start, nullptr);
+    while (Heap.Nodes.Num())
+    {
+        ANavigationPoint* Node = Heap.Pop();
+        if (Node == End)
+        {
+            ANavigationPoint* Cur = End;
+            while (Cur->prevLink)
+            {
+                Path.AddItem(Cur->prevLink);
+                Cur = Cur->prevLink->Start;
+                if (Cur == Start)
+                    break;
+            }
+            Heap.Nodes.Empty(Heap.Nodes.Num());
+            return static_cast<FLOAT>(End->cost);
+        }
+        for (INT i = 0; i < Node->PathList.Num(); i++)
+        {
+            UReachSpec* Spec = Node->PathList[i];
+            if (Node->prevLink && Node->prevLink->Start == Spec->End)
+                continue;
+            if (Spec->End->bBlocked && !(Spec->End == End && bIgnoreBlocked))
+                continue;
+            if (Spec->CanPawnTravelLink(P))
+                AddCoverWeighted(Heap, Spec->End, Spec);
+        }
+    }
+    return -1.f;
+}
+
+// 0x0022463f. the path's real length, -1 for none.
+static FLOAT CoverWeightedPath(APawn* P, ANavigationPoint* Start, ANavigationPoint* End, TArray<UReachSpec*>& Path)
+{
+    if (!(SearchCoverWeighted(P, Start, End, Path, 0) >= 0.f))
+        return -1.f;
+    FLOAT Length = 0.f;
+    for (INT i = 0; i < Path.Num(); i++)
+        Length += static_cast<FLOAT>(Path[i]->Distance);
+    return Length;
+}
+
+UBOOL UGOAL_GotoCautious::Replan()
+{
+    CoverPts.Empty();
+    Index = 0;
+    ANavigationPoint* Anchor = Bot->Pawn->GetAnchor();
+    if (!Goal)
+        Goal = Bot->Level->FindBestEndAnchor(Bot->Pawn, Destination, Anchor);
+    if (AActor* Objective = Bot->Pawn->Squad->GetFutureObjective())
+        Bot->Level->CalculateCostsToGoal(Objective->GetAnchor());
+    if (Anchor && Goal)
+    {
+        TArray<UReachSpec*> Path;
+        const FLOAT Length = CoverWeightedPath(Bot->Pawn, Anchor, Goal, Path);
+        for (INT i = Path.Num() - 1; i >= 0; i--)
+        {
+            ANavigationPoint* Node = Path[i]->End;
+            const UBOOL bCover = Node->IsA(ACoverPoint::StaticClass()) ? static_cast<ACoverPoint*>(Node)->IsValidAlongPath() : Node->bCombatNode;
+            if (bCover)
+                CoverPts.AddItem(Node);
+        }
+        if (Length >= 0.f)
+            return 1;
+    }
+    Status = GS_PlanFailure;
+    return 0;
+}
+
+BYTE UGOAL_GotoCautious::PreUpdate(FLOAT DeltaTime)
+{
+    if (!Goal)
+        return GS_PlanFailure;
+    if (ToleranceSquared <= 0.f || ToleranceSquared <= (Bot->Pawn->Location - ToleranceCheckLocation).SizeSquared())
+        return GS_InProgress;
+    Bot->Stop();
+    Clear();
+    return GS_Success;
+}
+
+BYTE UGOAL_GotoCautious::UpdateSelf(FLOAT DeltaTime)
+{
+    if (CoverPts.Num() < Index)
+        return GS_Success;
+    if (Index < CoverPts.Num())
+    {
+        // only one bot at a time runs for cover
+        if (UGOAL_GotoSpecial::LiveCount > 1)
+        {
+            AddGoal(new(GetOuter()) UGOAL_Sleep(0.25f));
+            return GS_InProgress;
+        }
+        ANavigationPoint* Node = CoverPts[Index];
+        if (Node->IsNodeFree() && (Bot->Pawn->Location - Node->Location).SizeSquared() > 90000.f)
+        {
+            Bot->ReserveNode(Node);
+            AddGoal(new(GetOuter()) UGOAL_GotoSpecial(Node, 0));
+            AddGoal(new(GetOuter()) UGOAL_Sleep(1.4f, 1.8f));
+        }
+    }
+    else
+    {
+        Bot->Crouch(0);
+        AddGoal(new(GetOuter()) UGOAL_Goto(Goal, appSqrt(ToleranceSquared)));
+    }
+    Index++;
+    return GS_InProgress;
+}
+
+// ------------------------------------------------------------------------------------------------- GotoSpecial
+
+INT UGOAL_GotoSpecial::LiveCount = 0;
+
+void UGOAL_GotoSpecial::Destroy()
+{
+    LiveCount--;
+    UGoalQueue::Destroy();
+}
+
+UBOOL UGOAL_GotoSpecial::Replan()
+{
+    static FName NAME_SlowDownCrouch(TEXT("SlowDownCrouch"), FNAME_Intrinsic);
+    static FName NAME_SlowDownStand(TEXT("SlowDownStand"), FNAME_Intrinsic);
+    if (!Goal)
+        return 0;
+    APawn* P = Bot->Pawn;
+    if ((Goal->Location - P->Location).SizeSquared() < 250000.f)
+    {
+        AddGoal(new(GetOuter()) UGOAL_Goto(Goal, Tolerance));
+    }
+    else
+    {
+        const FName SlowDown = bEndInCrouch ? NAME_SlowDownCrouch : NAME_SlowDownStand;
+        Bot->bCanDecelerate = 0;
+        Bot->Run(1);
+        AddGoal(new(GetOuter()) UGOAL_Goto(Goal, Tolerance + P->GetAnimRootTranslation(SlowDown).Size()));
+        if (bEndInCrouch)
+            AddGoal(new(GetOuter()) UGOAL_Crouch(1));
+        AddGoal(new(GetOuter()) UGOAL_PlayAnim(SlowDown, NAME_None, 0, 1e10f, 0, 3));
+    }
+    if (bEndInCrouch)
+        AddGoal(new(GetOuter()) UGOAL_Crouch(1));
+    if (bKnockoverCover)
+    {
+        static FName NAME_MSknockOver(TEXT("MSknockOver"), FNAME_Intrinsic);
+        AKnockoverProp* Prop = static_cast<AKnockoverProp*>(static_cast<ACoverPoint*>(Goal)->CoverProvider);
+        if (!Prop)
+            return 1;
+        if (!Prop->KnockedOver)
+        {
+            AddGoal(new(GetOuter()) UGOAL_TurnTo(Goal->Rotation, 0));
+            AddGoal(new(GetOuter()) UGOAL_PlayAnim(Prop->KnockoverAnim, NAME_None, 0, 1e10f, 0, 3));
+            Bot->GestureGoals->Clear();
+            Bot->SetGestureSuite(0);
+            Bot->GestureGoals->AddGoal(new(GetOuter()) UGOAL_WaitForEvent(NAME_MSknockOver));
+            Bot->GestureGoals->AddGoal(new(GetOuter()) UGOAL_Trigger(Prop));
+        }
+        else
+        {
+            // the prop is down already: go to where the knockover animation would have ended
+            const FVector Root = P->GetAnimRootTranslation(Prop->KnockoverAnim);
+            const FLOAT Sin = GMath.SinTab(Goal->Rotation.Yaw);
+            const FLOAT Cos = GMath.CosTab(Goal->Rotation.Yaw);
+            const FVector End(Goal->Location.X + Root.X * Cos - Root.Y * Sin, Goal->Location.Y + Root.X * Sin + Root.Y * Cos, Goal->Location.Z + Root.Z);
+            AddGoal(new(GetOuter()) UGOAL_GotoPointBlind(End, 0.f, 1));
+        }
+    }
+    else if (bBackToWall)
+    {
+        const FVector Dir = Goal->Rotation.Vector().SafeNormal();
+        const FLOAT Dist = static_cast<ACoverPoint*>(Goal)->DistanceToCover - P->CollisionRadius;
+        AddGoal(new(GetOuter()) UGOAL_MoveAndRotate(Goal->Location + Dir * Dist, Goal->Location - Dir * 100000.f, 1));
+        AddGoal(new(GetOuter()) UGOAL_ChangePhysics(static_cast<BYTE>(9), static_cast<UBOOL>(0)));
+    }
+    else if (Goal->bCoverPoint)
+    {
+        AddGoal(new(GetOuter()) UGOAL_TurnTo(Goal->Rotation, 0));
+    }
+    return 1;
+}
+
+void UGOAL_GotoSpecial::Deactivate()
+{
+    if (bReleaseNodeOnFinish)
+        Bot->ReserveNode(nullptr);
+    Bot->FullStop();
+    Bot->bCanDecelerate = 1;
+    UGoalObject::Deactivate();
+}
+
+void UGOAL_GotoSpecial::OnActivate()
+{
+    Bot->Crouch(0);
+    if (Bot->ReservedNode != Goal)
+    {
+        if (Goal->bCoverPoint && Goal->referenceCount != 0)
+        {
+            Goal = nullptr;
+            return;
+        }
+        Bot->ReserveNode(Goal);
+    }
+    if (Goal->bCoverPoint)
+    {
+        ACoverPoint* Cover = static_cast<ACoverPoint*>(Goal);
+        AActor* Provider = Cover->CoverProvider;
+        if (Provider && !Provider->bDeleteMe && Provider->IsA(AKnockoverProp::StaticClass()))
+            bKnockoverCover = 1;
+        else if (Cover->CanCornerLeft || Cover->CanCornerRight)
+            bBackToWall = 1;
+        else
+            bEndInCrouch = Cover->StrafeDistLeft < 64.f && Cover->StrafeDistRight < 64.f;
+    }
+    else if (Goal->bCombatNode)
+    {
+        if (Bot->Pawn->Squad)
+            SetCombatRole(Bot->Pawn->Squad, Bot->Pawn, 1);
+        if (Bot->PickCombatRole() == 2)
+            bEndInCrouch = 1;
+    }
+    Replan();
 }

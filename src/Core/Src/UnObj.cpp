@@ -660,6 +660,76 @@ void UObject::StaticInit()
     GLog->Logf(NAME_Init, TEXT("Object subsystem initialized"));
 }
 
+// walks references, clearing the marks on everything it reaches. the xbox's vtable is 0x003b52e0.
+class FArchiveTagUsed : public FArchive
+{
+public:
+    // 0x00025798. every object is marked unreachable and untraced, and every name unreachable.
+    FArchiveTagUsed()
+        : Context(nullptr)
+    {
+        GGarbageRefCount = 0;
+        ArUnknown12 = 1;
+        for (INT i = 0; i < GObjObjects.Num(); i++)
+            if (GObjObjects[i])
+                GObjObjects[i]->SetFlags(RF_Unreachable | RF_TagGarbage);
+        for (INT i = 0; i < FName::GetMaxNames(); i++)
+            if (FNameEntry* Entry = FName::GetEntry(i))
+                Entry->Flags |= RF_Unreachable;
+    }
+
+    // 0x00025817. a reference to an object flagged 0x400 is cleared.
+    FArchive& operator<<(UObject*& Object) override
+    {
+        GGarbageRefCount++;
+        if (!Object)
+            return *this;
+        if (Object->GetFlags() & 0x400)
+        {
+            Object = nullptr;
+            return *this;
+        }
+        if (!(Object->GetFlags() & RF_Unreachable))
+            return *this;
+        Object->ClearFlags(RF_Unreachable | RF_DebugSerialize);
+        if (Object->GetFlags() & RF_TagGarbage)
+        {
+            UObject* OldContext = Context;
+            Context = Object;
+            Object->Serialize(*this);
+            if (!(Object->GetFlags() & RF_DebugSerialize))
+                GError->Logf(TEXT("%s failed to route Serialize"), Object->GetFullName());
+            Context = OldContext;
+        }
+        return *this;
+    }
+
+    // 0x000258a4. the xbox also logs names flagged 0x80000000 with the context's name.
+    FArchive& operator<<(FName& Name) override
+    {
+        FName::GetEntry(Name.GetIndex())->Flags &= ~RF_Unreachable;
+        return *this;
+    }
+
+    UObject* Context;
+};
+
+void UObject::CollectGarbage(DWORD KeepFlags, UBOOL bOnlyFlagged)
+{
+    GLog->Logf(NAME_Log, TEXT("Collecting garbage"));
+    FArchiveTagUsed TagUsed;
+    // 0x00025736. the root set, the config cache, then whatever carries KeepFlags.
+    TagUsed << GObjRoot;
+    GConfig->Serialize(TagUsed);
+    for (INT i = 0; i < GObjObjects.Num(); i++)
+    {
+        UObject* Object = GObjObjects[i];
+        if (Object && (Object->GetFlags() & KeepFlags) && (Object->GetFlags() & RF_TagGarbage))
+            TagUsed << Object;
+    }
+    PurgeGarbage(bOnlyFlagged);
+}
+
 // 0x00027453
 void UObject::StaticExit()
 {

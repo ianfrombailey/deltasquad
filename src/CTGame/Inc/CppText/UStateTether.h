@@ -2,3 +2,9 @@
     FColor DebugColor() const override;
     // 0x002232b3
     UBOOL OnShutdown() override;
+    // 0x002237c7. while active, plans again from nothing.
+    UBOOL Replan() override;
+    // 0x002237f6
+    void UpdateSelf(FLOAT DeltaTime) override;
+    // 0x0022357f
+    void Plan();

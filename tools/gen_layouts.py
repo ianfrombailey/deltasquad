@@ -155,12 +155,14 @@ CPP_MEMBER_TYPES = {('Texture', 'Mips'): 'TArrayNoInit<FMipmap>', ('Sound', 'Dat
                     ('TerrainInfo', 'OldHeightmap'): 'TArrayNoInit<_WORD>',
                     ('KarmaParamsCollision', 'KarmaData'): 'McdModel*', ('KarmaParams', 'KAng3'): 'MdtConstraint*',
                     ('KarmaParams', 'KTriList'): 'KarmaTriListData*',
-                    ('KConstraint', 'KConstraintData'): 'MdtConstraint*'}
+                    ('KConstraint', 'KConstraintData'): 'MdtConstraint*',
+                    ('StateAbstractAttack', 'CurMoveMode'): 'FMoveMode*',
+                    ('FileLog', 'LogAr'): 'FArchive*'}
 
 # hand-written headers with the C++ types those members use, by package
 CPP_TYPE_HEADERS = {'Engine': ['UnTex.h', 'UnFont.h', 'UnStaticMesh.h', 'UnSkeletalMesh.h', 'UnModel.h', 'UnKarma.h', 'UnURL.h',
                                'UnLevel.h', 'UnTerrain.h'],
-                    'IpDrv': ['UnSocket.h']}
+                    'CTGame': ['CTMoveMode.h'], 'IpDrv': ['UnSocket.h']}
 
 # C++ interfaces a native class also derives from, by C++ class name
 CPP_EXTRA_BASES = {'ULevelBase': 'FNetworkNotify'}

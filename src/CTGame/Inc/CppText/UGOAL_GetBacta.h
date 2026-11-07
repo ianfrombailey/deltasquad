@@ -1,3 +1,6 @@
+    UGOAL_GetBacta() = default;
+    // 0x00220992
+    explicit UGOAL_GetBacta(ABactaDispenser* InDispenser) { Dispenser = InDispenser; }
     // 0x001ffd23
     AActor* GetSubject() const override;
     // 0x00213287. reserves the dispenser's nav point and goes there; the gestures stop.

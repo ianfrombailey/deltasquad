@@ -1,0 +1,2447 @@
+#include <cmath>
+
+#include "UnPath.h"
+#include "UnEngineGlobals.h"
+
+void FSortedPathList::addPath(ANavigationPoint* Node, INT NewDist)
+{
+    // long lists start the scan from the half or quarter point
+    INT Pos = 0;
+    if (numPoints > 8)
+    {
+        INT Probe = numPoints / 2;
+        if (Dist[Probe] < NewDist)
+        {
+            Pos = Probe;
+            if (numPoints >= 17)
+            {
+                Probe += numPoints / 4;
+                if (Dist[Probe] < NewDist)
+                    Pos = Probe;
+            }
+        }
+        else if (numPoints >= 17)
+        {
+            Probe = numPoints / 4;
+            if (Dist[Probe] < NewDist)
+                Pos = Probe;
+        }
+    }
+    while (Pos < numPoints && Dist[Pos] < NewDist)
+        Pos++;
+    if (Pos >= 32)
+        return;
+    if (numPoints < 32)
+        numPoints++;
+    for (INT i = numPoints - 1; i > Pos; i--)
+    {
+        Path[i] = Path[i - 1];
+        Dist[i] = Dist[i - 1];
+    }
+    Path[Pos] = Node;
+    Dist[Pos] = NewDist;
+}
+
+ANavigationPoint* FSortedPathList::findStartAnchor(APawn* Searcher)
+{
+    FCheckResult Hit(1.f);
+    for (INT i = 0; i < numPoints; i++)
+    {
+        ANavigationPoint* Node = Path[i];
+        Searcher->XLevel->SingleLineCheck(Hit, Searcher, Node->Location, Searcher->Location, 0x30286, FVector(0.f, 0.f, 0.f));
+        if (!Hit.Actor)
+            return Node;
+        const FVector Top(Node->Location.X, Node->Location.Y, Node->Location.Z + Node->CollisionHeight);
+        const FVector Eye(Searcher->Location.X, Searcher->Location.Y, Searcher->Location.Z + Searcher->CollisionHeight);
+        Searcher->XLevel->SingleLineCheck(Hit, Searcher, Top, Eye, 0x30286, FVector(0.f, 0.f, 0.f));
+        if (!Hit.Actor)
+            return Node;
+    }
+    return nullptr;
+}
+
+ANavigationPoint* FSortedPathList::findBestEnd(APawn* Searcher, const FVector& Dest)
+{
+    FCheckResult Hit(1.f);
+    for (INT i = 0; i < numPoints; i++)
+    {
+        ANavigationPoint* Node = Path[i];
+        Searcher->XLevel->SingleLineCheck(Hit, Searcher, Dest, Node->Location, 0x286, FVector(0.f, 0.f, 0.f));
+        if (!Hit.Actor)
+        {
+            const FVector Top(Node->Location.X, Node->Location.Y, Node->Location.Z + Node->CollisionHeight);
+            Searcher->XLevel->SingleLineCheck(Hit, Searcher, Dest, Top, 0x286, FVector(0.f, 0.f, 0.f));
+            if (!Hit.Actor)
+                return Node;
+        }
+    }
+    return nullptr;
+}
+
+UBOOL ALevelInfo::Reachable(ANavigationPoint* Start, ANavigationPoint* End, BYTE Type) const
+{
+    const UBitArray2D* Matrix = RegionConnection[Type];
+    return !Matrix || Matrix->Get(Start->CCRegions[Type], End->CCRegions[Type]);
+}
+
+UBOOL ALevelInfo::Reachable(ANavigationPoint* Start, ANavigationPoint* End, APawn* P, UBOOL bIgnoreBlocked) const
+{
+    if (!Start || !End || !P)
+        return 0;
+    if (!bIgnoreBlocked && End->bBlocked)
+        return 0;
+    if (!Reachable(Start, End, 0) || !Reachable(Start, End, 6))
+        return 0;
+    if (bUseBottleneckRegions && !(P->CollisionRadius < 80.f) && !Reachable(Start, End, 5))
+        return 0;
+    if (!P->bCanJump && !Reachable(Start, End, 1))
+        return 0;
+    if (!P->bCanPerch && !Reachable(Start, End, 3))
+        return 0;
+    if (!P->bCanFly && !Reachable(Start, End, 4))
+        return 0;
+    return 1;
+}
+
+ANavigationPoint* ALevelInfo::GetReachableNeighbor(ANavigationPoint* Start, ANavigationPoint* End, APawn* P) const
+{
+    if (Reachable(Start, End, P, 0))
+        return End;
+    for (INT i = 0; i < End->PathList.Num(); i++)
+        if (Reachable(Start, End->PathList[i]->End, P, 0))
+            return End->PathList[i]->End;
+    return nullptr;
+}
+
+ANavigationPoint* ALevelInfo::FindBestEndAnchor(APawn* P, const FVector& Dest, ANavigationPoint* StartAnchor)
+{
+    FSortedPathList List;
+    for (ANavigationPoint* Node = Level->NavigationPointList; Node; Node = Node->nextNavigationPoint)
+    {
+        if (Node->bBlocked)
+            continue;
+        const FLOAT DistSq = (Node->Location - Dest).SizeSquared();
+        // 1200 units
+        if (DistSq < 1440000.f && (!StartAnchor || Reachable(StartAnchor, Node, P, 0)))
+        {
+            if (DistSq < Node->CollisionRadius * Node->CollisionRadius)
+                return Node;
+            List.addPath(Node, static_cast<INT>(DistSq));
+        }
+    }
+    return List.numPoints > 0 ? List.findBestEnd(P, Dest) : nullptr;
+}
+
+INT FPathHeap::Session = 0;
+
+// 0x000f623c. the links are stored from the end back, and the result is the end's cost. the xbox also keeps peak
+// sizes in globals for nothing to read.
+static FLOAT SearchPath(APawn* P, ANavigationPoint* Start, ANavigationPoint* End, TArray<UReachSpec*>& Path, UBOOL bIgnoreBlocked)
+{
+    static FPathHeap Heap;
+    Heap.Nodes.Empty(0x32);
+    if (Start == End)
+        return 0.f;
+    Heap.Start(End);
+    Heap.Add(Start, nullptr);
+    while (Heap.Nodes.Num())
+    {
+        ANavigationPoint* Node = Heap.Pop();
+        if (Node == End)
+        {
+            ANavigationPoint* Cur = End;
+            while (Cur->prevLink)
+            {
+                Path.AddItem(Cur->prevLink);
+                Cur = Cur->prevLink->Start;
+                if (Cur == Start)
+                    break;
+            }
+            Heap.Nodes.Empty(Heap.Nodes.Num());
+            return static_cast<FLOAT>(End->cost);
+        }
+        for (INT i = 0; i < Node->PathList.Num(); i++)
+        {
+            UReachSpec* Spec = Node->PathList[i];
+            if (Node->prevLink && Node->prevLink->Start == Spec->End)
+                continue;
+            if (Spec->End->bBlocked && !(Spec->End == End && bIgnoreBlocked))
+                continue;
+            if (Spec->CanPawnTravelLink(P))
+                Heap.Add(Spec->End, Spec);
+        }
+    }
+    return -1.f;
+}
+
+// 0x000f651f, a wrapper for 0x000f64c0.
+FLOAT APawn::FindPath(ANavigationPoint* Start, ANavigationPoint* End, TArray<UReachSpec*>& Path, UBOOL bIgnoreBlocked)
+{
+    if (SearchPath(this, Start, End, Path, bIgnoreBlocked) < 0.f)
+        return -1.f;
+    FLOAT Length = 0.f;
+    for (INT i = 0; i < Path.Num(); i++)
+        Length += static_cast<FLOAT>(Path[i]->Distance);
+    return Length;
+}
+
+FLOAT UReachSpec::LocalWidth(const FVector& Point) const
+{
+    FLOAT Fraction;
+    ClosestPointOnLinkLine(Point, Fraction);
+    if (!(0.f < Fraction))
+        return Start->CollisionRadius;
+    if (!(Fraction < 1.f))
+        return End->CollisionRadius;
+    return Fraction * End->CollisionRadius + (1.f - Fraction) * Start->CollisionRadius;
+}
+
+FVector UReachSpec::ClosestPointOnLinkLine(const FVector& Point, FLOAT& Fraction) const
+{
+    const FVector Line = End->Location - Start->Location;
+    const FLOAT Scale = 1.f / (Line.Z * Line.Z + Line.X * Line.X + Line.Y * Line.Y);
+    Fraction = (Point.Z - Start->Location.Z) * Scale * Line.Z + (Point.Y - Start->Location.Y) * Scale * Line.Y +
+        Scale * (Point.X - Start->Location.X) * Line.X;
+    return FVector(Start->Location.X + Fraction * Line.X, Start->Location.Y + Fraction * Line.Y, Start->Location.Z + Line.Z * Fraction);
+}
+
+UBOOL UReachSpec::IsInsideFatLink(const FVector& Point) const
+{
+    FLOAT MaxHeight = Start->CollisionHeight;
+    if (MaxHeight < End->CollisionHeight)
+        MaxHeight = End->CollisionHeight;
+    FLOAT Fraction;
+    const FVector Closest = ClosestPointOnLinkLine(Point, Fraction);
+    if (MaxHeight < std::fabs(Closest.Z - Point.Z))
+        return 0;
+    if (0.f < Fraction && Fraction < 1.f)
+    {
+        const FLOAT Width = (1.f - Fraction) * Start->CollisionRadius + End->CollisionRadius * Fraction;
+        const FLOAT DX = Closest.X - Point.X;
+        const FLOAT DY = Closest.Y - Point.Y;
+        return DY * DY + DX * DX < Width * Width;
+    }
+    const ANavigationPoint* Node = 0.f < Fraction ? End : Start;
+    const FLOAT DX = Node->Location.X - Point.X;
+    const FLOAT DY = Node->Location.Y - Point.Y;
+    return DY * DY + DX * DX < Node->CollisionRadius * Node->CollisionRadius;
+}
+
+void ANavigationPoint::ReleaseAnchor(APawn* P)
+{
+    ExtraCost -= 500;
+    if (--referenceCount == 0 || P == MostRecentOccupant)
+        MostRecentOccupant = nullptr;
+}
+
+void APlayerController::SetAnchor(ANavigationPoint* NewAnchor)
+{
+    // an anchor over twice the pawn's radius away reserves nothing
+    if (NewAnchor)
+    {
+        const FLOAT Limit = Pawn->CollisionRadius * 2.f;
+        const FLOAT DX = NewAnchor->Location.X - Pawn->Location.X;
+        const FLOAT DY = NewAnchor->Location.Y - Pawn->Location.Y;
+        if (Limit * Limit < DY * DY + DX * DX)
+            NewAnchor = nullptr;
+    }
+    if (NewAnchor == OccupiedNode)
+        return;
+    if (NewAnchor)
+        NewAnchor->ReserveAnchor(Pawn);
+    if (OccupiedNode)
+        OccupiedNode->ReleaseAnchor(Pawn);
+    OccupiedNode = NewAnchor;
+}
+
+void APawn::SetAnchor(ANavigationPoint* NewAnchor)
+{
+    if (NewAnchor)
+        LastValidAnchorTime = Level->TimeSeconds;
+    if (Controller)
+        Controller->SetAnchor(NewAnchor);
+    if (NewAnchor != Anchor)
+    {
+        LastAnchor = Anchor;
+        Anchor = NewAnchor;
+    }
+}
+
+ANavigationPoint* APawn::GetAnchor()
+{
+    if (Level->TimeSeconds - LastValidAnchorTime < 0.25f)
+        return Anchor;
+
+    if (Anchor)
+    {
+        const FLOAT DX = Location.X - Anchor->Location.X;
+        const FLOAT DY = Location.Y - Anchor->Location.Y;
+        if (DY * DY + DX * DX < Anchor->CollisionRadius * Anchor->CollisionRadius &&
+            std::fabs(Anchor->Location.Z - Location.Z) < Anchor->CollisionHeight)
+        {
+            SetAnchor(Anchor);
+            return Anchor;
+        }
+        // still on a link out of the anchor, where the link's end may have taken over
+        UReachSpec* Link = Anchor->GetLinkTowards(Location, this, 0.f);
+        if (Link && Link->IsInsideFatLink(Location))
+        {
+            ANavigationPoint* LinkEnd = Link->End;
+            const FLOAT EX = Location.X - LinkEnd->Location.X;
+            const FLOAT EY = Location.Y - LinkEnd->Location.Y;
+            if (EY * EY + EX * EX < LinkEnd->CollisionRadius * LinkEnd->CollisionRadius && LinkEnd->CanBeValidAnchorFor(this))
+                SetAnchor(LinkEnd);
+            else
+                SetAnchor(Anchor);
+            return Anchor;
+        }
+    }
+
+    if (CurrentLink && CurrentLink->IsInsideFatLink(Location))
+    {
+        ANavigationPoint* LinkStart = CurrentLink->Start;
+        SetAnchor(LinkStart);
+        return CurrentLink->Start;
+    }
+
+    FSortedPathList List;
+    for (ANavigationPoint* Node = Level->NavigationPointList; Node; Node = Node->nextNavigationPoint)
+    {
+        if (Node->bBlocked || !Node->CanBeValidAnchorFor(this))
+            continue;
+        const FLOAT DistSq = (Node->Location - Location).SizeSquared();
+        // 1200 units
+        if (!(DistSq < 1440000.f))
+            continue;
+        const FLOAT DX = Node->Location.X - Location.X;
+        const FLOAT DY = Node->Location.Y - Location.Y;
+        if (DY * DY + DX * DX < Node->CollisionRadius * Node->CollisionRadius &&
+            std::fabs(Node->Location.Z - Location.Z) < Node->CollisionHeight)
+        {
+            SetAnchor(Node);
+            return Node;
+        }
+        List.addPath(Node, static_cast<INT>(DistSq));
+    }
+    ANavigationPoint* Best = List.numPoints > 0 ? List.findStartAnchor(this) : nullptr;
+    SetAnchor(Best);
+    if (!Best)
+        FindAnchorFailedTime = Level->TimeSeconds;
+    return Anchor;
+}
+
+FLOAT APawn::GetMaxSpeed() const
+{
+    // PHYS_Flying, PHYS_Swimming
+    if (Physics == 4)
+        return AirSpeed;
+    if (Physics == 3)
+        return WaterSpeed;
+    return GroundSpeed;
+}
+
+void APawn::setMoveTimer(FLOAT MoveSize)
+{
+    if (!Controller)
+        return;
+    FLOAT Scale = 2.f;
+    if (bIsWalking || bIsCrouched)
+    {
+        const FLOAT Slow = 1.f / WalkSpeedRatio;
+        if (2.f < Slow)
+            Scale = Slow;
+    }
+    Controller->MoveTimer = Scale * MoveSize / (GetMaxSpeed() * 0.6f) + 0.5f;
+    if (Controller->bPreparingMove && Controller->PendingMover)
+        Controller->MoveTimer += 2.f;
+}
+
+UBOOL APawn::ReachedDestination(const FVector& Dir, AActor* GoalActor)
+{
+    const FLOAT DefaultHeight = static_cast<AActor*>(GetClass()->GetDefaultObject())->CollisionHeight;
+    FLOAT Radius = CollisionRadius;
+    FLOAT UpLimit;
+    FLOAT DownLimit;
+    // PHYS_Flying
+    if (Physics == 4)
+    {
+        if (Radius < CollisionHeight)
+            Radius = CollisionHeight;
+        UpLimit = Radius;
+        DownLimit = Radius;
+    }
+    else
+    {
+        UpLimit = DefaultHeight * 2.f - CollisionHeight;
+        DownLimit = CollisionHeight;
+    }
+
+    if (GoalActor)
+    {
+        if (GoalActor->IsA(ANavigationPoint::StaticClass()))
+        {
+            // a teleporter is reached by touching it
+            if (GoalActor->bCollideActors && GoalActor->IsA(ATeleporter::StaticClass()))
+            {
+                for (INT i = 0; i < GoalActor->Touching.Num(); i++)
+                    if (GoalActor->Touching[i] == this)
+                        return 1;
+                return 0;
+            }
+            const FLOAT Up = GoalActor->CollisionHeight + 2.f - CollisionHeight + 35.f;
+            if (UpLimit < Up)
+                UpLimit = Up;
+            const FLOAT Down = CollisionHeight + 2.f + 35.f - GoalActor->CollisionHeight;
+            if (DownLimit < Down)
+                DownLimit = Down;
+        }
+        else if (GoalActor->IsA(APawn::StaticClass()))
+        {
+            if (UpLimit < GoalActor->CollisionHeight)
+                UpLimit = GoalActor->CollisionHeight;
+            // PHYS_Falling
+            if (GoalActor->Physics == 2)
+                UpLimit += 192.f;
+            if (DownLimit < GoalActor->CollisionHeight)
+                DownLimit = GoalActor->CollisionHeight;
+            Radius = CollisionRadius * 2.5f + GoalActor->CollisionRadius;
+        }
+        else
+        {
+            UpLimit += GoalActor->CollisionHeight;
+            DownLimit += GoalActor->CollisionHeight;
+            if (GoalActor->bBlockActors)
+                Radius = GoalActor->CollisionRadius + CollisionRadius;
+        }
+        Radius += DestinationOffset;
+    }
+
+    if (Radius * Radius < Dir.Y * Dir.Y + Dir.X * Dir.X)
+        return 0;
+    const FLOAT AbsZ = std::fabs(Dir.Z);
+    if (Dir.Z <= 0.f ? !(DownLimit < AbsZ) : !(UpLimit < Dir.Z))
+        return 1;
+
+    // out of range by height: within twice the range, a slope under the pawn can explain it
+    if (Dir.Z <= 0.f ? !(AbsZ <= DownLimit * 2.f) : !(Dir.Z <= UpLimit * 2.f))
+        return 0;
+    FCheckResult Hit(1.f);
+    XLevel->SingleLineCheck(Hit, this, Location - FVector(0.f, 0.f, 6.f), Location, 0x86,
+        FVector(CollisionRadius, CollisionRadius, CollisionHeight));
+    if (!(Hit.Normal.Z < 0.95f) || !(0.7 <= static_cast<double>(Hit.Normal.Z)))
+        return 0;
+    const FLOAT Slope = std::sqrt(1.f / (Hit.Normal.Z * Hit.Normal.Z) - 1.f);
+    if (Dir.Z < 0.f && Dir.Z * -1.f < CollisionRadius * Slope + DefaultHeight)
+        return 1;
+    const FLOAT GoalRadius = GoalActor ? GoalActor->CollisionRadius
+                                       : static_cast<AActor*>(ANavigationPoint::StaticClass()->GetDefaultObject())->CollisionRadius;
+    if (CollisionRadius < GoalRadius && Dir.Z < (GoalRadius + 15.f - CollisionRadius) * Slope + DefaultHeight)
+        return 1;
+    return 0;
+}
+
+INT ASquad::GetMovementRole(const APawn* Member) const
+{
+    for (INT i = 0; i < SquadMembers.Num(); i++)
+        if (SquadMembers[i].Pawn == Member)
+            return SquadMembers[i].MovementRole;
+    return 0;
+}
+
+// the time and squared miss distance of a pawn at Offset moving at RelVel from the origin.
+static FLOAT ClosestApproach(const FVector& Offset, const FVector& RelVel, FLOAT& MissSq)
+{
+    const FLOAT SpeedSq = RelVel.X * RelVel.X + RelVel.Z * RelVel.Z + RelVel.Y * RelVel.Y;
+    const FLOAT Time = SpeedSq != 0.f ? 0.f - (RelVel.X * Offset.X + RelVel.Z * Offset.Z + RelVel.Y * Offset.Y) / SpeedSq : 1e10f;
+    const FVector Miss = Offset + RelVel * Time;
+    MissSq = Miss.X * Miss.X + Miss.Z * Miss.Z + Miss.Y * Miss.Y;
+    return Time;
+}
+
+UBOOL ASquad::AdjustVelocityForSquad(APawn* P, FVector& Dir, const FLOAT& Speed)
+{
+    if (!(P->NextAvoidanceTime <= Level->TimeSeconds))
+    {
+        Dir = P->AvoidanceDir;
+        return 0;
+    }
+    P->NextAvoidanceTime = Level->TimeSeconds + 0.25f;
+
+    const INT Role = GetMovementRole(P);
+    const FLOAT RadiusSq = (P->CollisionRadius * 2.2f) * (P->CollisionRadius * 2.2f);
+    const FVector Move = Dir * Speed;
+    APawn* Nearest = nullptr;
+    FLOAT NearestTime = 2.f;
+    for (INT i = 0; i < SquadMembers.Num(); i++)
+    {
+        APawn* Other = SquadMembers[i].Pawn;
+        if (!Other || Other == P || Other == P->Controller->MoveTarget)
+            continue;
+        if (SquadMembers[i].MovementRole > Role && Other->Velocity.SizeSquared() > 1.f)
+            continue;
+        const FVector ToOther = Other->Location - P->Location;
+        if (!(0.f <= (Dir | ToOther)))
+            continue;
+        // members past the final destination are ignored
+        AAIController* AI = P->Controller->IsA(AAIController::StaticClass()) ? static_cast<AAIController*>(P->Controller) : nullptr;
+        if (AI && !(ToOther.SizeSquared() <= (P->Location - AI->FinalDestination).SizeSquared()))
+            continue;
+        FLOAT MissSq;
+        const FLOAT Time = ClosestApproach(P->Location - Other->Location, Move - Other->Velocity, MissSq);
+        if (0.f < Time && Time < NearestTime && MissSq < RadiusSq)
+        {
+            NearestTime = Time;
+            Nearest = Other;
+        }
+    }
+
+    // sidestep to either edge of the current link's end
+    if (Nearest && P->CurrentLink)
+    {
+        UReachSpec* Link = P->CurrentLink;
+        const FLOAT Scale = 1.f / static_cast<FLOAT>(Link->Distance);
+        const FVector LinkDir = (Link->End->Location - Link->Start->Location) * Scale;
+        const FLOAT SideX = (LinkDir.Y * 1.f - LinkDir.Z * 0.f) * Link->End->CollisionRadius;
+        const FLOAT SideY = (LinkDir.Z * 0.f - LinkDir.X * 1.f) * Link->End->CollisionRadius;
+        for (INT Side = 1; Side >= -1; Side -= 2)
+        {
+            FVector Try(Link->End->Location.X + SideX * Side - P->Location.X, Link->End->Location.Y + SideY * Side - P->Location.Y, 0.f);
+            const FLOAT Inverse = 1.f / std::sqrt(Try.X * Try.X + Try.Y * Try.Y);
+            Try = FVector(Try.X * Inverse, Try.Y * Inverse, Inverse * 0.f);
+            if (0.f < (Dir | Try))
+            {
+                FLOAT MissSq;
+                const FLOAT Time = ClosestApproach(P->Location - Nearest->Location, Try * Speed - Nearest->Velocity, MissSq);
+                if (!(0.f <= Time) || !(MissSq <= RadiusSq))
+                {
+                    P->AvoidanceDir = Try;
+                    Dir = Try;
+                    return 1;
+                }
+            }
+        }
+    }
+    P->AvoidanceDir = Dir;
+    return 0;
+}
+
+UBOOL APawn::moveToward(const FVector& Dest, AActor* GoalActor)
+{
+    if (!Controller)
+        return 0;
+    // ends the idle state 9
+    if (CurrentIdleState == 9)
+        CurrentIdleState = 2;
+    if (Controller->bAdjusting)
+        GoalActor = nullptr;
+
+    FVector Direction = Dest - Location;
+    const FLOAT DestZ = Direction.Z;
+
+    if (NextFootstepTime < Level->TimeSeconds &&
+        (!(std::fabs(Velocity.X) < 1e-4f) || !(std::fabs(Velocity.Y) < 1e-4f) || !(std::fabs(Velocity.Z) < 1e-4f)))
+    {
+        const BYTE Stimulus = (bIsWalking || bIsCrouched) ? WalkStimulus : RunStimulus;
+        if (Stimulus)
+            PostStimulusToWorld(Stimulus, Location);
+        NextFootstepTime = Level->TimeSeconds + 0.25f;
+    }
+
+    // PHYS_Falling: steer in the air and tell the controller about a missed jump
+    if (Physics == 2)
+    {
+        const FLOAT DefaultGravityZ = static_cast<APhysicsVolume*>(CurrentPhysicsVolume->GetClass()->GetDefaultObject())->Gravity.Z;
+        if (Velocity.Z < 0.f && DefaultGravityZ * 0.9f < CurrentPhysicsVolume->Gravity.Z)
+        {
+            if (DestZ <= 0.f)
+            {
+                if (Velocity.X == 0.f && Velocity.Y == 0.f)
+                {
+                    Acceleration = FVector(0.f, 0.f, 0.f);
+                }
+                else
+                {
+                    const FLOAT DistXY = std::sqrt(Direction.X * Direction.X + Direction.Y * Direction.Y);
+                    Acceleration = FVector(Direction.X, Direction.Y, 0.f);
+                    const FLOAT SizeSq = Acceleration.SizeSquared();
+                    if (SizeSq != 0.f)
+                        Acceleration = Acceleration * (1.f / std::sqrt(SizeSq));
+                    Acceleration = Acceleration * AccelRate;
+                    // the xbox also slows down here when DistXY is under half of a z that is always 0, so never
+                    FLOAT StopDist = CollisionRadius * 1.5f;
+                    if (GoalActor && GoalActor->CollisionRadius <= StopDist)
+                        StopDist = GoalActor->CollisionRadius;
+                    if (DistXY < StopDist)
+                    {
+                        Velocity.X = 0.f;
+                        Velocity.Y = 0.f;
+                    }
+                }
+            }
+            else if (192.f < DestZ)
+            {
+                Controller->MoveTimer = -1.f;
+                Controller->eventNotifyMissedJump();
+            }
+        }
+        return 0;
+    }
+
+    // PHYS_Walking
+    if (Physics == 1)
+        Direction.Z = 0.f;
+
+    AActor* MoveTarget = Controller->MoveTarget;
+    if (MoveTarget && MoveTarget->IsA(APickup::StaticClass()))
+    {
+        const FLOAT DX = Location.X - MoveTarget->Location.X;
+        const FLOAT DY = Location.Y - MoveTarget->Location.Y;
+        if (std::fabs(Location.Z - MoveTarget->Location.Z) < CollisionHeight && DY * DY + DX * DX < CollisionRadius * CollisionRadius)
+            MoveTarget->eventTouch(this);
+    }
+
+    const FLOAT Dist = Direction.Size();
+    // PHYS_Flying, PHYS_Swimming without strafing: move along the facing
+    const UBOOL bFacing = !bCanStrafe && (Physics == 4 || Physics == 3);
+
+    if (ReachedDestination(Dest - Location, GoalActor))
+    {
+        if (!bFacing)
+            Acceleration = FVector(0.f, 0.f, 0.f);
+        if (GoalActor && GoalActor->IsA(ANavigationPoint::StaticClass()))
+            SetAnchor(static_cast<ANavigationPoint*>(GoalActor));
+        return 1;
+    }
+
+    if (Physics == 1 && Dist < CollisionRadius)
+    {
+        if (!GoalActor)
+            return 1;
+        if (CollisionHeight + 70.f < DestZ)
+        {
+            FCheckResult Hit(1.f);
+            if (!XLevel->SingleLineCheck(Hit, this, Dest, Location, 0x86, FVector(0.f, 0.f, 0.f)))
+                return 1;
+        }
+    }
+
+    FVector MoveDir;
+    if (!bFacing)
+    {
+        MoveDir = Direction;
+        if (0.f < Dist)
+        {
+            MoveDir = Direction * (1.f / Dist);
+            if (Squad)
+            {
+                const FLOAT Speed = Velocity.Size();
+                Squad->AdjustVelocityForSquad(this, MoveDir, Speed);
+            }
+        }
+    }
+    else
+    {
+        MoveDir = Rotation.Vector();
+    }
+    if (bEnableTurn || 0.f <= (Rotation.Vector() | MoveDir))
+        Acceleration = MoveDir * AccelRate;
+    else
+        Acceleration = FVector(0.f, 0.f, 0.f);
+
+    MaximumDesiredSpeed = 1e10f;
+    if (bDecelerateOnArrival)
+        MaximumDesiredSpeed = std::sqrt(Dist * DecelRate);
+    if (bUseAnalogSpeed && !(MaximumDesiredSpeed <= AnalogSpeed))
+        MaximumDesiredSpeed = AnalogSpeed;
+    if (MaximumDesiredSpeed < MinCorrectedSpeed)
+        MaximumDesiredSpeed = MinCorrectedSpeed;
+
+    // a moving target pawn counts as reached on contact
+    if (!Controller->bAdjusting && Controller->MoveTarget && Controller->MoveTarget->IsA(APawn::StaticClass()))
+        return !(Controller->MoveTarget->CollisionRadius + CollisionRadius <= Dist);
+
+    const FLOAT Speed = Velocity.Size();
+    if (!bFacing && 100.f < Speed)
+    {
+        const FVector VelDir = Velocity * (1.f / Speed);
+        const FLOAT Brake = (1.f - (VelDir | MoveDir)) * Speed * 0.2f;
+        Acceleration = Acceleration - (VelDir - MoveDir) * Brake;
+    }
+    return !(AvgPhysicsTime * Speed * 1.4f <= Dist || !bFacing);
+}
+
+// 0x0002c19b
+void APawn::execSetAnchor(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(ANavigationPoint, NewAnchor);
+    P_FINISH;
+    SetAnchor(NewAnchor);
+}
+
+// 0x000f064c
+void APawn::execReachedDestination(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(AActor, Goal);
+    P_FINISH;
+    *static_cast<UBOOL*>(Result) = Goal ? ReachedDestination(Goal->Location - Location, Goal) : 0;
+}
+
+UBOOL AController::LineOfSightTo(AActor* Other, INT bUseLOSFlag)
+{
+    if (!Other)
+        return 0;
+    AActor* View = GetViewTarget();
+    FVector ViewPoint = View->Location;
+    if (View == Pawn)
+        ViewPoint.Z += Pawn->BaseEyeHeight;
+
+    // the target's own collision never blocks
+    const FVector Zero(0.f, 0.f, 0.f);
+    FCheckResult Hit(1.f);
+    auto Clear = [&](const FVector& End)
+    {
+        const UBOOL bOldBlock = Other->bBlockZeroExtentTraces;
+        Other->bBlockZeroExtentTraces = 0;
+        XLevel->SingleLineCheck(Hit, this, End, ViewPoint, 0x20286, Zero);
+        Other->bBlockZeroExtentTraces = bOldBlock;
+        return !Hit.Actor || Hit.Actor == Other || Hit.Actor->Owner == Other;
+    };
+    if (Clear(Other->LOSTestLocation()))
+        return 1;
+    if (!(1e-4f <= Other->CollisionRadius * Other->CollisionRadius / (Other->Location - View->Location).SizeSquared()))
+        return 0;
+
+    // the corners of the target's cylinder. the xbox ranks them by size in world space and only tries the first three.
+    const FLOAT R = Other->CollisionRadius;
+    const FVector& L = Other->Location;
+    const FVector Corners[4] = {FVector(L.X - R, L.Y + R, L.Z), FVector(L.X + R, L.Y + R, L.Z), FVector(L.X - R, L.Y - R, L.Z), FVector(L.X + R, L.Y - R, L.Z)};
+    INT Nearest = 0;
+    INT Farthest = 0;
+    FLOAT MinSq = Corners[0].SizeSquared();
+    FLOAT MaxSq = MinSq;
+    for (INT i = 1; i < 4; i++)
+    {
+        const FLOAT SizeSq = Corners[i].SizeSquared();
+        if (SizeSq <= MaxSq)
+        {
+            if (SizeSq < MinSq)
+            {
+                Nearest = i;
+                MinSq = SizeSq;
+            }
+        }
+        else
+        {
+            Farthest = i;
+            MaxSq = SizeSq;
+        }
+    }
+    for (INT i = 0; i < 3; i++)
+        if (i != Nearest && i != Farthest && Clear(Corners[i]))
+            return 1;
+    return 0;
+}
+
+UBOOL AController::CanSee(AActor* Other, INT bUseLOSFlag)
+{
+    if (!Other || !Pawn)
+        return 0;
+    FVector Dir = Other->Location - Pawn->Location;
+    const FLOAT SizeSq = Dir.SizeSquared();
+    if (SizeSq > Pawn->SightRadius * Pawn->SightRadius)
+        return 0;
+    if (SizeSq != 0.f)
+        Dir = Dir * (1.f / std::sqrt(SizeSq));
+    if (!(Pawn->PeripheralVision <= (Pawn->Rotation.Vector() | Dir)))
+        return 0;
+    return LineOfSightTo(Other, bUseLOSFlag);
+}
+
+UBOOL AController::CrossesLineOfFire(const FVector& Start, const FVector& End)
+{
+    if (!bFire || !Enemy || !Enemy->IsValidEnemy())
+        return 0;
+    const FVector ToEnemy = Enemy->Location - Pawn->Location;
+    const FVector ToStart = Start - Pawn->Location;
+    const FVector ToEnd = End - Pawn->Location;
+    if (!(0.f <= (ToStart | ToEnemy)) && !(0.f <= (ToEnd | ToEnemy)))
+        return 0;
+    // opposite sides of the line, seen from above
+    return (ToEnd.Y * ToEnemy.X - ToEnemy.Y * ToEnd.X) * (ToStart.Y * ToEnemy.X - ToEnemy.Y * ToStart.X) < 0.f;
+}
+
+AActor* APlayerController::GetViewTarget()
+{
+    if (!RealViewTarget)
+    {
+        if (!ViewTarget)
+            ViewTarget = (Pawn && !Pawn->bDeleteMe && !Pawn->bPendingDelete) ? static_cast<AActor*>(Pawn) : this;
+        return ViewTarget;
+    }
+    AActor* OldTarget = ViewTarget;
+    APawn* RealPawn = RealViewTarget->Pawn;
+    if (RealPawn)
+    {
+        ViewTarget = RealPawn->bDeleteMe ? static_cast<AActor*>(RealViewTarget) : RealPawn;
+    }
+    else
+    {
+        APlayerController* RealPlayer = RealViewTarget->IsAPlayerController() ? static_cast<APlayerController*>(RealViewTarget) : nullptr;
+        if (RealPlayer && RealPlayer->ViewTarget)
+            ViewTarget = RealPlayer->ViewTarget;
+        else if (!ViewTarget)
+            ViewTarget = RealViewTarget;
+    }
+    if (OldTarget != ViewTarget && !LocalPlayerController())
+        eventClientSetViewTarget(ViewTarget);
+    return ViewTarget;
+}
+
+UBOOL ACoverPoint::IsValidForTarget(const FVector& Target)
+{
+    if (!bEnabled)
+        return 0;
+    if (bHadCoverProvider && (!CoverProvider || CoverProvider->bDeleteMe))
+    {
+        bEnabled = 0;
+        return 0;
+    }
+    FVector Dir = Target - Location;
+    const FLOAT SizeSq = Dir.SizeSquared();
+    if (SizeSq != 0.f)
+        Dir = Dir * (1.f / std::sqrt(SizeSq));
+    return !((LookDir | Dir) <= minDotProduct);
+}
+
+UBOOL ASquad::LineCrossesMemberFire(const FVector& Start, const FVector& End, APawn* Ignore)
+{
+    for (INT i = 0; i < SquadMembers.Num(); i++)
+    {
+        APawn* Member = SquadMembers[i].Pawn;
+        if (Member && Member != Ignore && Member->Controller && Member->Controller->CrossesLineOfFire(Start, End))
+            return 1;
+    }
+    return 0;
+}
+
+// 0x00102254
+void AController::execLineOfSightTo(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(AActor, Other);
+    P_FINISH;
+    *static_cast<UBOOL*>(Result) = LineOfSightTo(Other, 0);
+}
+
+AActor* AController::GetViewTarget()
+{
+    return Pawn ? static_cast<AActor*>(Pawn) : this;
+}
+
+// 0x000f3932
+void ACoverPoint::execIsValidForTarget(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STRUCT(FVector, Target);
+    P_FINISH;
+    *static_cast<UBOOL*>(Result) = IsValidForTarget(Target) & 0xff;
+}
+
+// 0x000fdb3f
+void AController::execSetEnemy(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(AActor, NewEnemy);
+    P_FINISH;
+    SetEnemy(NewEnemy);
+}
+
+// 0x000fff77. the arguments are read and dropped, as CTGame's goals do the moving on the xbox.
+void AController::execMoveToward(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(AActor, NewTarget);
+    AActor* ViewFocus = NewTarget;
+    Stack.Step(Stack.Object, &ViewFocus);
+    P_GET_FLOAT_OPTX(DestinationOffset, 0.f);
+    P_GET_UBOOL_OPTX(bUseStrafing, 0);
+    P_GET_UBOOL_OPTX(bShouldWalk, 0);
+    P_FINISH;
+    if (Pawn)
+        GetStateFrame()->LatentAction = EPOLL_MoveToward;
+}
+
+// 0x000ffef6. ends at once: the xbox asks slot 0x224, true in every class.
+void AController::execPollMoveToward(FFrame& Stack, RESULT_DECL)
+{
+    GetStateFrame()->LatentAction = 0;
+}
+IMPLEMENT_FUNCTION(AController, EPOLL_MoveToward, execPollMoveToward)
+
+// 0x0010004d
+void AController::execFinishRotation(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    GetStateFrame()->LatentAction = EPOLL_FinishRotation;
+}
+
+// 0x0010007c
+void AController::execPollFinishRotation(FFrame& Stack, RESULT_DECL)
+{
+    if (Pawn)
+    {
+        INT Diff = static_cast<_WORD>(Pawn->DesiredRotation.Yaw) - static_cast<_WORD>(Pawn->Rotation.Yaw);
+        Diff = static_cast<short>(Diff);
+        if (Diff < 0)
+            Diff = -Diff;
+        if (Diff > 1999)
+            return;
+    }
+    GetStateFrame()->LatentAction = 0;
+}
+IMPLEMENT_FUNCTION(AController, EPOLL_FinishRotation, execPollFinishRotation)
+
+// 0x0002b9fb
+void AController::execGetFocusRotation(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    *static_cast<FRotator*>(Result) = GetFocusRotation();
+}
+
+FVector AController::GetFocusLocation()
+{
+    if (!bRotateToDesired && Focus != Pawn)
+        return Focus ? Focus->Location : FocalPoint;
+    return Pawn->Location + DesiredRotation.Vector() * 1000.f;
+}
+
+// 0x0002ba3c
+void AController::execGetFocusLocation(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    *static_cast<FVector*>(Result) = GetFocusLocation();
+}
+
+// 0x000ff5d4
+void AController::execWaitForLanding(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    LatentFloat = 4.f;
+    // PHYS_Falling
+    if (Pawn && Pawn->Physics == 2)
+        GetStateFrame()->LatentAction = EPOLL_WaitForLanding;
+}
+
+// 0x000ff623
+void AController::execPollWaitForLanding(FFrame& Stack, RESULT_DECL)
+{
+    if (!Pawn || Pawn->Physics == 2)
+    {
+        LatentFloat -= *static_cast<FLOAT*>(Result);
+        if (LatentFloat < 0.f)
+            eventLongFall();
+    }
+    else
+    {
+        GetStateFrame()->LatentAction = 0;
+    }
+}
+IMPLEMENT_FUNCTION(AController, EPOLL_WaitForLanding, execPollWaitForLanding)
+
+// 0x000fff1a
+void AController::execInLatentExecution(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_INT(LatentActionNumber);
+    P_FINISH;
+    *static_cast<UBOOL*>(Result) = GetStateFrame()->LatentAction == LatentActionNumber;
+}
+
+// 0x000ff4c8
+void AController::execStopWaiting(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    if (GetStateFrame()->LatentAction == EPOLL_Sleep)
+        LatentFloat = -1.f;
+}
+
+// 0x000ff509
+void AController::execWeaponFired(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    WeaponFired();
+}
+
+// 0x00100227
+UBOOL AController::SafeToShoot(AActor* Target, const FVector& Start)
+{
+    if (!Pawn)
+        return 0;
+    FCheckResult Hit(1.f);
+    XLevel->SingleLineCheck(Hit, Pawn, Target->Location, Start, 1, FVector(0.f, 0.f, 0.f));
+    if (!Hit.Actor || Hit.Actor == Target)
+        return 1;
+    return Pawn->GetRelationTowards(static_cast<APawn*>(Hit.Actor)) != 2;
+}
+
+UBOOL AController::SafeToShootFromPawn(AActor* Target)
+{
+    if (!Pawn)
+        return 0;
+    return SafeToShoot(Target, GetWeaponStart());
+}
+
+FVector AController::eventGetMuzzleLocation()
+{
+    static FName NAME_GetMuzzleLocation(TEXT("GetMuzzleLocation"), FNAME_Intrinsic);
+    struct { FVector ReturnValue; } Parms{FVector(0.f, 0.f, 0.f)};
+    Machine->ProcessEvent(Machine->FindFunctionChecked(NAME_GetMuzzleLocation), &Parms);
+    return Parms.ReturnValue;
+}
+
+FVector AController::GetWeaponStart()
+{
+    if (Machine && Machine->IsA(ATurret::StaticClass()))
+        return eventGetMuzzleLocation();
+    if (!Pawn)
+        return FVector(0.f, 0.f, 0.f);
+    if (!Pawn->Weapon)
+        return Pawn->Location;
+    static FName NAME_GetFireStart(TEXT("GetFireStart"), FNAME_Intrinsic);
+    const FMatrix Axes = FRotationTranslationMatrix(Pawn->Rotation, FVector(0.f, 0.f, 0.f));
+    struct { FVector X; FVector Y; FVector Z; FVector ReturnValue; } Parms;
+    Parms.X = FVector(Axes.M[0][0], Axes.M[0][1], Axes.M[0][2]);
+    Parms.Y = FVector(Axes.M[1][0], Axes.M[1][1], Axes.M[1][2]);
+    Parms.Z = FVector(Axes.M[2][0], Axes.M[2][1], Axes.M[2][2]);
+    Parms.ReturnValue = FVector(0.f, 0.f, 0.f);
+    Pawn->Weapon->ProcessEvent(Pawn->Weapon->FindFunctionChecked(NAME_GetFireStart), &Parms);
+    return Parms.ReturnValue;
+}
+
+UBOOL ANavigationPoint::IsNodeFree()
+{
+    return !referenceCount;
+}
+
+// 0x00032258
+UBOOL ACoverPoint::IsNodeFree()
+{
+    return !referenceCount && bEnabled;
+}
+
+void AActor::ResetCollisionSize()
+{
+    const AActor* Defaults = static_cast<AActor*>(GetClass()->GetDefaultObject());
+    SetCollisionSize(Defaults->CollisionRadius, Defaults->CollisionHeight);
+}
+
+// 0x0002b832
+void AActor::execResetCollisionSize(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    ResetCollisionSize();
+}
+
+// 0x000dfb69
+void AActor::execSetCollisionSize(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_FLOAT(NewRadius);
+    P_GET_FLOAT(NewHeight);
+    P_FINISH;
+    SetCollisionSize(NewRadius, NewHeight);
+    *static_cast<UBOOL*>(Result) = 1;
+}
+
+// 0x000dfde2
+void AActor::execGetAnchor(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    *static_cast<ANavigationPoint**>(Result) = GetAnchor();
+}
+
+// 0x0010a63c
+void AActor::execPostStimulusAtLocation(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_BYTE(Type);
+    P_GET_STRUCT(FVector, InLocation);
+    P_FINISH;
+    PostStimulusToWorld(Type, InLocation);
+}
+
+// 0x000e10bc
+void AActor::execFastTrace(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STRUCT(FVector, TraceEnd);
+    P_GET_STRUCT_OPTX(FVector, TraceStart, Location);
+    P_FINISH;
+    FCheckResult Hit(1.f);
+    XLevel->SingleLineCheck(Hit, this, TraceEnd, TraceStart, 0x286, FVector(0.f, 0.f, 0.f));
+    *static_cast<UBOOL*>(Result) = !Hit.Actor;
+}
+
+void APawn::SetTeamIndex(INT NewTeam)
+{
+    if (PlayerReplicationInfo && PlayerReplicationInfo->Team)
+        PlayerReplicationInfo->Team = Level->GRI->Teams[NewTeam];
+    else
+        TeamIndex = NewTeam;
+}
+
+// 0x0002c216
+void APawn::execSetTeamIndex(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_INT(NewTeam);
+    P_FINISH;
+    SetTeamIndex(NewTeam);
+}
+
+// 0x000ebd4d
+void APawn::execGetTeamIndex(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    *static_cast<INT*>(Result) = GetTeamIndex();
+}
+
+// 0x000ed784. 0 towards nobody, unlike the C++ function.
+void APawn::execGetRelationTowards(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(APawn, Other);
+    P_FINISH;
+    *static_cast<BYTE*>(Result) = Other ? GetRelationTowards(Other) : 0;
+}
+
+// 0x000ebce3
+void APawn::execIsWounded(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    *static_cast<UBOOL*>(Result) = HealthLevel < 2;
+}
+
+void ASquad::EnemyKilled(APawn* Victim, AController* Killer, UClass* DamageType)
+{
+    APawn* Speaker = GetClosestSquadMemberTo(Killer->Pawn, 1, 0, 1e10f);
+    if (!Speaker)
+        return;
+    const BYTE Cue = Killer->Pawn == SquadLeader ? static_cast<UDamageType*>(DamageType->GetDefaultObject())->LeaderKilledOtherEvent : 0x5a;
+    AddVoiceLine(Speaker, Cue, Victim, 90.f);
+}
+
+// 0x0002c028
+void ASquad::execEnemyKilled(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(APawn, Victim);
+    P_GET_OBJECT(AController, Killer);
+    P_GET_OBJECT(UClass, DamageType);
+    P_FINISH;
+    EnemyKilled(Victim, Killer, DamageType);
+}
+
+void ASquad::PlayerShootingGhosts(APawn* Shooter)
+{
+    if (Shooter != SquadLeader)
+        return;
+    if (APawn* Speaker = GetClosestSquadMemberTo(Shooter->Location, nullptr, 0, 1, 1e10f))
+        AddVoiceLineWithTimeout(Speaker, 0x61, nullptr, 1.f, 60.f);
+}
+
+// 0x000fab15
+void ASquad::execPlayerShootingGhosts(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(APawn, Shooter);
+    P_FINISH;
+    PlayerShootingGhosts(Shooter);
+}
+
+// 0x000f84ec
+void ASquad::execPlayerWentBerserk(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(APawn, Member);
+    P_FINISH;
+    PlayerWentBerserk(Member);
+}
+
+// 0x000f9ecc
+void ASquad::execCountAliveMembers(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_UBOOL(bIncludeLeader);
+    P_FINISH;
+    *static_cast<INT*>(Result) = CountAliveMembers(bIncludeLeader != 0);
+}
+
+// 0x000f9f4e
+void ASquadMarker::execGetMarkerUsability(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(APawn, Instigator);
+    P_FINISH;
+    *static_cast<BYTE*>(Result) = GetMarkerUsability(Instigator, 0);
+}
+
+// 0x000e50bb
+void ASquadMarker::execInitiate(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(APawn, Instigator);
+    P_FINISH;
+    *static_cast<UBOOL*>(Result) = Initiate(Instigator);
+}
+
+// 0x000f8572
+void ASquadMarker::execCancelMarker(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(APawn, Instigator);
+    P_FINISH;
+    *static_cast<UBOOL*>(Result) = CancelMarker(Instigator);
+}
+
+// 0x000f8542
+void ASquadMarker::execUnderwayCallback(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    UnderwayCallback();
+}
+
+// the shared end of the trace natives: the name of the bone a skeletal pawn was hit on. bNullCheck is the check
+// only Trace has; TraceColliding reads the mesh of any pawn it hits.
+static void TraceHitBone(const FCheckResult& Hit, FName& BoneName, UBOOL bNullCheck)
+{
+    if (!Hit.Actor || !Hit.Actor->IsA(APawn::StaticClass()))
+        return;
+    USkeletalMesh* Mesh = Cast<USkeletalMesh>(Hit.Actor->Mesh);
+    if (!Mesh && bNullCheck)
+        return;
+    USkeletalMeshInstance* Instance = static_cast<USkeletalMeshInstance*>(Mesh->MeshGetInstance(Hit.Actor));
+    const INT Bone = Instance->LastHitBone;
+    if (Bone > -1 && Bone < Mesh->RefSkeleton.Num())
+        BoneName = Mesh->RefSkeleton[Bone].Name;
+}
+
+// 0x000e82ac
+void AActor::execTrace(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STRUCT_REF(FVector, HitLocation);
+    P_GET_STRUCT_REF(FVector, HitNormal);
+    P_GET_STRUCT(FVector, TraceEnd);
+    P_GET_STRUCT_OPTX(FVector, TraceStart, Location);
+    P_GET_UBOOL_OPTX(bTraceActors, bCollideActors);
+    P_GET_STRUCT_OPTX(FVector, Extent, FVector(0.f, 0.f, 0.f));
+    P_GET_OBJECT_REF(UMaterial, OutMaterial);
+    P_GET_REF(FName, BoneName, FName(NAME_None));
+    P_GET_BYTE_REF(MaterialType);
+    P_FINISH;
+
+    // TRACE_World, plus the actors. the xbox always asks for the material, its out pointer falling back to a local.
+    const DWORD Flags = (bTraceActors ? 0xbf : 0x86) | 0x1000;
+    AActor* Source = this;
+    if (IsA(AController::StaticClass()) && static_cast<AController*>(this)->Pawn)
+        Source = static_cast<AController*>(this)->Pawn;
+    FCheckResult Hit(1.f);
+    XLevel->SingleLineCheck(Hit, Source, TraceEnd, TraceStart, Flags, Extent);
+    TraceHitBone(Hit, *BoneName, 1);
+
+    *static_cast<AActor**>(Result) = Hit.Actor;
+    *HitLocation = Hit.Location;
+    *HitNormal = Hit.Normal;
+    *OutMaterial = Hit.Material;
+    *MaterialType = Hit.Material ? Hit.Material->TypeOfMaterial : 0;
+    if (!*MaterialType)
+    {
+        if (Hit.Actor)
+        {
+            *MaterialType = Hit.Actor->TypeOfMaterial;
+            if (!*MaterialType && Hit.Actor != Hit.Actor->Level && Hit.Actor->Region.Zone)
+                *MaterialType = Hit.Actor->Region.Zone->ZoneDefaultMaterial;
+        }
+        if (!*MaterialType && Level)
+            *MaterialType = Level->ZoneDefaultMaterial;
+    }
+}
+
+// 0x000e7fb7
+void AActor::execTraceColliding(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STRUCT_REF(FVector, HitLocation);
+    P_GET_STRUCT_REF(FVector, HitNormal);
+    P_GET_STRUCT(FVector, TraceEnd);
+    P_GET_STRUCT_OPTX(FVector, TraceStart, Location);
+    P_GET_STRUCT_OPTX(FVector, Extent, FVector(0.f, 0.f, 0.f));
+    P_GET_OBJECT_REF(UMaterial, OutMaterial);
+    P_GET_REF(FName, BoneName, FName(NAME_None));
+    P_FINISH;
+
+    AActor* Source = this;
+    if (IsA(AController::StaticClass()) && static_cast<AController*>(this)->Pawn)
+        Source = static_cast<AController*>(this)->Pawn;
+    FCheckResult Hit(1.f);
+    XLevel->SingleLineCheck(Hit, Source, TraceEnd, TraceStart, 0x1093, Extent);
+    TraceHitBone(Hit, *BoneName, 0);
+
+    *static_cast<AActor**>(Result) = Hit.Actor;
+    *HitLocation = Hit.Location;
+    *HitNormal = Hit.Normal;
+    *OutMaterial = Hit.Material;
+}
+
+// 0x000e3bcf
+void AActor::execRadiusActors(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(UClass, BaseClass);
+    P_GET_OBJECT_REF(AActor, OutActor);
+    P_GET_FLOAT(Radius);
+    P_GET_STRUCT_OPTX(FVector, TraceLocation, Location);
+    P_FINISH;
+    if (!BaseClass)
+        BaseClass = AActor::StaticClass();
+    INT iActor = 0;
+    PRE_ITERATOR;
+    for (;;)
+    {
+        *OutActor = nullptr;
+        while (iActor < XLevel->Actors.Num() && !*OutActor)
+        {
+            AActor* Test = XLevel->Actors[iActor++];
+            if (Test && !Test->bDeleteMe && Test->IsA(BaseClass))
+            {
+                const FLOAT Reach = Test->CollisionRadius + Radius;
+                if ((Test->Location - TraceLocation).SizeSquared() < Reach * Reach)
+                    *OutActor = Test;
+            }
+        }
+        if (!*OutActor)
+            break;
+        POST_ITERATOR;
+    }
+    END_ITERATOR;
+}
+
+// 0x000e3df6
+void AActor::execVisibleActors(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(UClass, BaseClass);
+    P_GET_OBJECT_REF(AActor, OutActor);
+    P_GET_FLOAT_OPTX(Radius, 0.f);
+    P_GET_STRUCT_OPTX(FVector, TraceLocation, Location);
+    P_FINISH;
+    if (!BaseClass)
+        BaseClass = AActor::StaticClass();
+    INT iActor = 0;
+    FCheckResult Hit(1.f);
+    PRE_ITERATOR;
+    for (;;)
+    {
+        *OutActor = nullptr;
+        while (iActor < XLevel->Actors.Num() && !*OutActor)
+        {
+            AActor* Test = XLevel->Actors[iActor++];
+            if (Test && !Test->bHidden && !Test->bDeleteMe && Test->IsA(BaseClass) &&
+                (Radius == 0.f || (Test->Location - TraceLocation).SizeSquared() < Radius * Radius))
+            {
+                XLevel->SingleLineCheck(Hit, this, Test->Location, TraceLocation, 0x286, FVector(0.f, 0.f, 0.f));
+                if (!Hit.Actor || Hit.Actor == Test)
+                    *OutActor = Test;
+            }
+        }
+        if (!*OutActor)
+            break;
+        POST_ITERATOR;
+    }
+    END_ITERATOR;
+}
+
+// 0x000e40bb. bIgnoreHidden skips hidden actors.
+void AActor::execVisibleCollidingActors(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(UClass, BaseClass);
+    P_GET_OBJECT_REF(AActor, OutActor);
+    P_GET_FLOAT(Radius);
+    P_GET_STRUCT_OPTX(FVector, TraceLocation, Location);
+    P_GET_UBOOL_OPTX(bIgnoreHidden, 0);
+    P_FINISH;
+    if (!BaseClass)
+        BaseClass = AActor::StaticClass();
+    FMemMark Mark(GMem);
+    FCheckResult* Link = XLevel->Hash->ActorRadiusCheck(GMem, TraceLocation, Radius, 0, BaseClass);
+    PRE_ITERATOR;
+    for (;;)
+    {
+        *OutActor = nullptr;
+        for (; Link; Link = Link->GetNext())
+        {
+            AActor* Test = Link->Actor;
+            if (Test && !Test->bDeleteMe && (!bIgnoreHidden || !Test->bHidden))
+            {
+                FCheckResult Hit(1.f);
+                XLevel->SingleLineCheck(Hit, this, Test->Location, TraceLocation, 0x86, FVector(0.f, 0.f, 0.f));
+                if (!Hit.Actor || Hit.Actor == Test)
+                    break;
+            }
+        }
+        if (Link)
+        {
+            *OutActor = Link->Actor;
+            Link = Link->GetNext();
+        }
+        if (!*OutActor)
+        {
+            END_ITERATOR;
+            break;
+        }
+        // POST_ITERATOR without its return, so the mark is popped after a break too
+        BYTE IterToken;
+        while ((IterToken = *Stack.Code) != EX_IteratorPop && IterToken != EX_IteratorNext)
+            Stack.Step(Stack.Object, IterBuffer);
+        if (*Stack.Code++ == EX_IteratorNext)
+            Stack.Code = StartCode;
+        if (IterToken == EX_IteratorPop)
+            break;
+    }
+    Mark.Pop();
+}
+
+// 0x000e380d
+void AActor::execTraceActors(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(UClass, BaseClass);
+    P_GET_OBJECT_REF(AActor, OutActor);
+    P_GET_STRUCT_REF(FVector, HitLoc);
+    P_GET_STRUCT_REF(FVector, HitNorm);
+    P_GET_STRUCT(FVector, End);
+    P_GET_STRUCT_OPTX(FVector, Start, Location);
+    P_GET_STRUCT_OPTX(FVector, Extent, FVector(0.f, 0.f, 0.f));
+    P_GET_REF(FName, BoneName, FName(NAME_None));
+    P_GET_BYTE_REF(MaterialType);
+    P_FINISH;
+    if (!BaseClass)
+        BaseClass = AActor::StaticClass();
+    FMemMark Mark(GMem);
+    FCheckResult* Link = XLevel->MultiLineCheck(GMem, End, Start, Extent, Level, 0x9f, this);
+    PRE_ITERATOR;
+    for (;;)
+    {
+        *OutActor = nullptr;
+        while (Link && !*OutActor)
+        {
+            AActor* Test = Link->Actor;
+            if (Test && !Test->bDeleteMe && Test->IsA(BaseClass))
+            {
+                *OutActor = Test;
+                *HitLoc = Link->Location;
+                *HitNorm = Link->Normal;
+                *MaterialType = Link->TypeOfMaterial;
+                TraceHitBone(*Link, *BoneName, 1);
+            }
+            Link = Link->GetNext();
+        }
+        if (!*OutActor)
+        {
+            END_ITERATOR;
+            break;
+        }
+        // POST_ITERATOR without its return, so the mark is popped after a break too
+        BYTE IterToken;
+        while ((IterToken = *Stack.Code) != EX_IteratorPop && IterToken != EX_IteratorNext)
+            Stack.Step(Stack.Object, IterBuffer);
+        if (*Stack.Code++ == EX_IteratorNext)
+            Stack.Code = StartCode;
+        if (IterToken == EX_IteratorPop)
+            break;
+    }
+    Mark.Pop();
+}
+
+// color operators, alpha stays that of the color on the left, or the only color.
+static FColor ScaleColor(FColor C, FLOAT Scale)
+{
+    C.R = static_cast<BYTE>(static_cast<INT>(C.R * Scale));
+    C.G = static_cast<BYTE>(static_cast<INT>(C.G * Scale));
+    C.B = static_cast<BYTE>(static_cast<INT>(C.B * Scale));
+    return C;
+}
+
+// 0x000e47a3
+void AActor::execMultiply_ColorFloat(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STRUCT(FColor, A);
+    P_GET_FLOAT(B);
+    P_FINISH;
+    *static_cast<FColor*>(Result) = ScaleColor(A, B);
+}
+
+// 0x000e484d
+void AActor::execMultiply_FloatColor(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_FLOAT(A);
+    P_GET_STRUCT(FColor, B);
+    P_FINISH;
+    *static_cast<FColor*>(Result) = ScaleColor(B, A);
+}
+
+// 0x000e48f7
+void AActor::execAdd_ColorColor(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STRUCT(FColor, A);
+    P_GET_STRUCT(FColor, B);
+    P_FINISH;
+    A.R += B.R;
+    A.G += B.G;
+    A.B += B.B;
+    *static_cast<FColor*>(Result) = A;
+}
+
+// 0x000e4968
+void AActor::execSubtract_ColorColor(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STRUCT(FColor, A);
+    P_GET_STRUCT(FColor, B);
+    P_FINISH;
+    A.R -= B.R;
+    A.G -= B.G;
+    A.B -= B.B;
+    *static_cast<FColor*>(Result) = A;
+}
+
+UBOOL AActor::TestCanSeeMe(APlayerController* Player)
+{
+    if (!Player)
+        return Level->TimeSeconds - LastRenderTime < 0.5f;
+    if (Player->GetViewTarget() == this)
+        return 1;
+    AActor* View = Player->ViewTarget;
+    const FVector Delta = Location - View->Location;
+    const FLOAT DistSq = Delta.SizeSquared();
+    if (!(DistSq < (CollisionRadius + 3.6) * 100000.0))
+        return 0;
+    if (!Player->bBehindView)
+    {
+        const FLOAT Dot = View->Rotation.Vector() | Delta;
+        if (Dot * Dot < DistSq * 0.25f)
+            return 0;
+    }
+    return Player->LineOfSightTo(this, 0);
+}
+
+// 0x000ed8b5
+void AActor::execPlayerCanSeeMe(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(APlayerController, PC);
+    P_FINISH;
+    // NM_Standalone, NM_Client
+    if ((Level->NetMode == 0 || Level->NetMode == 3) && !bJustTeleported)
+    {
+        *static_cast<UBOOL*>(Result) = TestCanSeeMe(nullptr);
+        return;
+    }
+    if (PC)
+    {
+        *static_cast<UBOOL*>(Result) = TestCanSeeMe(PC);
+        return;
+    }
+    UBOOL bSeen = 0;
+    for (AController* C = Level->ControllerList; C; C = C->nextController)
+        if (C->IsAPlayerController() && TestCanSeeMe(static_cast<APlayerController*>(C)))
+            bSeen = 1;
+    *static_cast<UBOOL*>(Result) = bSeen;
+}
+
+FVector AActor::CalcTrajectoryVelocity(const FVector& Start, const FVector& Target, FLOAT Speed, UBOOL bAllowFlat)
+{
+    const FLOAT HalfGravity = CurrentPhysicsVolume->Gravity.Z * -0.5f;
+    const FVector Delta = Target - Start;
+    FLOAT Time = std::sqrt(Delta.X * Delta.X + Delta.Y * Delta.Y) / Speed;
+    if (Time < 0.5f)
+        Time = 0.5f;
+    auto Launch = [&]()
+    {
+        const FLOAT Scale = 1.f / Time;
+        return FVector(Delta.X * Scale, Delta.Y * Scale, Delta.Z * Scale + Time * HalfGravity);
+    };
+    FVector Velocity = Launch();
+    UBOOL bDown = 0;
+    UBOOL bTooDirect = 0;
+    if (Velocity.Z < 0.f)
+    {
+        bDown = 1;
+    }
+    else
+    {
+        if (bAllowFlat)
+            return Velocity;
+        if (!((Velocity.SafeNormal() | Delta.SafeNormal()) > 0.95f))
+            return Velocity;
+        bTooDirect = 1;
+    }
+    const FVector Dir = Delta.SafeNormal();
+    for (INT i = 0; i < 4; i++)
+    {
+        Time *= 1.5f;
+        Velocity = Launch();
+        if (bDown && 0.f < Velocity.Z)
+            break;
+        if (bTooDirect && (Velocity.SafeNormal() | Dir) < 0.95f)
+            break;
+    }
+    return Velocity;
+}
+
+// 0x0002b90d
+void AActor::execCalcTrajectoryVelocity(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STRUCT(FVector, InitialPosition);
+    P_GET_STRUCT(FVector, TargetPosition);
+    P_GET_FLOAT(HorizontalVelocity);
+    P_GET_UBOOL_OPTX(AllowFlatArcs, 0);
+    P_FINISH;
+    *static_cast<FVector*>(Result) = CalcTrajectoryVelocity(InitialPosition, TargetPosition, HorizontalVelocity, AllowFlatArcs);
+}
+
+APawn* ASquad::GetClosestMemberWithViewOf(const FVector& Point, APawn* Exclude, UBOOL bIncludeLeader, UBOOL bAvailableOnly, FLOAT MaxDist)
+{
+    APawn* Best = nullptr;
+    FLOAT BestDistSq = MaxDist * MaxDist;
+    // the leader is member 0
+    for (INT i = bIncludeLeader ? 0 : 1; i < SquadMembers.Num(); i++)
+    {
+        APawn* Member = SquadMembers[i].Pawn;
+        if (!Member || Member == Exclude || Member->AppearsDead())
+            continue;
+        if (bAvailableOnly && !Member->Controller->IsAvailable())
+            continue;
+        const FVector Delta = Point - Member->Location;
+        const FLOAT DistSq = Delta.SizeSquared();
+        const FVector Dir = DistSq != 0.f ? Delta * (1.f / std::sqrt(DistSq)) : Delta;
+        if (Member->PeripheralVision <= (Member->Rotation.Vector() | Dir) && DistSq < BestDistSq)
+        {
+            BestDistSq = DistSq;
+            Best = Member;
+        }
+    }
+    return Best;
+}
+
+// 0x000f8d2b
+void ASquad::execGetClosestMemberWithViewOf(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STRUCT(FVector, Point);
+    P_GET_FLOAT(CutoffDistance);
+    P_GET_OBJECT(APawn, Exclude);
+    P_GET_UBOOL(IncludeLeader);
+    P_GET_UBOOL(MustBeAvailable);
+    P_FINISH;
+    *static_cast<APawn**>(Result) = GetClosestMemberWithViewOf(Point, Exclude, IncludeLeader != 0, MustBeAvailable != 0, CutoffDistance);
+}
+
+// 0x000fa803. a timeout of 0 or less means none.
+void ASquad::execAddVoiceLine(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(APawn, Member);
+    P_GET_BYTE(Cue);
+    P_GET_OBJECT(UObject, Subject);
+    P_GET_FLOAT_OPTX(TriggerInterval, -1.f);
+    P_GET_FLOAT_OPTX(Timeout, -1.f);
+    P_FINISH;
+    if (Timeout <= 0.f)
+        AddVoiceLine(Member, Cue, Subject, TriggerInterval);
+    else
+        AddVoiceLineWithTimeout(Member, Cue, Subject, Timeout, TriggerInterval);
+}
+
+// 0x000e9e72
+void ALevelInfo::execGetLocalURL(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    *static_cast<FString*>(Result) = XLevel->URL.String(0);
+}
+
+// 0x000e9ec2
+void ALevelInfo::execGetAddressURL(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    *static_cast<FString*>(Result) = FString::Printf(TEXT("%s:%i"), *XLevel->URL.Host, XLevel->URL.Port);
+}
+
+// 0x000ea8d5
+void ALevelInfo::execGetLevelURL(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STR(Option);
+    P_FINISH;
+    FURL Url(nullptr);
+    Url.LoadURLConfig(TEXT("Engine.Engine"), TEXT("System"));
+    *static_cast<FString*>(Result) = FString(Url.GetOption(*(Option + TEXT("=")), TEXT("")));
+}
+
+// 0x000f0364
+void APawn::execGetConfigValue(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STR(Section);
+    P_GET_STR(Key);
+    P_GET_STRUCT_REF(FString, Value);
+    P_GET_STR(File);
+    P_FINISH;
+    *static_cast<UBOOL*>(Result) = GConfig->GetString(*Section, *Key, *Value, File.Len() ? *File : nullptr);
+}
+
+// 0x000e9f2c
+void AActor::execGetMeshName(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    *static_cast<FString*>(Result) = Mesh ? FString(Mesh->GetName()) : FString(TEXT(""));
+}
+
+// 0x000e52d0
+void AActor::execError(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STR(Message);
+    P_FINISH;
+    Stack.Log(*Message);
+    XLevel->DestroyActor(this, 0);
+}
+
+// 0x0002ba7d, with 0x001010a5
+void APlayerController::execGetNumFriendRequests(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    *static_cast<INT*>(Result) = Cast<UGameEngine>(GEngine)->NumFriendRequests;
+}
+
+// 0x0002bab0, with 0x001010cb
+void APlayerController::execSetNumFriendRequests(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_INT(Value);
+    P_FINISH;
+    Cast<UGameEngine>(GEngine)->NumFriendRequests = Value;
+}
+
+// 0x0002bafe, with 0x001010f7
+void APlayerController::execGetNumGameInvites(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    *static_cast<INT*>(Result) = Cast<UGameEngine>(GEngine)->NumGameInvites;
+}
+
+// 0x0002bb31, with 0x0010111d
+void APlayerController::execSetNumGameInvites(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_INT(Value);
+    P_FINISH;
+    Cast<UGameEngine>(GEngine)->NumGameInvites = Value;
+}
+
+// 0x0002bb7f, with 0x00101149
+void APlayerController::execGetLastNumFriendRequests(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    *static_cast<INT*>(Result) = Cast<UGameEngine>(GEngine)->LastNumFriendRequests;
+}
+
+// 0x0002bbb2, with 0x0010116f
+void APlayerController::execSetLastNumFriendRequests(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_INT(Value);
+    P_FINISH;
+    Cast<UGameEngine>(GEngine)->LastNumFriendRequests = Value;
+}
+
+// 0x0002bc00, with 0x0010119b
+void APlayerController::execGetLastNumGameInvites(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    *static_cast<INT*>(Result) = Cast<UGameEngine>(GEngine)->LastNumGameInvites;
+}
+
+// 0x0002bc33, with 0x001011c1
+void APlayerController::execSetLastNumGameInvites(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_INT(Value);
+    P_FINISH;
+    Cast<UGameEngine>(GEngine)->LastNumGameInvites = Value;
+}
+
+// 0x0002bc81, with 0x001011ed
+void APlayerController::execGetFriendRequestTimeout(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    *static_cast<FLOAT*>(Result) = Cast<UGameEngine>(GEngine)->FriendRequestTimeout;
+}
+
+// 0x0002bcb4, with 0x00101213
+void APlayerController::execSetFriendRequestTimeout(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_FLOAT(Value);
+    P_FINISH;
+    Cast<UGameEngine>(GEngine)->FriendRequestTimeout = Value;
+}
+
+// 0x0002bd06, with 0x00101243
+void APlayerController::execGetGameInviteTimeout(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    *static_cast<FLOAT*>(Result) = Cast<UGameEngine>(GEngine)->GameInviteTimeout;
+}
+
+// 0x0002bd39, with 0x00101269
+void APlayerController::execSetGameInviteTimeout(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_FLOAT(Value);
+    P_FINISH;
+    Cast<UGameEngine>(GEngine)->GameInviteTimeout = Value;
+}
+
+// 0x0002bd8b, with 0x00101299
+void APlayerController::execGetNextMatchmakingQueryTime(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    *static_cast<FLOAT*>(Result) = Cast<UGameEngine>(GEngine)->NextMatchmakingQueryTime;
+}
+
+// 0x0002bdbe, with 0x001012bf
+void APlayerController::execSetNextMatchmakingQueryTime(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_FLOAT(Value);
+    P_FINISH;
+    Cast<UGameEngine>(GEngine)->NextMatchmakingQueryTime = Value;
+}
+
+// 0x00101679. the first actor of the entry level.
+void APlayerController::execGetEntryLevel(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    *static_cast<AActor**>(Result) = Cast<UGameEngine>(XLevel->Engine)->GEntry->Actors[0];
+}
+
+// 0x001016b9
+void APlayerController::execSetViewTarget(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(AActor, NewViewTarget);
+    P_FINISH;
+    ViewTarget = NewViewTarget;
+    if (NewViewTarget == this)
+        RealViewTarget = nullptr;
+    else
+        RealViewTarget = Cast<AController>(NewViewTarget);
+    GetViewTarget();
+    if (ViewTarget == this)
+        RealViewTarget = nullptr;
+}
+
+// 0x0002d923, with 0x001037df. progress only moves forward and is saved at once.
+void APlayerController::execSetLevelProgress(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STR(LevelName);
+    P_FINISH;
+    const INT Index = Cast<UGameEngine>(GEngine)->eventGetLevelProgressIdx(LevelName);
+    if (LevelProgress < Index)
+    {
+        LevelProgress = Index;
+        SaveConfig(0x4000, nullptr);
+    }
+}
+
+// 0x0002d984, with 0x0010382a
+void APlayerController::execHasReachedLevel(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STR(LevelName);
+    P_FINISH;
+    *static_cast<UBOOL*>(Result) = Cast<UGameEngine>(GEngine)->eventHasReachedLevel(LevelName, LevelProgress) != 0;
+}
+
+// 0x0002d9ea, with 0x00103863
+void APlayerController::execGetLevelIndex(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STR(LevelName);
+    P_FINISH;
+    *static_cast<INT*>(Result) = Cast<UGameEngine>(GEngine)->eventGetLevelProgressIdx(LevelName);
+}
+
+// 0x000ff349, with UHelmet 0x000cb7e8 inlined.
+void APlayerController::execStartScreenFade(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_FLOAT(InFadeTime);
+    P_GET_STRUCT(FColor, InFadeColor);
+    P_FINISH;
+    if (Helmet)
+    {
+        Helmet->FadeTime = InFadeTime;
+        Helmet->bDoingFade = 1;
+        Helmet->FadeColor = InFadeColor;
+        Helmet->ElapsedFadeTime = 0.f;
+    }
+}
+
+// 0x000ff49a
+void APlayerController::execIsLevelLoading(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    *static_cast<UBOOL*>(Result) = GIsLoadingLevel;
+}
+
+// 0x000a860c. a shortest path pass out from the goal, with its own heap 0x000a79e2, 0x000a5e1b, 0x000a7812.
+void ALevelInfo::CalculateCostsToGoal(ANavigationPoint* Goal)
+{
+    if (Goal == NavigationObjective || !Goal)
+        return;
+    NavigationObjective = Goal;
+    const DOUBLE StartTime = appSeconds();
+    for (ANavigationPoint* Node = NavigationPointList; Node; Node = Node->nextNavigationPoint)
+        Node->DistanceToNextObjective = 1e20f;
+    TArray<ANavigationPoint*> Open;
+    auto Less = [](const ANavigationPoint* A, const ANavigationPoint* B) { return B->DistanceToNextObjective < A->DistanceToNextObjective; };
+    Open.AddItem(Goal);
+    Goal->DistanceToNextObjective = 0.f;
+    while (Open.Num())
+    {
+        ANavigationPoint* Node = Open[0];
+        const INT Rest = Open.Num() - 1;
+        if (Rest > 0)
+        {
+            ANavigationPoint* Last = Open[Rest];
+            INT Hole = 0;
+            INT Child = 2;
+            while (Child <= Rest)
+            {
+                if (Child == Rest || Less(Open[Child], Open[Child - 1]))
+                    Child--;
+                if (!Less(Last, Open[Child]))
+                    break;
+                Open[Hole] = Open[Child];
+                Hole = Child;
+                Child = Child * 2 + 2;
+            }
+            Open[Hole] = Last;
+        }
+        Open.Remove(Rest);
+        for (INT i = 0; i < Node->PathList.Num(); i++)
+        {
+            UReachSpec* Spec = Node->PathList[i];
+            const FLOAT Cost = static_cast<FLOAT>(Spec->Distance) + Node->DistanceToNextObjective;
+            if (Spec->End->DistanceToNextObjective > Cost)
+            {
+                Spec->End->DistanceToNextObjective = Cost;
+                INT Hole = Open.AddItem(Spec->End);
+                while (Hole > 0)
+                {
+                    const INT Parent = (Hole - 1) / 2;
+                    if (!Less(Open[Parent], Spec->End))
+                        break;
+                    Open[Hole] = Open[Parent];
+                    Hole = Parent;
+                }
+                Open[Hole] = Spec->End;
+            }
+        }
+    }
+    GLog->Logf(TEXT("ALevelInfo::CalculateCostsToGoal:  Time = %f ms"), (appSeconds() - StartTime) * 1000.0);
+}
+
+// 0x000f6de5. the link with the steepest drop in distance to the objective.
+UReachSpec* ANavigationPoint::GetLinkTowardsObjective()
+{
+    UReachSpec* Best = nullptr;
+    FLOAT BestRate = 0.f;
+    for (INT i = 0; i < PathList.Num(); i++)
+    {
+        const FLOAT Rate = (DistanceToNextObjective - PathList[i]->End->DistanceToNextObjective) / static_cast<FLOAT>(PathList[i]->Distance);
+        if (BestRate < Rate)
+        {
+            Best = PathList[i];
+            BestRate = Rate;
+        }
+    }
+    return Best;
+}
+
+// 0x000f6e40. walks towards the objective for Distance.
+ANavigationPoint* ANavigationPoint::GetNodeCloserToObjective(FLOAT Distance)
+{
+    ANavigationPoint* Node = this;
+    while (0.f < Distance && 0.f < Node->DistanceToNextObjective)
+    {
+        UReachSpec* Link = Node->GetLinkTowardsObjective();
+        if (!Link)
+            return Node;
+        Distance -= static_cast<FLOAT>(Link->Distance);
+        Node = Link->End;
+    }
+    return Node;
+}
+
+// 0x000f6e77. whether the cover still works against the node 768 units along the way to the objective.
+UBOOL ACoverPoint::IsValidAlongPath()
+{
+    ANavigationPoint* Node = GetNodeCloserToObjective(768.f);
+    if (!Node || Node == this)
+        return 0;
+    return IsValidForTarget(Node->Location);
+}
+
+// 0x00101fb5. the projectile target, not a pawn, nearest the fire direction within sight.
+void AController::execPickAnyTarget(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_FLOAT_REF(BestAim);
+    P_GET_FLOAT_REF(BestDist);
+    P_GET_STRUCT(FVector, FireDir);
+    P_GET_STRUCT(FVector, ProjStart);
+    P_FINISH;
+    AActor* Best = nullptr;
+    for (INT i = 0; i < XLevel->Actors.Num(); i++)
+    {
+        AActor* Test = XLevel->Actors[i];
+        if (!Test || !Test->bProjTarget || Test->IsA(APawn::StaticClass()))
+            continue;
+        const FVector Delta = Test->Location - ProjStart;
+        FLOAT Aim = FireDir | Delta;
+        if (!(0.f < Aim))
+            continue;
+        const FLOAT DistSq = Delta.SizeSquared();
+        // 2000 units
+        if (!(DistSq < 4000000.f))
+            continue;
+        const FLOAT Dist = std::sqrt(DistSq);
+        Aim /= Dist;
+        if (*BestAim < Aim && LineOfSightTo(Test, 0))
+        {
+            *BestAim = Aim;
+            *BestDist = Dist;
+            Best = Test;
+        }
+    }
+    *static_cast<AActor**>(Result) = Best;
+}
+
+// 0x00101892. the live pawn best lined up with the fire direction. a pawn past BestAim wins when seen from the eyes.
+// a pawn just short of it counts when it lines up on the flat, but only when a trace to it is blocked: the xbox's tests
+// are that way round, so it looks like a faithful bug.
+void AController::execPickTarget(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_FLOAT_REF(BestAim);
+    P_GET_FLOAT_REF(BestDist);
+    P_GET_STRUCT(FVector, FireDir);
+    P_GET_STRUCT(FVector, ProjStart);
+    P_GET_FLOAT(MaxRange);
+    P_FINISH;
+    const FLOAT NearAim = *BestAim * 3.f - 2.f;
+    const FLOAT RangeSq = MaxRange * MaxRange;
+    APawn* Best = nullptr;
+    const FLOAT FlatSq = FireDir.X * FireDir.X + FireDir.Y * FireDir.Y;
+    FVector FlatDir(FireDir.X, FireDir.Y, 0.f);
+    if (FlatSq != 0.f)
+        FlatDir = FlatDir * (1.f / std::sqrt(FlatSq));
+    // WantClear says which result ends the test early and which the second trace decides: a clear first trace for the
+    // best aim, a blocked one for the near aim.
+    auto TraceTest = [&](APawn* Target, UBOOL WantClear) -> UBOOL
+    {
+        FCheckResult Hit(1.f);
+        const FVector Eyes(Pawn->Location.X, Pawn->Location.Y, Pawn->Location.Z + Pawn->EyeHeight);
+        XLevel->SingleLineCheck(Hit, this, Target->Location, Eyes, 0x286, FVector(0.f, 0.f, 0.f));
+        if ((Hit.Actor == nullptr) == (WantClear != 0))
+            return 1;
+        const FVector TargetEyes(Target->Location.X, Target->Location.Y, Target->Location.Z + Target->EyeHeight);
+        XLevel->SingleLineCheck(Hit, this, TargetEyes, Eyes, 0x286, FVector(0.f, 0.f, 0.f));
+        return (Hit.Actor == nullptr) == (WantClear != 0);
+    };
+    AGameInfo* Game = Level->Game;
+    for (AController* C = static_cast<ALevelInfo*>(XLevel->Actors[0])->ControllerList; C; C = C->nextController)
+    {
+        APawn* Target = C->Pawn;
+        if (C == this || !Target || !(0.f < Target->Health) || !Target->bProjTarget)
+            continue;
+        if (PlayerReplicationInfo && C->PlayerReplicationInfo && Game->bTeamGame && PlayerReplicationInfo->Team == C->PlayerReplicationInfo->Team)
+            continue;
+        const FVector Delta = Target->Location - ProjStart;
+        FLOAT Aim = FireDir | Delta;
+        const FLOAT FlatAim = FlatDir | Delta;
+        if (!(0.f < Aim))
+            continue;
+        const FLOAT DistSq = Delta.SizeSquared();
+        // a zoomed player reaches past the range
+        const UBOOL bZoomed = IsAPlayerController() && FovAngle != static_cast<APlayerController*>(this)->DefaultFOV;
+        if (!(DistSq < RangeSq) && !bZoomed)
+            continue;
+        const FLOAT Dist = std::sqrt(DistSq);
+        Aim = (1.f / Dist) * Aim;
+        if (*BestAim < Aim)
+        {
+            if (!TraceTest(Target, 1))
+                continue;
+            Best = Target;
+            *BestAim = Aim;
+            *BestDist = Dist;
+        }
+        else if (!Best && *BestAim < (1.f / Dist) * FlatAim && NearAim < Aim && TraceTest(Target, 0))
+        {
+            Best = Target;
+            *BestDist = Dist;
+        }
+    }
+    *static_cast<APawn**>(Result) = Best;
+}
+
+void APlayerController::UpdateRotation(FLOAT DeltaTime, FLOAT MaxPitch)
+{
+    if (bInterpolating || (Pawn && Pawn->bInterpolating))
+    {
+        eventViewShake(DeltaTime);
+        return;
+    }
+    const UBOOL bBased = Pawn && Pawn->Base && Pawn->AttachmentBone != NAME_None;
+    DesiredRotation = bBased ? RelativeRotation : Rotation;
+    const UBOOL bLimit = bBriefing;
+    bSetTurnRot = 0;
+    TurnTarget = nullptr;
+    // slowed down while on these target types
+    if (TargetType == 7 || TargetType == 8 || TargetType == 4 || TargetType == 5 || TargetType == 9 || TargetType == 10)
+    {
+        aTurn *= XTurnSlowdown;
+        aLookUp *= XLookUpSlowdown;
+    }
+    DesiredRotation.Yaw = static_cast<INT>(aTurn * DeltaTime * 32.0 + DesiredRotation.Yaw);
+    DesiredRotation.Pitch = static_cast<INT>(aLookUp * DeltaTime * 32.0 + DesiredRotation.Pitch);
+    if (bLimit)
+    {
+        if (DesiredRotation.Yaw > MaxPlayerYaw)
+            DesiredRotation.Yaw = MaxPlayerYaw;
+        else if (DesiredRotation.Yaw < MinPlayerYaw)
+            DesiredRotation.Yaw = MinPlayerYaw;
+        if (DesiredRotation.Pitch > MaxPlayerPitch)
+            DesiredRotation.Pitch = MaxPlayerPitch;
+        else if (DesiredRotation.Pitch < MinPlayerPitch)
+            DesiredRotation.Pitch = MinPlayerPitch;
+    }
+
+    AWeapon* Gun = Pawn ? Pawn->Weapon : nullptr;
+    if (Gun && Gun->bApplyKick)
+    {
+        const FRotator Scaled(static_cast<INT>(Gun->RecoilVelocity.Pitch * 0.04f), static_cast<INT>(Gun->RecoilVelocity.Yaw * 0.04f),
+            static_cast<INT>(Gun->RecoilVelocity.Roll * 0.04f));
+        const FRotator Kick = Scaled * Gun->XRecoilMultiplier;
+        DesiredRotation.Pitch += Kick.Pitch;
+        DesiredRotation.Yaw += Kick.Yaw;
+        DesiredRotation.Roll += Kick.Roll;
+
+        // the spring back towards the rotation the kick started from
+        const FLOAT Spring = 0.f - Gun->RecoilConstant / Gun->Mass;
+        const FRotator Pull(static_cast<INT>(static_cast<short>(Rotation.Pitch - Gun->InitRotation.Pitch) * Spring),
+            static_cast<INT>(static_cast<short>(Rotation.Yaw - Gun->InitRotation.Yaw) * Spring), static_cast<INT>(Spring * 0.f));
+        if (Pull.Pitch || Pull.Yaw || Pull.Roll)
+        {
+            Gun->RecoilVelocity.Pitch += static_cast<INT>(Pull.Pitch * DeltaTime);
+            Gun->RecoilVelocity.Yaw += static_cast<INT>(Pull.Yaw * DeltaTime);
+            Gun->RecoilVelocity.Roll += static_cast<INT>(Pull.Roll * DeltaTime);
+            Gun->RecoilVelocity = Gun->RecoilVelocity * (1.f - Gun->RecoilDampening);
+        }
+        const FLOAT TurnInput = aTurn * DeltaTime * 32.f;
+        const FLOAT LookInput = aLookUp * DeltaTime * 32.f;
+        Gun->InitRotation.Yaw = static_cast<INT>(Gun->InitRotation.Yaw + TurnInput);
+        Gun->InitRotation.Pitch = static_cast<INT>(Gun->InitRotation.Pitch + LookInput);
+        // looking away by more than the limit ends the kick
+        if (Gun->DisableRecoil < TurnInput || Gun->DisableRecoil < LookInput)
+            Gun->bApplyKick = 0;
+    }
+
+    if (DesiredRotation.Pitch < -0x4000)
+        DesiredRotation.Pitch = -0x4000;
+    else if (DesiredRotation.Pitch >= 18000)
+        DesiredRotation.Pitch = 18000;
+    if (bBased)
+    {
+        RelativeRotation = DesiredRotation;
+        const FVector Origin(0.f, 0.f, 0.f);
+        DesiredRotation = (FRotationTranslationMatrix(DesiredRotation, Origin) * FRotationTranslationMatrix(Pawn->Rotation, Origin)).Rotator();
+    }
+    SetRotation(DesiredRotation);
+    bRotateToDesired = 1;
+    if (Pawn)
+        Pawn->DesiredRotation = DesiredRotation;
+    eventViewShake(DeltaTime);
+    eventViewFlash(DeltaTime);
+}
+
+// 0x0002beb6
+void APlayerController::execUpdateRotation(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_FLOAT(DeltaTime);
+    P_GET_FLOAT(MaxPitch);
+    P_FINISH;
+    UpdateRotation(DeltaTime, MaxPitch);
+}
+
+// 0x000ff6c2. the pitch to look at while walking, from traces ahead for stairs. slow frames keep the current pitch.
+void APlayerController::execFindStairRotation(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_FLOAT(DeltaTime);
+    P_FINISH;
+    if (!Pawn || 0.33 < static_cast<DOUBLE>(DeltaTime))
+    {
+        *static_cast<INT*>(Result) = Rotation.Pitch;
+        return;
+    }
+    if (Rotation.Pitch > 0x8000)
+        Rotation.Pitch = (Rotation.Pitch & 0xffff) - 0x10000;
+
+    FCheckResult Hit(1.f);
+    // the view without its pitch
+    const FVector Dir = FRotator(0, Rotation.Yaw, Rotation.Roll).Vector();
+    const FVector View(Pawn->Location.X, Pawn->Location.Y, Pawn->Location.Z + Pawn->BaseEyeHeight);
+    FLOAT Height = Pawn->CollisionHeight + Pawn->BaseEyeHeight;
+    const FVector Extent(Pawn->CollisionRadius, Pawn->CollisionRadius, 1.f);
+    XLevel->SingleLineCheck(Hit, this, View + Dir * (Height * 2.f), View, 0x86, Extent);
+    INT StairPitch = 0;
+    const FLOAT Reach = Hit.Time * Height + Hit.Time * Height;
+    if (Height * 0.8f < Reach)
+    {
+        const FLOAT Drop = Height * 3.f;
+        const FVector Half = View + Dir * (Reach * 0.5f);
+        XLevel->SingleLineCheck(Hit, this, FVector(Half.X, Half.Y, Half.Z - Drop), Half, 0x86, Extent);
+        if (Hit.Time < 1.f)
+        {
+            const FLOAT HalfFloor = Drop * Hit.Time;
+            const FVector Far = View + Dir * Reach;
+            if (Height * 0.7f - 6.f <= HalfFloor)
+            {
+                if (Height * 0.7f + 6.f < HalfFloor)
+                {
+                    // the floor ahead falls away, if the way there is clear and it keeps falling
+                    const FLOAT Scaled = Reach * 0.9f;
+                    FCheckResult Way(1.f);
+                    XLevel->SingleLineCheck(Way, this, Pawn->Location + Dir * Scaled, Pawn->Location, 0x286, FVector(0.f, 0.f, 0.f));
+                    if (Way.Time == 1.f)
+                    {
+                        XLevel->SingleLineCheck(Way, this, FVector(Far.X, Far.Y, Far.Z - Drop), Far, 0x86, Extent);
+                        if (HalfFloor + 10.f < Drop * Way.Time)
+                            StairPitch = -4000;
+                    }
+                }
+            }
+            else
+            {
+                XLevel->SingleLineCheck(Hit, this, FVector(Far.X, Far.Y, Far.Z - Drop), Far, 0x86, Extent);
+                StairPitch = Rotation.Pitch;
+                if (StairPitch < 1)
+                    StairPitch = 0;
+                if (Drop * Hit.Time < HalfFloor - 10.f)
+                    StairPitch = 3600;
+            }
+        }
+    }
+
+    const INT Pitch = Rotation.Pitch;
+    INT Diff = Pitch - StairPitch;
+    if (Diff < 0)
+        Diff = -Diff;
+    INT NewPitch = Pitch;
+    if (Diff >= 1 && Level->TimeSeconds - GroundPitchTime > 0.25f)
+    {
+        const FLOAT Rate = Diff < 1000 ? static_cast<FLOAT>(4000 / Diff) : 4.f;
+        FLOAT Blend = Rate * DeltaTime;
+        if (1.f <= Blend)
+            Blend = 1.f;
+        NewPitch = static_cast<INT>(std::lround((1.f - Blend) * Pitch + static_cast<FLOAT>(StairPitch) * Blend));
+    }
+    else if (Diff < 10)
+    {
+        const INT AbsStair = StairPitch < 0 ? -StairPitch : StairPitch;
+        if (AbsStair < 10)
+            GroundPitchTime = Level->TimeSeconds;
+    }
+    *static_cast<INT*>(Result) = NewPitch;
+}
+
+
+// 0x000fd82c. server side: moves running ahead of the server's clock past the margin are refused, and the pawn stops.
+void APlayerController::execCheckSpeedHack(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_FLOAT(NewDeltaTime);
+    P_FINISH;
+    *static_cast<UBOOL*>(Result) = 1;
+    if (ServerTimeStamp <= 0.f || Level->MaxTimeMargin <= 0.f)
+        return;
+    const FLOAT Elapsed = Level->TimeSeconds - ServerTimeStamp;
+    if (0.3f < Elapsed)
+    {
+        TimeMargin = 0.f;
+        MaxTimeMargin = Level->MaxTimeMargin;
+        return;
+    }
+    if (MaxTimeMargin < TimeMargin && MaxTimeMargin < 0.2f)
+    {
+        if (MaxTimeMargin == 0.f)
+        {
+            MaxTimeMargin = Level->MaxTimeMargin;
+            return;
+        }
+        if (Pawn)
+            Pawn->Velocity = FVector(0.f, 0.f, 0.f);
+        TimeMargin -= Elapsed * 0.5f;
+        MaxTimeMargin = MaxTimeMargin <= TimeMargin ? 0.1f : Level->MaxTimeMargin;
+        *static_cast<UBOOL*>(Result) = 0;
+        return;
+    }
+    Level->TimeMarginSlack = 1.f;
+    if (!(Level->MinTimeMargin <= TimeMargin))
+    {
+        TimeMargin = Level->MinTimeMargin * 0.7f;
+    }
+    else
+    {
+        FLOAT Margin = NewDeltaTime + TimeMargin;
+        if (TimeMargin < -0.3f)
+        {
+            TimeMargin = Margin - Elapsed - 0.002f;
+        }
+        else
+        {
+            Margin -= Elapsed * Level->TimeMarginSlack;
+            TimeMargin = Margin;
+            if (0.f < Margin)
+                TimeMargin = Margin - 0.002f;
+        }
+    }
+    if (Level->TimeSeconds == ServerTimeStamp)
+        return;
+    MaxTimeMargin = MaxTimeMargin < TimeMargin ? 0.1f : Level->MaxTimeMargin;
+}
+
+// 0x00112d22
+void AActor::execMoveSmooth(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STRUCT(FVector, Delta);
+    P_FINISH;
+    bJustTeleported = 0;
+    *static_cast<UBOOL*>(Result) = moveSmooth(Delta);
+}
+
+// 0x00103bc4
+void AActor::execGetURLMap(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    *static_cast<FString*>(Result) = Cast<UGameEngine>(XLevel->Engine)->LastURL.Map;
+}
+
+// 0x00240c94, a stub on the xbox shared with other natives.
+void AActor::execDebugClock(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+}
+
+// 0x00240c94
+void AActor::execDebugUnclock(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+}
+
+// 0x000c5658
+void UParticleEmitter::execSpawnParticle(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_INT(Amount);
+    P_FINISH;
+    DeferredParticles += Amount;
+}
+
+// 0x000fc8e4
+void AGameStats::execGetMapFileName(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    *static_cast<FString*>(Result) = XLevel->URL.Map;
+}
+
+void APawn::Crouch(UBOOL bClientSimulation)
+{
+    if (CollisionHeight == CrouchHeight && CollisionRadius == CrouchRadius)
+        return;
+    const FVector OldPrePivot = static_cast<AActor*>(GetClass()->GetDefaultObject())->PrePivot;
+    const FLOAT OldHeight = CollisionHeight;
+    const FLOAT OldRadius = CollisionRadius;
+    SetCollisionSize(CrouchRadius, CrouchHeight);
+    const FLOAT HeightAdjust = OldHeight - CrouchHeight;
+    if (!bClientSimulation && (OldRadius < CrouchRadius || OldHeight < CrouchHeight))
+    {
+        FMemMark Mark(GMem);
+        UBOOL bBlocked = 0;
+        const FVector Test(Location.X, Location.Y, Location.Z - HeightAdjust);
+        for (FCheckResult* Link = XLevel->Hash->ActorEncroachmentCheck(GMem, this, Test, Rotation, 0x13, 0); Link; Link = Link->GetNext())
+            if (Link->Actor != this && IsBlockedBy(Link->Actor))
+            {
+                bBlocked = 1;
+                break;
+            }
+        Mark.Pop();
+        if (bBlocked)
+        {
+            PrePivot = OldPrePivot;
+            SetCollisionSize(OldRadius, OldHeight);
+            return;
+        }
+    }
+    const FVector Lowered(Location.X, Location.Y, Location.Z - HeightAdjust);
+    XLevel->FarMoveActor(this, Lowered, bClientSimulation, 0, 1);
+    if (!bClientSimulation)
+    {
+        bNetDirty = 1;
+        bIsCrouched = 1;
+        PrePivot = FVector(OldPrePivot.X, OldPrePivot.Y, OldPrePivot.Z + HeightAdjust);
+        eventStartCrouch(HeightAdjust);
+    }
+}
+
+// 0x000f061d
+void APawn::execForceCrouch(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    Crouch(0);
+}
+
+// 0x000fc958. the name's backslashes and dots become underscores.
+void AFileLog::execOpenLog(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STR(LogName);
+    P_FINISH;
+    for (INT i = 0; i < LogName.Len(); i++)
+        if ((*LogName)[i] == '\\' || (*LogName)[i] == '.')
+            const_cast<TCHAR*>(*LogName)[i] = '_';
+    LogName += TEXT(".txt");
+    LogFileName = LogName;
+    GLog->Logf(TEXT("Opening user log %s"), *LogFileName);
+    LogAr = GFileManager->CreateFileWriter(*LogFileName, 0x14, GLogDetail);
+}
+
+// 0x000fc91d
+void AFileLog::execCloseLog(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    delete LogAr;
+    LogAr = nullptr;
+}
+
+// 0x000fca69. the xbox writes through a 1024 byte stack buffer with no length check, and no check that the log is open.
+void AFileLog::execLogf(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STR(LogString);
+    P_FINISH;
+    const FString Line = LogString + TEXT("\r\n");
+    LogAr->Serialize(const_cast<TCHAR*>(*Line), Line.Len());
+}
+
+// 0x000e4758
+void AGameInfo::execPreServerTravel(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    if (XLevel->NetDriver)
+        XLevel->NetDriver->PreServerTravel();
+    *static_cast<UBOOL*>(Result) = 1;
+}
+
+// 0x00103ec7. a url for travel, from the current one without its player and session options. Skin goes twice on the xbox.
+void AActor::execExpandRelativeURL(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STR(URL);
+    P_FINISH;
+    FURL Expanded(&Cast<UGameEngine>(XLevel->Engine)->LastURL, *URL, TRAVEL_Relative);
+    static const TCHAR* const Dropped[] = {TEXT("Listen"), TEXT("DedicatedServer"), TEXT("Name"), TEXT("Class"), TEXT("Character"), TEXT("Team"),
+        TEXT("VoiceMask"), TEXT("Skin"), TEXT("Face"), TEXT("Skin"), TEXT("Restart"), TEXT("Mutators")};
+    for (const TCHAR* Key : Dropped)
+        Expanded.RemoveOption(Key);
+    *static_cast<FString*>(Result) = Expanded.String(0);
+}
+
+// 0x00104009
+void AActor::execRemoveURLOption(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STR(URL);
+    P_GET_STR(Option);
+    P_FINISH;
+    FURL Parsed(*URL);
+    Parsed.RemoveOption(*Option);
+    *static_cast<FString*>(Result) = Parsed.String(0);
+}

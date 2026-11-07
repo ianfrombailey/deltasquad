@@ -3941,12 +3941,6 @@ void APlayerController::CheckHearSound(AActor* SoundMaker, USound* Sound, INT Fl
     NOT_DECOMPILED(0x000e903b);
 }
 
-ANavigationPoint* APawn::GetAnchor()
-{
-    NOT_DECOMPILED(0x00143359);
-    return nullptr;
-}
-
 // 0x000dfc87
 void AActor::execSetDrawScale(FFrame& Stack, RESULT_DECL)
 {

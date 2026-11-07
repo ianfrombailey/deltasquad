@@ -20,3 +20,37 @@
     virtual void RemoveParticipant(INT Index);
     // 0x000f8289. CT's name. deactivates the marker and lets every participant go.
     virtual UBOOL FinishMarker();
+    // 0x000f820a. CT's name. swaps the members only.
+    void SwapParticipants(INT A, INT B);
+    // 0x000f9c62. CT's name. the total walk from each participant to its nav point on the anchor.
+    FLOAT CalculateSetupDistance() const;
+    // 0x000fa019. CT's name. tries the swaps that shorten it.
+    void MinimizeSetupDistance();
+    // 0x000f8233. CT's name. bEnable clears bDisabledByAlternate on the alternates.
+    void EnableAlternates(UBOOL bEnable);
+    // 0x000f8f9b. CT's name. 0 not usable, 1 no members, 2 members dead, 3 members busy, 4 ready.
+    BYTE GetMarkerUsability(APawn* Instigator, UBOOL bCheckInitiate);
+    // 0x000f91a3. lower is better: distance squared, scaled by health level and the preferred class.
+    FLOAT ParticipantScore(APawn* Member) const;
+    // slot 0x1e0. CT's name in CTMarker.
+    virtual UBOOL IsLastStage() { return 1; }
+    // slot 0x1e4, true in the engine. CT's name.
+    virtual UBOOL IsRelevantFor(APawn* P) { return 1; }
+    // slot 0x1e8, true in the engine. CT's name.
+    virtual UBOOL CanInitiateFor(APawn* P) { return 1; }
+    // 0x000fa965, slot 0x1ec. CT's name.
+    virtual UBOOL Initiate(APawn* Instigator);
+    // 0x000f9235, slot 0x1f4. CT's name. selection sort of the first Sorted of Count participants.
+    virtual UBOOL SortParticipants(INT Count, INT Sorted);
+    // 0x000f82dc, slot 0x1f8. CT's name.
+    virtual void CompleteMarker();
+    // slot 0x200, true in the engine. CT's name.
+    virtual UBOOL CancelMarker(APawn* Instigator) { return 1; }
+    // slot 0x204, empty in the engine. CT's name.
+    virtual void OnCancel(APawn* Instigator) {}
+    // slot 0x208, empty in the engine. CT's name.
+    virtual void MemberKilled(APawn* Victim, AController* Killer, UClass* DamageType) {}
+    // 0x000fa2f6, slot 0x20c. CT's name. counts the squad's AI members as available, busy or dead; available ones fill the slots.
+    virtual void FillParticipants(INT& Available, INT& Busy, INT& Dead, UBOOL bCheckInitiate, UBOOL bAllowCancel);
+    // slot 0x210, empty in the engine. CT's name.
+    virtual void UnderwayCallback() {}
