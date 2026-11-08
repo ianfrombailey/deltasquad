@@ -5,6 +5,7 @@
 #include "FConfigCacheIni.h"
 #include "EngineClasses.h"
 #include "UnEngineGlobals.h"
+#include "UnProfile.h"
 
 // brings up what has been decompiled so far. grows into the real launcher.
 // BASEDIR= names the game's System directory, with a trailing slash; the game starts there.
@@ -34,11 +35,18 @@ int main(int argc, char** argv)
     // the game's main (0x00015281) from here. SERVER runs without a client: no viewport, rendering or sound.
     GIsServer = 1;
     GIsClient = !ParseParam(appCmdLine(), TEXT("SERVER"));
+    GGlobalSettingsSaveName = TEXT("GLOBAL SETTINGS");
 
     UClass* EngineClass = UObject::StaticLoadClass(UGameEngine::StaticClass(), nullptr, TEXT("ini:Engine.Engine.GameEngine"), nullptr, LOAD_NoFail, nullptr);
     GEngine = static_cast<UEngine*>(UObject::StaticConstructObject(EngineClass));
     GLog->Logf(TEXT("Initializing Engine"));
     GEngine->Init();
+    // the xbox has no cd key; its responder leaves every response empty
+    struct FNullCDKeyResponder : public ICDKeyResponder
+    {
+        void GetResponse(const ANSICHAR* Challenge, const ANSICHAR* CDKey, ANSICHAR* Response) override {}
+    } CDKeyResponder;
+    CDKeyResponseInterface::mpCDKeyInterface = &CDKeyResponder;
     GLog->Logf(TEXT("Starting Engine"));
 
     // 0x00014b7f, the main loop
@@ -57,5 +65,6 @@ int main(int argc, char** argv)
     appPreExit();
     appExit();
     GIsStarted = 0;
+    CDKeyResponseInterface::mpCDKeyInterface = NULL;
     return 0;
 }

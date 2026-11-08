@@ -22,6 +22,17 @@
     virtual void CancelPending();
     // 0x0011e2f0. redraws the loading screen.
     virtual void UpdateProgress();
+    // 0x0011f55e. the travel happens on the viewport's next tick.
+    void SetClientTravel(UPlayer* Viewport, const TCHAR* NextURL, UBOOL bItems, BYTE TravelType) override;
+    // 0x0011e2c7. the first viewport's name for the key.
+    FString GetLocalizedKeyName(BYTE Key);
+    // 0x000757c0
+    void eventPotentialSubtitledSoundPlayed(const FString& SoundName, FLOAT Duration, AActor* A, INT Priority)
+    {
+        static FName NAME_PotentialSubtitledSoundPlayed(TEXT("PotentialSubtitledSoundPlayed"), FNAME_Intrinsic);
+        struct { FString SoundName; FLOAT Duration; AActor* A; INT Priority; } Parms{SoundName, Duration, A, Priority};
+        ProcessEvent(FindFunctionChecked(NAME_PotentialSubtitledSoundPlayed), &Parms);
+    }
     // 0x001032a3
     INT eventGetLevelProgressIdx(const FString& Level)
     {
@@ -38,3 +49,26 @@
         ProcessEvent(FindFunctionChecked(NAME_HasReachedLevel), &Parms);
         return Parms.ReturnValue;
     }
+
+    // 0x0010394f
+    FString eventGetNextLevel(INT Index)
+    {
+        static FName NAME_GetNextLevel(TEXT("GetNextLevel"), FNAME_Intrinsic);
+        struct { INT Index; FString ReturnValue; } Parms{Index, FString()};
+        ProcessEvent(FindFunctionChecked(NAME_GetNextLevel), &Parms);
+        return Parms.ReturnValue;
+    }
+    // 0x001039ca
+    FString eventGetLevelMissionStart(const FString& LevelName)
+    {
+        static FName NAME_GetLevelMissionStart(TEXT("GetLevelMissionStart"), FNAME_Intrinsic);
+        struct { FString LevelName; FString ReturnValue; } Parms{LevelName, FString()};
+        ProcessEvent(FindFunctionChecked(NAME_GetLevelMissionStart), &Parms);
+        return Parms.ReturnValue;
+    }
+
+    // 0x0011f633. a random hint for the loading screen.
+    void GetNewLoadingHint(FString& Title, FString& Text, INT& PicIndex);
+
+    // 0x0011e4d7. pauses the level for the local player and starts the client's movie.
+    void PlayMovie(const TCHAR* Name, UBOOL bLoop, UBOOL bInterruptable, UBOOL bPauseMusic, UBOOL bPauseSound, UBOOL bDisassociatePads) override;

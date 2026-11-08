@@ -220,6 +220,8 @@ public:
     UClass* DispenserEffectClass;
     UClass* PawnEffectClass;
     AEmitter* PawnEffect;
+
+#include "CppText/ABactaDispenser.h"
 };
 
 class ACTBot : public AScriptedController
@@ -957,6 +959,8 @@ public:
     BITFIELD : 0;
     BITFIELD KnockedOver : 1;
     FName KnockoverAnim;
+
+#include "CppText/AKnockoverProp.h"
 };
 
 class ULocalSituation : public UObject
@@ -978,6 +982,8 @@ class AMarkerGetBactaNative : public ACTMarker
 {
     DECLARE_CLASS(AMarkerGetBactaNative, ACTMarker, 0x0, UObject)
 public:
+
+#include "CppText/AMarkerGetBactaNative.h"
 };
 
 class AMarkerReviveOther : public ACTMarker
@@ -985,6 +991,8 @@ class AMarkerReviveOther : public ACTMarker
     DECLARE_CLASS(AMarkerReviveOther, ACTMarker, 0x1000000, UObject)
 public:
     FLOAT Duration;
+
+#include "CppText/AMarkerReviveOther.h"
 };
 
 class APawnFactory : public AFactory
@@ -1136,6 +1144,8 @@ public:
     BYTE OldPhysics;
     BITFIELD : 0;
     BITFIELD StartedShutdown : 1;
+
+#include "CppText/UStateShutdown.h"
 };
 
 class UStateAsleep : public UStateShutdown
@@ -1336,6 +1346,8 @@ public:
     FLOAT HealthThreshold;
     FLOAT DamageThreshold;
     FRange EnemyDist;
+
+#include "CppText/UStateRetreat.h"
 };
 
 class UStateScriptWrapper : public UStateObject

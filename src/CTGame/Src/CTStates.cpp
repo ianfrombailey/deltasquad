@@ -326,6 +326,51 @@ UBOOL UStateIdle::OnActivate()
     return 1;
 }
 
+// 0x00220791
+void UStateIdle::UpdateSelf(FLOAT DeltaTime)
+{
+    TimeUntilNextIdle -= DeltaTime;
+    if (!(TimeUntilNextIdle < 0.f))
+        return;
+    UClass* InfoClass = static_cast<ACTPawn*>(Bot->Pawn)->IdleInfoClass;
+    if (InfoClass)
+    {
+        UIdleInfo* Info = Cast<UIdleInfo>(InfoClass->GetDefaultObject());
+        if (Info)
+        {
+            FLOAT Total = 0.f;
+            for (INT i = 0; i < Info->IdleAnimations.Num(); i++)
+                Total += Info->IdleAnimations[i].RelativeWeight;
+            FLOAT Pick = appRand() * Total * (1.f / 32767.f);
+            // the Xbox leaves this unset (its slot still holds Total) when no entry is picked.
+            FName Anim = NAME_None;
+            for (INT i = 0; i < Info->IdleAnimations.Num(); i++)
+            {
+                if (Pick < 0.f)
+                    break;
+                const FIdleAnimInfo& Entry = Info->IdleAnimations[i];
+                if (Entry.RelativeWeight > Pick)
+                    Anim = Entry.AnimationName;
+                Pick -= Entry.RelativeWeight;
+            }
+            if (Anim != NAME_None)
+                AddGoal(new(GetOuter()) UGOAL_PlayAnim(Anim, NAME_None, 0, 1e10f, 0, 3));
+        }
+    }
+    ResetIdleTime();
+}
+
+// 0x00223b67
+void UStateWander::UpdateSelf(FLOAT DeltaTime)
+{
+    ANavigationPoint* Node = Bot->FindRandomNavNode(Bot->Pawn->Location, ANavigationPoint::StaticClass(), 2048.f, 0, 1, 0);
+    if (!Node)
+        return;
+    Bot->SetFocus(Node);
+    AddGoal(new(GetOuter()) UGOAL_Goto(Node, 0.f));
+    AddGoal(new(GetOuter()) UGOAL_Sleep(appRand() * (5.f / 32767.f)));
+}
+
 void UStateIdle::ResetIdleTime()
 {
     TimeUntilNextIdle = 1000.f;
@@ -530,6 +575,187 @@ UBOOL UStatePerched::UpdatePre(FLOAT DeltaTime)
     return 1;
 }
 
+// 0x0022248a
+UBOOL UStateRetreat::OnActivate()
+{
+    Bot->SelectEnemy();
+    Bot->SetFocus(Bot->Enemy);
+    Bot->EnableTurning(1, 1, 0);
+    ANavigationPoint* Start = Bot->Pawn->GetAnchor();
+    const FVector Away = (Bot->Pawn->Location - Bot->Enemy->Location).SafeNormal();
+    const FVector Dest = Bot->Pawn->Location + Away * 1000.f;
+    ANavigationPoint* Cover = Bot->FindBestCoverpoint(Bot->Enemy->Location, Dest, Bot->Pawn->Weapon->AmmoType->Range, 0, 0, 0, 0, 0);
+    if (!Cover || Cover == Start)
+        return 1;
+    if (!Bot->Level->Reachable(Start, Cover, Bot->Pawn, 0) || !Bot->Level->Reachable(Start, Cover, 2))
+        return 1;
+    static FName NAME_Retreat(TEXT("Retreat"), FNAME_Intrinsic);
+    Bot->ReserveNode(Cover);
+    AddGoal(new(GetOuter()) UGOAL_PlayAnim(NAME_Retreat, NAME_None, 0, 1e10f, 0, 3));
+    AddGoal(new(GetOuter()) UGOAL_Shoot(-1));
+    AddGoal(new(GetOuter()) UGOAL_Goto(Cover, 0.f));
+    AddGoal(new(GetOuter()) UGOAL_Shoot(0));
+    AddGoal(new(GetOuter()) UGOAL_ChangePhysics(UGOAL_ChangePhysics::CrouchOnly, 1));
+    return 1;
+}
+
+// 0x002227c1
+FLOAT UStateRetreat::EstimateUtility(ACTBot* InBot, const ULocalSituation* Situation)
+{
+    AActor* Target = Situation->BestTarget;
+    if (!Target)
+        return 0.f;
+    const FLOAT DistSq = (Bot->Pawn->Location - Target->Location).SizeSquared();
+    if (!InBot)
+        return 0.f;
+    if (!(InBot->Pawn->MaxHealth * HealthThreshold > InBot->Pawn->Health))
+        return 0.f;
+    if (!(EnemyDist.Max * EnemyDist.Max > DistSq))
+        return 0.f;
+    if (Bot->GetReservedCover() && Bot->Pawn->GetAnchor() == Bot->GetReservedCover() && EnemyDist.Min * EnemyDist.Min < DistSq)
+        return 0.f;
+    return 0.8f;
+}
+
+// 0x00222a45
+UBOOL UStateShutdown::OnActivate()
+{
+    APawn* P = Bot->Pawn;
+    OldPhysics = P->Physics;
+    OldIdleState = P->CurrentIdleState;
+    Bot->SetPawnIdle(0);
+    Bot->EnableTurning(0, 0, 0);
+    if (Bot->Pawn->Flashlight)
+        FlashlightTurnOff(Bot->Pawn->Flashlight);
+    SetShields(Bot->Pawn, 0.f);
+    Bot->Pawn->bPerceivedAsThreat = 0;
+    StartedShutdown = 0;
+    AddGoal(new(GetOuter()) UGOAL_PlayAnim(FName(NAME_Shutdown), NAME_None, 0, 1e10f, 0, 3));
+    AddGoal(new(GetOuter()) UGOAL_ChangePhysics(BYTE(0)));
+    return 1;
+}
+
+// 0x00222b33
+UBOOL UStateShutdown::OnShutdown()
+{
+    if (!StartedShutdown)
+    {
+        Bot->Pawn->setPhysics(OldPhysics, nullptr, FVector(0.f, 0.f, 1.f));
+        UGoalQueue* Reflex = Bot->ReflexGoals;
+        Reflex->AddGoal(new(GetOuter()) UGOAL_PlayAnim(FName(NAME_Startup), NAME_None, 0, 1e10f, 0, 3));
+        // faithful: the old idle state goes to the crouch-only constructor, so only its low bit is restored as ShouldCrouch.
+        Bot->ReflexGoals->AddGoal(new(GetOuter()) UGOAL_ChangePhysics(UGOAL_ChangePhysics::CrouchOnly, OldIdleState));
+        Bot->ReflexGoals->AddGoal(new(GetOuter()) UGOAL_ChangeAimTurn(Bot->Pawn, 0, 1, 0, 0));
+        StartedShutdown = 1;
+    }
+    if (Bot->ReflexGoals->Head)
+        return 0;
+    APawn* P = Bot->Pawn;
+    if (P->Flashlight)
+        FlashlightTurnOn(P->Flashlight);
+    SetShields(Bot->Pawn, Bot->Pawn->MaxShields);
+    P = Bot->Pawn;
+    P->TeamIndex = static_cast<APawn*>(P->GetClass()->GetDefaultObject())->TeamIndex;
+    Bot->Pawn->bPerceivedAsThreat = 1;
+    return 1;
+}
+
+// 0x00222d3b
+UBOOL UStatePerched::OnActivate()
+{
+    MyPerch = static_cast<APerch*>(Bot->FindNearestNavNode(Bot->Pawn->Location, APerch::StaticClass(), 300.f, 0, 0, 0));
+    Bot->SetFocus(Bot->Pawn);
+    if (Bot->Pawn->Flashlight)
+        FlashlightTurnOff(Bot->Pawn->Flashlight);
+    OldPhysics = Bot->Pawn->Physics;
+    Bot->Pawn->setPhysics(0xc, nullptr, FVector(0.f, 0.f, 1.f));
+    if (MyPerch)
+    {
+        Bot->SetPawnIdle((!MyPerch->bCeiling || OldPhysics == 4) ? 5 : 4);
+        Bot->Pawn->SetLocation(MyPerch->Location, 0);
+        Bot->Pawn->SetRotation(MyPerch->Rotation);
+        Bot->ReserveNode(MyPerch);
+    }
+    else
+    {
+        Bot->SetPawnIdle((Bot->Pawn->StartState == 2 || OldPhysics == 4) ? 5 : 4);
+    }
+    Bot->Pawn->bPerceivedAsThreat = 0;
+    Bot->Pawn->AutoAimOffset = 0.f;
+    StartedShutdown = 0;
+    return 1;
+}
+
+// 0x00222e89
+UBOOL UStatePerched::ProcessStimulus(UStimulus* Stimulus)
+{
+    const INT Group = Stimulus->Group();
+    if (Group == 12 || Group == 9 || Group == 10 || Group == 4 || Group == 1)
+    {
+        Bot->StateWasForced = 0;
+        Bot->ForceDecision();
+    }
+    else
+    {
+        if (Group != 14 || NextDetachTime != 0.f)
+            return 0;
+        NextDetachTime = Bot->Level->TimeSeconds + DetachDelayTime;
+    }
+    StimInstigator = Stimulus->Instigator;
+    return 1;
+}
+
+// 0x00222f10
+UBOOL UStatePerched::OnShutdown()
+{
+    if (!StartedShutdown)
+    {
+        ACTPawn* P = static_cast<ACTPawn*>(Bot->Pawn);
+        UGoalObject* Last;
+        if (P->PatrolRoute.Num() > 0 && P->PatrolRoute[0].Node)
+        {
+            if (OldPhysics == 4)
+            {
+                Bot->ReflexGoals->AddGoal(new(GetOuter()) UGOAL_PlayAnim(FName(NAME_WallDetach), NAME_None, 0, 1e10f, 0, 3));
+                FPhysicsData Data;
+                Data.Physics = 4;
+                Data.IdleState = 2;
+                Bot->ReflexGoals->AddGoal(new(GetOuter()) UGOAL_ChangePhysics(5, Data));
+                Last = new(GetOuter()) UGOAL_GotoPointBlind(static_cast<ACTPawn*>(Bot->Pawn)->PatrolRoute[0].Node->Location, 100.f, 1);
+            }
+            else
+            {
+                Last = new(GetOuter()) UGOAL_JumpTo(static_cast<ACTPawn*>(Bot->Pawn)->PatrolRoute[0].Node);
+            }
+        }
+        else
+        {
+            const FName Anim(P->CurrentIdleState == 5 ? NAME_WallDetach : NAME_CeilingDetach);
+            Bot->ReflexGoals->AddGoal(new(GetOuter()) UGOAL_PlayAnim(Anim, NAME_None, 0, 1e10f, 0, 3));
+            FPhysicsData Data;
+            Data.Physics = OldPhysics == 4 ? 4 : 2;
+            Data.IdleState = 2;
+            Bot->ReflexGoals->AddGoal(new(GetOuter()) UGOAL_ChangePhysics(5, Data));
+            Last = new(GetOuter()) UGOAL_WaitForLanding;
+        }
+        Bot->ReflexGoals->AddGoal(Last);
+        if (StimInstigator)
+            Bot->ReflexGoals->AddGoal(new(GetOuter()) UGOAL_TurnTo(StimInstigator, 0));
+        StartedShutdown = 1;
+    }
+    if (Bot->ReflexGoals->Head)
+        return 0;
+    if (Bot->Pawn->Flashlight)
+        FlashlightTurnOn(Bot->Pawn->Flashlight);
+    APawn* P = Bot->Pawn;
+    APawn* Default = static_cast<APawn*>(P->GetClass()->GetDefaultObject());
+    P->AmbientGlow = Default->AmbientGlow;
+    P = Bot->Pawn;
+    P->AutoAimOffset = static_cast<APawn*>(P->GetClass()->GetDefaultObject())->AutoAimOffset;
+    Bot->Pawn->bPerceivedAsThreat = 1;
+    return 1;
+}
+
 UBOOL UStatePatrol::OnShutdown()
 {
     APawn* P = Bot->Pawn;
@@ -552,6 +778,101 @@ FLOAT UStatePatrol::EstimateUtility(ACTBot* InBot, const ULocalSituation* Situat
     if (GoalIndex != -1 && P->PatrolRoute.Num())
         return P->PatrolPriority;
     return 0.f;
+}
+
+// 0x00222098
+UBOOL UStatePatrol::OnActivate()
+{
+    APawn* P = Bot->Pawn;
+    const UBOOL bFlying = P->Physics == 4;
+    Bot->EnableTurning(bFlying, 1, bFlying);
+    Bot->SetFocus(Bot->Pawn);
+    const BYTE IdleState = static_cast<ACTPawn*>(Bot->Pawn)->CurrentIdleState;
+    if (IdleState != 5 && IdleState != 4)
+        Bot->SetPawnIdle(1);
+    ChangedGodStatus = 0;
+    InitialGodStatus = Bot->bGodMode;
+    AddGoal(new(GetOuter()) UGOAL_Sleep(0.2f));
+    return 1;
+}
+
+// 0x0022213c
+void UStatePatrol::UpdateSelf(FLOAT DeltaTime)
+{
+    if (GoalIndex > 0)
+    {
+        ACTPawn* P = static_cast<ACTPawn*>(Bot->Pawn);
+        const FName Event = P->PatrolRoute[GoalIndex - 1].Event;
+        if (Event != NAME_None)
+            Bot->eventTriggerEvent(Event, Bot, P);
+    }
+    ACTPawn* P = static_cast<ACTPawn*>(Bot->Pawn);
+    if (GoalIndex >= P->PatrolRoute.Num() || GoalIndex == -1)
+    {
+        GoalIndex = -1;
+        return;
+    }
+    const FPatrolPoint Point = P->PatrolRoute[GoalIndex];
+    if (Point.Node)
+    {
+        ANavigationPoint* Dest = Point.Node->GetAnchor();
+        ANavigationPoint* Current = Bot->Pawn->GetAnchor();
+        if (Dest && Dest != Current)
+        {
+            Bot->SetFocus(Point.Node);
+            if (!(Current && Current->IsA(APerch::StaticClass())))
+            {
+                APawn* Pawn = Bot->Pawn;
+                if (Pawn->Physics != 1 && Pawn->Physics != 4)
+                    Pawn->setPhysics(1, nullptr, FVector(0.f, 0.f, 1.f));
+                Bot->Run(Bot->Pawn->bCanRun && Point.RunToNode);
+            }
+            AddGoal(new(GetOuter()) UGOAL_Goto(Dest, 0.f));
+        }
+    }
+    if (Point.OrientToNode && Point.Node)
+        AddGoal(new(GetOuter()) UGOAL_TurnTo(Point.Node->Rotation, 1));
+    if (Point.PauseTime > 0.f)
+        AddGoal(new(GetOuter()) UGOAL_Sleep(Point.PauseTime));
+    if (Point.Animation != NAME_None)
+    {
+        for (INT i = 0; i < Max(Point.NumAnimLoops, 1); i++)
+            AddGoal(new(GetOuter()) UGOAL_PlayAnim(Point.Animation, NAME_None, 0, 0.f, 1, 3));
+    }
+    Bot->EnableBotCombat(Point.ShootWhileMoving);
+    if (Point.PatrolPriorityOverride > 0.f)
+        static_cast<ACTPawn*>(Bot->Pawn)->PatrolPriority = Point.PatrolPriorityOverride;
+    if (Point.MakeInvulnerable)
+    {
+        Bot->bGodMode = 1;
+        ChangedGodStatus = 1;
+    }
+    else if (ChangedGodStatus)
+    {
+        Bot->bGodMode = InitialGodStatus;
+    }
+    P = static_cast<ACTPawn*>(Bot->Pawn);
+    const INT Num = P->PatrolRoute.Num();
+    switch (P->PatrolMode)
+    {
+    case 0:
+        if (++GoalIndex == Num)
+            GoalIndex -= Num;
+        break;
+    case 1:
+        if (GoalIndex == Num - 1)
+            Step = -1;
+        else if (GoalIndex == 0)
+            Step = 1;
+        GoalIndex += Step;
+        break;
+    case 2:
+        GoalIndex = Num == 1 ? 0 : appRand() % (Num - 1);
+        break;
+    case 3:
+        GoalIndex++;
+        break;
+    }
 }
 
 // ---------------------------------------------------------------------------------------------- investigating

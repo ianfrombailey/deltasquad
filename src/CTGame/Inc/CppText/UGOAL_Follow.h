@@ -34,3 +34,5 @@
         FollowTarget = InTarget;
         MaximumDistance = InMaximumDistance;
     }
+    // 0x00212427. with no path, both anchors.
+    void DebugOutputSelf(FOutputDevice& Ar) override;

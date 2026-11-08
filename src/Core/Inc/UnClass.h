@@ -8,6 +8,7 @@ enum EPropertyFlags : DWORD
 {
     CPF_Edit            = 0x00000001, // shown in the editor
     CPF_Const           = 0x00000002, // SetPropertyText will not change it
+    CPF_Input           = 0x00000004, // set by a key binding's BUTTON, AXIS and the like
     CPF_ExportObject    = 0x00000008,
     CPF_OptionalParm    = 0x00000010,
     CPF_Net             = 0x00000020, // replicated, has a RepOffset
@@ -18,6 +19,7 @@ enum EPropertyFlags : DWORD
     CPF_Transient       = 0x00002000,
     CPF_Config          = 0x00004000, // loaded from the class's ini section
     CPF_Localized       = 0x00008000, // loaded from the package's .int file
+    CPF_Travel          = 0x00010000, // carried over to the next level with its actor
     CPF_EditConst       = 0x00020000, // shown but not editable in the editor
     CPF_GlobalConfig    = 0x00040000, // config read from the declaring class's section, not the object's
     CPF_HasObjectRef    = 0x00080000, // holds object references that CleanupDestroyed must clear
@@ -41,6 +43,7 @@ enum EFunctionFlags : DWORD
     FUNC_Exec     = 0x00000200, // can be typed at the console
     FUNC_Native   = 0x00000400, // implemented in c++
     FUNC_Operator = 0x00001000, // not traced by UTrace
+    FUNC_Delegate = 0x00100000, // a delegate, called through the __Name__Delegate property
 };
 
 // struct flags

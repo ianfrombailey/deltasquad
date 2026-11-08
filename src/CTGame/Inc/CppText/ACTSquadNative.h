@@ -4,6 +4,10 @@
     ANavigationPoint* FindIdleSpot(ACTBot* Bot);
     // 0x00202713. CT's name.
     UClass* DefaultStanceClass() override;
+    // 0x0020408b
+    void PostBeginPlay() override;
+    // 0x00203d9a. battle state and objective progress.
+    void DebugOutputSelf(FOutputDevice& Ar) override;
     // 0x00203a1e. CT's name. plays the next queued voice line once the current one ends.
     void UpdateVoice(FLOAT DeltaTime);
     // 0x00204117. CT's name.
@@ -53,6 +57,8 @@ protected:
     void CompleteGotoObjective(INT Index);
     // 0x0020535a. CT's name.
     void CompleteObjective(INT Index);
+    // 0x00203c2a. CT's name. goto objectives without an actor take the nav point with their tag.
+    void FindObjectivePoints();
     // 0x00202b38. CT's name.
     void SetupNextGoto();
     // 0x00203848. CT's name.
@@ -61,12 +67,18 @@ protected:
     APawn* GetIncapacitatedMember() { return GetIncapacitatedMember(1); }
     // 0x00203946. name invented.
     APawn* GetIncapacitatedMember(UBOOL bIncludeLeader);
+public:
     // 0x00202c8d. CT's name.
     INT FindAssignmentIndex(UClass* GoalClass, AActor* Subject, INT Start) const;
     // 0x00202c46. CT's name.
     INT FindAssignmentIndexByOwner(UObject* Owner, APawn* Member, INT Start) const;
     // 0x00203d26. CT's name. bRemoveGoal also takes the goal off the member's squad state.
     void RemoveAssignment(INT Index, UBOOL bRemoveGoal);
+    // 0x00202d25. name invented. the next assignment of Member from Start.
+    INT FindAssignmentIndexByMember(const APawn* Member, INT Start) const;
+    // 0x002040f3. CT's name, a virtual of ASquad (slot 0x210).
+    void RemoveAssignmentsByMember(APawn* Member) override;
+protected:
     // 0x002040cb. CT's name.
     void RemoveAssignmentsByOwner(UObject* Owner, APawn* Member);
     // 0x0020499e. CT's name.

@@ -120,6 +120,29 @@ TCHAR* appStrncpy(TCHAR* Dest, const TCHAR* Src, INT MaxLen)
     return Dest;
 }
 
+// 0x0003ad6c. ascii letters only.
+TCHAR* appStrupr(TCHAR* String)
+{
+    for (TCHAR* C = String; *C; C++)
+    {
+        if (*C >= 'a' && *C <= 'z')
+            *C -= 'a' - 'A';
+    }
+    return String;
+}
+
+// 0x00034f62. a 1024 character buffer after the last one handed out, from a shared 16k pool that wraps.
+TCHAR* appStaticString1024()
+{
+    static TCHAR Pool[16384];
+    static TCHAR* Current = Pool;
+    TCHAR* Next = Current + appStrlen(Current) + 1;
+    if (Next > Pool + ARRAY_COUNT(Pool) - 1024)
+        Next = Pool;
+    Current = Next;
+    return Next;
+}
+
 // 0x0003aed4
 INT appSprintf(TCHAR* Dest, const TCHAR* Fmt, ...)
 {
@@ -369,6 +392,18 @@ UBOOL ParseToken(const TCHAR*& Str, TCHAR* Result, INT MaxLen, UBOOL UseEscape)
     return Len != 0;
 }
 
+// 0x00036f0c
+UBOOL ParseToken(const TCHAR*& Str, FString& Arg, UBOOL UseEscape)
+{
+    TCHAR Buffer[1024];
+    if (ParseToken(Str, Buffer, ARRAY_COUNT(Buffer), UseEscape))
+    {
+        Arg = Buffer;
+        return 1;
+    }
+    return 0;
+}
+
 // 0x00035660
 void ParseNext(const TCHAR** Stream)
 {
@@ -467,6 +502,15 @@ UBOOL Parse(const TCHAR* Stream, const TCHAR* Match, INT& Value)
     return 1;
 }
 
+// 0x00035423
+UBOOL Parse(const TCHAR* Stream, const TCHAR* Match, FLOAT& Value)
+{
+    const TCHAR* Found = appStrfind(Stream, Match);
+    if (Found)
+        Value = appAtof(Found + appStrlen(Match));
+    return Found != nullptr;
+}
+
 UBOOL Parse(const TCHAR* Stream, const TCHAR* Match, FName& Name)
 {
     TCHAR Temp[64];
@@ -496,4 +540,42 @@ const TCHAR* appSpc(INT Num)
         Spaces[Num] = 0;
     }
     return Spaces;
+}
+
+UBOOL ParseLine(const TCHAR** Stream, TCHAR* Result, INT MaxLen, UBOOL Exact)
+{
+    UBOOL bGotStream = 0;
+    UBOOL bQuoted = 0;
+    UBOOL bIgnore = 0;
+    *Result = 0;
+    while (**Stream && **Stream != '\n' && **Stream != '\r' && --MaxLen > 0)
+    {
+        if (!bQuoted && !Exact)
+        {
+            if ((*Stream)[0] == '/' && (*Stream)[1] == '/')
+                bIgnore = 1;
+            if (**Stream == '|')
+                break;
+        }
+        bGotStream = 1;
+        bQuoted ^= **Stream == '"';
+        if (bIgnore)
+            (*Stream)++;
+        else
+            *Result++ = *(*Stream)++;
+    }
+    if (Exact)
+    {
+        if (**Stream == '\r')
+            (*Stream)++;
+        if (**Stream == '\n')
+            (*Stream)++;
+    }
+    else
+    {
+        while (**Stream == '\n' || **Stream == '\r' || **Stream == '|')
+            (*Stream)++;
+    }
+    *Result = 0;
+    return **Stream != 0 || bGotStream;
 }

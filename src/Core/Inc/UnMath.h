@@ -247,6 +247,11 @@ struct FColor
 {
     BYTE B, G, R, A;
 
+    FColor() = default;
+    FColor(BYTE InB, BYTE InG, BYTE InR, BYTE InA) : B(InB), G(InG), R(InR), A(InA) {}
+    // 0x00038a67. each channel times 255, rounded and clamped.
+    explicit FColor(const FPlane& P);
+
     // 0x0003f9e8
     friend FArchive& operator<<(FArchive& Ar, FColor& Color)
     {

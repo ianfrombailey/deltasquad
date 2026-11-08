@@ -114,6 +114,21 @@ void ACTBot::SetGestureSuite(BYTE Suite)
 
 // ---------------------------------------------------------------------------------------------- follow
 
+// 0x00212427
+void UGOAL_Follow::DebugOutputSelf(FOutputDevice& Ar)
+{
+    if (!bNoPath)
+    {
+        UGoalObject::DebugOutputSelf(Ar);
+        return;
+    }
+    ANavigationPoint* MyAnchor = Bot->Pawn->GetAnchor();
+    ANavigationPoint* HisAnchor = FollowTarget ? FollowTarget->GetAnchor() : nullptr;
+    Ar.Logf(TEXT("Last can move direct: %d"), (INT)bCanMoveDirect);
+    Ar.Logf(TEXT("%s %s: NO PATH Anchor: %s His Anchor %s!"), GetClass()->GetName(), GetSubject() ? GetSubject()->GetName() : TEXT(""),
+        MyAnchor ? MyAnchor->GetName() : TEXT("None"), HisAnchor ? HisAnchor->GetName() : TEXT("None"));
+}
+
 ANavigationPoint* UGOAL_Follow::GetFollowAnchor()
 {
     if (FollowTarget->IsA(APawn::StaticClass()))
@@ -836,6 +851,55 @@ void UGOAL_GetBacta::Deactivate()
         Bot->CanDodgeNow = 1;
     }
     UGoalObject::Deactivate();
+}
+
+// 0x002133a7
+BYTE UGOAL_GetBacta::UpdateSelf(FLOAT DeltaTime)
+{
+    static FName NAME_BactaDispenserStart(TEXT("BactaDispenserStart"), FNAME_Intrinsic);
+    static FName NAME_BactaDispenserLoop(TEXT("BactaDispenserLoop"), FNAME_Intrinsic);
+    static FName NAME_BactaDispenserStop(TEXT("BactaDispenserStop"), FNAME_Intrinsic);
+    static FName NAME_Recharging(TEXT("Recharging"), FNAME_Intrinsic);
+    switch (Stage)
+    {
+    case 0:
+        Bot->Machine = Dispenser;
+        if (Bot->Pawn->SquadMarker)
+            Bot->Pawn->SquadMarker->GotoState(FName(NAME_Executed));
+        Utility = 1.f;
+        Bot->ExecutingCriticalGoal = 1;
+        Bot->Pawn->SnapToNavPt(Dispenser->NavPts[0]);
+        Bot->CanDodgeNow = 0;
+        AddGoal(new(GetOuter()) UGOAL_PlayAnim(NAME_BactaDispenserStart, NAME_None, 0, 1e10f, 0, 3));
+        break;
+    case 1:
+    {
+        FPlayAnim Anim;
+        Anim.Sequence = NAME_BactaDispenserLoop;
+        Anim.bLoop = 1;
+        Anim.Channel = 3;
+        // the xbox leaves these unset
+        Anim.bNoEvents = 0;
+        Anim.BlendRate = 0.f;
+        Bot->Pawn->PlayAnim(Anim);
+        StartSetup(Dispenser, Bot);
+        AddGoal(new(GetOuter()) UGOAL_WaitForScriptState(Dispenser, NAME_Recharging));
+        break;
+    }
+    case 2:
+    {
+        APawn* P = Bot->Pawn;
+        if (P && P->Squad)
+            P->Squad->AddVoiceLineWithTimeout(P, 0x52, nullptr, 2.f, -1.f);
+        AddGoal(new(GetOuter()) UGOAL_PlayAnim(NAME_BactaDispenserStop, NAME_None, 0, 1e10f, 0, 3));
+        Stage++;
+        return GS_Success;
+    }
+    default:
+        return GS_InProgress;
+    }
+    Stage++;
+    return GS_InProgress;
 }
 
 bool UGOAL_GetBacta::ModifySquadActionInfo(INT& IconX, INT& IconY, FString& Info)

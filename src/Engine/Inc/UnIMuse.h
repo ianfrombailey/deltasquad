@@ -40,7 +40,15 @@ void IMuseAddPath(const ANSICHAR* Path);
 UBOOL IMuseSwitchTo(USound* Sound, UBOOL bStartSilent);
 UBOOL IMuseAdd(USound* Sound, UBOOL bStartSilent);
 void IMuseUpdate();
+void IMuseTick();
 void IMusePauseAll();
+// 0x001791f3, 0x00179202, 0x0017977a
+void IMusePause();
+void IMuseResume();
+void IMuseStopMusic();
+// 0x00179a6c, 0x0017a09e
+void IMuseStop();
+void IMuseStartLevel(ALevelInfo* Level);
 void IMuseResumeAll();
 void IMuseStopAll();
 FLOAT IMuseGetPosition(USound* Sound);
@@ -48,6 +56,7 @@ void IMuseShutdown();
 UBOOL IMuseInit();
 
 void IMuseSetOverlaySound(USound* Overlay);
+void IMuseSetOverlayParams(USound* Overlay, INT MinTime, INT MaxTime, INT StartupDelay);
 void IMuseSetRoom(USound* Room, UBOOL bStartSilent);
 void IMuseStartEpisode(USound* Episode, USound* NextRoom, UBOOL bKeepRoom);
 void IMuseEnableBattleEngine(UBOOL bEnable);

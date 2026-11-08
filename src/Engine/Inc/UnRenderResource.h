@@ -1,16 +1,20 @@
 #pragma once
 
 #include "Core.h"
+#include "UnMath.h"
 
 // at 0x0045a770 on the xbox. every render resource takes the next number for its cache id.
 extern QWORD GRenderResourceCount;
 
-// data the renderer caches by id. the xbox gives these a vtable for the renderer; the port adds virtuals
-// when that code is decompiled.
+// data the renderer caches by id. the vtable order matches the xbox.
 class FRenderResource
 {
 public:
     FRenderResource() : CacheId(0), Revision(1) {}
+    virtual ~FRenderResource() {}
+    virtual INT GetRevision() { return Revision; }
+    virtual UBOOL IsUMA() { return 0; }
+    virtual UBOOL bPersistentCache() { return 0; }
 
     // the low byte of a cache id is the resource type
     static QWORD MakeCacheId(BYTE Type)
@@ -18,6 +22,7 @@ public:
         return GRenderResourceCount++ * 0x100 + Type;
     }
 
+    QWORD GetCacheId() { return CacheId; }
     void Serialize(FArchive& Ar);
 
     QWORD CacheId;
@@ -30,6 +35,104 @@ enum ERenderResourceType
     RRT_Texture      = 0xe0,
     RRT_VertexStream = 0xe1,
     RRT_IndexBuffer  = 0xe2,
+};
+
+enum EComponentType
+{
+    CT_Float4,
+    CT_Float3,
+    CT_Float2,
+    CT_Float1,
+    CT_Color,
+};
+
+enum EFixedVertexFunction
+{
+    FVF_Position,
+    FVF_Normal,
+    FVF_Diffuse,
+    FVF_Specular,
+    FVF_TexCoord0,
+    FVF_TexCoord1,
+    FVF_TexCoord2,
+    FVF_TexCoord3,
+    FVF_TexCoord4,
+    FVF_TexCoord5,
+    FVF_TexCoord6,
+    FVF_TexCoord7,
+    FVF_Tangent,
+    FVF_Binormal,
+};
+
+struct FVertexComponent
+{
+    BYTE Type;     // EComponentType
+    BYTE Function; // EFixedVertexFunction
+};
+
+// vertices the renderer reads
+class FVertexStream : public FRenderResource
+{
+public:
+    virtual INT GetStride() = 0;
+    virtual INT GetSize() = 0;
+    virtual UBOOL HintDynamic() { return 0; }
+    virtual UBOOL UseNPatches() { return 0; }
+    virtual INT GetComponents(FVertexComponent* Components) = 0;
+    virtual void GetStreamData(void* Dest) = 0;
+    virtual void GetRawStreamData(void** Dest, INT FirstVertex) { *Dest = NULL; }
+};
+
+// indices the renderer reads
+class FIndexBuffer : public FRenderResource
+{
+public:
+    virtual INT GetSize() = 0;
+    virtual void GetContents(void* Data) = 0;
+    virtual INT GetIndexSize() = 0;
+};
+
+class FCubemap;
+class FTexture;
+class FCompositeTexture;
+class FRenderTarget;
+
+// anything the renderer can use as a texture
+class FBaseTexture : public FRenderResource
+{
+public:
+    virtual FBaseTexture* GetBaseTextureInterface() { return this; }
+    virtual FCubemap* GetCubemapInterface() { return NULL; }
+    virtual FTexture* GetTextureInterface() { return NULL; }
+    virtual FCompositeTexture* GetCompositeTextureInterface() { return NULL; }
+    virtual FRenderTarget* GetRenderTargetInterface() { return NULL; }
+    virtual INT GetWidth() = 0;
+    virtual INT GetHeight() = 0;
+    virtual INT GetFirstMip() = 0;
+    virtual INT GetNumMips() = 0;
+    virtual BYTE GetFormat() = 0;
+    virtual BYTE GetUClamp() = 0;
+    virtual BYTE GetVClamp() = 0;
+};
+
+class UTexture;
+
+// a texture whose texels the renderer reads. the xbox order of these slots differs from the pc.
+class FTexture : public FBaseTexture
+{
+public:
+    FTexture* GetTextureInterface() override { return this; }
+    virtual void* GetRawTextureData(INT MipIndex) = 0;
+    virtual UBOOL GetTextureData(INT MipIndex, void* Dest, INT DestStride, BYTE DestFormat, UBOOL ColoredMips, UBOOL UnloadMip) = 0;
+    virtual void UnloadRawTextureData(INT MipIndex) = 0;
+    virtual UTexture* GetUTexture() = 0;
+};
+
+// a texture the renderer draws into
+class FRenderTarget : public FBaseTexture
+{
+public:
+    FRenderTarget* GetRenderTargetInterface() override { return this; }
 };
 
 // a unit vector packed as 11, 11 and 10 bit signed fractions. packages store it as a full FVector.
@@ -93,10 +196,21 @@ struct FUntransformedVertex
 };
 
 // 16-bit vertex indices
-class FRawIndexBuffer : public FRenderResource
+class FRawIndexBuffer : public FIndexBuffer
 {
 public:
     FRawIndexBuffer() { CacheId = MakeCacheId(RRT_IndexBuffer); Revision = 0; }
+
+    // FIndexBuffer interface
+    // 0x0015645e
+    INT GetSize() override { return Indices.Num() * sizeof(_WORD); }
+    // 0x0015646a
+    void GetContents(void* Data) override { memcpy(Data, Indices.GetData(), Indices.Num() * sizeof(_WORD)); }
+    INT GetIndexSize() override { return sizeof(_WORD); }
+
+    // neither does anything on the xbox
+    virtual INT Stripify() { return 0; }
+    virtual void CacheOptimize() {}
 
     // 0x00039b44
     friend FArchive& operator<<(FArchive& Ar, FRawIndexBuffer& B)

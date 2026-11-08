@@ -28,3 +28,26 @@
         static FName NAME_DetailChange(TEXT("DetailChange"), FNAME_Intrinsic);
         ProcessEvent(FindFunctionChecked(NAME_DetailChange), nullptr);
     }
+    // 0x0012da7b
+    APlayerController* eventLogin(const FString& Portal, const FString& Options, FString& Error)
+    {
+        static FName NAME_Login(TEXT("Login"), FNAME_Intrinsic);
+        struct { FString Portal; FString Options; FString Error; APlayerController* ReturnValue; } Parms{Portal, Options, Error, NULL};
+        ProcessEvent(FindFunctionChecked(NAME_Login), &Parms);
+        Error = Parms.Error;
+        return Parms.ReturnValue;
+    }
+    // 0x0012845b
+    void eventPostLogin(APlayerController* NewPlayer)
+    {
+        static FName NAME_PostLogin(TEXT("PostLogin"), FNAME_Intrinsic);
+        struct { APlayerController* NewPlayer; } Parms{NewPlayer};
+        ProcessEvent(FindFunctionChecked(NAME_PostLogin), &Parms);
+    }
+    // 0x001284a1
+    void eventAcceptInventory(APawn* PlayerPawn)
+    {
+        static FName NAME_AcceptInventory(TEXT("AcceptInventory"), FNAME_Intrinsic);
+        struct { APawn* PlayerPawn; } Parms{PlayerPawn};
+        ProcessEvent(FindFunctionChecked(NAME_AcceptInventory), &Parms);
+    }

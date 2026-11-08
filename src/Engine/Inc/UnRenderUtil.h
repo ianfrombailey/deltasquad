@@ -1,0 +1,236 @@
+#pragma once
+
+#include "UnRenDev.h"
+
+class UMaterial;
+class UFont;
+
+// at 0x0045a778 on the xbox. set when the renderer wants colours with red and blue swapped.
+extern UBOOL GSwapRedBlue;
+
+// 0x000a0cf6. a colour in the order the renderer reads it.
+inline FColor RenderColor(FColor C)
+{
+    if (GSwapRedBlue)
+        return FColor(C.R, C.G, C.B, C.A);
+    return C;
+}
+
+// a vertex in canvas space
+struct FCanvasVertex
+{
+    FVector Position;
+    DWORD   Diffuse;
+    FLOAT   U, V;
+};
+
+// a canvas vertex whose texture coordinates are a cubemap direction
+struct FCanvasCubeVertex
+{
+    FVector Position;
+    FVector Direction;
+    DWORD   Diffuse;
+};
+
+// batches primitives in canvas space, pixel coordinates from 0 to the viewport size, and draws them through a
+// render interface. 200 bytes on the xbox.
+class FCanvasUtil : public FVertexStream
+{
+public:
+    EPrimitiveType    PrimitiveType;
+    UMaterial*        Material;
+    INT               NumPrimitives;
+    FRenderInterface* RI;
+    FMatrix           ScreenToCanvas;
+    FMatrix           CanvasToScreen;
+    TArray<FCanvasVertex>     Vertices;
+    TArray<FCanvasCubeVertex> CubeVertices;
+    BYTE              bCubemap;
+    // one over the canvas size icons are laid out for
+    FLOAT             InvIconCanvasWidth;
+    FLOAT             InvIconCanvasHeight;
+    // depth and colour of icons
+    FLOAT             IconZ;
+    FColor            IconColor;
+    UBOOL             bCurvedSurface;
+
+    // 0x0015ce19
+    FCanvasUtil(FLOAT Width, FLOAT Height, FRenderInterface* InRI);
+    // 0x0015cd83
+    FCanvasUtil(FBaseTexture* RenderTarget, FRenderInterface* InRI);
+    // 0x0015b559
+    ~FCanvasUtil() override;
+
+    void SetupCanvas(FLOAT Width, FLOAT Height, FRenderInterface* InRI);
+    void SetupCanvas(FBaseTexture* RenderTarget, FRenderInterface* InRI);
+
+    void Flush();
+    void BeginPrimitive(EPrimitiveType InType, UMaterial* InMaterial);
+    void DrawTile(FLOAT X1, FLOAT Y1, FLOAT X2, FLOAT Y2, FLOAT U1, FLOAT V1, FLOAT U2, FLOAT V2, FLOAT Z, UMaterial* InMaterial,
+        FColor Color);
+    // both rotated tiles are centred on (X1, Y1). angles are in unreal units.
+    void DrawRotatedTile(FLOAT Angle, FLOAT X1, FLOAT Y1, FLOAT X2, FLOAT Y2, FLOAT U1, FLOAT V1, FLOAT U2, FLOAT V2, FLOAT Z,
+        UMaterial* InMaterial, FColor Color);
+    void DrawRotatedTile(FLOAT RotZ, FLOAT RotX, FLOAT RotY, FLOAT X1, FLOAT Y1, FLOAT X2, FLOAT Y2, FLOAT U1, FLOAT V1, FLOAT U2,
+        FLOAT V2, FLOAT Z, UMaterial* InMaterial, FColor Color);
+    // the six faces of a cubemap unfolded as a cross, four faces wide and three high. Color is not used.
+    void DrawCubeCross(FLOAT X, FLOAT Y, FLOAT Z, FLOAT XL, FLOAT YL, UMaterial* InMaterial, FColor Color);
+    // one triangle, the top right half of the tile
+    void DrawTile_TriHack(FLOAT X1, FLOAT Y1, FLOAT X2, FLOAT Y2, FLOAT U1, FLOAT V1, FLOAT U2, FLOAT V2, FLOAT Z, UMaterial* InMaterial,
+        FColor Color);
+    INT DrawString(INT X, INT Y, const TCHAR* Text, UFont* Font, FColor Color, FLOAT ScaleX = 1.f, FLOAT ScaleY = 1.f, bool bCenter = 0);
+    void DrawLine(FLOAT X1, FLOAT Y1, FLOAT X2, FLOAT Y2, FColor Color);
+    void DrawPoint(FLOAT X1, FLOAT Y1, FLOAT X2, FLOAT Y2, FLOAT Z, FColor Color);
+    // icons are placed on the icon canvas and take texture coordinates as fractions. a zero size takes the material's.
+    void DrawIcon(UMaterial* InMaterial, FLOAT X, FLOAT Y, FLOAT XL, FLOAT YL, FLOAT U1, FLOAT V1, FLOAT U2, FLOAT V2);
+    void DrawIconCenter(UMaterial* InMaterial, FLOAT X, FLOAT Y, FLOAT XL, FLOAT YL, FLOAT U1, FLOAT V1, FLOAT U2, FLOAT V2);
+    void DrawRotatedIcon(FLOAT Angle, UMaterial* InMaterial, FLOAT X, FLOAT Y, FLOAT XL, FLOAT YL, FLOAT U1, FLOAT V1, FLOAT U2, FLOAT V2,
+        FLOAT ScaleX, FLOAT ScaleY);
+
+    // 0x00155e93
+    void SetIconCanvasScale(FLOAT Width, FLOAT Height)
+    {
+        InvIconCanvasWidth = 1.f / Width;
+        InvIconCanvasHeight = 1.f / Height;
+    }
+    // 0x00155ebd
+    void SetIconColor(const FColor& Color) { IconColor = Color; }
+
+    static UBOOL CheckIfCubemap(UMaterial* InMaterial);
+
+    // FVertexStream interface
+    INT GetStride() override;
+    INT GetSize() override;
+    INT GetComponents(FVertexComponent* Components) override;
+    void GetStreamData(void* Dest) override;
+    void GetRawStreamData(void** Dest, INT FirstVertex) override;
+};
+
+// a one texel texture of a single colour. xbox vtable 0x003dd1b8.
+class FSolidColorTexture : public FTexture
+{
+public:
+    FColor Color;
+
+    // 0x00156802
+    explicit FSolidColorTexture(FColor InColor)
+    {
+        Color = InColor;
+        CacheId = MakeCacheId(RRT_Texture);
+    }
+
+    // FBaseTexture interface
+    INT GetWidth() override { return 1; }
+    INT GetHeight() override { return 1; }
+    INT GetFirstMip() override { return 0; }
+    INT GetNumMips() override { return 1; }
+    // TEXF_RGBA8
+    BYTE GetFormat() override { return 5; }
+    BYTE GetUClamp() override { return 0; }
+    BYTE GetVClamp() override { return 0; }
+
+    // FTexture interface
+    // 0x00155edb
+    void* GetRawTextureData(INT MipIndex) override { return &Color; }
+    // 0x00155ecc
+    UBOOL GetTextureData(INT MipIndex, void* Dest, INT DestStride, BYTE DestFormat, UBOOL ColoredMips, UBOOL UnloadMip) override
+    {
+        *static_cast<FColor*>(Dest) = Color;
+        return 1;
+    }
+    void UnloadRawTextureData(INT MipIndex) override {}
+    UTexture* GetUTexture() override { return NULL; }
+};
+
+struct FLineVertex
+{
+    FVector Position;
+    DWORD   Color;
+};
+
+// coloured vertices for lines. xbox vtable 0x003dd234.
+class FLineVertexStream : public FVertexStream
+{
+public:
+    TArray<FLineVertex> Vertices;
+
+    // 0x00156eba
+    FLineVertexStream()
+    {
+        CacheId = MakeCacheId(RRT_VertexStream);
+        Revision = 0;
+    }
+
+    // FVertexStream interface
+    INT GetStride() override { return sizeof(FLineVertex); }
+    // 0x00097dc3
+    INT GetSize() override { return Vertices.Num() * sizeof(FLineVertex); }
+    // 0x0015687b
+    INT GetComponents(FVertexComponent* Components) override;
+    // 0x00156894
+    void GetStreamData(void* Dest) override;
+    // 0x00097dd0
+    void GetRawStreamData(void** Dest, INT FirstVertex) override { *Dest = &Vertices[FirstVertex]; }
+};
+
+// batches world space lines and draws them as one line list. xbox vtable 0x003dd260.
+class FLineBatcher : public FLineVertexStream
+{
+public:
+    UBOOL             ZTest;
+    FRenderInterface* RI;
+
+    // 0x00156f12
+    FLineBatcher(FRenderInterface* InRI, UBOOL InZTest = 1);
+    // 0x0015d4f2
+    ~FLineBatcher() override;
+
+    void Flush(DWORD PolyFlags = 0);
+    void DrawLine(const FVector& P1, const FVector& P2, FColor Color);
+    void DrawBox(const FBox& Box, FColor Color);
+    void DrawCircle(const FVector& Base, const FVector& Normal, FColor Color, FLOAT Radius, INT NumSides);
+    void DrawSphere(const FVector& Base, FColor Color, FLOAT Radius, INT NumSides);
+    void DrawCone(const FVector& Base, const FVector& Dir, FColor Color, FLOAT Radius, FLOAT Height, INT NumSides);
+    void DrawDirectionalArrow(const FVector& InLocation, const FRotator& InRotation, FColor InColor, FLOAT InDrawScale = 1.f);
+};
+
+// the edges and diagonals of a projector frustum from its eight corners, as 24 lines (name invented). xbox vtable
+// 0x003dd208.
+class FFrustumLineStream : public FLineVertexStream
+{
+public:
+    FRenderInterface* RI;
+    INT               NumVertices;
+
+    // 0x0015cbae
+    explicit FFrustumLineStream(FRenderInterface* InRI)
+    {
+        CacheId = MakeCacheId(RRT_VertexStream);
+        RI = InRI;
+        Vertices.AddZeroed(48);
+    }
+
+    void SetCorners(const FVector* Corners);
+    void Draw(const FVector* Corners);
+};
+
+// a texture made to be drawn into, as scripted textures are. xbox vtable 0x003dd148.
+class FAuxRenderTarget : public FRenderTarget
+{
+public:
+    BYTE Unknown10;  // 0x10
+    BYTE Unknown11;  // 0x11
+    INT  Width;      // 0x14
+    INT  Height;     // 0x18
+    INT  Format;     // 0x1c, an ETextureFormat
+
+    // FBaseTexture interface
+    INT GetWidth() override { return Width; }
+    INT GetHeight() override { return Height; }
+    INT GetFirstMip() override { return 0; }
+    INT GetNumMips() override { return 1; }
+    BYTE GetFormat() override { return static_cast<BYTE>(Format); }
+    // TC_Clamp
+    BYTE GetUClamp() override { return 1; }
+    BYTE GetVClamp() override { return 1; }
+};

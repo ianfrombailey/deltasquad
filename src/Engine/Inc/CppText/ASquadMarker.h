@@ -1,3 +1,5 @@
+    // 0x000f8319
+    void DebugOutputSelf(FOutputDevice& Ar) override;
     // 0x000f9fa8. drops the anchor's empty nav points, then checks it has one for each locator.
     UBOOL IsSetUpProperly();
     // 0x000cbc68

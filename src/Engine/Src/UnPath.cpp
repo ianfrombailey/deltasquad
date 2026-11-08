@@ -2510,3 +2510,116 @@ void AController::MoveToActor(AActor* Target, FLOAT Offset, UBOOL bWalk)
     }
     Pawn->DestinationOffset = Offset;
 }
+
+// 0x000f398f
+UBOOL AScout::findStart(const FVector& Start)
+{
+    if (!XLevel->FarMoveActor(this, Start, 0, 0, 0))
+        return 0;
+    const FVector Down(0.f, 0.f, -100.f);
+    FCheckResult Hit(1.f);
+    INT Tries = 0;
+    do
+    {
+        XLevel->MoveActor(this, Down, Rotation, Hit, 1, 1);
+        if (Hit.Time < 1.f && Hit.Normal.Z < 0.7)
+        {
+            // too steep to stand on: slide down along it
+            FVector Delta = (Down - Hit.Normal * (Down | Hit.Normal)) * (1.f - Hit.Time);
+            const FVector OldHitNormal = Hit.Normal;
+            if ((Delta | Down) >= 0.f)
+            {
+                XLevel->MoveActor(this, Delta, Rotation, Hit, 1, 1);
+                if (Hit.Time < 1.f && Hit.Normal.Z < 0.7)
+                {
+                    TwoWallAdjust(Down.SafeNormal(), Delta, Hit.Normal, OldHitNormal, Hit.Time);
+                    XLevel->MoveActor(this, Delta, Rotation, Hit, 1, 1);
+                }
+            }
+        }
+        if (++Tries > 9)
+        {
+            GLog->Logf(NAME_DevPath, TEXT("No valid start found"));
+            return 0;
+        }
+    } while (Hit.Normal.Z < 0.7);
+    return 1;
+}
+
+// 0x000f4458
+INT AActor::AddMyMarker(AActor* S)
+{
+    if (!NavPtLocs.Num())
+        return 0;
+    AScout* Scout = Cast<AScout>(S);
+    if (!Scout)
+        return 0;
+    if (NavPts.Num() < NavPtLocs.Num())
+        NavPts.AddZeroed(NavPtLocs.Num() - NavPts.Num());
+    for (INT i = 0; i < NavPtLocs.Num(); i++)
+    {
+        const FVector Spot = GetMarkerSpotLocation(i);
+        if (!Scout->findStart(Spot) || Abs(Scout->Location.Z - Spot.Z) > Scout->CollisionHeight)
+            XLevel->FarMoveActor(Scout, FVector(Spot.X, Spot.Y, Spot.Z + 50.f), 1, 1, 0);
+        const INT Yaw = static_cast<INT>(Rotation.Yaw + NavPtLocs[i].Yaw);
+        ANavigationPoint* Nav = NavPts[i];
+        if (Nav && !Nav->bDeleteMe)
+        {
+            // only X and Y follow the scout
+            Nav->Location.X = Scout->Location.X;
+            Nav->Location.Y = Scout->Location.Y;
+            Nav->Rotation.Yaw = Yaw;
+            Nav->bMovedInEditor = 1;
+            Nav->bRemoveMeOnRebuild = 0;
+            Nav->PostEditMove();
+            continue;
+        }
+        Nav = Cast<ANavigationPoint>(XLevel->SpawnActor(NavPtClass, NAME_None, Scout->Location, FRotator(0, Yaw, 0), nullptr, 1));
+        if (Nav)
+        {
+            if (ASquadMarkerSpot* MarkerSpot = Cast<ASquadMarkerSpot>(Nav))
+                MarkerSpot->MyAnchor = this;
+            Nav->bDirectional = 1;
+            Nav->bRemoveMeOnRebuild = 0;
+        }
+        else
+        {
+            const FVector& Offset = NavPtLocs[i].Offset;
+            GWarn->MapCheck_Add(0, this, *FString::Printf(TEXT("AddMyMarker could not create %s at offset: %f, %f, %f"),
+                NavPtClass->GetName(), Offset.X, Offset.Y, Offset.Z));
+        }
+        NavPts[i] = Nav;
+    }
+    return NavPts.Num();
+}
+
+// at 0x0047e770 on the xbox
+FPathBuilder GPathBuilder;
+
+AScout* FPathBuilder::getScout()
+{
+    if (!Scout)
+    {
+        if (!Level)
+            return NULL;
+        for (INT i = 0; i < Level->Actors.Num(); i++)
+        {
+            Scout = Cast<AScout>(Level->Actors[i]);
+            if (Scout)
+                break;
+        }
+        if (!Scout)
+        {
+            UClass* ScoutClass = (UClass*)UObject::StaticFindObjectChecked(UClass::StaticClass(), ANY_PACKAGE, TEXT("Scout"));
+            Scout = Cast<AScout>(Level->SpawnActor(ScoutClass));
+            UClass* ControllerClass = (UClass*)UObject::StaticFindObjectChecked(UClass::StaticClass(), ANY_PACKAGE, TEXT("AIController"));
+            Scout->Controller = (AController*)Level->SpawnActor(ControllerClass);
+        }
+    }
+    Scout->SetCollision(1, 1, 1);
+    Scout->bCollideWorld = 1;
+    Scout->SetZone(1, 1);
+    Scout->CurrentPhysicsVolume = Scout->Level->GetDefaultPhysicsVolume();
+    Scout->SetVolumes();
+    return Scout;
+}

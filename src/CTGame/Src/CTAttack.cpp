@@ -667,8 +667,8 @@ void UStateWookieeAttack::UpdateSelf(FLOAT DeltaTime)
             Mask |= 8;
         if (LastManuver != 0x200000 && Weapon->MeleeDamage > static_cast<APawn*>(Bot->Enemy)->Health)
             Mask |= 0x200000;
+        Mask |= 0x200;
     }
-    Mask |= 0x200;
 
     // 8 is overridden by the others, and 0x200 is never picked
     INT Maneuver = 0;
@@ -1213,7 +1213,9 @@ UBOOL UStateDroneAttack::ProcessStimulus(UStimulus* Stimulus)
     if (Group == 0 || Group == 5 || Group == 14)
     {
         APawn* Instigator = Stimulus->Instigator;
-        if (Bot->Pawn->Physics == 2 || !Instigator || Bot->Pawn->GetRelationTowards(Instigator) != 0 || !Bot->CanDodge())
+        // CanDodge inlined without its pawn and bCanDodge tests
+        if (Bot->Pawn->Physics == 2 || !Instigator || Bot->Pawn->GetRelationTowards(Instigator) != 0
+            || !(Bot->Level->TimeSeconds > Bot->NextDodgeTime) || !Bot->CanDodgeNow)
             return 0;
         if (!((Instigator->Location - Bot->Pawn->Location).SizeSquared() < 4000000.f))
             return 0;

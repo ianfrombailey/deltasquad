@@ -187,6 +187,8 @@ extern FMemCache           GCache;
 extern UEngine*            GEngine;
 // 0x0046211c
 extern UCubemapManager*    GCubemapManager;
+// 0x00462110. name invented. the level time at the last level tick.
+extern FLOAT               GUnknown462110;
 // 0x00461950. name invented. set by the xbox audio subsystem; null on the server.
 extern UAudioSubsystem*    GAudioSubsystem;
 // 0x004ab448, 0x004ab44c, 0x004ab450. names invented. the iMUSE music glue's state: whether the music was
@@ -204,3 +206,23 @@ extern UGlobalTempObjects* GGlobalTempObjects;
 extern UBOOL               GIsLoadingLevel;
 // 0x0045a724. CT's name; nothing sets it on the server.
 extern UBOOL               GUseFrontEnd;
+
+// pc names. answers a cd key challenge; the launcher registers one.
+class ICDKeyResponder
+{
+public:
+    virtual void GetResponse(const ANSICHAR* Challenge, const ANSICHAR* CDKey, ANSICHAR* Response) = 0;
+};
+
+class CDKeyResponseInterface
+{
+public:
+    static ICDKeyResponder* mpCDKeyInterface; // 0x00472294
+    static FString CDKey;                     // 0x00472298, empty on the xbox
+    static FString GetCDKey() { return CDKey; }
+};
+
+// 0x0007d454
+FString GetCDKeyResponse(const TCHAR* Challenge);
+// 0x0007d441
+FString GetCDKeyHash();

@@ -4,6 +4,8 @@
     UBOOL FinishMarker() override;
     // 0x00201e9a. CT's name. finishes an active marker and disables it.
     void MakeObsolete();
+    // 0x00201e55. name invented. sets every participant's marker state priority.
+    void SetParticipantsPriority(FLOAT Priority);
     // 0x00201f11. CT's name (slot 0x1ec). every participant's bot drops its goals and raises its marker state priority.
     UBOOL Initiate(APawn* Instigator) override;
     // 0x00202366. CT's name (slot 0x208). the leader's death ends the marker; anyone else just drops out of it.
@@ -22,3 +24,5 @@
     void AddMarkerCue(APawn* Member, BYTE Cue, FLOAT Timeout);
     // 0x0020230a. CT's name. a pawn's bot also reserves the node.
     static void SnapActorToNavPt(AActor* Other, ANavigationPoint* Nav);
+    // 0x00202463. the participants after the base output.
+    void DebugOutputSelf(FOutputDevice& Ar) override;

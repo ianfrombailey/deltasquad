@@ -20,9 +20,19 @@ public:
         FCacheItem* LinearNext;
         FCacheItem* LinearPrev;
         FCacheItem* HashNext;
+
+        // lets the cache flush the item again
+        void Unlock() { Cost -= COST_INFINITE; }
     };
 
     enum { HASH_COUNT = 16384 };
+    // added to an item's cost while it is locked
+    enum { COST_INFINITE = 0x1000000 };
+
+    // 0x000a493e. the item's data, locked, or null when it is not cached.
+    BYTE* Get(QWORD Id, FCacheItem*& Item, INT Alignment = 16);
+    // 0x001838dd. makes room for a new locked item, flushing the cheapest run of items that fits.
+    BYTE* Create(QWORD Id, FCacheItem*& Item, INT CreateSize, INT Alignment = 16, INT SafetyPad = 0);
 
     void Init(INT BytesToAllocate, INT InMaxItems, void* Start = nullptr, INT SegSize = 0);
     void CheckState();
@@ -50,9 +60,9 @@ public:
     UBOOL       Initialized;
     // advanced by each tick; an item's Time is the tick it was last used
     INT         Time;
-    INT         Unknown8;
-    INT         UnknownC;
-    INT         Unknown10;
+    // the last item found, kept to skip the hash lookup
+    QWORD       MruId;
+    FCacheItem* MruItem;
     FCacheItem* ItemMemory;
     FCacheItem* FirstItem;
     // the free item past the end of the memory

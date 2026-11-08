@@ -2,6 +2,23 @@
 
 using namespace CTGame;
 
+// 0x00202463
+void ACTMarker::DebugOutputSelf(FOutputDevice& Ar)
+{
+    // ASquadMarker's own override 0x000f8319 is not written yet; this reaches the nearest written base.
+    ASquadMarker::DebugOutputSelf(Ar);
+    for (INT i = 0; i < TotalParticipants; i++)
+        Ar.Logf(TEXT("Participant: %s\n"), Participants[i].Member ? Participants[i].Member->GetName() : TEXT("None"));
+}
+
+// 0x00201e55
+void ACTMarker::SetParticipantsPriority(FLOAT Priority)
+{
+    for (INT i = 0; i < TotalParticipants; i++)
+        if (APawn* Member = Participants[i].Member)
+            static_cast<ACTBot*>(Member->Controller)->SetMarkerStatePriority(Priority, 1);
+}
+
 // 0x00201f11
 UBOOL ACTMarker::Initiate(APawn* Instigator)
 {
@@ -151,16 +168,85 @@ void ACTMarker::AddMarkerCue(APawn* Member, BYTE Cue, FLOAT Timeout)
 // 0x0020230a
 void ACTMarker::SnapActorToNavPt(AActor* Other, ANavigationPoint* Nav)
 {
-    // AActor slot 0x8c (0x00108692) is inline here: the engine does not declare it yet.
-    FVector Dest = Nav->Location;
-    Dest.Z += Other->CollisionHeight - Nav->CollisionHeight;
-    Other->XLevel->FarMoveActor(Other, Dest, 0, 1, 1);
-    Other->SetRotation(Nav->Rotation);
-    Other->Velocity = FVector(0.f, 0.f, 0.f);
-    Other->Acceleration = FVector(0.f, 0.f, 0.f);
+    Other->SnapToNavPt(Nav);
     if (Other->IsA(APawn::StaticClass()))
     {
         if (ACTBot* Bot = Cast<ACTBot>(static_cast<APawn*>(Other)->Controller))
             Bot->ReserveNode(Nav);
     }
+}
+
+// 0x00225265
+UBOOL AMarkerGetBactaNative::SortParticipants(INT Count, INT Sorted)
+{
+    if (Count <= 0)
+        return 0;
+    INT Best = -1;
+    FLOAT BestRatio = 0.999f;
+    for (INT i = 0; i < Count; i++)
+    {
+        APawn* Member = Participants[i].Member;
+        const FLOAT Ratio = Member->Health / Member->MaxHealth;
+        if (BestRatio > Ratio)
+        {
+            BestRatio = Ratio;
+            Best = i;
+        }
+    }
+    // only the member pointers swap, not the rest of the entries.
+    if (Best > 0)
+    {
+        APawn* Swap = Participants[0].Member;
+        Participants[0].Member = Participants[Best].Member;
+        Participants[Best].Member = Swap;
+    }
+    return Best >= 0 && Participants[0].Member->HealthLevel != 3;
+}
+
+// 0x002252dd
+UBOOL AMarkerGetBactaNative::IsLastStage()
+{
+    APawn* Member = Participants[0].Member;
+    if (!Member)
+        return 1;
+    switch (MarkerStage)
+    {
+    case 0:
+        static_cast<ACTBot*>(Member->Controller)->ReserveNode(Anchor->NavPts[0]);
+        AddMarkerGoal(Member, 1.f, new(GetOuter()) UGOAL_GetBacta(static_cast<ABactaDispenser*>(Anchor)));
+        return 0;
+    case 1:
+        return 1;
+    }
+    return 0;
+}
+
+// 0x00225350. the Xbox builds a "Reviving" name here when there is an anchor and never uses it.
+void AMarkerReviveOther::CompleteMarker()
+{
+    ASquadMarker::CompleteMarker();
+}
+
+// 0x00225385
+UBOOL AMarkerReviveOther::IsLastStage()
+{
+    APawn* Member = Participants[0].Member;
+    if (!Member)
+        return 1;
+    switch (MarkerStage)
+    {
+    case 0:
+    {
+        ACTSquadNative* CTSquad = static_cast<ACTSquadNative*>(Squad);
+        const INT Index = CTSquad->FindAssignmentIndex(UGOAL_HealOther::StaticClass(), Anchor, 0);
+        if (Index >= 0)
+            CTSquad->RemoveAssignment(Index, 1);
+        AddMarkerGoal(Member, 1.f, new(GetOuter()) UGOAL_HealOther(static_cast<APawn*>(Anchor)));
+        return 0;
+    }
+    case 1:
+        bComplete = !static_cast<APawn*>(Anchor)->AppearsDead();
+        return 1;
+    }
+    return 0;
 }

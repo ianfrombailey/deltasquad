@@ -16,3 +16,7 @@
     }
     // 0x00076377
     void DoneFadeOverrides() override { DoOverrideFades = 0; }
+    // 0x0007630c
+    BYTE GetFadeInType() override { return DoOverrideFades ? OverrideFadeInType : FadeInType; }
+    // 0x00076323
+    BYTE GetFadeOutType() override { return DoOverrideFades ? OverrideFadeOutType : FadeOutType; }

@@ -8,6 +8,8 @@
     UBOOL WantsLedgeCheck() override;
     // 0x00070cad. CT's name.
     UBOOL StopAtLedge() override { return 0; }
+    // 0x000e54f4. names invented. plays the sound for the local player's viewport.
+    void ClientHearSound(AActor* Actor, USound* Sound, const FVector& Location, DWORD Flags);
     // 0x000e903b. CT's name.
     void CheckHearSound(AActor* SoundMaker, USound* Sound, INT Flags) override;
     // 0x00100cd7. CT's name. a player's anchor within reach counts as its occupied node.
@@ -23,6 +25,34 @@
     }
     // 0x00100891. CT's name. turns by the input, adds a weapon's recoil, then the view shake and flash events.
     void UpdateRotation(FLOAT DeltaTime, FLOAT MaxPitch);
+    // 0x001216fb
+    void eventClientOpenXMenu(const FString& MenuClass, UBOOL bDisconnect, const FString& Msg1, const FString& Msg2)
+    {
+        static FName NAME_ClientOpenXMenu(TEXT("ClientOpenXMenu"), FNAME_Intrinsic);
+        struct { FString MenuClass; UBOOL bDisconnect; FString Msg1; FString Msg2; } Parms{MenuClass, bDisconnect, Msg1, Msg2};
+        ProcessEvent(FindFunctionChecked(NAME_ClientOpenXMenu), &Parms);
+    }
+    // 0x000563b8
+    void eventClientMessage(const FString& S, FName Type)
+    {
+        static FName NAME_ClientMessage(TEXT("ClientMessage"), FNAME_Intrinsic);
+        struct { FString S; FName Type; } Parms{S, Type};
+        ProcessEvent(FindFunctionChecked(NAME_ClientMessage), &Parms);
+    }
+    // 0x00181eb9
+    void eventUpdateName(const FString& NewName)
+    {
+        static FName NAME_UpdateName(TEXT("UpdateName"), FNAME_Intrinsic);
+        struct { FString NewName; } Parms{NewName};
+        ProcessEvent(FindFunctionChecked(NAME_UpdateName), &Parms);
+    }
+    // 0x000ea72f
+    void eventServerValidationResponse(const FString& Response)
+    {
+        static FName NAME_ServerValidationResponse(TEXT("ServerValidationResponse"), FNAME_Intrinsic);
+        struct { FString Response; } Parms{Response};
+        ProcessEvent(FindFunctionChecked(NAME_ServerValidationResponse), &Parms);
+    }
     // 0x000fd72d
     void eventViewShake(FLOAT DeltaTime)
     {
@@ -36,4 +66,20 @@
         static FName NAME_ViewFlash(TEXT("ViewFlash"), FNAME_Intrinsic);
         struct { FLOAT DeltaTime; } Parms{DeltaTime};
         ProcessEvent(FindFunctionChecked(NAME_ViewFlash), &Parms);
+    }
+    // 0x000fde0f. CT's name. capped by the server; a slower connection scales the voice chat rate down.
+    void SetNetSpeed(INT NewSpeed);
+    // 0x0010b06c. CT's name. takes the player from its old controller; a client joins voice chat.
+    void SetPlayer(UPlayer* InPlayer);
+    // 0x001056fc
+    void eventInitInputSystem()
+    {
+        static FName NAME_InitInputSystem(TEXT("InitInputSystem"), FNAME_Intrinsic);
+        ProcessEvent(FindFunctionChecked(NAME_InitInputSystem), NULL);
+    }
+    // 0x000def8a
+    void eventPreClientTravel()
+    {
+        static FName NAME_PreClientTravel(TEXT("PreClientTravel"), FNAME_Intrinsic);
+        ProcessEvent(FindFunctionChecked(NAME_PreClientTravel), NULL);
     }

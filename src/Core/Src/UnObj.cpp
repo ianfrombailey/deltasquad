@@ -37,17 +37,6 @@ TArray<UObject*>     GObjLoaded;
 UBOOL                GObjStaticInitStarted;
 TMap<FName, FName>*  GObjPackageRemap;
 
-namespace
-{
-    // shared result buffers for the path functions when the caller passes none
-    TCHAR* StaticString1024()
-    {
-        static TCHAR Strings[8][1024];
-        static INT Next = 0;
-        return Strings[Next++ & 7];
-    }
-}
-
 // 0x00022c53
 UObject::UObject()
 {
@@ -277,7 +266,7 @@ const TCHAR* UObject::GetName() const
 const TCHAR* UObject::GetPathName(UObject* StopOuter, TCHAR* Str) const
 {
     if (!Str)
-        Str = StaticString1024();
+        Str = appStaticString1024();
 
     if (this == StopOuter)
     {
@@ -300,7 +289,7 @@ const TCHAR* UObject::GetFullName(TCHAR* Str) const
 {
     // the xbox version also accepted a null this and printed "None"; callers here must check first
     if (!Str)
-        Str = StaticString1024();
+        Str = appStaticString1024();
 
     snprintf(Str, 1024, TEXT("%s "), Class->GetName());
     GetPathName(nullptr, Str + appStrlen(Str));
@@ -1302,7 +1291,7 @@ INT UField::GetPropertiesSize()
 // 0x0002697f
 const TCHAR* UStruct::GetNameCPP()
 {
-    TCHAR* Result = StaticString1024();
+    TCHAR* Result = appStaticString1024();
     snprintf(Result, 1024, TEXT("F%s"), GetName());
     return Result;
 }
@@ -1654,7 +1643,7 @@ void UObject::PostLoad()
 // 0x000366ae. looks Section.Key up in Package.LangExt, falling back to the int files.
 const TCHAR* Localize(const TCHAR* Section, const TCHAR* Key, const TCHAR* Package, const TCHAR* LangExt, UBOOL Optional)
 {
-    TCHAR* Result = StaticString1024();
+    TCHAR* Result = appStaticString1024();
     if (!GIsStarted || !GConfig)
         return Key;
     if (!LangExt)

@@ -50,6 +50,8 @@ class AMarkerDisarmTrapNative : public ACTMarker
     DECLARE_CLASS(AMarkerDisarmTrapNative, ACTMarker, 0x0, UObject)
 public:
     FName RemoveEvent;
+
+#include "CppText/AMarkerDisarmTrapNative.h"
 };
 
 class AMarkerDoorBreachNative : public ACTMarker
@@ -60,18 +62,24 @@ public:
     FName TossGrenadeEvent;
     UClass* GrenadeClass;
     AActor* GrenadeTarget;
+
+#include "CppText/AMarkerDoorBreachNative.h"
 };
 
 class AMarkerHackDoorNative : public ACTMarker
 {
     DECLARE_CLASS(AMarkerHackDoorNative, ACTMarker, 0x0, UObject)
 public:
+
+#include "CppText/AMarkerHackDoorNative.h"
 };
 
 class AMarkerHackTerminalNative : public ACTMarker
 {
     DECLARE_CLASS(AMarkerHackTerminalNative, ACTMarker, 0x0, UObject)
 public:
+
+#include "CppText/AMarkerHackTerminalNative.h"
 };
 
 class AMarkerSetProximityMineNative : public ACTMarker
@@ -80,6 +88,8 @@ class AMarkerSetProximityMineNative : public ACTMarker
 public:
     FName PlaceEvent;
     FName ArmEvent;
+
+#include "CppText/AMarkerSetProximityMineNative.h"
 };
 
 class AMarkerTriggerLoop : public ACTMarker
@@ -89,12 +99,16 @@ public:
     FName CancelUntriggerEvent;
     FName CancelTriggerEvent;
     AActor* DirectTrigger;
+
+#include "CppText/AMarkerTriggerLoop.h"
 };
 
 class AMarkerTurretNative : public ACTMarker
 {
     DECLARE_CLASS(AMarkerTurretNative, ACTMarker, 0x0, UObject)
 public:
+
+#include "CppText/AMarkerTurretNative.h"
 };
 
 class AMarkerWeapon : public ACTMarker
@@ -110,6 +124,8 @@ public:
     BYTE CompleteCue;
     UStaticMesh* LocationPreviewMesh;
     AActor* LocationPreviewActor;
+
+#include "CppText/AMarkerWeapon.h"
 };
 
 class UStateMarkerAttack : public UStateAbstractAttack

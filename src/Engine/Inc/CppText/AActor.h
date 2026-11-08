@@ -203,6 +203,8 @@
     virtual void FixupSubObjectPointers() {}
     // 0x00070cad. the pawn when a player controls it.
     virtual APawn* GetPlayerPawn() const { return nullptr; }
+    // xbox slot 0x1cc. name invented. volumes say yes.
+    virtual UBOOL IsVolumeBrush() const { return 0; }
     // 0x00109ea9. whether a trace with these flags from SourceActor can hit this actor.
     virtual UBOOL ShouldTrace(AActor* SourceActor, DWORD TraceFlags);
     // 0x00109bbb. the mesh, static mesh or anti portal, else the engine's cylinder.
@@ -324,6 +326,8 @@
     virtual void SetVolumes();
     // 0x00052bf0. native follow-up to the PostBeginPlay event; does nothing here.
     virtual void PostBeginPlay() {}
+    // CT's name, slot 0x19c. called once the navigation list is built; the base is the shared empty 0x00052bf0.
+    virtual void PostNavListBuild() {}
     // 0x00128721. replays the replicated animation on each SimAnim channel that has one. SpawnActor calls it
     // before PostBeginPlay.
     virtual void Unknown14C();
@@ -360,6 +364,27 @@
     // 0x00110e8e. bases the actor on what is below it.
     void FindBase();
     // 0x00052bf0. called by SpawnActor before the actor's first events.
+    // 0x00042311
+    void eventAnimLoopEnd(FLOAT LoopStart)
+    {
+        static FName NAME_AnimLoopEnd(TEXT("AnimLoopEnd"), FNAME_Intrinsic);
+        struct { FLOAT LoopStart; } Parms{LoopStart};
+        ProcessEvent(FindFunctionChecked(NAME_AnimLoopEnd), &Parms);
+    }
+    // 0x001283ed
+    void eventTravelPreAccept()
+    {
+        static FName NAME_TravelPreAccept(TEXT("TravelPreAccept"), FNAME_Intrinsic);
+        ProcessEvent(FindFunctionChecked(NAME_TravelPreAccept), NULL);
+    }
+    // 0x00128424
+    void eventTravelPostAccept()
+    {
+        static FName NAME_TravelPostAccept(TEXT("TravelPostAccept"), FNAME_Intrinsic);
+        ProcessEvent(FindFunctionChecked(NAME_TravelPostAccept), NULL);
+    }
+    // 0x0010912e, slot 0x130. name invented. the ambient sound's top volume, scaled.
+    virtual FLOAT GetAmbientVolume(FLOAT Scale);
     virtual void Spawned() {}
     // 0x0010ba9d
     void SetOwner(AActor* NewOwner);
@@ -387,6 +412,15 @@
     virtual FVector LOSTestLocation() const { return FVector(Location.X, Location.Y, Location.Z + AutoAimOffset); }
     // 0x00070cad. CT's name. the navigation point the actor is at or moving from.
     virtual ANavigationPoint* GetAnchor() { return nullptr; }
+    // 0x00108692. CT's name, slot 0x8c. stands on NavPt with its feet level with the point's, takes its rotation and stops.
+    virtual void SnapToNavPt(ANavigationPoint* NavPt);
+    // 0x000e5154. CT's name. the world position of nav point locator Index, turned with the actor's yaw.
+    FVector GetMarkerSpotLocation(INT Index) const;
+    // 0x000f4458. CT's name, slot 0x198. places or spawns a nav point at each locator, with Scout finding the floor;
+    // the number of nav points.
+    virtual INT AddMyMarker(AActor* Scout);
+    // 0x000f4276. CT's name, slot 0x1a0. marks the nav points for removal on the next rebuild and forgets them.
+    virtual void ClearMarker();
     // 0x0010b128. CT's name. a sound that every player but the one owning the actor hears.
     virtual void PlayOwnedSound(USound* Sound, INT Flags);
     // 0x000f869c

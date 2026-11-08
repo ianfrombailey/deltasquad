@@ -276,8 +276,8 @@ struct FMenuScrollBar : public FMenuCheckBoxSprite
     FName OnScroll;
     FLOAT ClickX;
     FLOAT ClickY;
-    INT PageUpArea;
-    INT PageDownArea;
+    FMenuActiveWidget* PageUpArea;
+    FMenuActiveWidget* PageDownArea;
 };
 
 struct FMenuStringList : public FMenuWidgetBase
@@ -305,12 +305,12 @@ class AMenuBase : public AMenu
 {
     DECLARE_CLASS(AMenuBase, AMenu, 0x8, UObject)
 public:
-    INT WidgetInFocus;
-    INT StructInFocus;
-    INT WidgetInAutoFocus;
-    INT StructInAutoFocus;
-    INT DefaultFocusWidget;
-    INT DefaultFocusStruct;
+    FMenuActiveWidget* WidgetInFocus;
+    UStructProperty* StructInFocus;
+    FMenuActiveWidget* WidgetInAutoFocus;
+    UStructProperty* StructInAutoFocus;
+    FMenuActiveWidget* DefaultFocusWidget;
+    UStructProperty* DefaultFocusStruct;
     FLOAT ResScaleX;
     FLOAT ResScaleY;
     FLOAT NormalToScreenScaleX;
@@ -351,7 +351,7 @@ public:
     FStringNoInit StringPercent;
     FLOAT DoubleClickTime;
     FLOAT ClickTime;
-    INT ClickWidget;
+    FMenuActiveWidget* ClickWidget;
     FLOAT CanvasSizeX;
     FLOAT CanvasSizeY;
     BITFIELD bHasFocus : 1;
@@ -413,6 +413,8 @@ public:
     DECLARE_FUNCTION(execCenterArray)
     DECLARE_FUNCTION(execFitBorderBox)
     DECLARE_FUNCTION(execRetrieveLocalizedKeyName)
+
+#include "CppText/AMenuBase.h"
 };
 
 class AMenuTemplate : public AMenuBase
@@ -551,7 +553,7 @@ public:
     FLOAT MarginSize;
     FLOAT KeyboardPosX;
     FLOAT KeyboardPosY;
-    INT pEditBox;  // C++ only
+    FMenuEditBox* pEditBox;  // C++ only
     INT MaxLength;
     INT MinLength;
     INT bNoDigits;
@@ -560,6 +562,8 @@ public:
     FStringNoInit SpaceChar;
 
     DECLARE_FUNCTION(execUpdateEditBox)
+
+#include "CppText/AMenuVirtualKeyboard.h"
 };
 
 class APreCacheGame : public AGameInfo
