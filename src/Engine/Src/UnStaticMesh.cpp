@@ -185,7 +185,7 @@ FVector UPrimitive::GetEncroachCenter(AActor* Owner)
 void UConvexVolume::Serialize(FArchive& Ar)
 {
     UPrimitive::Serialize(Ar);
-    Ar << Faces << Unknown5C << Unknown64;
+    Ar << Faces << Edges << Unknown64;
 }
 
 UBOOL UFluidSurfacePrimitive::PointCheck(FCheckResult& Result, AActor* Owner, const FVector& Location, const FVector& Extent, DWORD ExtraNodeFlags)

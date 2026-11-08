@@ -133,6 +133,10 @@ struct FPoly
     void Init();
     // 0x0009d023. 0 coplanar, 1 in front, 2 behind, 3 split into Front and Back when they are given.
     INT SplitWithPlaneFast(const FPlane& Plane, FPoly* Front, FPoly* Back) const;
+    // 0x0009c879. flips the facing.
+    void Reverse();
+    // 0x0009c929
+    FLOAT Area() const;
     // 0x0009d34d. keeps the part in front of the plane; returns the vertices left, 0 when all of it is behind.
     INT Split(const FVector& InNormal, const FVector& InBase, INT NoOverflow = 0);
 
@@ -175,9 +179,20 @@ struct FBspVertex
     }
 };
 
-class FBspVertexStream : public FRenderResource
+class FBspVertexStream : public FVertexStream
 {
 public:
+    // 0x00217721
+    INT GetStride() override { return sizeof(FBspVertex); }
+    // 0x000ab66d
+    INT GetSize() override { return Vertices.Num() * sizeof(FBspVertex); }
+    // 0x000ab63f
+    INT GetComponents(FVertexComponent* Components) override;
+    // 0x00153a7a
+    void GetStreamData(void* Dest) override;
+    // 0x00153aa4
+    void GetRawStreamData(void** Dest, INT FirstVertex) override { *Dest = &Vertices[FirstVertex]; }
+
     // 0x000ab5e7
     FBspVertexStream() { CacheId = MakeCacheId(RRT_VertexStream); Revision = 0; }
 
@@ -228,7 +243,7 @@ class FLightMap : public FRenderResource
 {
 public:
     // 0x000ade51
-    FLightMap() : Unknown10(nullptr), Unknown9C(0), UnknownA0(0) {}
+    FLightMap() : Unknown10(nullptr) {}
 
     friend FArchive& operator<<(FArchive& Ar, FLightMap& L);
 
@@ -247,8 +262,8 @@ public:
     FVector                 Unknown7C;
     FVector                 Unknown88;
     TArray<FModelUnknown30> Unknown94;
-    INT                     Unknown9C;
-    INT                     UnknownA0;
+    // the dynamic lights touching it this frame
+    TArray<AActor*>         DynamicLights; // 0x9c
 };
 
 class FStaticLightMapTexture : public FRenderResource

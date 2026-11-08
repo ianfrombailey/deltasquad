@@ -22,6 +22,9 @@ public:
     enum { MAX_VOLUME_PLANES = 32 };
     FPlane BoundingPlanes[MAX_VOLUME_PLANES];
     INT    NumPlanes = 0;
+
+    BYTE SphereCheck(const FPlane& Sphere) const;
+    BYTE BoxCheck(const FVector& Origin, const FVector& Extent) const;
 };
 
 // a view to render: where it goes and the camera transforms. xbox vtable 0x003dcb54, members in the pc order.
@@ -195,6 +198,7 @@ struct FActorRenderData
     FColor  AmbientColor;   // 0xb8
     BYTE    bTranslucent;   // 0xbc
     BYTE    bDistortion;    // 0xbd
+    INT     RenderTag;      // 0xc0, the render that last handled this actor
     FBox    LightingBox;    // 0xc4
     FVector AmbientVector;  // 0xe0
     FLOAT   Unknown0EC[7];  // 0xec, starts as 1,0,0,1,0,0,1
@@ -202,10 +206,11 @@ struct FActorRenderData
     INT     Unknown114;
     FLOAT   Unknown118;
     DWORD   Flags;          // 0x11c
-    BYTE    Unknown120;
-    BYTE    Unknown121;
-    INT     Unknown124[4];
-    INT     Unknown134[4];
+    // per viewport slot: whether the last occlusion query saw it, and whether to query it this frame
+    BYTE    VisibleMask;    // 0x120
+    BYTE    QueryMask;      // 0x121
+    UViewport* Viewports[4]; // 0x124
+    struct FOcclusionQuery* Queries[4]; // 0x134
 
     // 0x001394ed
     explicit FActorRenderData(AActor* InActor);

@@ -9,6 +9,12 @@
     UBOOL bShowBlockingVolumes; // 0x140
     UBOOL bShowPhysicsVolumes;  // 0x144
     FRenderInterface* RI;       // 0x180, only valid while the viewport is locked
+    TArray<INT> HitSizes;       // 0x1a4, the size of each pushed hit proxy
+
+    // 0x000afa58
+    void PushHit(const void* Data, INT Count);
+    // 0x000afa32
+    void PopHit(UBOOL bForce);
 
     // the controller's view settings, kept while the level is swapped out (RememberActors)
     FLOAT SavedOrthoZoom;

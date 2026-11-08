@@ -44,6 +44,8 @@ enum EComponentType
     CT_Float2,
     CT_Float1,
     CT_Color,
+    // 11, 11 and 10 bit signed fractions in a DWORD; xbox only
+    CT_PackedNormal = 6,
 };
 
 enum EFixedVertexFunction
@@ -275,9 +277,11 @@ void SerializeStreamData(FArchive& Ar, TArray<T>& Data)
 // what the renderer keeps for an actor and for a light (names from CT's FActorRenderDataPtr and FLightRenderDataPtr).
 // layouts unknown; 0x144 and 0x4c bytes on the xbox.
 struct FActorRenderData;
-struct FLightRenderData;
+class FDynamicLight;
+typedef FDynamicLight FLightRenderData;
 
 class AProjector;
+class UViewport;
 
 // a projector's render data, shared by everything it projects onto. only the fields serializers and the projector
 // touch are known; 0x18c bytes or more on the xbox.
@@ -293,6 +297,13 @@ struct FProjectorRenderInfo
     DOUBLE      Expires;
     UObject*    Unknown18;
     UObject*    Unknown1C;
+    FVector     BoxCenter;  // 0xa4
+    FVector     BoxExtent;  // 0xb0
+    FPlane      FrustumPlanes[6]; // 0xbc
+    // per viewport slot, as in FActorRenderData
+    BYTE        VisibleMask = 0;  // 0x168
+    UViewport*  Viewports[4] = {};  // 0x16c
+    struct FOcclusionQuery* Queries[4] = {}; // 0x17c
 
     // 0x00042643
     ~FProjectorRenderInfo();

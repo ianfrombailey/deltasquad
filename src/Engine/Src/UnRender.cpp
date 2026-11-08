@@ -305,13 +305,13 @@ FActorRenderData::FActorRenderData(AActor* InActor)
     , Unknown114(-1)
     , Unknown118(-1.f)
     , Flags((InActor->bUseHWOcclusionTests ? 1 : 0) | 2)
-    , Unknown120(0xff)
-    , Unknown121(0)
+    , VisibleMask(0xff)
+    , QueryMask(0)
 {
     for (INT i = 0; i < 4; i++)
     {
-        Unknown124[i] = 0;
-        Unknown134[i] = 0;
+        Viewports[i] = 0;
+        Queries[i] = 0;
     }
 
     UMaterial* Material = nullptr;
@@ -761,11 +761,7 @@ void FTempLineBatcher::Render(FRenderInterface* RI, UBOOL bZTest)
     BoxColor.Empty();
 }
 
-// 0x0017578d
-void RenderLevel(FLevelSceneNode* SceneNode, FRenderInterface* RI)
-{
-    NOT_DECOMPILED(0x0017578d);
-}
+void RenderLevel(FLevelSceneNode* SceneNode, FRenderInterface* RI);
 
 // the invisible full screen tile that writes a child view's stencil mask and depth
 static UFinalBlend* GetStencilBlend()

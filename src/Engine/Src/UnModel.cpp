@@ -1123,3 +1123,50 @@ void UModel::ShrinkModel()
     Unknown94.Shrink();
     LeafHulls.Shrink();
 }
+
+void FPoly::Reverse()
+{
+    Normal = Normal * -1.f;
+    const INT Count = Vertices.Num();
+    for (INT i = 0; i < Count / 2; i++)
+    {
+        const FVector Temp = Vertices[i];
+        Vertices[i] = Vertices[Count - i - 1];
+        Vertices[Count - i - 1] = Temp;
+    }
+}
+
+FLOAT FPoly::Area() const
+{
+    FLOAT Total = 0.f;
+    if (Vertices.Num() > 2)
+    {
+        FVector Side = Vertices[1] - Vertices[0];
+        for (INT i = 2; i < Vertices.Num(); i++)
+        {
+            const FVector Next = Vertices[i] - Vertices[0];
+            const FVector Cross = Side ^ Next;
+            Total += sqrtf(Cross | Cross);
+            Side = Next;
+        }
+    }
+    return Total;
+}
+
+INT FBspVertexStream::GetComponents(FVertexComponent* Components)
+{
+    Components[0].Type = CT_Float3;
+    Components[0].Function = FVF_Position;
+    Components[1].Type = CT_PackedNormal;
+    Components[1].Function = FVF_Normal;
+    Components[2].Type = CT_Float2;
+    Components[2].Function = FVF_TexCoord0;
+    Components[3].Type = CT_Float2;
+    Components[3].Function = FVF_TexCoord1;
+    return 4;
+}
+
+void FBspVertexStream::GetStreamData(void* Dest)
+{
+    memcpy(Dest, Vertices.GetData(), Vertices.Num() * sizeof(FBspVertex));
+}

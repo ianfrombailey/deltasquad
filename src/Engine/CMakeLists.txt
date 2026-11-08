@@ -18,6 +18,7 @@ add_library(Engine STATIC
     Src/UnOctree.cpp
     Src/UnURL.cpp
     Src/UnRender.cpp
+    Src/UnRenderLevel.cpp
     Src/UnRenderResource.cpp
     Src/UnRenderUtil.cpp
     Src/UnSkeletalMesh.cpp
