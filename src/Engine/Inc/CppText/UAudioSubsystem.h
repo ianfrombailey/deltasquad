@@ -3,6 +3,7 @@
     DOUBLE StartTime;                               // 0x34
     TArray<class FAbstractSource*> QueuedSources;   // 0x3c
     TArray<struct FListener*> Listeners;            // 0x44, one per viewport
+    AActor* LastViewTarget;                         // 0x4c
     UI3DL2Listener* CurrentEffect;                  // 0x50
     FVector ListenerLocation;                       // 0x54
     DWORD DebugFlags;                               // 0x60, toggled by the SHOW commands
@@ -19,8 +20,8 @@
     FLOAT DuckTimeLeft;                             // 0xc8
     FLOAT MaxRadius[3];                             // 0xd8: sources of type 0, 3 and 5
     UBOOL bDisablePlaySound;                        // 0xec
-    INT Unknownf4;                                  // 0xf4
-    INT Unknownf8;                                  // 0xf8
+    UBOOL bWasRealtime;                             // 0xf4
+    UBOOL bWasPaused;                               // 0xf8
     UBOOL bVoiceCuesDisabled;                       // 0x100, by hand or by a playing sound
     UBOOL bVoiceCuesDisabledManually;               // 0x104
     UAudioEnvironment* PawnEnvironment;             // 0x118, from the viewer's pawn
@@ -29,6 +30,12 @@
     FLOAT NextRandomOneShotTime;                    // 0x124
     TArray<AActor*> AmbientActors;                  // 0x128, the level's static actors with ambient sounds
     UBOOL bStarted;                                 // 0x130
+    // seconds the parts of Update took, timed when DebugFlags has 0x100
+    DOUBLE UpdateTime;                              // 0x138
+    DOUBLE SourceBaseUpdateTime;                    // 0x140
+    DOUBLE SourceUpdateTime;                        // 0x148
+    DOUBLE AmbientTime;                             // 0x150
+    DOUBLE PlayTime;                                // 0x158
     INT NumOccludedSounds;                          // 0x1b4
     INT NumActiveSounds;                            // 0x22c
 
@@ -111,6 +118,8 @@
     virtual UBOOL Stop();
     // slot 0xf0. CT's name. empty in the base.
     virtual void EnterVoiceChat() {}
+    // slot 0xf4. name invented. empty in the base.
+    virtual void LeaveVoiceChat() {}
     // slot 0x10c. name invented. the voice chat's share of the connection.
     virtual void SetVoiceNetRate(INT Rate) = 0;
     // slot 0x110. name invented.
@@ -186,3 +195,17 @@
     virtual void EmptyQueuedSources();
     // 0x00070b48, slot 0x170. 0 music, 1 voice, anything else sound.
     virtual FLOAT GetMasterVolumeMultiplier(INT Type);
+    // slot 0xa8. empty in the base; the xbox pauses its file caching.
+    virtual void PauseCaching(UBOOL bPause) {}
+    // 0x00075b00, slot 0xac
+    virtual void Update(class FSceneNode* SceneNode);
+    // 0x000739b8, slot 0xfc. the debug displays DebugFlags turns on. the argument is not used.
+    virtual void Render(INT Unused);
+    // slot 0x108. name invented. empty on the xbox.
+    virtual void UpdateListener(struct FListener* Listener) = 0;
+    // slot 0x160. name invented. gives the source a voice.
+    virtual void PlaySource(class FAbstractSource* Source) = 0;
+    // slot 0x164. name invented. the platform's own work at the end of the frame.
+    virtual void PlatformUpdate(class FSceneNode* SceneNode, FLOAT DeltaTime) = 0;
+    // slot 0x168. name invented.
+    virtual void PlatformTick(FLOAT DeltaTime) = 0;

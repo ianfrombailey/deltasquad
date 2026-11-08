@@ -8,6 +8,7 @@ enum EPropertyFlags : DWORD
 {
     CPF_Edit            = 0x00000001, // shown in the editor
     CPF_Const           = 0x00000002, // SetPropertyText will not change it
+    CPF_Input           = 0x00000004, // set by a key binding's BUTTON, AXIS and the like
     CPF_ExportObject    = 0x00000008,
     CPF_OptionalParm    = 0x00000010,
     CPF_Net             = 0x00000020, // replicated, has a RepOffset

@@ -5,9 +5,8 @@ void FMemCache::Init(INT BytesToAllocate, INT InMaxItems, void* Start, INT SegSi
 {
     MaxItems = InMaxItems;
     MemSize = BytesToAllocate;
-    Unknown8 = 0;
-    UnknownC = 0;
-    Unknown10 = 0;
+    MruId = 0;
+    MruItem = nullptr;
     if (!Start)
         Start = appMalloc(BytesToAllocate);
     CacheMemory = static_cast<BYTE*>(Start);
@@ -100,9 +99,8 @@ void FMemCache::CheckState()
 
 void FMemCache::Tick()
 {
-    Unknown8 = 0;
-    UnknownC = 0;
-    Unknown10 = 0;
+    MruId = 0;
+    MruItem = nullptr;
     Unknown100FC[2] = 0;
     Unknown100FC[1] = 0;
     Unknown100FC[0] = 0;
@@ -141,7 +139,7 @@ FMemCache::FCacheItem* FMemCache::MergeWithNext(FCacheItem* Item)
 
 FMemCache::FCacheItem* FMemCache::FlushItem(FCacheItem* Item, UBOOL IgnoreLocked)
 {
-    if (Item->Cost < 0x1000000)
+    if (Item->Cost < COST_INFINITE)
     {
         FCacheItem* Prev = Item->LinearPrev;
         Item->Id = 0;
@@ -161,9 +159,8 @@ FMemCache::FCacheItem* FMemCache::FlushItem(FCacheItem* Item, UBOOL IgnoreLocked
 
 void FMemCache::Flush(QWORD Id, DWORD Mask, UBOOL IgnoreLocked)
 {
-    Unknown8 = 0;
-    UnknownC = 0;
-    Unknown10 = 0;
+    MruId = 0;
+    MruItem = nullptr;
     if (!Initialized)
         return;
     if (!Id)
@@ -188,7 +185,7 @@ void FMemCache::Flush(QWORD Id, DWORD Mask, UBOOL IgnoreLocked)
         {
             if (Item->Id && (static_cast<DWORD>(Item->Id) & Mask) == (static_cast<DWORD>(Id) & Mask))
             {
-                if (Item->Cost < 0x1000000)
+                if (Item->Cost < COST_INFINITE)
                     Unhash(Item->Id);
                 Item = FlushItem(Item, IgnoreLocked);
             }
@@ -208,7 +205,7 @@ UBOOL FMemCache::Exec(const TCHAR* Cmd, FOutputDevice& Ar)
     for (FCacheItem* Item = FirstItem; Item != LastItem; Item = Item->LinearNext)
     {
         const TCHAR* State;
-        if (Item->Cost >= 0x1000000)
+        if (Item->Cost >= COST_INFINITE)
             State = TEXT("Locked");
         else if (!Item->Id)
             State = TEXT("Empty");
@@ -218,4 +215,112 @@ UBOOL FMemCache::Exec(const TCHAR* Cmd, FOutputDevice& Ar)
             static_cast<INT>(Item->LinearNext->Data - Item->Data), State);
     }
     return 1;
+}
+
+static BYTE* CacheAlign(BYTE* Ptr, INT Alignment)
+{
+    return reinterpret_cast<BYTE*>((reinterpret_cast<PTRINT>(Ptr) + Alignment - 1) & ~static_cast<PTRINT>(Alignment - 1));
+}
+
+BYTE* FMemCache::Get(QWORD Id, FCacheItem*& Item, INT Alignment)
+{
+    if (Id == MruId)
+    {
+        Item = MruItem;
+        MruItem->Cost += COST_INFINITE;
+        return CacheAlign(MruItem->Data, Alignment);
+    }
+    for (FCacheItem* HashItem = HashItems[GHash(static_cast<DWORD>(Id))]; HashItem; HashItem = HashItem->HashNext)
+    {
+        if (HashItem->Id == Id)
+        {
+            MruId = Id;
+            MruItem = HashItem;
+            Item = HashItem;
+            HashItem->Time = static_cast<_WORD>(Time);
+            HashItem->Cost += COST_INFINITE;
+            return CacheAlign(HashItem->Data, Alignment);
+        }
+    }
+    return nullptr;
+}
+
+BYTE* FMemCache::Create(QWORD Id, FCacheItem*& Item, INT CreateSize, INT Alignment, INT SafetyPad)
+{
+    // the cheapest run of items in one segment with room for the new one: Last moves forward, First follows
+    // while the run still fits
+    FCacheItem* Best = nullptr;
+    FCacheItem* BestLast = nullptr;
+    SQWORD BestCost = COST_INFINITE;
+    SQWORD Cost = 0;
+    FCacheItem* First = FirstItem;
+    for (FCacheItem* Last = FirstItem; Last != LastItem; Last = Last->LinearNext)
+    {
+        Cost += Last->Cost;
+        for (; First; First = First->LinearNext)
+        {
+            if (static_cast<INT>(Last->LinearNext->Data - CacheAlign(First->Data, Alignment)) < CreateSize + SafetyPad)
+                break;
+            if (Cost < BestCost && First->Segment == Last->Segment)
+            {
+                BestCost = Cost;
+                Best = First;
+                BestLast = Last;
+            }
+            Cost -= First->Cost;
+        }
+    }
+    if (!Best)
+    {
+        INT NumLocked = 0;
+        INT BytesLocked = 0;
+        INT BytesTotal = 0;
+        for (FCacheItem* It = FirstItem; It != LastItem; It = It->LinearNext)
+        {
+            const INT Size = static_cast<INT>(It->LinearNext->Data - It->Data);
+            BytesTotal += Size;
+            if (It->Cost >= COST_INFINITE)
+            {
+                NumLocked++;
+                BytesLocked += Size;
+            }
+        }
+        Exec(TEXT("DUMPCACHE"), *GLog);
+        GError->Logf(TEXT("Create %08x.%08X failed: Size=%i Pad=%i Align=%i NumLocked=%i BytesLocked=%i/%i"),
+            static_cast<DWORD>(Id >> 32), static_cast<DWORD>(Id), CreateSize, SafetyPad, Alignment, NumLocked, BytesLocked, BytesTotal);
+    }
+
+    // join the run into Best
+    for (; BestLast != Best; BestLast = MergeWithNext(BestLast->LinearPrev))
+    {
+        if (BestLast->Id)
+            Unhash(BestLast->Id);
+    }
+    if (Best->Id)
+        Unhash(Best->Id);
+
+    BYTE* Result = CacheAlign(Best->Data, Alignment);
+    Best->Id = Id;
+    Best->Time = static_cast<_WORD>(Time);
+    Best->Cost = CreateSize + COST_INFINITE;
+    FCacheItem** Hash = &HashItems[GHash(static_cast<DWORD>(Id))];
+    Best->HashNext = *Hash;
+    *Hash = Best;
+    if (UnusedItems)
+    {
+        // free what is left after the new data
+        BYTE* End = Best->LinearNext->Data;
+        if (Result + CreateSize < End)
+            CreateNewFreeSpace(Result + CreateSize, End, Best, Best->LinearNext, Best->Segment);
+        if (UnusedItems && Result - Best->Data > 0xff)
+        {
+            GError->Logf(TEXT("Bizarre cache alignment"));
+            CreateNewFreeSpace(Best->Data, Result, Best->LinearPrev, Best, Best->Segment);
+            Best->Data = Result;
+        }
+    }
+    Item = Best;
+    MruId = Id;
+    MruItem = Best;
+    return Result;
 }

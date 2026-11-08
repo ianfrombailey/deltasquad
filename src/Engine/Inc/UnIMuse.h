@@ -40,6 +40,7 @@ void IMuseAddPath(const ANSICHAR* Path);
 UBOOL IMuseSwitchTo(USound* Sound, UBOOL bStartSilent);
 UBOOL IMuseAdd(USound* Sound, UBOOL bStartSilent);
 void IMuseUpdate();
+void IMuseTick();
 void IMusePauseAll();
 // 0x001791f3, 0x00179202, 0x0017977a
 void IMusePause();

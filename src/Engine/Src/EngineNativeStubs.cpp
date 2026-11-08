@@ -3,24 +3,6 @@
 
 #include "EngineClasses.h"
 
-// 0x000e8680
-void AActor::execPlayFeedbackEffect(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e8680);
-}
-
-// 0x000e86e8
-void AActor::execStopFeedbackEffect(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e86e8);
-}
-
-// 0x000e9c66
-void AActor::execForceFeedbackSupported(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e9c66);
-}
-
 // 0x000ca76c
 void UInteraction::execWorldToScreen(FFrame& Stack, RESULT_DECL)
 {
@@ -33,268 +15,10 @@ void UInteraction::execScreenToWorld(FFrame& Stack, RESULT_DECL)
     NOT_DECOMPILED(0x000ca943);
 }
 
-// 0x000e9d09
-void APlayerController::execGetPlayerNetworkAddress(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e9d09);
-}
-
-// 0x000e9d93
-void APlayerController::execGetServerNetworkAddress(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e9d93);
-}
-
-// 0x000ff2a4
-void APlayerController::execResetKeyboard(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000ff2a4);
-}
-
-// 0x000e8680
-void APlayerController::execCopyToClipboard(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e8680);
-}
-
-// 0x000e9e06
-void APlayerController::execPasteFromClipboard(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e9e06);
-}
-
-// 0x001012ef
-void APlayerController::execGetNewLoadingHint(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x001012ef);
-}
-
-// 0x00101432
-void APlayerController::execUseControllerConfig(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x00101432);
-}
-
-// 0x00103088
-void APlayerController::execGetCurrentDateTimeString(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x00103088);
-}
-
-// 0x001014c9
-void APlayerController::execHaveAdequateDiscSpace(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x001014c9);
-}
-
-// 0x00101619
-void APlayerController::execGetFreeDiscBlocks(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x00101619);
-}
-
-// 0x000ff1d2
-void APlayerController::execGetSaveGameDiscBlocksRequired(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000ff1d2);
-}
-
-// 0x000ff218
-void APlayerController::execGetProfileDiscBlocksRequired(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000ff218);
-}
-
-// 0x000ff25e
-void APlayerController::execGetXboxLiveDiscBlocksRequired(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000ff25e);
-}
-
-// 0x000fdf2e
-void APlayerController::execSetNormalizedGamma(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000fdf2e);
-}
-
-// 0x000fdfac
-void APlayerController::execIsFullscreen(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000fdfac);
-}
-
-// 0x000ff04c
-void APlayerController::execGetVSyncEnabled(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000ff04c);
-}
-
-// 0x000ff084
-void APlayerController::execEnableVSync(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000ff084);
-}
-
-// 0x000ff0e1
-void APlayerController::execSupportsFSAALevel(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000ff0e1);
-}
-
-// 0x00103aef
-void APlayerController::execGetNextLevel(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x00103aef);
-}
-
-// 0x00101750
-void APlayerController::execPlayMovie(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x00101750);
-}
-
-// 0x000ff2fc
-void APlayerController::execIsMoviePlaying(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000ff2fc);
-}
-
-// 0x000e5db4
-void APlayerController::execGetAllButtonMappings(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e5db4);
-}
-
-// 0x000ea00e
-void APlayerController::execChangeKeyBinding(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000ea00e);
-}
-
-// 0x000e09f2
-void APlayerController::execSaveInputConfig(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e09f2);
-}
-
-// 0x000e0a64
-void APlayerController::execSavePlayerInputConfig(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e0a64);
-}
-
-// 0x000e0c7e
-void APlayerController::execSaveClientConfig(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e0c7e);
-}
-
-// 0x000e0cd8
-void APlayerController::execSaveRenderDeviceConfig(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e0cd8);
-}
-
-// 0x000ffc65
-void APlayerController::execSetRumble(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000ffc65);
-}
-
-// 0x000ffce4
-void APlayerController::execGetRumble(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000ffce4);
-}
-
-// 0x000e5eb8
-void APlayerController::execGetPadInput(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e5eb8);
-}
-
-// 0x000ffd30
-void APlayerController::execControllerAttached(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000ffd30);
-}
-
-// 0x000e0a9e
-void APlayerController::execDisassociateViewportPads(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e0a9e);
-}
-
-// 0x000e0af2
-void APlayerController::execIgnoreOtherViewportInput(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e0af2);
-}
-
-// 0x000e0b9f
-void APlayerController::execIgnoringViewportInput(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e0b9f);
-}
-
-// 0x000e0c02
-void APlayerController::execIgnoreViewportInput(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e0c02);
-}
-
-// 0x0002da50
-void APlayerController::execX_ClientValidate(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x0002da50);
-}
-
-// 0x0002dab1
-void APlayerController::execX_ServerValidationResponse(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x0002dab1);
-}
-
-// 0x0002be10
-void APlayerController::execX_ClientHearSound(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x0002be10);
-}
-
-// 0x001027d1
-void APlayerController::execPropagateSettings(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x001027d1);
-}
-
-// 0x00102999
-void APlayerController::execPropagateBadCDKey(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x00102999);
-}
-
-// 0x00103375
-void APlayerController::execPropagateMissingContent(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x00103375);
-}
-
 // 0x000eb1b8
 void APlayerController::execGetSaveGames(FFrame& Stack, RESULT_DECL)
 {
     NOT_DECOMPILED(0x000eb1b8);
-}
-
-// 0x000ea9ce
-void APlayerController::execDeleteSaveGame(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000ea9ce);
-}
-
-// 0x000eaa3f
-void APlayerController::execSaveGameExists(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000eaa3f);
 }
 
 // 0x000eaacf
@@ -309,70 +33,10 @@ void APlayerController::execGetMostRecentSaveGame(FFrame& Stack, RESULT_DECL)
     NOT_DECOMPILED(0x000eada7);
 }
 
-// 0x000eb003
-void APlayerController::execVerifySaveGame(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000eb003);
-}
-
-// 0x000e9f97
-void APlayerController::execGetCurrentProfileName(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e9f97);
-}
-
-// 0x000e9fde
-void APlayerController::execGetGlobalSettingsSaveName(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e9fde);
-}
-
-// 0x00103417
-void APlayerController::execExitLevel(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x00103417);
-}
-
-// 0x00103a58
-void APlayerController::execGetMissionStart(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x00103a58);
-}
-
-// 0x000e5116
-void APlayerController::execReleaseAllButtons(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e5116);
-}
-
-// 0x000e09b4
-void APlayerController::execLeaveVoiceChat(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e09b4);
-}
-
 // 0x000e916a
 void APlayerController::execChangeVoiceChatter(FFrame& Stack, RESULT_DECL)
 {
     NOT_DECOMPILED(0x000e916a);
-}
-
-// 0x000dc856
-void UCanvas::execStrLen(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000dc856);
-}
-
-// 0x000de94d
-void UCanvas::execDrawText(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000de94d);
-}
-
-// 0x000da6b5
-void UCanvas::execDrawTile(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000da6b5);
 }
 
 // 0x000dcada
@@ -381,106 +45,10 @@ void UCanvas::execDrawActor(FFrame& Stack, RESULT_DECL)
     NOT_DECOMPILED(0x000dcada);
 }
 
-// 0x000db129
-void UCanvas::execDrawTileClipped(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000db129);
-}
-
-// 0x000dd6e3
-void UCanvas::execDrawTextClipped(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000dd6e3);
-}
-
-// 0x000dcba5
-void UCanvas::execTextSize(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000dcba5);
-}
-
 // 0x000db457
 void UCanvas::execDrawPortal(FFrame& Stack, RESULT_DECL)
 {
     NOT_DECOMPILED(0x000db457);
-}
-
-// 0x000da8dc
-void UCanvas::execDrawRotatedTile(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000da8dc);
-}
-
-// 0x000de033
-void UCanvas::execWrapStringToArray(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000de033);
-}
-
-// 0x000db6f9
-void UCanvas::execDrawTileStretched(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000db6f9);
-}
-
-// 0x000dc2d7
-void UCanvas::execDrawTileJustified(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000dc2d7);
-}
-
-// 0x000dc033
-void UCanvas::execDrawTileScaled(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000dc033);
-}
-
-// 0x000dccf3
-void UCanvas::execDrawTextJustified(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000dccf3);
-}
-
-// 0x000db094
-void UCanvas::execFlush(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000db094);
-}
-
-// 0x000db0c1
-void UCanvas::execSetCurvedSurface(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000db0c1);
-}
-
-// 0x000ca62c
-void UConsole::execCreateLoadingMenu(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000ca62c);
-}
-
-// 0x000ca56b
-void UConsole::execDestroyLoadingMenu(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000ca56b);
-}
-
-// 0x00240c94
-void UConsole::execPauseLevelMusic(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x00240c94);
-}
-
-// 0x00240c94
-void UConsole::execResumeLevelMusic(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x00240c94);
-}
-
-// 0x000ca5cf
-void UConsole::execCleanupMenus(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000ca5cf);
 }
 
 // 0x000a2839
@@ -493,24 +61,6 @@ void AFluidSurfaceInfo::execPling(FFrame& Stack, RESULT_DECL)
 void UGameEngine::execGetLocalizedKeyName(FFrame& Stack, RESULT_DECL)
 {
     NOT_DECOMPILED(none);
-}
-
-// 0x000e4a37
-void AHUD::execDraw3DLine(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e4a37);
-}
-
-// 0x0002bf2a
-void AHUD::execGetConsoleFont(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x0002bf2a);
-}
-
-// 0x0002bf7d
-void AHUD::execDrawLevelAction(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x0002bf7d);
 }
 
 // 0x000d02b4
@@ -537,48 +87,6 @@ void UMovie::execPlay(FFrame& Stack, RESULT_DECL)
     NOT_DECOMPILED(0x000c84de);
 }
 
-// 0x000c81f4
-void UMovie::execPause(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000c81f4);
-}
-
-// 0x000c824e
-void UMovie::execIsPaused(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000c824e);
-}
-
-// 0x000c8288
-void UMovie::execStopNow(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000c8288);
-}
-
-// 0x000c82bc
-void UMovie::execStopAtEnd(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000c82bc);
-}
-
-// 0x000c82f0
-void UMovie::execIsPlaying(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000c82f0);
-}
-
-// 0x000c832a
-void UMovie::execGetWidth(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000c832a);
-}
-
-// 0x000c8364
-void UMovie::execGetHeight(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000c8364);
-}
-
 // 0x000c8419
 void UMovieTexture::execInitializeMovie(FFrame& Stack, RESULT_DECL)
 {
@@ -595,30 +103,6 @@ void AProjector::execAttachActor(FFrame& Stack, RESULT_DECL)
 void AProjector::execDetachActor(FFrame& Stack, RESULT_DECL)
 {
     NOT_DECOMPILED(0x0007a062);
-}
-
-// 0x000c8f40
-void UScriptedTexture::execSetSize(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000c8f40);
-}
-
-// 0x000c9453
-void UScriptedTexture::execDrawText(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000c9453);
-}
-
-// 0x000c95a4
-void UScriptedTexture::execTextSize(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000c95a4);
-}
-
-// 0x000c8fce
-void UScriptedTexture::execDrawTile(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000c8fce);
 }
 
 // 0x000c974b

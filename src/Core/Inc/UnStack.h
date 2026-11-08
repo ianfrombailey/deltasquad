@@ -235,6 +235,7 @@ struct FFrame : public FOutputDevice
 #define P_GET_NAME(Var)          FName Var(NAME_None); Stack.Step(Stack.Object, &Var);
 #define P_GET_NAME_OPTX(Var, D)  FName Var(D); Stack.Step(Stack.Object, &Var);
 #define P_GET_STR(Var)           FString Var; Stack.Step(Stack.Object, &Var);
+#define P_GET_STR_OPTX(Var, D)   FString Var(D); Stack.Step(Stack.Object, &Var);
 #define P_GET_OBJECT(Cls, Var)   Cls* Var = nullptr; Stack.Step(Stack.Object, &Var);
 #define P_GET_STRUCT(Type, Var)  Type Var; Stack.Step(Stack.Object, &Var);
 #define P_GET_STRUCT_OPTX(Type, Var, D) Type Var = D; Stack.Step(Stack.Object, &Var);

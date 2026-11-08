@@ -145,7 +145,52 @@ void UEngine::Flush(UBOOL AllowPrecache)
 {
     GCache.Flush();
     if (Client)
-        NOT_DECOMPILED(0x000a3b14);
+        Client->Flush(AllowPrecache);
+}
+
+// 0x000a3b24
+void UEngine::UpdateGamma()
+{
+    if (Client)
+        Client->UpdateGamma();
+}
+
+void UEngine::InitAudio()
+{
+    if (UseSound && GIsClient && !ParseParam(appCmdLine(), TEXT("NOSOUND")))
+    {
+        UClass* AudioClass = StaticLoadClass(UAudioSubsystem::StaticClass(), nullptr, TEXT("ini:Engine.Engine.AudioDevice"), nullptr, LOAD_NoFail, nullptr);
+        Audio = static_cast<UAudioSubsystem*>(StaticConstructObject(AudioClass));
+        if (!Audio->Init())
+        {
+            GLog->Logf(NAME_Error, TEXT("Audio initialization failed."));
+            delete Audio;
+            Audio = nullptr;
+        }
+    }
+}
+
+UBOOL UEngine::Key(UViewport* Viewport, BYTE iKey, TCHAR Unicode)
+{
+    if (GIsRunning && Client->InteractionMaster)
+        return Client->InteractionMaster->MasterProcessKeyType(Viewport, iKey, Unicode);
+    return 0;
+}
+
+UBOOL UEngine::InputEvent(UViewport* Viewport, INT iKey, INT State, FLOAT Delta)
+{
+    if (!GIsRunning)
+        return 0;
+    if (Client->InteractionMaster && Client->InteractionMaster->MasterProcessKeyEvent(Viewport, iKey, State, Delta))
+        return 1;
+    return Viewport->Input->Process(*GLog, iKey, State, Delta, 1);
+}
+
+// 0x000a3b36
+void UEngine::RestoreGamma()
+{
+    if (Client)
+        Client->RestoreGamma();
 }
 
 UBOOL FStatGraph::Exec(const TCHAR* Cmd, FOutputDevice& Ar)

@@ -203,6 +203,8 @@
     virtual void FixupSubObjectPointers() {}
     // 0x00070cad. the pawn when a player controls it.
     virtual APawn* GetPlayerPawn() const { return nullptr; }
+    // xbox slot 0x1cc. name invented. volumes say yes.
+    virtual UBOOL IsVolumeBrush() const { return 0; }
     // 0x00109ea9. whether a trace with these flags from SourceActor can hit this actor.
     virtual UBOOL ShouldTrace(AActor* SourceActor, DWORD TraceFlags);
     // 0x00109bbb. the mesh, static mesh or anti portal, else the engine's cylinder.

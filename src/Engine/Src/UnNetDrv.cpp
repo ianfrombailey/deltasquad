@@ -1,4 +1,5 @@
 #include "EngineClasses.h"
+#include "UnEngineGlobals.h"
 
 #define CPP_PROPERTY(Name) static_cast<INT>(reinterpret_cast<BYTE*>(&this->Name) - reinterpret_cast<BYTE*>(static_cast<UObject*>(this)))
 
@@ -105,4 +106,39 @@ void UNetDriver::NotifyActorDestroyed(AActor* Actor)
     // each connection forgets the actor and closes its channel
     for (INT i = ClientConnections.Num() - 1; i >= 0; i--)
         NOT_DECOMPILED(0x000552c8);
+}
+
+ICDKeyResponder* CDKeyResponseInterface::mpCDKeyInterface = NULL;
+FString CDKeyResponseInterface::CDKey;
+
+// 0x0007d3ed. pc's FString::MakeCharArray: an ansi copy the caller never frees; chars past 0xff become 0x7f.
+static ANSICHAR* MakeCharArray(const FString& Str)
+{
+    const INT Len = Str.Len();
+    ANSICHAR* Result = static_cast<ANSICHAR*>(appMalloc(Len + 1));
+    for (INT i = 0; i < Len; i++)
+    {
+        ANSICHAR C = (*Str)[i];
+        if (static_cast<_WORD>(static_cast<SWORD>(C)) > 0xff)
+            C = 0x7f;
+        Result[i] = C;
+    }
+    Result[Len] = 0;
+    return Result;
+}
+
+FString GetCDKeyResponse(const TCHAR* Challenge)
+{
+    FString ChallengeStr(Challenge);
+    ANSICHAR* SzCDKey = MakeCharArray(CDKeyResponseInterface::GetCDKey());
+    ANSICHAR* SzChallenge = MakeCharArray(ChallengeStr);
+    ANSICHAR Response[76];
+    Response[0] = 0;
+    CDKeyResponseInterface::mpCDKeyInterface->GetResponse(SzChallenge, SzCDKey, Response);
+    return FString(Response);
+}
+
+FString GetCDKeyHash()
+{
+    return FString(TEXT(""));
 }

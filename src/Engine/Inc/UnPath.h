@@ -2,6 +2,21 @@
 
 #include "EngineClasses.h"
 
+// builds the level's paths; GPathBuilder at 0x0047e770 on the xbox. only the members decompiled code uses are here.
+class FPathBuilder
+{
+public:
+    AScout* Scout;          // 0x40
+    ULevel* Level;          // 0x44
+    // 0x4d. name taken from the pc's BuildOnTheFly(); while set, an actor whose nav point count changed rebuilds them
+    BYTE    bBuildOnTheFly;
+
+    // 0x000f3f33. finds or spawns the scout, with an AI controller, ready to test where paths can go.
+    AScout* getScout();
+};
+
+extern FPathBuilder GPathBuilder;
+
 // nav points in order of distance, up to 32. CT's name.
 class FSortedPathList
 {

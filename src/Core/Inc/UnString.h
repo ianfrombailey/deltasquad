@@ -40,6 +40,9 @@ const TCHAR* appStrfind(const TCHAR* Str, const TCHAR* Find);
 
 // copies at most MaxLen - 1 characters and always terminates
 TCHAR* appStrncpy(TCHAR* Dest, const TCHAR* Src, INT MaxLen);
+TCHAR* appStrupr(TCHAR* String);
+// a shared buffer for a returned string; good until enough later calls wrap round to it
+TCHAR* appStaticString1024();
 
 // sprintf into a buffer the caller guarantees is large enough, like the engine's appSprintf
 INT appSprintf(TCHAR* Dest, const TCHAR* Fmt, ...);
@@ -116,12 +119,14 @@ UBOOL ParseParam(const TCHAR* Stream, const TCHAR* Param);
 UBOOL Parse(const TCHAR* Stream, const TCHAR* Match, TCHAR* Value, INT MaxLen);
 UBOOL Parse(const TCHAR* Stream, const TCHAR* Match, FString& Value);
 UBOOL Parse(const TCHAR* Stream, const TCHAR* Match, INT& Value);
+UBOOL Parse(const TCHAR* Stream, const TCHAR* Match, FLOAT& Value);
 // 0x0003537d
 UBOOL Parse(const TCHAR* Stream, const TCHAR* Match, class FName& Name);
 // 0x0003547d. the parsed word is true when it is On, True, the localized True, or 1 (name invented).
 UBOOL ParseBool(const TCHAR* Stream, const TCHAR* Match, UBOOL& Value);
 // the next word, or quoted string, of Str; moves Str past it. false if there was none.
 UBOOL ParseToken(const TCHAR*& Str, TCHAR* Result, INT MaxLen, UBOOL UseEscape);
+UBOOL ParseToken(const TCHAR*& Str, class FString& Arg, UBOOL UseEscape);
 // 0x00035597. whether Stream starts with the command word Match; moves Stream past it and the spaces after.
 UBOOL ParseCommand(const TCHAR** Stream, const TCHAR* Match);
 // 0x00035754. the next line of Stream into Result; unless Exact, // starts a comment and | ends the line.

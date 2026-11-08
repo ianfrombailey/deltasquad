@@ -2592,3 +2592,34 @@ INT AActor::AddMyMarker(AActor* S)
     }
     return NavPts.Num();
 }
+
+// at 0x0047e770 on the xbox
+FPathBuilder GPathBuilder;
+
+AScout* FPathBuilder::getScout()
+{
+    if (!Scout)
+    {
+        if (!Level)
+            return NULL;
+        for (INT i = 0; i < Level->Actors.Num(); i++)
+        {
+            Scout = Cast<AScout>(Level->Actors[i]);
+            if (Scout)
+                break;
+        }
+        if (!Scout)
+        {
+            UClass* ScoutClass = (UClass*)UObject::StaticFindObjectChecked(UClass::StaticClass(), ANY_PACKAGE, TEXT("Scout"));
+            Scout = Cast<AScout>(Level->SpawnActor(ScoutClass));
+            UClass* ControllerClass = (UClass*)UObject::StaticFindObjectChecked(UClass::StaticClass(), ANY_PACKAGE, TEXT("AIController"));
+            Scout->Controller = (AController*)Level->SpawnActor(ControllerClass);
+        }
+    }
+    Scout->SetCollision(1, 1, 1);
+    Scout->bCollideWorld = 1;
+    Scout->SetZone(1, 1);
+    Scout->CurrentPhysicsVolume = Scout->Level->GetDefaultPhysicsVolume();
+    Scout->SetVolumes();
+    return Scout;
+}

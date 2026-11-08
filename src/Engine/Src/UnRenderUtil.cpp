@@ -1,11 +1,29 @@
 #include "EngineClasses.h"
+#include "UnEngineGlobals.h"
 #include "UnRenderUtil.h"
 
+#include <cmath>
 #include <cstring>
 
 UBOOL GSwapRedBlue = 0;
 
 FCanvasUtil::FCanvasUtil(FLOAT Width, FLOAT Height, FRenderInterface* InRI)
+{
+    SetupCanvas(Width, Height, InRI);
+}
+
+FCanvasUtil::FCanvasUtil(FBaseTexture* RenderTarget, FRenderInterface* InRI)
+{
+    SetupCanvas(static_cast<FLOAT>(RenderTarget->GetWidth()), static_cast<FLOAT>(RenderTarget->GetHeight()), InRI);
+}
+
+FCanvasUtil::~FCanvasUtil()
+{
+    Flush();
+}
+
+// 0x00155ee1. points the canvas at a render interface and a target size, and clears the batch state.
+void FCanvasUtil::SetupCanvas(FLOAT Width, FLOAT Height, FRenderInterface* InRI)
 {
     RI = InRI;
     // canvas pixels to clip space, with pixel centres on texel centres
@@ -13,25 +31,21 @@ FCanvasUtil::FCanvasUtil(FLOAT Width, FLOAT Height, FRenderInterface* InRI)
         * FScaleMatrix(FVector(2.f / Width, -2.f / Height, 1.f));
     ScreenToCanvas = CanvasToScreen.Inverse();
     CacheId = MakeCacheId(RRT_VertexStream);
-    UnknownB4 = 1.f / 800.f;
+    InvIconCanvasWidth = 1.f / 800.f;
     Material = NULL;
     NumPrimitives = 0;
-    UnknownB8 = 1.f / 600.f;
+    InvIconCanvasHeight = 1.f / 600.f;
     bCurvedSurface = 0;
     PrimitiveType = PT_LineList;
     bCubemap = 0;
-    UnknownBC = 1.f;
-    UnknownC0 = -1;
+    IconZ = 1.f;
+    IconColor = FColor(255, 255, 255, 255);
 }
 
-FCanvasUtil::FCanvasUtil(FBaseTexture* RenderTarget, FRenderInterface* InRI)
-    : FCanvasUtil(static_cast<FLOAT>(RenderTarget->GetWidth()), static_cast<FLOAT>(RenderTarget->GetHeight()), InRI)
+// 0x00156658
+void FCanvasUtil::SetupCanvas(FBaseTexture* RenderTarget, FRenderInterface* InRI)
 {
-}
-
-FCanvasUtil::~FCanvasUtil()
-{
-    Flush();
+    SetupCanvas(static_cast<FLOAT>(RenderTarget->GetWidth()), static_cast<FLOAT>(RenderTarget->GetHeight()), InRI);
 }
 
 // 0x00158af6. draws the batched primitives.
@@ -63,9 +77,7 @@ void FCanvasUtil::Flush()
         }
     }
     RI->SetUserStream(VS_FixedFunction, this);
-    FSphere LitSphere;
-    LitSphere.X = LitSphere.Y = LitSphere.Z = LitSphere.W = 0.f;
-    RI->EnableLighting(0, 1, 0, NULL, 0, LitSphere, 0);
+    RI->EnableLighting(0, 1, 0, NULL, 0, FSphere(FVector(0.f, 0.f, 0.f), 0.f), 0);
     RI->SetMaterial(Material, NULL, NULL, NULL);
     RI->SetIndexBuffer(NULL, 0);
     RI->SetCullMode(CM_None);
@@ -149,6 +161,168 @@ UBOOL FCanvasUtil::CheckIfCubemap(UMaterial* InMaterial)
     return IsOrModifies(InMaterial, UDynamicCubemap::StaticClass()) || IsOrModifies(InMaterial, UCubemap::StaticClass());
 }
 
+// a point turned about a unit axis through the origin. the xbox inlines the full axis-angle matrix, so the
+// component along the axis is scaled by (1 - cos) + cos.
+static FVector RotateAboutAxis(const FVector& P, const FVector& A, INT Angle)
+{
+    const FLOAT S = GMath.SinTab(Angle);
+    const FLOAT C = GMath.CosTab(Angle);
+    const FLOAT T = 1.f - C;
+    return FVector(
+        (T * A.X * A.X + C) * P.X + (T * A.X * A.Y - S * A.Z) * P.Y + (T * A.X * A.Z + S * A.Y) * P.Z,
+        (T * A.X * A.Y + S * A.Z) * P.X + (T * A.Y * A.Y + C) * P.Y + (T * A.Y * A.Z - S * A.X) * P.Z,
+        (T * A.X * A.Z - S * A.Y) * P.X + (T * A.Y * A.Z + S * A.X) * P.Y + (T * A.Z * A.Z + C) * P.Z);
+}
+
+// adds a quad from four canvas positions, with texture coordinates in texels
+static void AddQuad(FCanvasUtil* Util, const FVector* P, FLOAT U1, FLOAT V1, FLOAT U2, FLOAT V2, UMaterial* InMaterial, FColor Color)
+{
+    const FColor C = RenderColor(Color);
+    DWORD Diffuse;
+    memcpy(&Diffuse, &C, sizeof(Diffuse));
+    Util->BeginPrimitive(PT_QuadList, InMaterial);
+    const INT First = Util->Vertices.Num();
+    Util->Vertices.AddZeroed(4);
+    INT USize = 1, VSize = 1;
+    if (InMaterial)
+    {
+        USize = InMaterial->MaterialUSize();
+        VSize = InMaterial->MaterialVSize();
+    }
+    const FLOAT InvU = 1.f / static_cast<FLOAT>(USize);
+    const FLOAT InvV = 1.f / static_cast<FLOAT>(VSize);
+    FCanvasVertex* V = &Util->Vertices[First];
+    V[0].Position = P[0];
+    V[0].Diffuse = Diffuse;
+    V[0].U = InvU * U1;
+    V[0].V = InvV * V1;
+    V[1].Position = P[1];
+    V[1].Diffuse = Diffuse;
+    V[1].U = InvU * U2;
+    V[1].V = InvV * V1;
+    V[2].Position = P[2];
+    V[2].Diffuse = Diffuse;
+    V[2].U = InvU * U2;
+    V[2].V = InvV * V2;
+    V[3].Position = P[3];
+    V[3].Diffuse = Diffuse;
+    V[3].U = InvU * U1;
+    V[3].V = InvV * V2;
+    Util->NumPrimitives++;
+}
+
+// 0x00159046. turns the tile in the screen plane.
+void FCanvasUtil::DrawRotatedTile(FLOAT Angle, FLOAT X1, FLOAT Y1, FLOAT X2, FLOAT Y2, FLOAT U1, FLOAT V1, FLOAT U2, FLOAT V2, FLOAT Z,
+    UMaterial* InMaterial, FColor Color)
+{
+    FLOAT Half = (Y2 - Y1) * 0.5f;
+    Y1 -= Half;
+    Y2 -= Half;
+    const FLOAT CenterY = (Y1 + Y2) * 0.5f;
+    Y1 -= CenterY;
+    Y2 -= CenterY;
+    Half = (X2 - X1) * 0.5f;
+    X2 -= Half;
+    X1 -= Half;
+    const FLOAT CenterX = (X1 + X2) * 0.5f;
+    X1 -= CenterX;
+    X2 -= CenterX;
+    const FVector Axis(0.f, 0.f, 1.f);
+    const FVector Center(CenterX, CenterY, 0.f);
+    const INT IntAngle = static_cast<INT>(Angle);
+    const FVector P[4] = {
+        RotateAboutAxis(FVector(X1, Y1, Z), Axis, IntAngle) + Center,
+        RotateAboutAxis(FVector(X2, Y1, Z), Axis, IntAngle) + Center,
+        RotateAboutAxis(FVector(X2, Y2, Z), Axis, IntAngle) + Center,
+        RotateAboutAxis(FVector(X1, Y2, Z), Axis, IntAngle) + Center,
+    };
+    AddQuad(this, P, U1, V1, U2, V2, InMaterial, Color);
+}
+
+// 0x001596b7. turns the tile about the screen normal, then the horizontal axis, then the vertical axis, and drops
+// the depth the turns give it.
+void FCanvasUtil::DrawRotatedTile(FLOAT RotZ, FLOAT RotX, FLOAT RotY, FLOAT X1, FLOAT Y1, FLOAT X2, FLOAT Y2, FLOAT U1, FLOAT V1,
+    FLOAT U2, FLOAT V2, FLOAT Z, UMaterial* InMaterial, FColor Color)
+{
+    const FLOAT HalfX = (X2 - X1) * 0.5f;
+    const FLOAT HalfY = (Y2 - Y1) * 0.5f;
+    X2 -= HalfX;
+    X1 -= HalfX;
+    Y1 -= HalfY;
+    Y2 -= HalfY;
+    const FLOAT CenterX = (X1 + X2) * 0.5f;
+    const FLOAT CenterY = (Y1 + Y2) * 0.5f;
+    X1 -= CenterX;
+    X2 -= CenterX;
+    Y1 -= CenterY;
+    Y2 -= CenterY;
+    FVector P[4] = { FVector(X1, Y1, 0.f), FVector(X2, Y1, 0.f), FVector(X2, Y2, 0.f), FVector(X1, Y2, 0.f) };
+    if (RotZ != 0.f)
+        for (INT i = 0; i < 4; i++)
+            P[i] = RotateAboutAxis(P[i], FVector(0.f, 0.f, 1.f), static_cast<INT>(RotZ));
+    if (RotX != 0.f)
+        for (INT i = 0; i < 4; i++)
+            P[i] = RotateAboutAxis(P[i], FVector(1.f, 0.f, 0.f), static_cast<INT>(RotX));
+    if (RotY != 0.f)
+        for (INT i = 0; i < 4; i++)
+            P[i] = RotateAboutAxis(P[i], FVector(0.f, 1.f, 0.f), static_cast<INT>(RotY));
+    for (INT i = 0; i < 4; i++)
+    {
+        P[i].X += CenterX;
+        P[i].Y += CenterY;
+        P[i].Z = Z;
+    }
+    AddQuad(this, P, U1, V1, U2, V2, InMaterial, Color);
+}
+
+// 0x0015b585
+void FCanvasUtil::DrawCubeCross(FLOAT X, FLOAT Y, FLOAT Z, FLOAT XL, FLOAT YL, UMaterial* InMaterial, FColor Color)
+{
+    // face column and row on the cross, and the signs of the cube direction, for each vertex of two triangles a face
+    static const struct
+    {
+        BYTE Col, Row;
+        SBYTE DX, DY, DZ;
+    } Cross[36] = {
+        // left
+        { 0, 1, -1, 1, -1 }, { 1, 1, -1, 1, 1 }, { 0, 2, -1, -1, -1 },
+        { 0, 2, -1, -1, -1 }, { 1, 1, -1, 1, 1 }, { 1, 2, -1, -1, 1 },
+        // top
+        { 1, 0, -1, 1, -1 }, { 2, 0, 1, 1, -1 }, { 1, 1, -1, 1, 1 },
+        { 1, 1, -1, 1, 1 }, { 2, 0, 1, 1, -1 }, { 2, 1, 1, 1, 1 },
+        // front
+        { 1, 1, -1, 1, 1 }, { 2, 1, 1, 1, 1 }, { 1, 2, -1, -1, 1 },
+        { 1, 2, -1, -1, 1 }, { 2, 1, 1, 1, 1 }, { 2, 2, 1, -1, 1 },
+        // bottom
+        { 1, 2, -1, -1, 1 }, { 2, 2, 1, -1, 1 }, { 1, 3, -1, -1, -1 },
+        { 1, 3, -1, -1, -1 }, { 2, 2, 1, -1, 1 }, { 2, 3, 1, -1, -1 },
+        // right
+        { 2, 1, 1, 1, 1 }, { 3, 1, 1, 1, -1 }, { 2, 2, 1, -1, 1 },
+        { 2, 2, 1, -1, 1 }, { 3, 1, 1, 1, -1 }, { 3, 2, 1, -1, -1 },
+        // back
+        { 3, 1, 1, 1, -1 }, { 4, 1, -1, 1, -1 }, { 3, 2, 1, -1, -1 },
+        { 3, 2, 1, -1, -1 }, { 4, 1, -1, 1, -1 }, { 4, 2, -1, -1, -1 },
+    };
+    BeginPrimitive(PT_TriangleList, InMaterial);
+    // square faces, as big as fit four across and three down
+    FLOAT Size = XL * 0.25f;
+    const FLOAT Third = YL * (1.f / 3.f);
+    if (!(Third > Size))
+        Size = Third;
+    // the xbox takes rsqrt with one newton step
+    const FLOAT D = appInvSqrt(3.f);
+    const FColor White(255, 255, 255, 255);
+    for (INT i = 0; i < 36; i++)
+    {
+        FCanvasCubeVertex V;
+        V.Position = FVector(Size * Cross[i].Col + X, Size * Cross[i].Row + Y, Z);
+        V.Direction = FVector(D * Cross[i].DX, D * Cross[i].DY, D * Cross[i].DZ);
+        memcpy(&V.Diffuse, &White, sizeof(V.Diffuse));
+        CubeVertices.AddItem(V);
+    }
+    NumPrimitives += 12;
+}
+
 // 0x00155e44
 INT FCanvasUtil::GetStride()
 {
@@ -198,4 +372,491 @@ void FCanvasUtil::GetStreamData(void* Dest)
 void FCanvasUtil::GetRawStreamData(void** Dest, INT FirstVertex)
 {
     *Dest = reinterpret_cast<BYTE*>(Vertices.GetData()) + FirstVertex * sizeof(FCanvasVertex);
+}
+
+// the blend of a one texel white texture that untextured lines draw with. each caller keeps its own set.
+static UFinalBlend* WhiteBlend(FSolidColorTexture& Texture, UProxyBitmapMaterial*& Proxy, UFinalBlend*& Blend)
+{
+    if (!Proxy)
+    {
+        Proxy = static_cast<UProxyBitmapMaterial*>(UObject::StaticConstructObject(UProxyBitmapMaterial::StaticClass()));
+        GGlobalTempObjects->AddGlobalObject(reinterpret_cast<UObject**>(&Proxy));
+        Proxy->SetTextureInterface(&Texture);
+    }
+    if (!Blend)
+    {
+        Blend = static_cast<UFinalBlend*>(UObject::StaticConstructObject(UFinalBlend::StaticClass()));
+        GGlobalTempObjects->AddGlobalObject(reinterpret_cast<UObject**>(&Blend));
+        Blend->Material = Proxy;
+    }
+    return Blend;
+}
+
+static void AddCanvasVertex(TArray<FCanvasVertex>& Vertices, FLOAT X, FLOAT Y, FLOAT Z, DWORD Diffuse, FLOAT U, FLOAT V)
+{
+    FCanvasVertex Vert;
+    Vert.Position = FVector(X, Y, Z);
+    Vert.Diffuse = Diffuse;
+    Vert.U = U;
+    Vert.V = V;
+    Vertices.AddItem(Vert);
+}
+
+static DWORD DiffuseOf(FColor C)
+{
+    DWORD Diffuse;
+    memcpy(&Diffuse, &C, sizeof(Diffuse));
+    return Diffuse;
+}
+
+INT FLineVertexStream::GetComponents(FVertexComponent* Components)
+{
+    Components[0].Type = CT_Float3;
+    Components[0].Function = FVF_Position;
+    Components[1].Type = CT_Color;
+    Components[1].Function = FVF_Diffuse;
+    return 2;
+}
+
+void FLineVertexStream::GetStreamData(void* Dest)
+{
+    memcpy(Dest, Vertices.GetData(), Vertices.Num() * sizeof(FLineVertex));
+}
+
+FLineBatcher::FLineBatcher(FRenderInterface* InRI, UBOOL InZTest)
+{
+    RI = InRI;
+    ZTest = InZTest;
+    CacheId = MakeCacheId(RRT_VertexStream);
+}
+
+FLineBatcher::~FLineBatcher()
+{
+    Flush(0);
+}
+
+// 0x0015cc09. draws the lines untextured and unlit. PolyFlags is not used.
+void FLineBatcher::Flush(DWORD PolyFlags)
+{
+    if (!Vertices.Num())
+        return;
+    const INT First = RI->SetDynamicStream(VS_FixedFunction, this);
+    static FSolidColorTexture WhiteTexture(FColor(255, 255, 255, 255)); // 0x0049f8d4
+    static UProxyBitmapMaterial* WhiteMaterial = NULL;                  // 0x0049f8d0
+    static UFinalBlend* LineBlend = NULL;                               // 0x0049f8cc
+    WhiteBlend(WhiteTexture, WhiteMaterial, LineBlend);
+    LineBlend->ZTest = ZTest;
+    RI->EnableLighting(0, 1, 0, NULL, 0, FSphere(FVector(0.f, 0.f, 0.f), 0.f), 0);
+    RI->SetMaterial(LineBlend);
+    RI->SetIndexBuffer(NULL, 0);
+    RI->DrawPrimitive(PT_LineList, First, Vertices.Num() / 2, 0, Vertices.Num() - 1);
+    Vertices.Empty(Vertices.Num());
+}
+
+// 0x00156f68
+void FLineBatcher::DrawLine(const FVector& P1, const FVector& P2, FColor Color)
+{
+    const FColor C = RenderColor(Color);
+    FLineVertex V;
+    memcpy(&V.Color, &C, sizeof(V.Color));
+    V.Position = P1;
+    Vertices.AddItem(V);
+    V.Position = P2;
+    Vertices.AddItem(V);
+}
+
+// 0x00156ffc. the colour is converted for the renderer here and again by DrawLine.
+void FLineBatcher::DrawBox(const FBox& Box, FColor Color)
+{
+    const FColor C = RenderColor(Color);
+    const FVector B[2] = { Box.Min, Box.Max };
+    for (INT i = 0; i < 2; i++)
+    {
+        for (INT j = 0; j < 2; j++)
+        {
+            DrawLine(FVector(B[i].X, B[j].Y, B[0].Z), FVector(B[i].X, B[j].Y, B[1].Z), C);
+            DrawLine(FVector(B[0].X, B[i].Y, B[j].Z), FVector(B[1].X, B[i].Y, B[j].Z), C);
+            DrawLine(FVector(B[j].X, B[0].Y, B[i].Z), FVector(B[j].X, B[1].Y, B[i].Z), C);
+        }
+    }
+}
+
+// 0x0015592c. about how many pixels across a 640 wide screen one world unit at P covers.
+static FLOAT ProjectedScale(FRenderInterface* RI, const FVector& P)
+{
+    const FMatrix M = RI->GetTransform(TT_WorldToCamera) * RI->GetTransform(TT_CameraToScreen);
+    const FLOAT W = ((M.M[2][3] * P.Z + M.M[1][3] * P.Y) + M.M[0][3] * P.X) + M.M[3][3];
+    // the xbox takes each square root as x * rsqrt(x) with one newton step
+    const FLOAT XScale = appSqrt((M.M[0][1] * M.M[0][1] + M.M[0][2] * M.M[0][2]) + M.M[0][0] * M.M[0][0]);
+    const FLOAT YScale = appSqrt((M.M[1][1] * M.M[1][1] + M.M[1][2] * M.M[1][2]) + M.M[1][0] * M.M[1][0]);
+    return (YScale + XScale) * 0.5f / W * 640.f;
+}
+
+// 0x00157124. a negative NumSides picks 6 to 64 sides from the circle's size on screen.
+void FLineBatcher::DrawCircle(const FVector& Base, const FVector& Normal, FColor Color, FLOAT Radius, INT NumSides)
+{
+    FVector X(0.f - Normal.Y, Normal.X, 0.f);
+    if (X.X == 0.f && X.Y == 0.f)
+        X = FVector(0.f, 0.f - Normal.Z, Normal.Y);
+    // the xbox normalises with rsqrt and one newton step
+    const FLOAT XSizeSquared = (X.Z * X.Z + X.Y * X.Y) + X.X * X.X;
+    if (XSizeSquared != 0.f)
+        X = X * appInvSqrt(XSizeSquared);
+    FVector Y = Normal ^ X;
+    const FLOAT YSizeSquared = (Y.Z * Y.Z + Y.Y * Y.Y) + Y.X * Y.X;
+    if (YSizeSquared != 0.f)
+        Y = Y * appInvSqrt(YSizeSquared);
+    const FColor C = RenderColor(Color);
+    if (NumSides < 0)
+        NumSides = Clamp(appRound(ProjectedScale(RI, Base) * Radius * 0.628f), 6, 64);
+    const FLOAT AngleStep = 6.2831855f / static_cast<FLOAT>(NumSides);
+    FVector Last(Base.X + X.X * Radius, Base.Y + X.Y * Radius, Base.Z + X.Z * Radius);
+    for (INT i = 1; i <= NumSides; i++)
+    {
+        // x87 sin and cos of the angle in extended precision
+        const FLOAT S = static_cast<FLOAT>(sin(static_cast<double>(i) * AngleStep));
+        const FLOAT Co = static_cast<FLOAT>(cos(static_cast<double>(i) * AngleStep));
+        const FVector P(Base.X + (Co * X.X + S * Y.X) * Radius, Base.Y + (X.Y * Co + Y.Y * S) * Radius,
+            Base.Z + (X.Z * Co + Y.Z * S) * Radius);
+        DrawLine(Last, P, C);
+        Last = P;
+    }
+}
+
+// 0x0015749f. a circle facing the camera.
+void FLineBatcher::DrawSphere(const FVector& Base, FColor Color, FLOAT Radius, INT NumSides)
+{
+    const FMatrix M = RI->GetTransform(TT_WorldToCamera) * RI->GetTransform(TT_CameraToScreen);
+    const FLOAT X = M.M[0][0] * Base.X + M.M[2][0] * Base.Z + M.M[1][0] * Base.Y + M.M[3][0];
+    const FLOAT Y = M.M[0][1] * Base.X + M.M[2][1] * Base.Z + M.M[1][1] * Base.Y + M.M[3][1];
+    const FLOAT W = M.M[0][3] * Base.X + M.M[2][3] * Base.Z + M.M[1][3] * Base.Y + M.M[3][3];
+    // how the screen position changes along each world axis
+    const FVector DX(M.M[0][0] * W - M.M[0][3] * X, M.M[1][0] * W - M.M[1][3] * X, M.M[2][0] * W - M.M[2][3] * X);
+    const FVector DY(M.M[0][1] * W - M.M[0][3] * Y, M.M[1][1] * W - M.M[1][3] * Y, M.M[2][1] * W - M.M[2][3] * Y);
+    DrawCircle(Base, DX ^ DY, Color, Radius, NumSides);
+}
+
+// 0x001579ef. Base is the tip and the rim is Height along Dir; four lines join the tip to the rim.
+void FLineBatcher::DrawCone(const FVector& Base, const FVector& Dir, FColor Color, FLOAT Radius, FLOAT Height, INT NumSides)
+{
+    if (Radius == 0.f || Height == 0.f)
+        return;
+    // the xbox normalises with rsqrt and one newton step
+    FVector D = Dir;
+    FLOAT SizeSquared = (D.Z * D.Z + D.Y * D.Y) + D.X * D.X;
+    if (SizeSquared != 0.f)
+        D = D * appInvSqrt(SizeSquared);
+    DrawCircle(FVector(Base.X + D.X * Height, Base.Y + D.Y * Height, Base.Z + D.Z * Height), D, Color, Radius, NumSides);
+    const FColor C = RenderColor(Color);
+    FVector X(0.f - D.Y, D.X, 0.f);
+    if (X.X == 0.f && D.X == 0.f)
+        X = FVector(0.f, 0.f - D.Z, D.Y);
+    SizeSquared = (X.Z * X.Z + X.Y * X.Y) + X.X * X.X;
+    if (SizeSquared != 0.f)
+        X = X * appInvSqrt(SizeSquared);
+    X = X * Radius;
+    FVector Y = D ^ X;
+    SizeSquared = (Y.Z * Y.Z + Y.Y * Y.Y) + Y.X * Y.X;
+    if (SizeSquared != 0.f)
+        Y = Y * appInvSqrt(SizeSquared);
+    Y = Y * Radius;
+    SizeSquared = (D.Z * D.Z + D.Y * D.Y) + D.X * D.X;
+    if (SizeSquared != 0.f)
+        D = D * appInvSqrt(SizeSquared);
+    D = D * Height;
+    FVector Last(Base.X + X.X, Base.Y + X.Y, Base.Z + X.Z);
+    for (INT i = 0; i < 32; i++)
+    {
+        // x87 sin and cos in extended precision
+        const double Angle = static_cast<double>(i + 1) * 0.19634955f;
+        const double S = sin(Angle);
+        const FLOAT Co = static_cast<FLOAT>(cos(Angle));
+        const FVector P((Base.X + Co * X.X) + static_cast<FLOAT>(Y.X * S), (Base.Y + X.Y * Co) + static_cast<FLOAT>(Y.Y * S),
+            (Base.Z + X.Z * Co) + static_cast<FLOAT>(Y.Z * S));
+        if (i == 0 || i == 8 || i == 16 || i == 24)
+            DrawLine(Base, FVector(Last.X + D.X, Last.Y + D.Y, Last.Z + D.Z), C);
+        Last = P;
+    }
+}
+
+// 0x00157f30. 48 units long with a 16 unit head, both times the draw scale.
+void FLineBatcher::DrawDirectionalArrow(const FVector& InLocation, const FRotator& InRotation, FColor InColor, FLOAT InDrawScale)
+{
+    const FColor C = RenderColor(InColor);
+    const FCoords Coords = GMath.UnitCoords / InRotation;
+    const FLOAT HeadSize = InDrawScale * 16.f;
+    const FLOAT Length = InDrawScale * 48.f;
+    const FVector Tip = InLocation + Coords.XAxis * Length;
+    DrawLine(Tip, InLocation, C);
+    const FVector Back = InLocation + Coords.XAxis * HeadSize;
+    DrawLine(Tip, Back + Coords.YAxis * HeadSize, C);
+    DrawLine(Tip, Back - Coords.YAxis * HeadSize, C);
+    DrawLine(Tip, Back + Coords.ZAxis * HeadSize, C);
+    DrawLine(Tip, Back - Coords.ZAxis * HeadSize, C);
+}
+
+// 0x00158e91
+void FCanvasUtil::DrawTile_TriHack(FLOAT X1, FLOAT Y1, FLOAT X2, FLOAT Y2, FLOAT U1, FLOAT V1, FLOAT U2, FLOAT V2, FLOAT Z,
+    UMaterial* InMaterial, FColor Color)
+{
+    const DWORD Diffuse = DiffuseOf(RenderColor(Color));
+    BeginPrimitive(PT_TriangleList, InMaterial);
+    INT USize = 1, VSize = 1;
+    if (InMaterial)
+    {
+        USize = InMaterial->MaterialUSize();
+        VSize = InMaterial->MaterialVSize();
+    }
+    const FLOAT InvU = 1.f / static_cast<FLOAT>(USize);
+    const FLOAT InvV = 1.f / static_cast<FLOAT>(VSize);
+    AddCanvasVertex(Vertices, X1, Y1, Z, Diffuse, InvU * U1, InvV * V1);
+    AddCanvasVertex(Vertices, X2, Y1, Z, Diffuse, InvU * U2, InvV * V1);
+    AddCanvasVertex(Vertices, X2, Y2, Z, Diffuse, InvU * U2, InvV * V2);
+    NumPrimitives++;
+}
+
+// a font character's index, with an ampersand taking the next character underlined
+static INT StringCharIndex(UFont* Font, const TCHAR* Text, INT i, UBOOL bUnderline, UBOOL& bNextUnderline, UBOOL& bEnd)
+{
+    bNextUnderline = 0;
+    bEnd = 0;
+    INT Index = Font->RemapChar(Text[i]);
+    if (bUnderline)
+        Index = Font->RemapChar('_');
+    Index &= 0xff;
+    if (Text[i] == '&')
+    {
+        const TCHAR Next = Text[i + 1];
+        if (!Next)
+        {
+            bEnd = 1;
+            return Index;
+        }
+        if (Next != '&')
+        {
+            bNextUnderline = 1;
+            Index = Font->RemapChar(Next) & 0xff;
+        }
+    }
+    return Index;
+}
+
+// 0x0015a471. returns where the text ended across, from X. with bCenter the text is centred on (X, Y). the colour is
+// converted for the renderer here and again by DrawTile.
+INT FCanvasUtil::DrawString(INT X, INT Y, const TCHAR* Text, UFont* Font, FColor Color, FLOAT ScaleX, FLOAT ScaleY, bool bCenter)
+{
+    INT XOffset = 0;
+    INT YOffset = 0;
+    UBOOL bUnderline = 0;
+    if (bCenter)
+    {
+        INT Width = 0, Height = 0;
+        for (INT i = 0; Text[i]; i++)
+        {
+            UBOOL bNextUnderline, bEnd;
+            const INT Index = StringCharIndex(Font, Text, i, bUnderline, bNextUnderline, bEnd);
+            if (bEnd)
+                break;
+            if (Index >= Font->Characters.Num())
+                continue;
+            const FFontCharacter& Char = Font->Characters[Index];
+            if (Char.TextureIndex >= Font->Textures.Num() || !Font->Textures[Char.TextureIndex])
+                continue;
+            INT W = static_cast<INT>(static_cast<FLOAT>(Char.USize) * ScaleX);
+            const INT H = static_cast<INT>(static_cast<FLOAT>(Char.VSize) * ScaleY);
+            if (bUnderline && W >= 0)
+                W = 0;
+            Width += W;
+            bUnderline = bNextUnderline;
+            if (Height < H)
+                Height = H;
+        }
+        XOffset = Width / -2;
+        YOffset = Height / -2;
+    }
+    const FColor C = RenderColor(Color);
+    bUnderline = 0;
+    INT UnderlineWidth = 0;
+    for (INT i = 0; Text[i]; i++)
+    {
+        UBOOL bNextUnderline, bEnd;
+        const INT Index = StringCharIndex(Font, Text, i, bUnderline, bNextUnderline, bEnd);
+        if (bEnd)
+            return XOffset;
+        if (Index >= Font->Characters.Num())
+            continue;
+        const FFontCharacter& Char = Font->Characters[Index];
+        if (Char.TextureIndex >= Font->Textures.Num())
+            continue;
+        UTexture* Tex = Font->Textures[Char.TextureIndex];
+        if (!Tex)
+            continue;
+        const INT Scaled = static_cast<INT>(static_cast<FLOAT>(Char.USize) * ScaleX);
+        INT W = (bUnderline && Scaled >= UnderlineWidth) ? UnderlineWidth : Scaled;
+        DrawTile(static_cast<FLOAT>(X + XOffset), static_cast<FLOAT>(YOffset + Y), static_cast<FLOAT>(X + XOffset + W),
+            static_cast<FLOAT>(static_cast<INT>(static_cast<FLOAT>(Char.VSize) * ScaleY) + YOffset + Y), static_cast<FLOAT>(Char.StartU),
+            static_cast<FLOAT>(Char.StartV), static_cast<FLOAT>(W) / ScaleX + static_cast<FLOAT>(Char.StartU),
+            static_cast<FLOAT>(Char.VSize + Char.StartV), 0.f, Tex, C);
+        if (bUnderline)
+            W = UnderlineWidth;
+        bUnderline = bNextUnderline;
+        if (bNextUnderline)
+            UnderlineWidth = Scaled;
+        else
+            XOffset += W;
+    }
+    return XOffset;
+}
+
+// 0x0015ce6d. an untextured line in canvas pixels.
+void FCanvasUtil::DrawLine(FLOAT X1, FLOAT Y1, FLOAT X2, FLOAT Y2, FColor Color)
+{
+    const DWORD Diffuse = DiffuseOf(RenderColor(Color));
+    static FSolidColorTexture WhiteTexture(FColor(255, 255, 255, 255)); // 0x0049f8f4
+    static UProxyBitmapMaterial* WhiteMaterial = NULL;                  // 0x0049f8f0
+    static UFinalBlend* LineBlend = NULL;                               // 0x0049f8ec
+    BeginPrimitive(PT_LineList, WhiteBlend(WhiteTexture, WhiteMaterial, LineBlend));
+    AddCanvasVertex(Vertices, X1, Y1, 0.f, Diffuse, 0.f, 0.f);
+    AddCanvasVertex(Vertices, X2, Y2, 0.f, Diffuse, 0.f, 0.f);
+    NumPrimitives++;
+}
+
+// 0x0015d025. the outline of a rectangle.
+void FCanvasUtil::DrawPoint(FLOAT X1, FLOAT Y1, FLOAT X2, FLOAT Y2, FLOAT Z, FColor Color)
+{
+    const DWORD Diffuse = DiffuseOf(RenderColor(Color));
+    static FSolidColorTexture WhiteTexture(FColor(255, 255, 255, 255)); // 0x0049f914
+    static UProxyBitmapMaterial* WhiteMaterial = NULL;                  // 0x0049f910
+    static UFinalBlend* PointBlend = NULL;                              // 0x0049f90c
+    BeginPrimitive(PT_LineList, WhiteBlend(WhiteTexture, WhiteMaterial, PointBlend));
+    AddCanvasVertex(Vertices, X1, Y1, Z, Diffuse, 0.f, 0.f);
+    AddCanvasVertex(Vertices, X2, Y1, Z, Diffuse, 0.f, 0.f);
+    AddCanvasVertex(Vertices, X2, Y1, Z, Diffuse, 0.f, 0.f);
+    AddCanvasVertex(Vertices, X2, Y2, Z, Diffuse, 0.f, 0.f);
+    AddCanvasVertex(Vertices, X2, Y2, Z, Diffuse, 0.f, 0.f);
+    AddCanvasVertex(Vertices, X1, Y2, Z, Diffuse, 0.f, 0.f);
+    AddCanvasVertex(Vertices, X1, Y2, Z, Diffuse, 0.f, 0.f);
+    AddCanvasVertex(Vertices, X1, Y1, Z, Diffuse, 0.f, 0.f);
+    NumPrimitives += 4;
+}
+
+// two triangles for an icon, in the icon colour as it is
+static void AddIconQuad(FCanvasUtil* Util, const FVector* P, FLOAT U1, FLOAT V1, FLOAT U2, FLOAT V2)
+{
+    const DWORD Diffuse = DiffuseOf(Util->IconColor);
+    AddCanvasVertex(Util->Vertices, P[0].X, P[0].Y, P[0].Z, Diffuse, U1, V1);
+    AddCanvasVertex(Util->Vertices, P[1].X, P[1].Y, P[1].Z, Diffuse, U2, V1);
+    AddCanvasVertex(Util->Vertices, P[2].X, P[2].Y, P[2].Z, Diffuse, U2, V2);
+    AddCanvasVertex(Util->Vertices, P[0].X, P[0].Y, P[0].Z, Diffuse, U1, V1);
+    AddCanvasVertex(Util->Vertices, P[2].X, P[2].Y, P[2].Z, Diffuse, U2, V2);
+    AddCanvasVertex(Util->Vertices, P[3].X, P[3].Y, P[3].Z, Diffuse, U1, V2);
+    Util->NumPrimitives += 2;
+}
+
+static FLOAT IconUSize(UMaterial* M)
+{
+    return static_cast<FLOAT>(M ? M->MaterialUSize() : 1);
+}
+
+static FLOAT IconVSize(UMaterial* M)
+{
+    return static_cast<FLOAT>(M ? M->MaterialVSize() : 1);
+}
+
+// 0x0015a75e
+void FCanvasUtil::DrawIcon(UMaterial* InMaterial, FLOAT X, FLOAT Y, FLOAT XL, FLOAT YL, FLOAT U1, FLOAT V1, FLOAT U2, FLOAT V2)
+{
+    BeginPrimitive(PT_TriangleList, InMaterial);
+    if (XL == 0.f)
+        XL = IconUSize(InMaterial);
+    if (YL == 0.f)
+        YL = IconVSize(InMaterial);
+    const FLOAT X1 = InvIconCanvasWidth * X;
+    const FLOAT X2 = InvIconCanvasWidth * XL + X1;
+    const FLOAT Y1 = InvIconCanvasHeight * Y;
+    const FLOAT Y2 = InvIconCanvasHeight * YL + Y1;
+    const FVector P[4] = { FVector(X1, Y1, IconZ), FVector(X2, Y1, IconZ), FVector(X2, Y2, IconZ), FVector(X1, Y2, IconZ) };
+    AddIconQuad(this, P, U1, V1, U2, V2);
+}
+
+// 0x0015aa33. centred on (X, Y).
+void FCanvasUtil::DrawIconCenter(UMaterial* InMaterial, FLOAT X, FLOAT Y, FLOAT XL, FLOAT YL, FLOAT U1, FLOAT V1, FLOAT U2, FLOAT V2)
+{
+    BeginPrimitive(PT_TriangleList, InMaterial);
+    if (XL == 0.f)
+        XL = IconUSize(InMaterial);
+    if (YL == 0.f)
+        YL = IconVSize(InMaterial);
+    const FLOAT X1 = (X - XL * 0.5f) * InvIconCanvasWidth;
+    const FLOAT X2 = XL * InvIconCanvasWidth + X1;
+    const FLOAT Y1 = (Y - YL * 0.5f) * InvIconCanvasHeight;
+    const FLOAT Y2 = InvIconCanvasHeight * YL + Y1;
+    const FVector P[4] = { FVector(X1, Y1, IconZ), FVector(X2, Y1, IconZ), FVector(X2, Y2, IconZ), FVector(X1, Y2, IconZ) };
+    AddIconQuad(this, P, U1, V1, U2, V2);
+}
+
+// 0x0015ad2a. centred on (X, Y), scaled about its centre, then turned in the screen plane.
+void FCanvasUtil::DrawRotatedIcon(FLOAT Angle, UMaterial* InMaterial, FLOAT X, FLOAT Y, FLOAT XL, FLOAT YL, FLOAT U1, FLOAT V1, FLOAT U2,
+    FLOAT V2, FLOAT ScaleX, FLOAT ScaleY)
+{
+    BeginPrimitive(PT_TriangleList, InMaterial);
+    if (XL == 0.f)
+        XL = IconUSize(InMaterial);
+    if (YL == 0.f)
+        YL = IconVSize(InMaterial);
+    FLOAT X1 = InvIconCanvasWidth * X;
+    FLOAT Y1 = InvIconCanvasHeight * Y;
+    FLOAT Y2 = InvIconCanvasHeight * YL + Y1;
+    FLOAT X2 = InvIconCanvasWidth * XL + X1;
+    const FLOAT HalfY = (Y2 - Y1) * 0.5f;
+    const FLOAT HalfX = (X2 - X1) * 0.5f;
+    Y1 -= HalfY;
+    Y2 -= HalfY;
+    X1 -= HalfX;
+    X2 -= HalfX;
+    const FLOAT CenterY = (Y2 + Y1) * 0.5f;
+    const FLOAT CenterX = (X2 + X1) * 0.5f;
+    if (ScaleX != 1.f)
+    {
+        X1 = (X1 - CenterX) * ScaleX + CenterX;
+        X2 = (X2 - CenterX) * ScaleX + CenterX;
+    }
+    if (ScaleY != 1.f)
+    {
+        Y1 = (Y1 - CenterY) * ScaleY + CenterY;
+        Y2 = (Y2 - CenterY) * ScaleY + CenterY;
+    }
+    FVector P[4] = { FVector(X1, Y1, IconZ), FVector(X2, Y1, IconZ), FVector(X2, Y2, IconZ), FVector(X1, Y2, IconZ) };
+    if (Angle != 0.f)
+    {
+        const FVector Axis(0.f, 0.f, 1.f);
+        const FVector Center(CenterX, CenterY, 0.f);
+        for (INT i = 0; i < 4; i++)
+            P[i] = RotateAboutAxis(FVector(P[i].X - CenterX, P[i].Y - CenterY, IconZ), Axis, static_cast<INT>(Angle)) + Center;
+    }
+    AddIconQuad(this, P, U1, V1, U2, V2);
+}
+
+// 0x001568be. corners 0 to 3 are one end and 4 to 7 the other.
+void FFrustumLineStream::SetCorners(const FVector* Corners)
+{
+    static const BYTE Lines[48] = {
+        0, 1, 0, 4, 1, 4, 4, 5, 1, 2, 1, 5, 2, 5, 5, 6, 2, 3, 2, 6, 3, 6, 6, 7, 3, 0, 3, 7, 0, 7, 7, 4,
+        0, 6, 1, 7, 2, 4, 3, 5, 0, 2, 1, 3, 4, 6, 5, 7,
+    };
+    NumVertices = 0;
+    for (INT i = 0; i < 48; i++)
+    {
+        Vertices[NumVertices].Position = Corners[Lines[i]];
+        Vertices[NumVertices].Color = 0xff0000ff;
+        NumVertices++;
+    }
+}
+
+// 0x0015b527
+void FFrustumLineStream::Draw(const FVector* Corners)
+{
+    SetCorners(Corners);
+    const INT First = RI->SetDynamicStream(VS_FixedFunction, this);
+    RI->DrawPrimitive(PT_LineList, First, 24, 0, 47);
 }

@@ -4,3 +4,5 @@
     UBOOL ShouldTrace(AActor* SourceActor, DWORD TraceFlags) override;
     // 0x0011213e
     UBOOL Encompasses(FVector Point);
+    // xbox slot 0x1cc
+    UBOOL IsVolumeBrush() const override { return 1; }

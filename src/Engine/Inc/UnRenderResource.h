@@ -115,6 +115,19 @@ public:
     virtual BYTE GetVClamp() = 0;
 };
 
+class UTexture;
+
+// a texture whose texels the renderer reads. the xbox order of these slots differs from the pc.
+class FTexture : public FBaseTexture
+{
+public:
+    FTexture* GetTextureInterface() override { return this; }
+    virtual void* GetRawTextureData(INT MipIndex) = 0;
+    virtual UBOOL GetTextureData(INT MipIndex, void* Dest, INT DestStride, BYTE DestFormat, UBOOL ColoredMips, UBOOL UnloadMip) = 0;
+    virtual void UnloadRawTextureData(INT MipIndex) = 0;
+    virtual UTexture* GetUTexture() = 0;
+};
+
 // a texture the renderer draws into
 class FRenderTarget : public FBaseTexture
 {
@@ -183,10 +196,21 @@ struct FUntransformedVertex
 };
 
 // 16-bit vertex indices
-class FRawIndexBuffer : public FRenderResource
+class FRawIndexBuffer : public FIndexBuffer
 {
 public:
     FRawIndexBuffer() { CacheId = MakeCacheId(RRT_IndexBuffer); Revision = 0; }
+
+    // FIndexBuffer interface
+    // 0x0015645e
+    INT GetSize() override { return Indices.Num() * sizeof(_WORD); }
+    // 0x0015646a
+    void GetContents(void* Data) override { memcpy(Data, Indices.GetData(), Indices.Num() * sizeof(_WORD)); }
+    INT GetIndexSize() override { return sizeof(_WORD); }
+
+    // neither does anything on the xbox
+    virtual INT Stripify() { return 0; }
+    virtual void CacheOptimize() {}
 
     // 0x00039b44
     friend FArchive& operator<<(FArchive& Ar, FRawIndexBuffer& B)

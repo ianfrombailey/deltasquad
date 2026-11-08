@@ -43,14 +43,17 @@ struct FListener
     DOUBLE DeltaTime;           // 0x14
     FVector Location;           // 0x1c
     FVector Velocity;           // 0x28
-    FCoords Coords;             // 0x34
-    FCoords Uncoords;           // 0x74
+    FMatrix CameraToWorld;      // 0x34
+    FMatrix WorldToCamera;      // 0x74
     FPointRegion Region;        // 0xb4
     UClass* EnvironmentClass;   // 0xc0, the zone's
     AZoneInfo* EnvironmentZone; // 0xc4
     UClass* PawnEnvironmentClass; // 0xc8
-    AActor* EnvironmentPawn;    // 0xcc
-    INT Unknownd0[3];           // 0xd0
+    AActor* EnvironmentPawn;    // 0xcc, the viewer pawn's physics volume
+    // the reverb in effect: the vision mode's, else the zone environment's
+    UI3DL2Listener* Effect;     // 0xd0
+    UI3DL2Listener* EffectXbox; // 0xd4
+    INT UnknownD8;              // 0xd8
 
     // 0x0007156a
     FListener();

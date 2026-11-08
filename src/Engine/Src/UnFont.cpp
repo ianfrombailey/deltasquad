@@ -63,7 +63,7 @@ void UFont::Serialize(FArchive& Ar)
         Ar << Characters << Textures;
     }
     if (Ar.Ver() >= 119)
-        Ar << Unknown4C;
+        Ar << Kerning;
 
     if (Ar.IsLoading() && !GLazyLoad)
     {

@@ -195,5 +195,66 @@
     static void UpdatePageUpDownAreas(FMenuScrollBar* ScrollBar);
     // 0x0023e758. destroys the actors the menu's MenuActor widgets spawned.
     void PostScriptDestroyed() override;
+    // where a sprite's texels go: the texture region, then the screen region (names invented)
+    struct FSpriteLayoutInfo
+    {
+        FLOAT U, V, UL, VL;
+        FLOAT X, Y, XL, YL;
+    };
+
+    // 0x0023dc72. sizes the menu to the canvas, draws each pass of widgets, then moves the mouse to a deferred focus.
+    void DrawMenu(UCanvas* Canvas, UBOOL bInFocus);
+    // 0x0023da6c. draws the widgets of pass Pass in Data; returns whether a later pass has any.
+    UBOOL DrawMenu(UCanvas* Canvas, UStruct* Struct, BYTE* Data, INT Pass);
+    // 0x0023d229. by the property's struct; returns whether it is a widget that draws.
+    UBOOL DrawMenuWidgetBase(UCanvas* Canvas, FMenuWidgetBase* Widget, UStructProperty* Prop);
+    // 0x0023ce15. by the widget struct's name.
+    UBOOL DrawMenuWidgetBase(UCanvas* Canvas, FMenuWidgetBase* Widget, EName Type);
+    // 0x0023a3a5
+    UBOOL ShouldDrawFocused(FMenuActiveWidget* Widget);
+    // 0x0023afa1. name invented. swaps in the FontMappings font closest to the canvas width, scaling to match.
+    void RemapFont(UFont*& Font, FLOAT& ScaleX, FLOAT& ScaleY);
+    // 0x0023b3af
+    INT GetWrappedTextHeight(UCanvas* Canvas, FMenuText* Text);
+    // 0x0023a6e8. Bounds grows to take in the sprite, in normalised coordinates.
+    void DrawMenuSprite(UCanvas* Canvas, FMenuSprite* Sprite, FRenderBounds& Bounds);
+    // 0x0023a8de
+    void DrawMenuSpriteScaled(UCanvas* Canvas, FMenuSprite* Sprite, FSpriteLayoutInfo& Info);
+    // 0x0023a9ca. the texture's corners stay their size and the edges and middle stretch.
+    void DrawMenuSpriteStretched(UCanvas* Canvas, FMenuSprite* Sprite, FSpriteLayoutInfo& Info);
+    // 0x0023ad87
+    void DrawMenuMovie(UCanvas* Canvas, FMenuMovie* Movie, FRenderBounds& Bounds);
+    // 0x0023a3fe. Bounds is not used.
+    void DrawMenuProgressBar(UCanvas* Canvas, FMenuProgressBar* ProgressBar, FRenderBounds& Bounds);
+    // 0x0023b04a
+    void DrawMenuButtonBackground(UCanvas* Canvas, FMenuButton* Button, FRenderBounds& Bounds, FLOAT OffsetX, FLOAT OffsetY);
+    // 0x0023b0dc
+    void DrawMenuBindingBoxBackground(UCanvas* Canvas, FMenuBindingBox* BindingBox, FRenderBounds& Bounds);
+    // 0x0023b148
+    void DrawMenuButtonSprite(UCanvas* Canvas, FMenuButtonSprite* ButtonSprite, FRenderBounds& Bounds);
+    // 0x0023b1be
+    void DrawMenuCheckBoxSprite(UCanvas* Canvas, FMenuCheckBoxSprite* CheckBox, FRenderBounds& Bounds);
+    // 0x0023b28f
+    void DrawMenuActor(UCanvas* Canvas, FMenuActor* MenuActor);
+    // 0x0023b876. a faint box over the area.
+    void DrawScrollArea(UCanvas* Canvas, FMenuScrollArea* ScrollArea);
+    // 0x0023be98. Text is the string to measure or draw; \t moves to the next tab stop.
+    void DrawMenuText(UCanvas* Canvas, FMenuText* MenuText, const TCHAR* Text, FRenderBounds& Bounds, UBOOL bDraw);
+    // 0x0023c228. spawns the layer's menu the first time.
+    void DrawMenuLayer(UCanvas* Canvas, FMenuLayer* Layer);
+    // 0x0023c486. text wider than MaxSizeX is cut down and given an ellipsis.
+    void DrawMenuText(UCanvas* Canvas, FMenuText* MenuText, FRenderBounds& Bounds);
+    // 0x0023c83a
+    void DrawMenuButtonText(UCanvas* Canvas, FMenuButtonText* ButtonText, FRenderBounds& Bounds);
+    // 0x0023c8d6
+    void DrawMenuEditBox(UCanvas* Canvas, FMenuEditBox* EditBox, FRenderBounds& Bounds);
+    // 0x0023cbe1
+    void DrawMenuButtonEnum(UCanvas* Canvas, FMenuButtonEnum* ButtonEnum, FRenderBounds& Bounds);
+    // 0x0023ccc1
+    void DrawMenuCheckBoxText(UCanvas* Canvas, FMenuCheckBoxText* CheckBox, FRenderBounds& Bounds);
+    // 0x0023cd92
+    void DrawMenuBindingBox(UCanvas* Canvas, FMenuBindingBox* BindingBox, FRenderBounds& Bounds);
+    // 0x0023d185. the items in view.
+    void DrawMenuStringList(UCanvas* Canvas, FMenuStringList* StringList);
     // 0x00242e90. moves X and Y from the pivot named by DrawPivot to the top left corner.
     static void CalcPivotCoords(BYTE DrawPivot, FLOAT& X, FLOAT& Y, FLOAT W, FLOAT H);

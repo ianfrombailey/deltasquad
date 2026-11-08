@@ -2,6 +2,7 @@
 
 #include "EngineClasses.h"
 #include "UnEngineGlobals.h"
+#include "UnProfile.h"
 
 void KInitGameKarma();
 void KTermGameKarma();
@@ -188,14 +189,39 @@ void UGameEngine::Init()
     new FEngineFeedbackContext(this);
     GLevel = nullptr;
     if (GIsClient)
-        NOT_DECOMPILED(0x0012233a);
+    {
+        // the viewport manager, the renderer, the cubemap manager and the profiles
+        UClass* ClientClass = StaticLoadClass(UClient::StaticClass(), nullptr, TEXT("ini:Engine.Engine.ViewportManager"), nullptr, LOAD_NoFail, nullptr);
+        Client = static_cast<UClient*>(StaticConstructObject(ClientClass));
+        Client->Init(this);
+        UClass* RenDevClass = StaticLoadClass(URenderDevice::StaticClass(), nullptr, TEXT("ini:Engine.Engine.RenderDevice"), nullptr, LOAD_NoFail, nullptr);
+        GRenDev = static_cast<URenderDevice*>(StaticConstructObject(RenDevClass));
+        GRenDev->Init();
+        GCubemapManager = new(GetTransientPackage(), FName(TEXT("CubemapManager"), FNAME_Add), RF_Native | RF_Public) UCubemapManager;
+        FProfileManager* Profiles = new FProfileManager;
+        Profiles->Init(Client, ProfilePrefix);
+    }
 
     KInitGameKarma();
     bCheatProtection = !ParseParam(appCmdLine(), TEXT("nocheat"));
     if (!bCheatProtection)
         GWarn->Logf(TEXT("Cheat protection disabled"));
     if (Client)
-        NOT_DECOMPILED(0x0012246e);
+    {
+        // the entry level, and a controller for the loading screens at its loading view
+        FString Error;
+        if (!Browse(FURL(TEXT("Entry")), nullptr, Error))
+            GError->Logf(LocalizeError(TEXT("FailedBrowse"), TEXT("Engine")), TEXT("Entry"), *Error);
+        if (!LevelLoadingController)
+        {
+            ALevelLoadingView* View = nullptr;
+            for (INT i = 0; i < GObjObjects.Num() && !View; i++)
+                View = Cast<ALevelLoadingView>(GObjObjects[i]);
+            const FVector Location = View ? View->Location : FVector(0, 0, 0);
+            const FRotator Rotation = View ? View->Rotation : FRotator(0, 0, 0);
+            LevelLoadingController = static_cast<APlayerController*>(GLevel->SpawnActor(APlayerController::StaticClass(), NAME_None, Location, Rotation));
+        }
+    }
 
     FURL DefaultURL(nullptr);
     DefaultURL.LoadURLConfig(TEXT("DefaultPlayer"), TEXT("User"));
@@ -211,7 +237,29 @@ void UGameEngine::Init()
     else
         Parm[0] = 0;
     if (Client)
-        NOT_DECOMPILED(0x0012263f);
+    {
+        // the input system, the interaction master, the first viewport with its console, the sound, and the
+        // player's controller in the entry level
+        UInput::StaticInitInput();
+        UClass* MasterClass = StaticLoadClass(UInteractionMaster::StaticClass(), nullptr, TEXT("engine.InteractionMaster"), nullptr, LOAD_NoFail, nullptr);
+        Client->InteractionMaster = static_cast<UInteractionMaster*>(StaticConstructObject(MasterClass));
+        Client->InteractionMaster->Client = Client;
+        UViewport* Viewport = Client->NewViewport(NAME_None);
+        UInteraction* Console = Client->InteractionMaster->eventAddInteraction(TEXT("ini:Engine.Engine.Console"), Viewport);
+        if (Console)
+            Client->InteractionMaster->Console = Console;
+        Console->ViewportOwner = Viewport;
+        Viewport->Console = Cast<UConsole>(Console);
+        InitAudio();
+        FString Error;
+        if (!GLevel->SpawnPlayActor(Viewport, 2 /* ROLE_SimulatedProxy */, DefaultURL, Error))
+            GError->Logf(TEXT("%s"), *Error);
+        if (Audio)
+            Audio->SetViewport(Viewport);
+        Viewport->Input->Init(Viewport);
+        Viewport->OpenWindow(0, 0, -1, -1, -1, -1);
+        GLevel->DetailChange(Viewport->RenDev->SuperHighDetailActors ? 2 : Viewport->RenDev->HighDetailActors != 0);
+    }
 
     GEntry = GLevel;
     static FName NAME_InitLevelLoadingInfo(TEXT("InitLevelLoadingInfo"), FNAME_Intrinsic);
@@ -230,7 +278,34 @@ void UGameEngine::Init()
             GObjObjects[i]->SetFlags(RF_Marked);
     }
     if (Client)
-        NOT_DECOMPILED(0x0012293f);
+    {
+        // input recorded to or played back from a replay; a replay starts in its own level
+        UViewport* Viewport = Client->Viewports[0];
+        FString ReplayName;
+        if ((Parse(appCmdLine(), TEXT("-RECORD="), ReplayName) || GConfig->GetString(TEXT("Engine.GameEngine"), TEXT("AutoRecord"), ReplayName)) && ReplayName.Len())
+        {
+            Viewport->Input->Replay.Start(*ReplayName, 1, *AutoLevel, *GLog);
+        }
+        else if ((Parse(appCmdLine(), TEXT("-REPLAY="), ReplayName) || GConfig->GetString(TEXT("Engine.GameEngine"), TEXT("AutoReplay"), ReplayName))
+            && ReplayName.Len() && Viewport->Input->Replay.Play(*ReplayName, *GLog))
+        {
+            AutoLevel = Viewport->Input->Replay.MapName;
+        }
+
+        // without a level to start in, the front end's menu instead
+        UBOOL bBrowse = 1;
+        if (InitialMenuClass != TEXT("") && !AutoLevel.Len())
+        {
+            if (bUseXInterface && Viewport->Actor && GUseFrontEnd)
+                Viewport->Actor->eventClientOpenXMenu(InitialMenuClass, 0, FString(TEXT("")), FString(TEXT("")));
+            bBrowse = 0;
+        }
+        UPlayer* Player = Viewport->Actor->Player;
+        if (Player && Player->Console)
+            Player->Console->bUIEnabled = GUseFrontEnd;
+        if (!bBrowse)
+            return;
+    }
 
     // browse to the start level, then to the local map if that fails
     ULevel* Entry = GEntry;
@@ -771,7 +846,7 @@ ULevel* UGameEngine::LoadMap(const FURL& URL, UPendingLevel* Pending, const TMap
                 GLevel->Actors[i]->ClearFlags(0x400);
     }
     if (GCubemapManager)
-        NOT_DECOMPILED(0x000b1224);
+        GCubemapManager->Release();
 
     Timer = FLoadTimer();
     GWarn->SetProgressRange(-1.f, 0.2f);
@@ -1022,7 +1097,7 @@ ULevel* UGameEngine::LoadMap(const FURL& URL, UPendingLevel* Pending, const TMap
         URL.SaveURLConfig(TEXT("DefaultPlayer"), TEXT("OverrideClass"), TEXT("User"));
     }
     if (GCubemapManager)
-        NOT_DECOMPILED(0x000b170b);
+        GCubemapManager->Reset();
     GWarn->EndSlowTask();
     FramePresentPending = 0;
     if (Client)
@@ -1072,4 +1147,40 @@ void UGameEngine::SetClientTravel(UPlayer* Viewport, const TCHAR* NextURL, UBOOL
     TravelViewport->TravelURL = NextURL;
     TravelViewport->TravelType = TravelType;
     TravelViewport->bTravelItems = bItems;
+}
+
+void UGameEngine::GetNewLoadingHint(FString& Title, FString& Text, INT& PicIndex)
+{
+    const INT Num = LoadingHints.Num();
+    INT Index = static_cast<INT>(appFrand() * Num + 0.5f);
+    if (Index < 0)
+        Index = 0;
+    else if (Index >= Num)
+        Index = Num - 1;
+    Title = LoadingHints[Index].Title;
+    Text = LoadingHints[Index].Text;
+    PicIndex = LoadingHints[Index].PicIndex;
+}
+
+void UGameEngine::PlayMovie(const TCHAR* Name, UBOOL bLoop, UBOOL bInterruptable, UBOOL bPauseMusic, UBOOL bPauseSound, UBOOL bDisassociatePads)
+{
+    if (GLevel && GLevel->GetLevelInfo() && GLevel->GetLevelInfo()->LocalPlayerController)
+        GLevel->GetLevelInfo()->Pauser = GLevel->GetLevelInfo()->LocalPlayerController->PlayerReplicationInfo;
+    bMovieDisassociatePads = bDisassociatePads;
+    if (Audio)
+    {
+        if (bPauseSound)
+        {
+            Audio->PauseSound(nullptr, nullptr, 1);
+            bMoviePausedLevelSound = 1;
+        }
+        if (bPauseMusic)
+        {
+            Audio->PauseMusic();
+            bMoviePausedLevelMusic = 1;
+        }
+    }
+    // a looping movie can always be skipped
+    bMovieInterruptable = (bLoop && !bInterruptable) ? 1 : bInterruptable;
+    Client->StartMovie(FString(Name), bLoop);
 }

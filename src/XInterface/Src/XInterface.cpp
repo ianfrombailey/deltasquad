@@ -2533,3 +2533,959 @@ void APreCacheGame::execCachePackageList(FFrame& Stack, RESULT_DECL)
     }
     GLog->Logf(NAME_Log, TEXT("CacheMenuClasses (%f seconds)"), appSeconds() - Start);
 }
+
+// ---------------------------------------------------------------------------------------------- drawing
+
+// a colour as the colour plane DrawTile takes
+static FPlane MenuColorPlane(FColor C)
+{
+    return FPlane(C.R * (1.f / 255.f), C.G * (1.f / 255.f), C.B * (1.f / 255.f), C.A * (1.f / 255.f));
+}
+
+// the properties of a struct and its parents, the root's first (0x0023bd78)
+class FBaseFirstPropertyIterator
+{
+public:
+    explicit FBaseFirstPropertyIterator(UStruct* InStruct)
+        : Leaf(InStruct), Struct(ChildOf(NULL)), Field(Struct ? Struct->Children : NULL)
+    {
+        Skip();
+    }
+    explicit operator bool() const { return Field != NULL; }
+    void operator++()
+    {
+        Field = Field->Next;
+        Skip();
+    }
+    UProperty* operator*() const { return static_cast<UProperty*>(Field); }
+
+private:
+    // the struct between the leaf and Parent whose parent is Parent
+    UStruct* ChildOf(UStruct* Parent) const
+    {
+        if (!Leaf || Parent == Leaf)
+            return NULL;
+        UStruct* S = Leaf;
+        while (S->GetInheritanceSuper() != Parent)
+            S = S->GetInheritanceSuper();
+        return S;
+    }
+    void Skip()
+    {
+        while (Struct)
+        {
+            for (; Field; Field = Field->Next)
+            {
+                if (Field->IsA(UProperty::StaticClass()))
+                    return;
+            }
+            Struct = ChildOf(Struct);
+            if (Struct)
+                Field = Struct->Children;
+        }
+    }
+
+    UStruct* Leaf;
+    UStruct* Struct;
+    UField* Field;
+};
+
+// a faint box over a region in normalised coordinates, for the debug displays
+static void DrawDebugBox(UCanvas* Canvas, FLOAT X, FLOAT Y, FLOAT XL, FLOAT YL)
+{
+    Canvas->CurX = X;
+    Canvas->CurY = Y;
+    Canvas->Style = 6; // STY_Additive
+    Canvas->DrawColor = FColor(255, 255, 255, 128);
+    Canvas->DrawTile((UTexture*)UObject::StaticFindObject(UTexture::StaticClass(), ANY_PACKAGE, TEXT("DefaultTexture")), Canvas->OrgX + Canvas->CurX, Canvas->OrgY + Canvas->CurY, XL,
+        YL, 0.f, 0.f, 128.f, 128.f, Canvas->Z, MenuColorPlane(Canvas->DrawColor), FPlane(0.f, 0.f, 0.f, 0.f));
+}
+
+void AMenuBase::execDrawMenu(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(UCanvas, C);
+    P_GET_UBOOL(HasFocus);
+    P_FINISH;
+    DrawMenu(C, HasFocus);
+}
+
+void AMenuBase::DrawMenu(UCanvas* Canvas, UBOOL bInFocus)
+{
+    bHasFocus = bInFocus & 1;
+    CanvasSizeX = Canvas->ClipX;
+    CanvasSizeY = Canvas->ClipY;
+    // the menus are laid out for 800 by 600, and no wider than 3 to 2
+    ResScaleX = Canvas->ClipX * 0.00125f;
+    ResScaleY = Canvas->ClipY * (1.f / 600.f);
+    if (1.5f < ResScaleX / ResScaleY)
+        ResScaleX = ResScaleY = ResScaleY * 1.5f;
+    NormalToScreenScaleX = Canvas->ClipX * ResScaleX;
+    NormalToScreenScaleY = Canvas->ClipY * ResScaleY;
+    ScreenToNormalScaleX = 1.f / NormalToScreenScaleX;
+    ScreenToNormalScaleY = 1.f / NormalToScreenScaleY;
+    for (INT Pass = 0; DrawMenu(Canvas, GetClass(), (BYTE*)this, Pass); Pass++)
+    {
+    }
+    // the xbox draws no mouse cursor: where a focused menu that shows one would draw it, it calls an empty function
+    if (!bDeferAutoFocus)
+        return;
+    if (WidgetInAutoFocus)
+    {
+        FocusOnWidget(WidgetInAutoFocus, StructInAutoFocus, bDeferAutoFocusMouseMove);
+        WidgetInAutoFocus = NULL;
+        StructInAutoFocus = NULL;
+    }
+    FMenuActiveWidget* Widget = WidgetInFocus;
+    if (Widget && Widget->bIgnoreController)
+    {
+        FocusOnNothing();
+        Widget = NULL;
+    }
+    if (!Widget && bDeferAutoFocusMouseMove)
+    {
+        FocusOnSomething();
+        Widget = WidgetInFocus;
+    }
+    if (Widget)
+    {
+        // the mouse goes to the middle of the focused widget, or near the right of an edit box
+        MouseX = (Widget->ActiveArea.X1 + Widget->ActiveArea.X2) * NormalToScreenScaleX * 0.5f;
+        MouseY = (Widget->ActiveArea.Y2 + Widget->ActiveArea.Y1) * NormalToScreenScaleY * 0.5f;
+        if (IsMenuClass(Widget, FName(NAME_MenuEditBox)))
+            MouseX = static_cast<FLOAT>((Widget->ActiveArea.X2 - Widget->ActiveArea.X1) * NormalToScreenScaleX * 0.45 + MouseX);
+        APlayerController* Player = Cast<APlayerController>(Owner);
+        if (Player && Player->Player)
+        {
+            FStringOutputDevice Out;
+            Player->Player->Exec(*FString::Printf(TEXT("SETMOUSE %d %d"), static_cast<INT>(MouseX), static_cast<INT>(MouseY)), Out);
+            if (Out.Len())
+                GLog->Logf(NAME_Error, TEXT("Couldn't set mouse: %s"), *Out);
+        }
+    }
+    bDeferAutoFocus = 0;
+}
+
+UBOOL AMenuBase::DrawMenu(UCanvas* Canvas, UStruct* Struct, BYTE* Data, INT Pass)
+{
+    UBOOL bMorePasses = 0;
+    for (FBaseFirstPropertyIterator It(Struct); It; ++It)
+    {
+        UProperty* Property = *It;
+        if (Property->Category == FName(NAME_MenuDefault))
+            continue;
+        UStructProperty* Prop = Cast<UStructProperty>(Property);
+        if (!Prop)
+            continue;
+        if (IsMenuClass(Prop, FName(NAME_MenuWidgetBase)))
+        {
+            for (INT i = 0; i < Prop->ArrayDim; i++)
+            {
+                FMenuWidgetBase* Widget = (FMenuWidgetBase*)(Data + Prop->Offset + Prop->GetElementSize() * i);
+                if (Widget->bHidden || Widget->Pass < Pass)
+                    continue;
+                if (Pass < Widget->Pass)
+                    bMorePasses = 1;
+                else if (!DrawMenuWidgetBase(Canvas, Widget, (EName)Prop->Struct->GetFName().GetIndex()))
+                    DrawMenuWidgetBase(Canvas, Widget, Prop);
+            }
+        }
+        else if (IsMenuClass(Prop, FName(NAME_MenuScrollArea)))
+        {
+            // scroll areas show in pass 5 when DrawScrollAreas is set
+            if (DrawScrollAreas && Pass < 6)
+            {
+                if (Pass < 5)
+                    bMorePasses = 1;
+                else
+                {
+                    for (INT i = 0; i < Prop->ArrayDim; i++)
+                        DrawScrollArea(Canvas, (FMenuScrollArea*)(Data + Prop->Offset + Prop->GetElementSize() * i));
+                }
+            }
+        }
+        else
+        {
+            for (INT i = 0; i < Prop->ArrayDim; i++)
+                bMorePasses |= DrawMenu(Canvas, Prop->Struct, Data + Prop->Offset + Prop->GetElementSize() * i, Pass);
+        }
+    }
+    return bMorePasses;
+}
+
+// an active widget's area is where it drew; DrawRenderBounds outlines it
+static void SetActiveArea(UCanvas* Canvas, FMenuWidgetBase* Widget, const FRenderBounds& Bounds, UBOOL bDrawBounds, FLOAT ScaleX,
+    FLOAT ScaleY)
+{
+    FMenuActiveWidget* Active = (FMenuActiveWidget*)Widget;
+    Active->ActiveArea = Bounds;
+    Active->ActiveArea.PosX = (Active->ActiveArea.X2 + Active->ActiveArea.X1) * 0.5f;
+    Active->ActiveArea.PosY = (Active->ActiveArea.Y2 + Active->ActiveArea.Y1) * 0.5f;
+    if (bDrawBounds)
+        DrawDebugBox(Canvas, ScaleX * Bounds.X1 * Canvas->ClipX, Canvas->ClipY * ScaleY * Bounds.Y1,
+            (Bounds.X2 - Bounds.X1) * ScaleX * Canvas->ClipX, (Bounds.Y2 - Bounds.Y1) * Canvas->ClipY * ScaleY);
+}
+
+static FRenderBounds EmptyBounds()
+{
+    FRenderBounds Bounds;
+    Bounds.X1 = Bounds.Y1 = 3.4028235e38f;
+    Bounds.X2 = Bounds.Y2 = -3.4028235e38f;
+    Bounds.PosX = Bounds.PosY = 0.f;
+    return Bounds;
+}
+
+UBOOL AMenuBase::DrawMenuWidgetBase(UCanvas* Canvas, FMenuWidgetBase* Widget, UStructProperty* Prop)
+{
+    FRenderBounds Bounds = EmptyBounds();
+    if (IsMenuClass(Prop, FName(NAME_MenuMovie)))
+        DrawMenuMovie(Canvas, (FMenuMovie*)Widget, Bounds);
+    else if (IsMenuClass(Prop, FName(NAME_MenuSprite)))
+        DrawMenuSprite(Canvas, (FMenuSprite*)Widget, Bounds);
+    else if (IsMenuClass(Prop, FName(NAME_MenuText)))
+        DrawMenuText(Canvas, (FMenuText*)Widget, Bounds);
+    else if (IsMenuClass(Prop, FName(NAME_MenuDecoText)))
+        NOT_DECOMPILED(0x0023b581); // DrawMenuDecoText reads UDecoText, which XInterface can't see yet
+    else
+    {
+        // the active widgets; edit boxes and button enums are drawn as plain button text here
+        if (IsMenuClass(Prop, FName(NAME_MenuBindingBox)))
+            DrawMenuBindingBox(Canvas, (FMenuBindingBox*)Widget, Bounds);
+        else if (IsMenuClass(Prop, FName(NAME_MenuButtonSprite)))
+            DrawMenuButtonSprite(Canvas, (FMenuButtonSprite*)Widget, Bounds);
+        else if (IsMenuClass(Prop, FName(NAME_MenuButtonText)) || IsMenuClass(Prop, FName(NAME_MenuEditBox)))
+            DrawMenuButtonText(Canvas, (FMenuButtonText*)Widget, Bounds);
+        else if (IsMenuClass(Prop, FName(NAME_MenuButtonEnum)))
+            DrawMenuButtonEnum(Canvas, (FMenuButtonEnum*)Widget, Bounds);
+        else if (IsMenuClass(Prop, FName(NAME_MenuCheckBoxSprite)))
+            DrawMenuCheckBoxSprite(Canvas, (FMenuCheckBoxSprite*)Widget, Bounds);
+        else if (IsMenuClass(Prop, FName(NAME_MenuCheckBoxText)))
+            DrawMenuCheckBoxText(Canvas, (FMenuCheckBoxText*)Widget, Bounds);
+        else if (IsMenuClass(Prop, FName(NAME_MenuStringList)))
+        {
+            DrawMenuStringList(Canvas, (FMenuStringList*)Widget);
+            return 1;
+        }
+        else if (IsMenuClass(Prop, FName(NAME_MenuLayer)))
+        {
+            DrawMenuLayer(Canvas, (FMenuLayer*)Widget);
+            return 1;
+        }
+        else if (IsMenuClass(Prop, FName(NAME_MenuActor)))
+        {
+            DrawMenuActor(Canvas, (FMenuActor*)Widget);
+            return 1;
+        }
+        else
+            return 0;
+        SetActiveArea(Canvas, Widget, Bounds, DrawRenderBounds, 1.f, 1.f);
+    }
+    return 1;
+}
+
+UBOOL AMenuBase::DrawMenuWidgetBase(UCanvas* Canvas, FMenuWidgetBase* Widget, EName Type)
+{
+    FRenderBounds Bounds = EmptyBounds();
+    switch (Type)
+    {
+    case NAME_MenuSprite:
+        DrawMenuSprite(Canvas, (FMenuSprite*)Widget, Bounds);
+        return 1;
+    case NAME_MenuText:
+        DrawMenuText(Canvas, (FMenuText*)Widget, Bounds);
+        return 1;
+    case NAME_MenuDecoText:
+        NOT_DECOMPILED(0x0023b581); // DrawMenuDecoText reads UDecoText, which XInterface can't see yet
+        return 1;
+    case NAME_MenuActiveWidget:
+        return 1;
+    case NAME_MenuButtonSprite:
+        DrawMenuButtonSprite(Canvas, (FMenuButtonSprite*)Widget, Bounds);
+        break;
+    case NAME_MenuButtonText:
+        DrawMenuButtonText(Canvas, (FMenuButtonText*)Widget, Bounds);
+        break;
+    case NAME_MenuButtonEnum:
+        DrawMenuButtonEnum(Canvas, (FMenuButtonEnum*)Widget, Bounds);
+        break;
+    case NAME_MenuCheckBoxSprite:
+    case NAME_MenuScrollBar:
+        DrawMenuCheckBoxSprite(Canvas, (FMenuCheckBoxSprite*)Widget, Bounds);
+        break;
+    case NAME_MenuCheckBoxText:
+        DrawMenuCheckBoxText(Canvas, (FMenuCheckBoxText*)Widget, Bounds);
+        break;
+    case NAME_MenuEditBox:
+        DrawMenuEditBox(Canvas, (FMenuEditBox*)Widget, Bounds);
+        break;
+    case NAME_MenuStringList:
+        DrawMenuStringList(Canvas, (FMenuStringList*)Widget);
+        return 1;
+    case NAME_MenuBindingBox:
+        DrawMenuBindingBox(Canvas, (FMenuBindingBox*)Widget, Bounds);
+        break;
+    case NAME_MenuLayer:
+        DrawMenuLayer(Canvas, (FMenuLayer*)Widget);
+        return 1;
+    case NAME_MenuActor:
+        DrawMenuActor(Canvas, (FMenuActor*)Widget);
+        return 1;
+    case NAME_MenuProgressBar:
+        DrawMenuProgressBar(Canvas, (FMenuProgressBar*)Widget, Bounds);
+        return 1;
+    case NAME_MenuMovie:
+        DrawMenuMovie(Canvas, (FMenuMovie*)Widget, Bounds);
+        return 1;
+    default:
+        return 0;
+    }
+    SetActiveArea(Canvas, Widget, Bounds, DrawRenderBounds, ResScaleX, ResScaleY);
+    return 1;
+}
+
+UBOOL AMenuBase::ShouldDrawFocused(FMenuActiveWidget* Widget)
+{
+    // not while the menu is out of focus or still fading in
+    if (!bHasFocus || (CrossFadeLevel < 1.f && CrossFadeDir != 2) || (ModulateLevel < 1.f && ModulateDir != 2))
+        return 0;
+    if (!Widget->bHasFocus && !Widget->bDrawFocused)
+        return Widget == DefaultFocusWidget;
+    return 1;
+}
+
+void AMenuBase::RemapFont(UFont*& Font, FLOAT& ScaleX, FLOAT& ScaleY)
+{
+    FFontMapping* Best = NULL;
+    for (INT i = 0; i < FontMappings.Num(); i++)
+    {
+        FFontMapping& Mapping = FontMappings[i];
+        if (Mapping.OrigFont != Font)
+            continue;
+        if (Best)
+        {
+            FLOAT BestDiff = static_cast<FLOAT>(Best->ResX) - CanvasSizeX;
+            if (BestDiff < 0.f)
+                BestDiff = 0.f - BestDiff;
+            FLOAT Diff = static_cast<FLOAT>(Mapping.ResX) - CanvasSizeX;
+            if (Diff < 0.f)
+                Diff = 0.f - Diff;
+            if (BestDiff <= Diff)
+                continue;
+        }
+        Best = &Mapping;
+    }
+    if (Best)
+    {
+        Font = Best->DestFont;
+        ScaleX = ScaleX * Best->ScaleAdjustment;
+        ScaleY = ScaleY * Best->ScaleAdjustment;
+    }
+}
+
+void AMenuBase::execGetWrappedTextHeight(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(UCanvas, C);
+    P_GET_WIDGET(FMenuText, MenuText);
+    P_FINISH;
+    *(INT*)Result = GetWrappedTextHeight(C, MenuText);
+}
+
+INT AMenuBase::GetWrappedTextHeight(UCanvas* Canvas, FMenuText* MenuText)
+{
+    if (!MenuText->Text.Len())
+        return 0;
+    UFont* Font = MenuText->MenuFont;
+    FLOAT ScaleX = MenuText->ScaleX;
+    FLOAT ScaleY = MenuText->ScaleY;
+    if (!MenuText->bNoFontRemapping)
+    {
+        RemapFont(Font, ScaleX, ScaleY);
+        ScaleX = ResScaleX * ScaleX;
+        ScaleY = ResScaleY * ScaleY;
+    }
+    const FLOAT X = MenuText->PosX * Canvas->ClipX;
+    Canvas->CurX = X;
+    Canvas->CurY = Canvas->ClipY * MenuText->PosY;
+    Canvas->SpaceX = static_cast<FLOAT>(MenuText->Kerning);
+    const SQWORD OldClipX = static_cast<SQWORD>(Canvas->ClipX);
+    Canvas->ClipX = CanvasSizeX * MenuText->MaxSizeX + X;
+    INT XL, YL;
+    // the text itself is the format
+    Canvas->WrappedStrLenf(Font, ScaleX, ScaleY, XL, YL, *MenuText->Text);
+    Canvas->ClipX = static_cast<FLOAT>(static_cast<DWORD>(OldClipX));
+    return YL;
+}
+
+// the sprite's layout on screen, and Bounds grown to take it in
+static UBOOL LayoutSprite(AMenuBase* Menu, UCanvas* Canvas, FMenuSprite* Sprite, FRenderBounds& Bounds, AMenuBase::FSpriteLayoutInfo& Info)
+{
+    Info.U = static_cast<FLOAT>(Sprite->TextureCoords.X1);
+    Info.V = static_cast<FLOAT>(Sprite->TextureCoords.Y1);
+    Info.VL = static_cast<FLOAT>(Sprite->TextureCoords.Y2 - Sprite->TextureCoords.Y1) + 1.f;
+    Info.UL = static_cast<FLOAT>(Sprite->TextureCoords.X2 - Sprite->TextureCoords.X1) + 1.f;
+    Info.X = Sprite->PosX * Canvas->ClipX;
+    Info.Y = Sprite->PosY * Canvas->ClipY;
+    if (Sprite->ScaleMode == 2 || Sprite->ScaleMode == 3)
+    {
+        Info.XL = Sprite->ScaleX * Canvas->ClipX;
+        Info.YL = Sprite->ScaleY * Canvas->ClipY;
+    }
+    else
+    {
+        Info.XL = Menu->ResScaleX * Sprite->ScaleX * Info.UL;
+        Info.YL = Menu->ResScaleY * Sprite->ScaleY * Info.VL;
+    }
+    AMenuBase::CalcPivotCoords(Sprite->DrawPivot, Info.X, Info.Y, Info.XL, Info.YL);
+    Bounds.X1 = Min(Bounds.X1, Info.X / Menu->CanvasSizeX);
+    Bounds.Y1 = Min(Bounds.Y1, Info.Y / Menu->CanvasSizeY);
+    Bounds.X2 = Max(Bounds.X2, (Info.XL + Info.X) / Menu->CanvasSizeX);
+    Bounds.Y2 = Max(Bounds.Y2, (Info.YL + Info.Y) / Menu->CanvasSizeY);
+    Bounds.PosX = Sprite->PosX;
+    Bounds.PosY = Sprite->PosY;
+    Canvas->Style = Sprite->RenderStyle;
+    Canvas->DrawColor = Sprite->DrawColor;
+    return 1;
+}
+
+void AMenuBase::DrawMenuSprite(UCanvas* Canvas, FMenuSprite* Sprite, FRenderBounds& Bounds)
+{
+    if (Sprite->bHidden || !Sprite->WidgetTexture)
+        return;
+    // no coordinates take the whole texture
+    if (!Sprite->TextureCoords.X1 && !Sprite->TextureCoords.Y1 && !Sprite->TextureCoords.X2 && !Sprite->TextureCoords.Y2)
+    {
+        Sprite->TextureCoords.X2 = Sprite->WidgetTexture->MaterialUSize() - 1;
+        Sprite->TextureCoords.Y2 = Sprite->WidgetTexture->MaterialVSize() - 1;
+    }
+    FSpriteLayoutInfo Info;
+    LayoutSprite(this, Canvas, Sprite, Bounds, Info);
+    if (Sprite->ScaleMode == 0 || Sprite->ScaleMode == 2)
+        DrawMenuSpriteScaled(Canvas, Sprite, Info);
+    else
+        DrawMenuSpriteStretched(Canvas, Sprite, Info);
+}
+
+void AMenuBase::DrawMenuSpriteScaled(UCanvas* Canvas, FMenuSprite* Sprite, FSpriteLayoutInfo& Info)
+{
+    Canvas->CurX = Info.X;
+    Canvas->CurY = Info.Y;
+    Canvas->DrawTile(Sprite->WidgetTexture, Canvas->OrgX + Canvas->CurX, Canvas->OrgY + Info.Y, Info.XL, Info.YL, Info.U, Info.V, Info.UL,
+        Info.VL, Canvas->Z, MenuColorPlane(Canvas->DrawColor), FPlane(0.f, 0.f, 0.f, 0.f));
+}
+
+void AMenuBase::DrawMenuSpriteStretched(UCanvas* Canvas, FMenuSprite* Sprite, FSpriteLayoutInfo& Info)
+{
+    FLOAT CornerX = Info.UL * 0.5f;
+    if (Info.XL * 0.5f < Info.UL * 0.5f)
+        CornerX = Info.XL * 0.5f;
+    FLOAT CornerY = Info.VL * 0.5f;
+    if (Info.YL * 0.5f < Info.VL * 0.5f)
+        CornerY = Info.YL * 0.5f;
+    // corners
+    FSpriteLayoutInfo Part;
+    Part.UL = Part.XL = CornerX;
+    Part.VL = Part.YL = CornerY;
+    Part.X = Info.X;
+    Part.Y = Info.Y;
+    Part.U = Info.U;
+    Part.V = Info.V;
+    DrawMenuSpriteScaled(Canvas, Sprite, Part);
+    Part.X = (Info.XL + Info.X) - CornerX;
+    Part.Y = Info.Y;
+    Part.U = (Info.U + Info.UL) - CornerX;
+    Part.V = Info.V;
+    DrawMenuSpriteScaled(Canvas, Sprite, Part);
+    Part.X = Info.X;
+    Part.Y = (Info.Y + Info.YL) - CornerY;
+    Part.U = Info.U;
+    Part.V = (Info.VL + Info.V) - CornerY;
+    DrawMenuSpriteScaled(Canvas, Sprite, Part);
+    Part.X = (Info.XL + Info.X) - CornerX;
+    Part.Y = (Info.Y + Info.YL) - CornerY;
+    Part.U = (Info.U + Info.UL) - CornerX;
+    Part.V = (Info.VL + Info.V) - CornerY;
+    DrawMenuSpriteScaled(Canvas, Sprite, Part);
+    // top and bottom edges
+    const FLOAT EdgeX = Info.XL - CornerX * 2.f;
+    if (0.f < EdgeX)
+    {
+        Part.X = CornerX + Info.X;
+        Part.YL = CornerY;
+        Part.VL = CornerY;
+        Part.U = Info.UL * 0.5f + Info.U;
+        Part.Y = Info.Y;
+        Part.V = Info.V;
+        Part.UL = 1.f;
+        Part.XL = EdgeX;
+        DrawMenuSpriteScaled(Canvas, Sprite, Part);
+        Part.Y = (Info.Y + Info.YL) - CornerY;
+        Part.V = (Info.VL + Info.V) - CornerY;
+        DrawMenuSpriteScaled(Canvas, Sprite, Part);
+    }
+    // left and right edges
+    const FLOAT EdgeY = Info.YL - CornerY * 2.f;
+    if (0.f < EdgeY)
+    {
+        Part.VL = 1.f;
+        Part.Y = Info.Y + CornerY;
+        Part.V = Info.VL * 0.5f + Info.V;
+        Part.X = Info.X;
+        Part.U = Info.U;
+        Part.XL = CornerX;
+        Part.UL = CornerX;
+        Part.YL = EdgeY;
+        DrawMenuSpriteScaled(Canvas, Sprite, Part);
+        Part.X = (Info.XL + Info.X) - CornerX;
+        Part.U = (Info.U + Info.UL) - CornerX;
+        DrawMenuSpriteScaled(Canvas, Sprite, Part);
+    }
+    // the middle
+    if (0.f < EdgeX && 0.f < EdgeY)
+    {
+        Part.X = CornerX + Info.X;
+        Part.UL = 1.f;
+        Part.VL = 1.f;
+        Part.Y = Info.Y + CornerY;
+        Part.U = Info.UL * 0.5f + Info.U;
+        Part.V = Info.VL * 0.5f + Info.V;
+        Part.XL = EdgeX;
+        Part.YL = EdgeY;
+        DrawMenuSpriteScaled(Canvas, Sprite, Part);
+    }
+}
+
+void AMenuBase::DrawMenuMovie(UCanvas* Canvas, FMenuMovie* Movie, FRenderBounds& Bounds)
+{
+    if (Movie->bHidden || !Movie->MovieTex)
+        return;
+    if (!Movie->TextureCoords.X1 && !Movie->TextureCoords.Y1 && !Movie->TextureCoords.X2 && !Movie->TextureCoords.Y2)
+    {
+        Movie->TextureCoords.X2 = Movie->MovieTex->MaterialUSize() - 1;
+        Movie->TextureCoords.Y2 = Movie->MovieTex->MaterialVSize() - 1;
+        Movie->TextureCoords.X2 = Movie->MovieTex->MaterialUSize() * Movie->TextureCoords.X2;
+        Movie->TextureCoords.Y2 = Movie->MovieTex->MaterialVSize() * Movie->TextureCoords.Y2;
+    }
+    // a movie widget has the sprite's layout, and the xbox draws it with the sprite code
+    FMenuSprite* Sprite = (FMenuSprite*)Movie;
+    FSpriteLayoutInfo Info;
+    LayoutSprite(this, Canvas, Sprite, Bounds, Info);
+    if (Movie->ScaleMode == 0 || Movie->ScaleMode == 2)
+        DrawMenuSpriteScaled(Canvas, Sprite, Info);
+    else
+        DrawMenuSpriteStretched(Canvas, Sprite, Info);
+}
+
+void AMenuBase::DrawMenuProgressBar(UCanvas* Canvas, FMenuProgressBar* ProgressBar, FRenderBounds& Bounds)
+{
+    if (ProgressBar->BarBack.WidgetTexture)
+    {
+        Canvas->DrawColor = ProgressBar->BarBack.DrawColor;
+        Canvas->DrawTileStretched(ProgressBar->BarBack.WidgetTexture, ProgressBar->BarBack.PosX * Canvas->ClipX,
+            ProgressBar->BarBack.PosY * Canvas->ClipY, ProgressBar->BarWidth * Canvas->ClipX, ProgressBar->BarHeight * Canvas->ClipY);
+    }
+    if (ProgressBar->BarTop.WidgetTexture && ProgressBar->Value > ProgressBar->Low)
+    {
+        if (ProgressBar->Value > ProgressBar->High)
+            ProgressBar->Value = ProgressBar->High;
+        Canvas->Style = 1;
+        Canvas->DrawColor = ProgressBar->BarTop.DrawColor;
+        Canvas->DrawTileStretched(ProgressBar->BarTop.WidgetTexture, ProgressBar->BarTop.PosX * Canvas->ClipX,
+            ProgressBar->BarTop.PosY * Canvas->ClipY, (ProgressBar->BarWidth / ProgressBar->High) * ProgressBar->Value * Canvas->ClipX,
+            ProgressBar->BarHeight * Canvas->ClipY);
+    }
+}
+
+void AMenuBase::DrawMenuButtonBackground(UCanvas* Canvas, FMenuButton* Button, FRenderBounds& Bounds, FLOAT OffsetX, FLOAT OffsetY)
+{
+    // a hidden background leaves the bounds alone
+    FRenderBounds Unused = Bounds;
+    FRenderBounds* DrawBounds = &Bounds;
+    if (Button->BackgroundFocused.bHidden || Button->BackgroundBlurred.bHidden)
+        DrawBounds = &Unused;
+    FMenuSprite* Background = ShouldDrawFocused(Button) ? &Button->BackgroundFocused : &Button->BackgroundBlurred;
+    const FLOAT OldPosX = Background->PosX;
+    const FLOAT OldPosY = Background->PosY;
+    if (Button->bRelativeBackgroundCoords)
+    {
+        Background->PosX = OffsetX + Background->PosX;
+        Background->PosY = Background->PosY + OffsetY;
+    }
+    DrawMenuSprite(Canvas, Background, *DrawBounds);
+    Background->PosX = OldPosX;
+    Background->PosY = OldPosY;
+}
+
+void AMenuBase::DrawMenuBindingBoxBackground(UCanvas* Canvas, FMenuBindingBox* BindingBox, FRenderBounds& Bounds)
+{
+    FRenderBounds Unused = Bounds;
+    FRenderBounds* DrawBounds = &Bounds;
+    if (BindingBox->BackgroundFocused.bHidden || BindingBox->BackgroundBlurred.bHidden)
+        DrawBounds = &Unused;
+    FMenuSprite* Background;
+    if (BindingBox->bSelected)
+        Background = &BindingBox->BackgroundSelected;
+    else
+        Background = ShouldDrawFocused(BindingBox) ? &BindingBox->BackgroundFocused : &BindingBox->BackgroundBlurred;
+    DrawMenuSprite(Canvas, Background, *DrawBounds);
+}
+
+void AMenuBase::DrawMenuButtonSprite(UCanvas* Canvas, FMenuButtonSprite* ButtonSprite, FRenderBounds& Bounds)
+{
+    FMenuSprite* Sprite;
+    if (!ShouldDrawFocused(ButtonSprite))
+    {
+        DrawMenuButtonBackground(Canvas, ButtonSprite, Bounds, ButtonSprite->Blurred.PosX, ButtonSprite->Blurred.PosY);
+        Sprite = &ButtonSprite->Blurred;
+    }
+    else
+    {
+        DrawMenuButtonBackground(Canvas, ButtonSprite, Bounds, ButtonSprite->Focused.PosX, ButtonSprite->Focused.PosY);
+        Sprite = &ButtonSprite->Focused;
+    }
+    DrawMenuSprite(Canvas, Sprite, Bounds);
+}
+
+void AMenuBase::DrawMenuCheckBoxSprite(UCanvas* Canvas, FMenuCheckBoxSprite* CheckBox, FRenderBounds& Bounds)
+{
+    const UBOOL bFocused = ShouldDrawFocused(CheckBox);
+    FMenuSprite* Sprite;
+    if (!CheckBox->bSelected)
+        Sprite = bFocused ? &CheckBox->Focused : &CheckBox->Blurred;
+    else
+        Sprite = bFocused ? &CheckBox->SelectedFocused : &CheckBox->SelectedBlurred;
+    DrawMenuButtonBackground(Canvas, CheckBox, Bounds, Sprite->PosX, Sprite->PosY);
+    DrawMenuSprite(Canvas, Sprite, Bounds);
+}
+
+void AMenuBase::DrawMenuActor(UCanvas* Canvas, FMenuActor* MenuActor)
+{
+    if (!MenuActor->Actor)
+        return;
+    MenuActor->Actor->AmbientGlow = MenuActor->AmbientGlow;
+    INT i = 0;
+    for (; i < MenuActor->Lights.Num(); i++)
+    {
+        FMenuActorLight& Light = MenuActor->Lights[i];
+        UCanvas::SetScreenLight(i, Light.Position, Light.Color, Light.Radius);
+    }
+    for (; i < 8; i++)
+        UCanvas::SetScreenLight(i, FVector(0.f, 0.f, 0.f), FColor(0, 0, 0, 0), 0.f);
+    Canvas->DrawScreenActor(MenuActor->Actor, 0, 1, MenuActor->FOV);
+}
+
+void AMenuBase::DrawScrollArea(UCanvas* Canvas, FMenuScrollArea* ScrollArea)
+{
+    DrawDebugBox(Canvas, Canvas->ClipX * ScrollArea->X1 * ResScaleX, ScrollArea->Y1 * Canvas->ClipY * ResScaleY,
+        (ScrollArea->X2 - ScrollArea->X1) * Canvas->ClipX * ResScaleX, (ScrollArea->Y2 - ScrollArea->Y1) * Canvas->ClipY * ResScaleY);
+}
+
+void AMenuBase::DrawMenuText(UCanvas* Canvas, FMenuText* MenuText, const TCHAR* Text, FRenderBounds& Bounds, UBOOL bDraw)
+{
+    if (!MenuText->Text.Len())
+        return;
+    // the live update menu's word wrapped text gets more room
+    if (MenuText->bWordWrap == 1 && MenuText->MaxSizeX == 0.6f && !appStricmp(GetName(), TEXT("MenuLiveAutoUpdate")))
+        MenuText->MaxSizeX = 0.85f;
+    FLOAT ScaleX = MenuText->ScaleX;
+    INT Column = 0;
+    UFont* Font = MenuText->MenuFont;
+    FLOAT ScaleY = MenuText->ScaleY;
+    if (!MenuText->bNoFontRemapping)
+    {
+        RemapFont(Font, ScaleX, ScaleY);
+        ScaleX = ResScaleX * ScaleX;
+        ScaleY = ResScaleY * ScaleY;
+    }
+    do
+    {
+        // the text up to the next tab
+        TCHAR Segment[1024];
+        DWORD Len = 0;
+        do
+        {
+            const TCHAR C = *Text;
+            if (!C)
+                break;
+            if (C == '\\' && Text[1] == 't')
+            {
+                Text += 2;
+                break;
+            }
+            Text++;
+            Segment[Len++] = C;
+        } while (Len < 0x3ff);
+        Segment[Len] = 0;
+        FLOAT PosX;
+        if (Column == 0)
+            PosX = MenuText->PosX;
+        else
+        {
+            if (static_cast<DWORD>(Column - 1) > 7)
+                return;
+            PosX = MenuText->TabStops[Column - 1];
+        }
+        const FLOAT PosY = MenuText->PosY;
+        FLOAT X = Canvas->ClipX * PosX;
+        FLOAT Y = Canvas->ClipY * PosY;
+        Canvas->CurX = X;
+        Canvas->CurY = Y;
+        Canvas->SpaceX = static_cast<FLOAT>(MenuText->Kerning);
+        if (!MenuText->bWordWrap)
+            Canvas->ClipX = CanvasSizeX;
+        else
+            Canvas->ClipX = MenuText->MaxSizeX * CanvasSizeX + X;
+        INT XL, YL;
+        // the segment itself is the format
+        if (!MenuText->bWordWrap)
+            Canvas->ClippedStrLen(Font, ScaleX, ScaleY, XL, YL, Segment);
+        else
+            Canvas->WrappedStrLenf(Font, ScaleX, ScaleY, XL, YL, Segment);
+        CalcPivotCoords(MenuText->DrawPivot, X, Y, static_cast<FLOAT>(XL), static_cast<FLOAT>(YL));
+        Bounds.X1 = Min(Bounds.X1, X / CanvasSizeX);
+        Bounds.Y1 = Min(Bounds.Y1, Y / CanvasSizeY);
+        Bounds.X2 = Max(Bounds.X2, (static_cast<FLOAT>(XL) + X) / CanvasSizeX);
+        Bounds.Y2 = Max(Bounds.Y2, (static_cast<FLOAT>(YL) + Y) / CanvasSizeY);
+        if (Column == 0)
+        {
+            Bounds.PosX = PosX;
+            Bounds.PosY = PosY;
+        }
+        if (bDraw)
+        {
+            Canvas->CurX = X;
+            Canvas->CurY = Y;
+            Canvas->SpaceX = static_cast<FLOAT>(MenuText->Kerning);
+            Canvas->Style = MenuText->RenderStyle;
+            Canvas->DrawColor = MenuText->DrawColor;
+            if (!MenuText->bWordWrap)
+                Canvas->ClippedPrint(Font, ScaleX, ScaleY, 0, Segment);
+            else
+                Canvas->WrappedPrintf(Font, ScaleX, ScaleY, 1, Segment);
+        }
+        Column++;
+    } while (*Text);
+    if (MenuText->bWordWrap)
+        Canvas->ClipX = CanvasSizeX;
+}
+
+void AMenuBase::DrawMenuLayer(UCanvas* Canvas, FMenuLayer* Layer)
+{
+    if (!Layer->MenuClassName.Len())
+    {
+        Layer->bHidden = 1;
+        return;
+    }
+    if (!Layer->Layer)
+    {
+        UClass* MenuClass = Cast<UClass>(StaticLoadObject(UClass::StaticClass(), NULL, *Layer->MenuClassName, NULL, 0, NULL));
+        if (!MenuClass)
+        {
+            Layer->bHidden = 1;
+            return;
+        }
+        Layer->Layer = Cast<AMenu>(XLevel->SpawnActor(MenuClass, NAME_None, Location, Rotation, NULL, 0, 0, Owner, Instigator));
+        if (!Layer->Layer)
+        {
+            Layer->bHidden = 1;
+            return;
+        }
+        ((AMenuBase*)Layer->Layer)->eventInit(FString(TEXT("")));
+    }
+    Layer->Layer->eventDrawMenu(Canvas, 0);
+}
+
+void AMenuBase::DrawMenuText(UCanvas* Canvas, FMenuText* MenuText, FRenderBounds& Bounds)
+{
+    if (!MenuText->Text.Len())
+        return;
+    if (!MenuText->MenuFont)
+    {
+        GLog->Logf(NAME_Warning, TEXT("DrawMenuText called with no font!"));
+        return;
+    }
+    FString Text(MenuText->Text);
+    if (0.f < MenuText->MaxSizeX && !MenuText->bWordWrap)
+    {
+        // cut characters off, past any spaces and tabs, until the text with an ellipsis fits
+        FString Work(Text);
+        for (;;)
+        {
+            FRenderBounds Measure;
+            Measure.X1 = MenuText->PosX;
+            Measure.Y1 = MenuText->PosY;
+            Measure.X2 = MenuText->PosX;
+            Measure.Y2 = MenuText->PosY;
+            DrawMenuText(Canvas, MenuText, *Text, Measure, 0);
+            if (Measure.X2 - Measure.X1 < MenuText->MaxSizeX)
+                break;
+            if (!MenuText->bEllipsisOnLeft)
+            {
+                INT End = Work.Len() - 1;
+                while (0 < End)
+                {
+                    const TCHAR C = (*Work)[End - 1];
+                    if (!isspace(static_cast<BYTE>(C)))
+                    {
+                        if (C != 't' || End < 2 || (*Work)[End - 2] != '\\')
+                            break;
+                        End--;
+                    }
+                    End--;
+                }
+                if (End < 0)
+                {
+                    GLog->Logf(NAME_Warning, TEXT("Truncated MenuWidgetText from \"%s\" down to nothing! MaxSizeX = %f"), *MenuText->Text,
+                        static_cast<DOUBLE>(MenuText->MaxSizeX));
+                    return;
+                }
+                Work = Work.Left(End);
+                Text = Work + TEXT("...");
+            }
+            else
+            {
+                INT Start = 1;
+                for (;;)
+                {
+                    while (Start < Work.Len() && isspace(static_cast<BYTE>((*Work)[Start])))
+                        Start++;
+                    if ((*Work)[Start] != '\\' || Work.Len() - 1 <= Start || (*Work)[Start + 1] != 't')
+                        break;
+                    Start += 2;
+                }
+                if (Work.Len() <= Start)
+                {
+                    GLog->Logf(NAME_Warning, TEXT("Truncated MenuWidgetText from \"%s\" down to nothing! MaxSizeX = %f"), *MenuText->Text,
+                        static_cast<DOUBLE>(MenuText->MaxSizeX));
+                    return;
+                }
+                Work = Work.Right(Work.Len() - Start);
+                Text = FString(TEXT("...")) + Work;
+            }
+        }
+    }
+    Bounds.X1 = Min(Bounds.X1, MenuText->PosX);
+    Bounds.Y1 = Min(Bounds.Y1, MenuText->PosY);
+    Bounds.X2 = Max(Bounds.X2, MenuText->PosX);
+    Bounds.Y2 = Max(Bounds.Y2, MenuText->PosY);
+    DrawMenuText(Canvas, MenuText, *Text, Bounds, 1);
+}
+
+void AMenuBase::DrawMenuButtonText(UCanvas* Canvas, FMenuButtonText* ButtonText, FRenderBounds& Bounds)
+{
+    if (appStricmp(*ButtonText->Focused.Text, *ButtonText->Blurred.Text) != 0)
+        ButtonText->Focused.Text = ButtonText->Blurred.Text;
+    FMenuText* Text;
+    if (!ShouldDrawFocused(ButtonText))
+    {
+        DrawMenuButtonBackground(Canvas, ButtonText, Bounds, ButtonText->Blurred.PosX, ButtonText->Blurred.PosY);
+        Text = &ButtonText->Blurred;
+    }
+    else
+    {
+        DrawMenuButtonBackground(Canvas, ButtonText, Bounds, ButtonText->Focused.PosX, ButtonText->Focused.PosY);
+        Text = &ButtonText->Focused;
+    }
+    DrawMenuText(Canvas, Text, Bounds);
+}
+
+void AMenuBase::DrawMenuEditBox(UCanvas* Canvas, FMenuEditBox* EditBox, FRenderBounds& Bounds)
+{
+    if (!ShouldDrawFocused(EditBox))
+    {
+        DrawMenuButtonBackground(Canvas, EditBox, Bounds, EditBox->Blurred.PosX, EditBox->Blurred.PosY);
+        DrawMenuText(Canvas, &EditBox->Blurred, Bounds);
+        return;
+    }
+    DrawMenuButtonBackground(Canvas, EditBox, Bounds, EditBox->Focused.PosX, EditBox->Focused.PosY);
+    FRenderBounds TextBounds;
+    if (!EditBox->Focused.Text.Len())
+    {
+        FLOAT X = EditBox->Focused.PosX;
+        FLOAT Y = EditBox->Focused.PosY;
+        CalcPivotCoords(EditBox->Focused.DrawPivot, X, Y, 0.f, 0.f);
+        TextBounds.X1 = TextBounds.X2 = X;
+        TextBounds.Y1 = TextBounds.Y2 = Y;
+    }
+    else
+    {
+        // typed text keeps its end in view
+        const INT bOldEllipsisOnLeft = EditBox->Focused.bEllipsisOnLeft;
+        TextBounds = EmptyBounds();
+        EditBox->Focused.bEllipsisOnLeft = 1;
+        DrawMenuText(Canvas, &EditBox->Focused, TextBounds);
+        EditBox->Focused.bEllipsisOnLeft = bOldEllipsisOnLeft;
+    }
+    if (EditBox->bShowCursor)
+    {
+        // a bar the size of an A after the text, centred down
+        Canvas->Style = EditBox->Focused.RenderStyle;
+        const FPlane Color = MenuColorPlane(EditBox->Focused.DrawColor);
+        INT XL, YL;
+        Canvas->ClippedStrLen(EditBox->Focused.MenuFont, ResScaleX * EditBox->Focused.ScaleX, ResScaleY * EditBox->Focused.ScaleY, XL, YL,
+            TEXT("A"));
+        const FLOAT CursorHeight = static_cast<FLOAT>(YL) * EditBox->CursorScale;
+        if (WhiteTexture)
+            Canvas->DrawTile(WhiteTexture, CanvasSizeX * TextBounds.X2, (TextBounds.Y2 + TextBounds.Y1) * 0.5f * CanvasSizeY - CursorHeight * 0.5f,
+                static_cast<FLOAT>(XL) * EditBox->CursorScale, CursorHeight, 0.f, 0.f, 1.f, 1.f, Canvas->Z, Color, FPlane(0.f, 0.f, 0.f, 0.f));
+    }
+    if (TextBounds.X1 < Bounds.X1)
+        Bounds.X1 = TextBounds.X1;
+    if (TextBounds.Y1 < Bounds.Y1)
+        Bounds.Y1 = TextBounds.Y1;
+    if (Bounds.X2 < TextBounds.X2)
+        Bounds.X2 = TextBounds.X2;
+    if (Bounds.Y2 < TextBounds.Y2)
+        Bounds.Y2 = TextBounds.Y2;
+}
+
+void AMenuBase::DrawMenuButtonEnum(UCanvas* Canvas, FMenuButtonEnum* ButtonEnum, FRenderBounds& Bounds)
+{
+    const INT Num = ButtonEnum->Items.Num();
+    if (!Num)
+        return;
+    if (ButtonEnum->Current >= Num)
+    {
+        GLog->Logf(TEXT("Bad MenuButtonEnum Index (%d > %d)!"), ButtonEnum->Current, Num - 1);
+        return;
+    }
+    ButtonEnum->Blurred.Text = ButtonEnum->Items[ButtonEnum->Current];
+    ButtonEnum->Focused.Text = ButtonEnum->Items[ButtonEnum->Current];
+    FMenuText* Text;
+    if (!ShouldDrawFocused(ButtonEnum))
+    {
+        DrawMenuButtonBackground(Canvas, ButtonEnum, Bounds, ButtonEnum->Blurred.PosX, ButtonEnum->Blurred.PosY);
+        Text = &ButtonEnum->Blurred;
+    }
+    else
+    {
+        DrawMenuButtonBackground(Canvas, ButtonEnum, Bounds, ButtonEnum->Focused.PosX, ButtonEnum->Focused.PosY);
+        Text = &ButtonEnum->Focused;
+    }
+    DrawMenuText(Canvas, Text, Bounds);
+}
+
+void AMenuBase::DrawMenuCheckBoxText(UCanvas* Canvas, FMenuCheckBoxText* CheckBox, FRenderBounds& Bounds)
+{
+    const UBOOL bFocused = ShouldDrawFocused(CheckBox);
+    FMenuText* Text;
+    if (!CheckBox->bSelected)
+        Text = bFocused ? &CheckBox->Focused : &CheckBox->Blurred;
+    else
+        Text = bFocused ? &CheckBox->SelectedFocused : &CheckBox->SelectedBlurred;
+    DrawMenuButtonBackground(Canvas, CheckBox, Bounds, Text->PosX, Text->PosY);
+    DrawMenuText(Canvas, Text, Bounds);
+}
+
+void AMenuBase::DrawMenuBindingBox(UCanvas* Canvas, FMenuBindingBox* BindingBox, FRenderBounds& Bounds)
+{
+    DrawMenuBindingBoxBackground(Canvas, BindingBox, Bounds);
+    DrawMenuText(Canvas, ShouldDrawFocused(BindingBox) ? &BindingBox->Focused : &BindingBox->Blurred, Bounds);
+}
+
+void AMenuBase::DrawMenuStringList(UCanvas* Canvas, FMenuStringList* StringList)
+{
+    if (!StringList->Items.Num())
+        return;
+    const INT Last = Min(StringList->Items.Num() - 1, StringList->DisplayCount - 1 + StringList->Position);
+    for (INT i = StringList->Position; i <= Last; i++)
+        DrawMenuWidgetBase(Canvas, &StringList->Items[i], NAME_MenuButtonText);
+}

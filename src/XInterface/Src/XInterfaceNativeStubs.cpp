@@ -3,20 +3,8 @@
 
 #include "XInterfaceClasses.h"
 
-// 0x00239d08
-void AMenuBase::execDrawMenu(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x00239d08);
-}
-
 // 0x0023b348
 void AMenuBase::execLayoutMenuDecoText(FFrame& Stack, RESULT_DECL)
 {
     NOT_DECOMPILED(0x0023b348);
-}
-
-// 0x0023be07
-void AMenuBase::execGetWrappedTextHeight(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x0023be07);
 }

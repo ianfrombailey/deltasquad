@@ -13,6 +13,9 @@
 #include "UnURL.h"
 #include "UnLevel.h"
 #include "UnTerrain.h"
+#include "UnRenderUtil.h"
+#include "UnCamera.h"
+#include "UnMovie.h"
 
 // the classes members point at, declared ahead
 class USound;
@@ -2747,7 +2750,7 @@ public:
     UFont* SmallFont;
     UFont* MedFont;
     UViewport* Viewport;
-    INT pCanvasUtil;
+    FCanvasUtil* pCanvasUtil;
 
     DECLARE_FUNCTION(execStrLen)
     DECLARE_FUNCTION(execDrawText)
@@ -2765,6 +2768,8 @@ public:
     DECLARE_FUNCTION(execDrawTextJustified)
     DECLARE_FUNCTION(execFlush)
     DECLARE_FUNCTION(execSetCurvedSurface)
+
+#include "CppText/UCanvas.h"
 };
 
 class UCheatManager : public UObject
@@ -3720,6 +3725,8 @@ public:
     DECLARE_FUNCTION(execDraw3DLine)
     DECLARE_FUNCTION(execGetConsoleFont)
     DECLARE_FUNCTION(execDrawLevelAction)
+
+#include "CppText/AHUD.h"
 };
 
 class UHardwareShader : public URenderedMaterial
@@ -4672,6 +4679,8 @@ public:
     BITFIELD bRawKeyboardInput : 1;
     BITFIELD bVignette : 1;
     BITFIELD bRequiresEthernetLink : 1;
+
+#include "CppText/AMenu.h"
 };
 
 class UMeshEmitter : public UParticleEmitter
@@ -4800,7 +4809,7 @@ class UMovie : public UObject
 {
     DECLARE_CLASS(UMovie, UObject, 0x0, UObject)
 public:
-    INT FMovie;
+    FMovie* FMovie;
 
     DECLARE_FUNCTION(execPlay)
     DECLARE_FUNCTION(execPause)
@@ -5630,7 +5639,7 @@ class UScriptedTexture : public UBitmapMaterial
 {
     DECLARE_CLASS(UScriptedTexture, UBitmapMaterial, 0x0, UObject)
 public:
-    INT RenderTarget;
+    FAuxRenderTarget* RenderTarget;
     UViewport* RenderViewport;
     AActor* Client;
     INT Revision;
@@ -6793,6 +6802,8 @@ public:
 class UCubemapManager : public UObject
 {
     DECLARE_CLASS(UCubemapManager, UObject, 0x40, UObject)
+public:
+#include "CppText/UCubemapManager.h"
 };
 
 // 156 bytes on the xbox
@@ -6819,6 +6830,8 @@ public:
 class UDemoRecConnection : public UNetConnection
 {
     DECLARE_CLASS(UDemoRecConnection, UNetConnection, 0xc, UObject)
+public:
+#include "CppText/UDemoRecConnection.h"
 };
 
 // 148 bytes on the xbox
@@ -6881,6 +6894,8 @@ class UIndexBuffer : public URenderResource
 class UInput : public USubsystem
 {
     DECLARE_CLASS(UInput, USubsystem, 0xc, UObject)
+public:
+#include "CppText/UInput.h"
 };
 
 // 116 bytes on the xbox
@@ -6965,6 +6980,8 @@ class UNetPendingLevel : public UPendingLevel
 class URenderDevice : public USubsystem
 {
     DECLARE_CLASS(URenderDevice, USubsystem, 0x5, UObject)
+public:
+#include "CppText/URenderDevice.h"
 };
 
 // 208 bytes on the xbox
@@ -7005,6 +7022,8 @@ public:
 class UProxyBitmapMaterial : public UBitmapMaterial
 {
     DECLARE_CLASS(UProxyBitmapMaterial, UBitmapMaterial, 0x0, UObject)
+public:
+#include "CppText/UProxyBitmapMaterial.h"
 };
 
 // 332 bytes on the xbox

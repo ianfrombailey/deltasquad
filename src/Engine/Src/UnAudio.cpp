@@ -1,6 +1,8 @@
 #include "EngineClasses.h"
 #include "UnEngineGlobals.h"
 #include "UnAudio.h"
+#include "UnRender.h"
+#include "UnRenderUtil.h"
 #include "UnIMuse.h"
 #include <cmath>
 
@@ -633,7 +635,7 @@ void UAudioSubsystem::PauseAllSounds(UBOOL bPause, DWORD ExceptFlags)
 // ---------------------------------------------------------------------------------------------- listeners
 
 FListener::FListener()
-    : Coords(GMath.UnitCoords), Uncoords(GMath.UnitCoords)
+    : CameraToWorld(FMatrix::Identity), WorldToCamera(FMatrix::Identity)
 {
     LastUpdateTime = 0.0;
     Audio = NULL;
@@ -644,7 +646,9 @@ FListener::FListener()
     Region.iLeaf = -1;
     Region.Zone = NULL;
     Region.ZoneNumber = 0;
-    Unknownd0[0] = Unknownd0[1] = Unknownd0[2] = 0;
+    Effect = NULL;
+    EffectXbox = NULL;
+    UnknownD8 = 0;
 }
 
 void FListener::Init(UAudioSubsystem* InAudio, INT InViewportIndex)
@@ -655,8 +659,8 @@ void FListener::Init(UAudioSubsystem* InAudio, INT InViewportIndex)
     DeltaTime = 0.0;
     Location = FVector(0.f, 0.f, 0.f);
     Velocity = FVector(0.f, 0.f, 0.f);
-    Coords = GMath.UnitCoords;
-    Uncoords = GMath.UnitCoords;
+    CameraToWorld = FMatrix::Identity;
+    WorldToCamera = FMatrix::Identity;
     Region.Zone = NULL;
     Region.iLeaf = -1;
     Region.ZoneNumber = 0;
@@ -664,14 +668,66 @@ void FListener::Init(UAudioSubsystem* InAudio, INT InViewportIndex)
     EnvironmentZone = NULL;
     PawnEnvironmentClass = NULL;
     EnvironmentPawn = NULL;
-    Unknownd0[0] = Unknownd0[1] = Unknownd0[2] = 0;
+    Effect = NULL;
+    EffectXbox = NULL;
+    UnknownD8 = 0;
 }
 
 void FListener::Update(FSceneNode* Frame)
 {
-    // reads the frame's view origin, coords and uncoords (FSceneNode +0x194, +0x14, +0x54), works out the velocity
-    // since the last update, and the zone's and the viewer's audio environment. the port has no FSceneNode yet.
-    NOT_DECOMPILED(0x00071f95);
+    UViewport* Viewport = ViewportForIndex(Audio->Viewport, ViewportIndex);
+    // the region is found at the location from the last update
+    ULevel* Level = Viewport->Actor->GetViewTarget()->XLevel;
+    Region = Level->Model->PointRegion(Viewport->Actor->GetViewTarget()->Level, Location);
+    // x87: the float time less the double last update time, stored as a float
+    const FLOAT Delta = static_cast<FLOAT>(GUnknown462110 - LastUpdateTime);
+    DeltaTime = Delta <= 0.f ? 0.0 : static_cast<DOUBLE>(Delta);
+    LastUpdateTime = GUnknown462110;
+    const FLOAT InvDelta = 1.f / Delta;
+    Velocity = FVector(InvDelta * (Frame->ViewOrigin.X - Location.X), (Frame->ViewOrigin.Y - Location.Y) * InvDelta,
+        (Frame->ViewOrigin.Z - Location.Z) * InvDelta);
+    Location = Frame->ViewOrigin;
+    WorldToCamera = Frame->WorldToCamera;
+    CameraToWorld = Frame->CameraToWorld;
+
+    APlayerController* Player = Viewport->Actor;
+    if (!Player || !Player->Pawn || !Player->Pawn->CurrentPhysicsVolume || !Player->Pawn->CurrentPhysicsVolume->AudioClass)
+    {
+        EnvironmentPawn = NULL;
+        PawnEnvironmentClass = NULL;
+    }
+    else
+    {
+        EnvironmentPawn = Player->Pawn->CurrentPhysicsVolume;
+        PawnEnvironmentClass = Cast<UClass>(Player->Pawn->CurrentPhysicsVolume->AudioClass);
+    }
+    AZoneInfo* Zone = Region.Zone;
+    if (!Cast<UClass>(Zone->ZoneAudioClass))
+    {
+        EnvironmentZone = NULL;
+        EnvironmentClass = NULL;
+    }
+    else
+    {
+        EnvironmentZone = Zone;
+        EnvironmentClass = Cast<UClass>(Zone->ZoneAudioClass);
+    }
+    UAudioEnvironment* ZoneEnvironment = EnvironmentClass ? Cast<UAudioEnvironment>(EnvironmentClass->GetDefaultObject()) : NULL;
+    if (Player && Player->FrameFX && Player->FrameFX->VisionMode && Player->FrameFX->VisionMode->EAXEffect)
+    {
+        Effect = Player->FrameFX->VisionMode->EAXEffect;
+        EffectXbox = Player->FrameFX->VisionMode->EAXEffectXbox;
+    }
+    else if (ZoneEnvironment)
+    {
+        Effect = ZoneEnvironment->Effect;
+        EffectXbox = ZoneEnvironment->EffectXBox;
+    }
+    else
+    {
+        Effect = NULL;
+        EffectXbox = NULL;
+    }
 }
 
 AActor* UAudioSubsystem::FindActorByTag(FName Tag, AActor* Start)
@@ -1193,7 +1249,7 @@ void UAudioSubsystem::Start(UViewport* InViewport)
     SetViewport(InViewport);
     StartTime = GUnknown462110;
     bStarted = 1;
-    Unknownf8 = 0;
+    bWasPaused = 0;
     PawnEnvironment = NULL;
     Environment = NULL;
     PreAmbientSourceId = 0;
@@ -1219,7 +1275,7 @@ UBOOL UAudioSubsystem::Init()
     PawnEnvironment = NULL;
     Environment = NULL;
     PreAmbientSourceId = 0;
-    Unknownf4 = 0;
+    bWasRealtime = 0;
     bStarted = 0;
     CurrentEffect = NULL;
     // the xbox also sets the top flag bit of the queue's count word; the port's arrays have no flag bits
@@ -1783,5 +1839,367 @@ void AWeapon::execPlayOwnedSoundOnQueue(FFrame& Stack, RESULT_DECL)
     {
         if (FAbstractSource* Source = FindSourceWithId(GEngine->Audio, Oldest))
             Source->Stop();
+    }
+}
+
+// 0x000719b5. the sources by priority, the most important first.
+static void SortSourcesByPriority(FAbstractSource** Sources, INT Num)
+{
+    Sort(Sources, Num, [](FAbstractSource* A, FAbstractSource* B) { return B->Priority - A->Priority >= 0.f ? 1 : -1; });
+}
+
+// 0x00075b00. once a frame for each viewport: ducking, the listener, pausing with the level, the environment and
+// ambient sounds, then for the first viewport every source by priority: those past the voice count stop and the
+// rest start or carry on.
+void UAudioSubsystem::Update(FSceneNode* SceneNode)
+{
+    if (!Viewport)
+        return;
+    DOUBLE StartUpdate = 0.0;
+    if (DebugFlags & 0x100)
+        StartUpdate = appSeconds();
+    UClient* Client = (UClient*)Viewport->GetOuter();
+    INT ViewportIndex = INDEX_NONE;
+    Client->Viewports.FindItem(SceneNode->Viewport, ViewportIndex);
+    UViewport* SceneViewport = Client->Viewports[ViewportIndex];
+    ULevel* Level = SceneViewport->Actor->GetViewTarget()->XLevel;
+    FLOAT DeltaTime = static_cast<FLOAT>(GUnknown462110 - StartTime);
+    StartTime = GUnknown462110;
+    if (DeltaTime < 0.0001f)
+        DeltaTime = 0.0001f;
+    else if (1.f <= DeltaTime)
+        DeltaTime = 1.f;
+    UpdateDuckVolume(DeltaTime);
+    GetListener(ViewportIndex)->Update(SceneNode);
+    const UBOOL bRealtime = SceneViewport->IsRealtime();
+    if (!bRealtime && bWasRealtime)
+    {
+        ClearAudioEnvironment();
+        StopAllSounds(0);
+    }
+    bWasRealtime = bRealtime;
+    const UBOOL bPaused = Level->IsPaused();
+    if (bPaused != bWasPaused)
+    {
+        PauseCaching(bPaused);
+        StopAllSounds(0xb8);
+        PauseAllSounds(bPaused, 8);
+        bWasPaused = bPaused;
+    }
+    if (!Level->IsPaused())
+    {
+        if (ViewportIndex == 0)
+        {
+            FListener* Listener = GetListener(0);
+            UpdateListener(Listener);
+            SetEnvironmentEffect(Listener->Effect, Listener->EffectXbox);
+            UpdateAudioEnvData(*Listener);
+            PlayEnvironmentalAudio(*Listener);
+            DOUBLE StartAmbients = 0.0;
+            if (DebugFlags & 0x100)
+                StartAmbients = appSeconds();
+            UpdateAmbients(bRealtime);
+            if (DebugFlags & 0x100)
+                AmbientTime = appSeconds() - StartAmbients;
+        }
+        IMuseTick();
+    }
+    PlatformTick(static_cast<FLOAT>(GetListener(ViewportIndex)->DeltaTime));
+
+    // a new view target cuts off the old one's sounds of type 3
+    if (LastViewTarget != Viewport->Actor->GetViewTarget())
+    {
+        for (INT i = 0; i < GetSourceCount(); i++)
+        {
+            if ((GetSourceByIndex(i)->SlotFlags & 0xe) == 6)
+                GetSourceByIndex(i)->Stop();
+        }
+    }
+    LastViewTarget = Viewport->Actor->GetViewTarget();
+    if (ViewportIndex >= 1)
+        return;
+
+    TArray<FAbstractSource*> Sources = QueuedSources;
+    for (INT i = 0; i < GetSourceCount(); i++)
+    {
+        FAbstractSource* Source = GetSourceByIndex(i);
+        if (Source->Sound && Source->IsPlaying())
+            Sources.AddItem(Source);
+    }
+    DOUBLE StartPriority = 0.0;
+    if (DebugFlags & 0x100)
+        StartPriority = appSeconds();
+    const INT NumSources = Sources.Num();
+    for (INT i = 0; i < NumSources; i++)
+        Sources[i]->UpdateBase(static_cast<FLOAT>(GetListener(Sources[i]->ViewportIndex)->DeltaTime));
+    if (DebugFlags & 0x100)
+        SourceBaseUpdateTime = appSeconds() - StartPriority;
+    if (NumSources)
+        SortSourcesByPriority(Sources.GetData(), NumSources);
+
+    // the priority of the first source that gets no voice
+    const FLOAT Cutoff = NumSources < GetSourceCount() + 1 ? 0.f : Sources[GetSourceCount()]->Priority;
+    for (INT i = 0; i < GetSourceCount(); i++)
+    {
+        FAbstractSource* Source = GetSourceByIndex(i);
+        if (Source->IsPlaying() && Source->Priority <= Cutoff && !(GetSourceByIndex(i)->SlotFlags & 1))
+            Source->Stop();
+    }
+
+    DOUBLE StartPlay = 0.0;
+    if (DebugFlags & 0x100)
+        StartPlay = appSeconds();
+    for (INT i = 0; i < Min(GetSourceCount(), NumSources); i++)
+    {
+        FAbstractSource* Source = Sources[i];
+        if (!Source->bInUse || !(Cutoff < Source->Priority) || (Source->IsPlaying() && !Source->IsQueued()))
+            continue;
+        PlaySource(Source);
+        // category 1 sounds may be subtitled
+        if (!Source->Sound || Source->Sound->GetParams()->Category != 1)
+            continue;
+        if (Source->Actor && UObject::IsValid(Source->Actor))
+        {
+            APawn* Pawn = Cast<APawn>(Source->Actor);
+            if (Pawn)
+                Pawn->EndTalkTime = Source->Sound->GetDuration() + SceneViewport->Actor->Level->TimeSeconds;
+        }
+        UGameEngine* GameEngine = Cast<UGameEngine>(GEngine);
+        if (GameEngine)
+        {
+            const INT bDisableVoiceCues = (Source->Sound->GetParams()->bDisableVoiceCues & 1) != 0;
+            GameEngine->eventPotentialSubtitledSoundPlayed(FString(Source->Sound->GetName()), Source->Sound->GetDuration(),
+                SceneViewport->Actor, bDisableVoiceCues);
+        }
+    }
+    if (DebugFlags & 0x100)
+        PlayTime = appSeconds() - StartPlay;
+
+    DOUBLE StartSources = 0.0;
+    if (DebugFlags & 0x100)
+        StartSources = appSeconds();
+    NumDuckingVoicesPlaying = 0;
+    bVoiceCuesDisabled = bVoiceCuesDisabledManually;
+    for (INT i = 0; i < GetSourceCount(); i++)
+    {
+        FAbstractSource* Source = GetSourceByIndex(i);
+        if (!Source->IsPlaying())
+            continue;
+        Source->Update(static_cast<FLOAT>(GetListener(Source->ViewportIndex)->DeltaTime));
+        bVoiceCuesDisabled |= (Source->Unknown34 && Source->bDisableVoiceCues) ? 1 : 0;
+        if (Source->Sound->GetParams()->bDisableVoiceCues & 1)
+            NumDuckingVoicesPlaying++;
+    }
+    if (DebugFlags & 0x100)
+        SourceUpdateTime = appSeconds() - StartSources;
+    EmptyQueuedSources();
+    PlatformUpdate(SceneNode, DeltaTime);
+    if (DebugFlags & 0x100)
+        UpdateTime = appSeconds() - StartUpdate;
+}
+
+static const TCHAR* NameOrNone(UObject* Object)
+{
+    return Object ? Object->GetName() : TEXT("None");
+}
+
+// one line per source with how much occlusion has shrunk its radius
+static void DrawOcclusionList(UAudioSubsystem* Audio, UCanvas* Canvas, UBOOL bUntypedOnly)
+{
+    Canvas->CurX = 10.f;
+    Canvas->CurY = 10.f;
+    Canvas->DrawColor = FColor(255, 0, 255, 255);
+    for (INT i = 0; i < Audio->GetSourceCount(); i++)
+    {
+        FAbstractSource* Source = Audio->GetSourceByIndex(i);
+        if (static_cast<FLOAT>(Canvas->SizeY) < Canvas->CurY)
+        {
+            Canvas->CurX += 280.f;
+            Canvas->CurY = 10.f;
+        }
+        if (!Source->SlotFlags || !Source->Sound || (bUntypedOnly && (Source->SlotFlags & 0xe)))
+            Canvas->WrappedPrintf(Canvas->TinyFont, 0, TEXT("%s"), TEXT("-----"));
+        else
+        {
+            const FLOAT Open = 1.f - Source->SmoothedRadius / Source->BaseRadius;
+            FLOAT Occlusion = Open < 1e-5f || Open != Open ? 1e-5f : Open;
+            Occlusion = Occlusion * Occlusion * Occlusion * Occlusion * Occlusion;
+            if (0.f > Occlusion)
+                Occlusion = 0.f;
+            else if (!(1.f > Occlusion))
+                Occlusion = 1.f;
+            if (Source->Flags & 0x100)
+                Canvas->DrawColor = FColor(0, 0, 255, 255);
+            else
+                Canvas->DrawColor = FColor(255, static_cast<BYTE>(static_cast<INT>(Occlusion * 255.f)), 0, 255);
+            if (!(Source->Flags & 0x100))
+                Canvas->WrappedPrintf(Canvas->TinyFont, 0, TEXT("%s : Occ:%f"), Source->Sound->GetName(), static_cast<DOUBLE>(Occlusion));
+            else
+                Canvas->WrappedPrintf(Canvas->TinyFont, 0, TEXT("%s"), Source->Sound->GetName());
+        }
+        Canvas->CurY += 5.f;
+    }
+}
+
+// the names of the sources of one type, those with flag 0x100 in red on the left
+static void DrawSourceTypeList(UAudioSubsystem* Audio, UCanvas* Canvas, DWORD Type)
+{
+    Canvas->CurX = 20.f;
+    Canvas->CurY = 20.f;
+    Canvas->DrawColor = FColor(255, 0, 255, 255);
+    for (INT i = 0; i < Audio->GetSourceCount(); i++)
+    {
+        FAbstractSource* Source = Audio->GetSourceByIndex(i);
+        if (!Source->SlotFlags || !Source->Sound || (Source->SlotFlags & 0xe) != Type)
+            continue;
+        if (!(Source->Flags & 0x100))
+        {
+            Canvas->CurX = 320.f;
+            Canvas->DrawColor = FColor(255, 0, 255, 255);
+        }
+        else
+        {
+            Canvas->CurX = 20.f;
+            Canvas->DrawColor = FColor(0, 0, 255, 255);
+        }
+        Canvas->CurY += 10.f;
+        Canvas->WrappedPrintf(Canvas->TinyFont, 0, TEXT("%s"), Source->Sound->GetName());
+    }
+}
+
+void UAudioSubsystem::Render(INT Unused)
+{
+    UCanvas* Canvas = Viewport->Canvas;
+    const FColor Yellow(0, 255, 255, 255);
+    const FColor Red(0, 0, 255, 255);
+    const FColor Green(0, 255, 0, 255);
+    const FColor Blue(255, 0, 0, 255);
+    if (DebugFlags & 0x100)
+    {
+        Canvas->Style = 1;
+        Canvas->CurX = 20.f;
+        Canvas->CurY = 320.f;
+        Canvas->DrawColor = Yellow;
+        Canvas->WrappedPrintf(Canvas->TinyFont, 0, TEXT("Audio DT_Update: %f"), UpdateTime);
+        Canvas->WrappedPrintf(Canvas->TinyFont, 0, TEXT("-Audio DT_SourceBaseUpdate: %f"), SourceBaseUpdateTime);
+        Canvas->WrappedPrintf(Canvas->TinyFont, 0, TEXT("-Audio DT_SourceUpdate: %f"), SourceUpdateTime);
+        Canvas->WrappedPrintf(Canvas->TinyFont, 0, TEXT("-Audio DT_AmbientUpdate: %f"), AmbientTime);
+        Canvas->WrappedPrintf(Canvas->TinyFont, 0, TEXT("-Audio DT_SourcePlay: %f"), PlayTime);
+    }
+    else if (DebugFlags & 0x20)
+    {
+        Canvas->CurX = 0.f;
+        Canvas->CurY = static_cast<FLOAT>(Viewport->SizeY - 20);
+        FListener* Listener = GetListener(0);
+        const FString PawnEnvironmentName(NameOrNone(Listener->PawnEnvironmentClass));
+        const FString PawnEnvironmentCause(NameOrNone(Listener->EnvironmentPawn));
+        const FString ZoneEnvironmentName(NameOrNone(Listener->EnvironmentClass));
+        const FString ZoneEnvironmentCause(NameOrNone(Listener->EnvironmentZone));
+        const TCHAR* const Labels[4] = { TEXT("Physics Environment Name: %s"), TEXT("Physics Environment Cause: %s"),
+            TEXT("Zone Environment Name: %s"), TEXT("Zone Environment Cause: %s") };
+        const FString* const Values[4] = { &PawnEnvironmentName, &PawnEnvironmentCause, &ZoneEnvironmentName, &ZoneEnvironmentCause };
+        Canvas->Style = 1;
+        for (INT i = 0; i < 4; i++)
+        {
+            Canvas->CurX = 20.f;
+            Canvas->CurY = 320.f + 20.f * i;
+            Canvas->DrawColor = Yellow;
+            Canvas->WrappedPrintf(Canvas->TinyFont, 0, Labels[i], **Values[i]);
+        }
+    }
+    if (DebugFlags & 1)
+    {
+        // a grid of the voices: playing ones by name, red when they have an actor
+        Canvas->DrawColor = Red;
+        Canvas->Style = 1;
+        INT X = 0;
+        INT Y = 100;
+        FLineBatcher LineBatcher(Viewport->RI, 0);
+        for (INT i = 0; i < GetSourceCount(); i++)
+        {
+            FAbstractSource* Source = GetSourceByIndex(i);
+            Canvas->CurX = static_cast<FLOAT>(X);
+            Canvas->CurY = static_cast<FLOAT>(Y);
+            if (!Source->SlotFlags || !Source->Sound)
+            {
+                INT XL, YL;
+                Canvas->WrappedStrLenf(Canvas->TinyFont, XL, YL, TEXT("NONE"));
+            }
+            else
+            {
+                Canvas->DrawColor = Source->Actor ? Red : Green;
+                Canvas->WrappedPrintf(Canvas->TinyFont, 0, TEXT("%s"), Source->Sound->GetName());
+            }
+            X += 120;
+            if (Viewport->SizeX - 120 < X)
+            {
+                Y += 60;
+                X = 0;
+            }
+        }
+    }
+    if (DebugFlags & 0x80)
+    {
+        Canvas->Style = 1;
+        Canvas->CurX = 20.f;
+        Canvas->CurY = 440.f;
+        Canvas->DrawColor = Yellow;
+        // the xbox also reads 0 for an array whose memory it does not own; the port's arrays always own theirs
+        const DWORD Size = QueuedSources.GetData() ? static_cast<DWORD>(appMallocSize(QueuedSources.GetData())) : 0;
+        Canvas->WrappedPrintf(Canvas->TinyFont, 0, TEXT("Queued Source Array Memory : %d"), (Size >> 2) * 0xac);
+    }
+    if (DebugFlags & 2)
+    {
+        // bars for how far each duck has dipped
+        Canvas->CurX = 0.f;
+        Canvas->CurY = static_cast<FLOAT>(Viewport->SizeY - 20);
+        FString Music(TEXT("")), Sfx(TEXT("")), Voice(TEXT(""));
+        const INT MusicBars = static_cast<INT>(Ducks[0].Current * 30.f);
+        const INT SfxBars = static_cast<INT>(Ducks[2].Current * 30.f);
+        const INT VoiceBars = static_cast<INT>(Ducks[1].Current * 30.f);
+        for (INT n = MusicBars; n != 0; n--)
+            Music += TEXT("I");
+        for (INT n = SfxBars; n != 0; n--)
+            Sfx += TEXT("I");
+        for (INT n = VoiceBars; n != 0; n--)
+            Voice += TEXT("I");
+        Canvas->Style = 1;
+        Canvas->CurX = 20.f;
+        Canvas->CurY = 400.f;
+        Canvas->DrawColor = Red;
+        Canvas->WrappedPrintf(Canvas->TinyFont, 0, TEXT("MUSIC Duck: %s"), *Music);
+        Canvas->CurX = 20.f;
+        Canvas->CurY = 420.f;
+        Canvas->DrawColor = Green;
+        Canvas->WrappedPrintf(Canvas->TinyFont, 0, TEXT("SFX   Duck: %s"), *Sfx);
+        Canvas->CurX = 20.f;
+        Canvas->CurY = 440.f;
+        Canvas->DrawColor = Blue;
+        Canvas->WrappedPrintf(Canvas->TinyFont, 0, TEXT("VOICE Duck: %s"), *Voice);
+    }
+    if (DebugFlags & 4)
+        DrawSourceTypeList(this, Canvas, 10);
+    if (DebugFlags & 0x40)
+        DrawOcclusionList(this, Canvas, 1);
+    if (DebugFlags & 0x200)
+        DrawOcclusionList(this, Canvas, 0);
+    if (DebugFlags & 8)
+        DrawSourceTypeList(this, Canvas, 6);
+    if (DebugFlags & 0x10)
+    {
+        // streamed sounds and their volume
+        Canvas->CurX = 20.f;
+        Canvas->CurY = 20.f;
+        Canvas->DrawColor = FColor(255, 0, 255, 255);
+        for (INT i = 0; i < GetSourceCount(); i++)
+        {
+            FAbstractSource* Source = GetSourceByIndex(i);
+            if (!Source->SlotFlags || !Source->Sound || !Source->Sound->Streaming)
+                continue;
+            Canvas->CurX = 20.f;
+            Canvas->DrawColor = Red;
+            Canvas->CurY += 10.f;
+            Canvas->WrappedPrintf(Canvas->TinyFont, 0, TEXT("%s : %f"), Source->Sound->GetName(), static_cast<DOUBLE>(Source->VolumeMultiplier));
+        }
     }
 }

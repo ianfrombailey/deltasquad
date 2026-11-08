@@ -165,11 +165,12 @@ CPP_MEMBER_TYPES = {('Texture', 'Mips'): 'TArrayNoInit<FMipmap>', ('Sound', 'Dat
                     ('MenuBase', 'DefaultFocusStruct'): 'UStructProperty*',
                     ('MenuBase', 'ClickWidget'): 'FMenuActiveWidget*',
                     ('MenuScrollBar', 'PageUpArea'): 'FMenuActiveWidget*', ('MenuScrollBar', 'PageDownArea'): 'FMenuActiveWidget*',
-                    ('MenuVirtualKeyboard', 'pEditBox'): 'FMenuEditBox*'}
+                    ('MenuVirtualKeyboard', 'pEditBox'): 'FMenuEditBox*',
+                    ('Canvas', 'pCanvasUtil'): 'FCanvasUtil*', ('ScriptedTexture', 'RenderTarget'): 'FAuxRenderTarget*', ('Movie', 'FMovie'): 'FMovie*'}
 
 # hand-written headers with the C++ types those members use, by package
 CPP_TYPE_HEADERS = {'Engine': ['UnTex.h', 'UnFont.h', 'UnStaticMesh.h', 'UnSkeletalMesh.h', 'UnModel.h', 'UnKarma.h', 'UnURL.h',
-                               'UnLevel.h', 'UnTerrain.h'],
+                               'UnLevel.h', 'UnTerrain.h', 'UnRenderUtil.h', 'UnCamera.h', 'UnMovie.h'],
                     'CTGame': ['CTMoveMode.h'], 'IpDrv': ['UnSocket.h']}
 
 # C++ interfaces a native class also derives from, by C++ class name

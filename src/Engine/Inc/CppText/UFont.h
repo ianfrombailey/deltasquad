@@ -2,6 +2,27 @@
     TArray<UTexture*>      Textures;
     TMap<_WORD, _WORD>     CharRemap;
     UBOOL                  IsRemapped;
-    INT                    Unknown4C; // read from version 119 on. nothing else found using it.
+    INT                    Kerning; // read from version 119 on. extra pixels between characters
+
+    // 0x000cdb20. the character index a character draws with; unmapped characters draw as a space.
+    _WORD RemapChar(_WORD Ch)
+    {
+        if (!IsRemapped)
+            return Ch;
+        _WORD* Found = CharRemap.Find(Ch);
+        return Found ? *Found : 32;
+    }
+    // 0x000cdb49
+    void GetCharSize(TCHAR Ch, INT& Width, INT& Height)
+    {
+        Width = 0;
+        Height = 0;
+        const INT Index = RemapChar(Ch);
+        if (Index < Characters.Num())
+        {
+            Width = Characters[Index].USize;
+            Height = Characters[Index].VSize;
+        }
+    }
 
     void Serialize(FArchive& Ar) override;

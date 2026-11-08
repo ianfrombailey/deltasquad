@@ -1,4 +1,5 @@
 #include "EngineClasses.h"
+#include "UnProfile.h"
 
 #define CPP_PROPERTY(Name) static_cast<INT>(reinterpret_cast<BYTE*>(&this->Name) - reinterpret_cast<BYTE*>(static_cast<UObject*>(this)))
 
@@ -285,4 +286,137 @@ void UClient::StaticConstructor()
     new(Class, TEXT("FrameFXDisabled"), RF_Public) UBoolProperty(CPP_PROPERTY(FrameFXDisabled), TEXT("Display"), CPF_Config);
     new(Class, TEXT("NoHUD"), RF_Public) UBoolProperty(CPP_PROPERTY(NoHUD), TEXT("Display"), CPF_Config);
     new(Class, TEXT("NoDistort"), RF_Public) UBoolProperty(CPP_PROPERTY(NoDistort), TEXT("Display"), CPF_Config);
+}
+
+// 0x0007c0ca. each viewport's renderer lets go of what it cached. AllowPrecache is not used.
+void UClient::Flush(UBOOL AllowPrecache)
+{
+    for (INT i = 0; i < Viewports.Num(); i++)
+    {
+        if (Viewports[i]->RenDev)
+            Viewports[i]->RenDev->Flush(Viewports[i]);
+    }
+}
+
+// 0x0007c10b
+void UClient::UpdateGamma()
+{
+    for (INT i = 0; i < Viewports.Num(); i++)
+    {
+        if (Viewports[i]->RenDev)
+            Viewports[i]->RenDev->UpdateGamma(Viewports[i]);
+    }
+}
+
+// 0x0007c14a
+void UClient::RestoreGamma()
+{
+    for (INT i = 0; i < Viewports.Num(); i++)
+    {
+        if (Viewports[i]->RenDev)
+            Viewports[i]->RenDev->RestoreGamma();
+    }
+}
+
+UBOOL UClient::Exec(const TCHAR* Cmd, FOutputDevice& Ar)
+{
+    if (ParseCommand(&Cmd, TEXT("GAMMA")))
+    {
+        // + steps up and wraps, a number is clamped, nothing resets
+        if (*Cmd == '+')
+            Gamma = Gamma < 2.4f ? Gamma + 0.1f : 0.5f;
+        else if (*Cmd)
+            Gamma = Clamp(appAtof(Cmd), 0.5f, 2.5f);
+        else
+            Gamma = 1.f;
+        Engine->UpdateGamma();
+        SaveConfig();
+        if (Viewports.Num() && Viewports[0]->Actor)
+            Viewports[0]->Actor->eventClientMessage(FString(*FString::Printf(TEXT("Gamma %1.1f"), Gamma)), NAME_None);
+        return 1;
+    }
+    if (ParseCommand(&Cmd, TEXT("PROFILE")) && GProfileManager)
+        return GProfileManager->Exec(Cmd, Ar);
+    return 0;
+}
+
+void UClient::ReleaseAllPadButtons()
+{
+    if (!Engine)
+        return;
+    for (INT v = 0; v < Viewports.Num(); v++)
+    {
+        UViewport* Viewport = Viewports[v];
+        for (INT i = 0; i < 255; i++)
+        {
+            if (Viewport->Input->KeyDown(i))
+                Engine->InputEvent(Viewport, i, 5, 0.f);
+            // the pad and mouse axes, cleared once per key on the xbox
+            Viewport->Input->DirectAxis(0xf0, 0.f, 0.f);
+            Viewport->Input->DirectAxis(0xf1, 0.f, 0.f);
+            Viewport->Input->DirectAxis(0xf2, 0.f, 0.f);
+            Viewport->Input->DirectAxis(0xf3, 0.f, 0.f);
+            Viewport->Input->DirectAxis(0xe8, 0.f, 0.f);
+            Viewport->Input->DirectAxis(0xe9, 0.f, 0.f);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------- movies
+
+// 0x000c81f4
+void UMovie::execPause(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_UBOOL(bPause);
+    P_FINISH;
+    if (FMovie)
+        FMovie->Pause(bPause);
+}
+
+// 0x000c824e
+void UMovie::execIsPaused(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    if (FMovie)
+        *(DWORD*)Result = FMovie->IsPaused();
+}
+
+// 0x000c8288
+void UMovie::execStopNow(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    if (FMovie)
+        FMovie->StopNow();
+}
+
+// 0x000c82bc
+void UMovie::execStopAtEnd(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    if (FMovie)
+        FMovie->StopAtEnd();
+}
+
+// 0x000c82f0
+void UMovie::execIsPlaying(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    if (FMovie)
+        *(DWORD*)Result = FMovie->IsPlaying();
+}
+
+// 0x000c832a
+void UMovie::execGetWidth(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    if (FMovie)
+        *(INT*)Result = FMovie->GetWidth();
+}
+
+// 0x000c8364
+void UMovie::execGetHeight(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    if (FMovie)
+        *(INT*)Result = FMovie->GetHeight();
 }

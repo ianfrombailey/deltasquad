@@ -2,6 +2,8 @@
 #include "UnEngineGlobals.h"
 #include "Karma.h"
 #include "FConfigCacheIni.h"
+#include "UnPath.h"
+#include "UnProfile.h"
 
 void KSetActorListed(AActor* Actor, UBOOL bListed);
 void KCloseActorPairs(AActor* Actor);
@@ -2591,9 +2593,27 @@ void AKConstraint::physKarma(FLOAT DeltaTime)
         eventKForceExceed(ForceMag);
 }
 
+// 0x0010b263. the nav points follow their locators across, keeping their height; while paths build on the fly a
+// changed number of nav points rebuilds them.
 void AActor::PostEditMove()
 {
-    NOT_DECOMPILED(0x0010b263);
+    if (!GPathBuilder.bBuildOnTheFly || NavPts.Num() == NavPtLocs.Num())
+    {
+        for (INT i = 0; i < NavPts.Num(); i++)
+        {
+            if (!NavPts[i] || i >= NavPtLocs.Num())
+                continue;
+            const FVector Spot = GetMarkerSpotLocation(i);
+            NavPts[i]->Location = FVector(Spot.X, Spot.Y, NavPts[i]->Location.Z);
+            NavPts[i]->bMovedInEditor = 1;
+            NavPts[i]->PostEditMove();
+        }
+    }
+    else
+    {
+        ClearMarker();
+        AddMyMarker(GPathBuilder.getScout());
+    }
 }
 
 // 0x0007f3d9. stores the constraint's position and axes in each actor's karma frame; with one actor the second
@@ -6058,6 +6078,100 @@ void UInteraction::execInitialize(FFrame& Stack, RESULT_DECL)
     eventInitialized();
 }
 
+UBOOL UInteractionMaster::MasterProcessKeyType(UPlayer* Player, BYTE iKey, TCHAR Unicode)
+{
+    const INT Char = Unicode;
+    if (eventProcess_KeyType(GlobalInteractions, iKey, FString::Printf(TEXT("%c"), Char)))
+        return 1;
+    if (Player)
+        return eventProcess_KeyType(Player->LocalInteractions, iKey, FString::Printf(TEXT("%c"), Char));
+    for (INT i = 0; i < GlobalInteractions.Num(); i++)
+    {
+        UInteraction* Interaction = GlobalInteractions[i];
+        if (Interaction->bNativeEvents && Interaction->bActive && Interaction->NativeKeyType(iKey, Unicode))
+            return 1;
+    }
+    for (INT i = 0; i < Client->Viewports.Num(); i++)
+    {
+        if (eventProcess_KeyType(Client->Viewports[i]->LocalInteractions, iKey, FString::Printf(TEXT("%c"), Char)))
+            return 1;
+    }
+    return 0;
+}
+
+UBOOL UInteractionMaster::MasterProcessKeyEvent(UPlayer* Player, INT iKey, INT State, FLOAT Delta)
+{
+    BYTE Key = static_cast<BYTE>(iKey);
+    BYTE Action = static_cast<BYTE>(State);
+    if (eventProcess_KeyEvent(GlobalInteractions, Key, Action, Delta))
+        return 1;
+    if (Player)
+        return eventProcess_KeyEvent(Player->LocalInteractions, Key, Action, Delta);
+    for (INT i = 0; i < GlobalInteractions.Num(); i++)
+    {
+        UInteraction* Interaction = GlobalInteractions[i];
+        if (Interaction->bNativeEvents && Interaction->bActive && Interaction->NativeKeyEvent(Key, Action, Delta))
+            return 1;
+    }
+    for (INT i = 0; i < Client->Viewports.Num(); i++)
+    {
+        if (eventProcess_KeyEvent(Client->Viewports[i]->LocalInteractions, Key, Action, Delta))
+            return 1;
+    }
+    return 0;
+}
+
+void UInteractionMaster::MasterProcessTick(FLOAT DeltaTime)
+{
+    eventProcess_Tick(GlobalInteractions, DeltaTime);
+    for (INT i = 0; i < GlobalInteractions.Num(); i++)
+    {
+        UInteraction* Interaction = GlobalInteractions[i];
+        if (Interaction->bNativeEvents && Interaction->bRequiresTick)
+            Interaction->NativeTick(DeltaTime);
+    }
+    for (INT i = 0; i < Client->Viewports.Num(); i++)
+        eventProcess_Tick(Client->Viewports[i]->LocalInteractions, DeltaTime);
+}
+
+void UInteractionMaster::MasterProcessPreRender(UCanvas* Canvas)
+{
+    for (INT i = 0; i < Client->Viewports.Num(); i++)
+        eventProcess_PreRender(Client->Viewports[i]->LocalInteractions, Canvas);
+    for (INT i = 0; i < GlobalInteractions.Num(); i++)
+    {
+        UInteraction* Interaction = GlobalInteractions[i];
+        if (Interaction->bNativeEvents && Interaction->bVisible)
+            Interaction->NativePreRender(Canvas);
+    }
+    eventProcess_PreRender(GlobalInteractions, Canvas);
+}
+
+void UInteractionMaster::MasterProcessPostRender(UCanvas* Canvas)
+{
+    for (INT i = 0; i < Client->Viewports.Num(); i++)
+        eventProcess_PostRender(Client->Viewports[i]->LocalInteractions, Canvas);
+    for (INT i = 0; i < GlobalInteractions.Num(); i++)
+    {
+        UInteraction* Interaction = GlobalInteractions[i];
+        if (Interaction->bNativeEvents && Interaction->bVisible)
+            Interaction->NativePostRender(Canvas);
+    }
+    eventProcess_PostRender(GlobalInteractions, Canvas);
+}
+
+void UInteractionMaster::MasterProcessMessage(const FString& Msg, FLOAT MsgLife)
+{
+    eventProcess_Message(Msg, MsgLife, GlobalInteractions);
+    for (INT i = 0; i < Client->Viewports.Num(); i++)
+        eventProcess_Message(Msg, MsgLife, Client->Viewports[i]->LocalInteractions);
+    for (INT i = 0; i < GlobalInteractions.Num(); i++)
+    {
+        if (GlobalInteractions[i]->bNativeEvents)
+            GlobalInteractions[i]->NativeMessage(Msg, MsgLife);
+    }
+}
+
 // 0x000c9ab1. runs a command through the first viewport.
 UBOOL UInteractionMaster::ConsoleCommand(const TCHAR* Cmd, FOutputDevice& Ar)
 {
@@ -6099,4 +6213,645 @@ void AGameInfo::execGetNetworkNumber(FFrame& Stack, RESULT_DECL)
 {
     P_FINISH;
     *(FString*)Result = XLevel->NetDriver ? XLevel->NetDriver->LowLevelGetNetworkNumber() : FString(TEXT(""));
+}
+
+// ---------------------------------------------------------------------------------------------- platform settings
+
+// 0x000ff04c
+void APlayerController::execGetVSyncEnabled(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    *(DWORD*)Result = GEngine->GRenDev->VSyncEnabled();
+}
+
+// 0x000ff084
+void APlayerController::execEnableVSync(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_UBOOL(bEnable);
+    P_FINISH;
+    GEngine->GRenDev->EnableVSync(bEnable != 0);
+}
+
+// 0x000ff0e1. true when the renderer supports the level itself.
+void APlayerController::execSupportsFSAALevel(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_INT(Level);
+    P_FINISH;
+    *(DWORD*)Result = GEngine->GRenDev->DoesSupportFSAA(Level) == Level;
+}
+
+// 0x000e0cd8
+void APlayerController::execSaveRenderDeviceConfig(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    GEngine->GRenDev->SaveConfig();
+}
+
+// 0x000e0a64
+void APlayerController::execSavePlayerInputConfig(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    PlayerInput->SaveConfig();
+}
+
+// 0x000ff1d2. in 16 KB blocks.
+void APlayerController::execGetSaveGameDiscBlocksRequired(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    *(INT*)Result = static_cast<INT>(static_cast<SQWORD>(GEngine->Client->GetSaveGameDiscSpaceRequired()) / 0x4000);
+}
+
+// 0x000ff218
+void APlayerController::execGetProfileDiscBlocksRequired(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    *(INT*)Result = static_cast<INT>(static_cast<SQWORD>(GEngine->Client->GetProfileDiscSpaceRequired()) / 0x4000);
+}
+
+// 0x000ff25e
+void APlayerController::execGetXboxLiveDiscBlocksRequired(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    *(INT*)Result = static_cast<INT>(static_cast<SQWORD>(GEngine->Client->GetXboxLiveDiscSpaceRequired()) / 0x4000);
+}
+
+// 0x000e5116
+void APlayerController::execReleaseAllButtons(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    if (GEngine && GEngine->Client)
+        GEngine->Client->ReleaseAllPadButtons();
+}
+
+// 0x000ff2fc
+void APlayerController::execIsMoviePlaying(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    UEngine* Engine = XLevel->Engine;
+    if (Engine && Engine->Client)
+        *(DWORD*)Result = Engine->Client->IsMoviePlaying() & 0xff;
+}
+
+// 0x000e0a9e
+void APlayerController::execDisassociateViewportPads(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    UViewport* Viewport = Cast<UViewport>(Player);
+    if (Viewport)
+        ((UClient*)Viewport->GetOuter())->DisassociateViewportPads();
+}
+
+// 0x000ffce4. with one viewport the global rumble setting counts, else this player's.
+void APlayerController::execGetRumble(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    *(DWORD*)Result = GEngine->Client->Viewports.Num() != 1 ? bRumbleActive : bGlobalRumbleActive;
+}
+
+// 0x000e09b4
+void APlayerController::execLeaveVoiceChat(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    UAudioSubsystem* Audio = XLevel->Engine->Audio;
+    if (Audio)
+        Audio->LeaveVoiceChat();
+}
+
+// ---------------------------------------------------------------------------------------------- console menus
+
+// the console's loading menu lives in the entry level
+static void DestroyLoadingMenu(UConsole* Console)
+{
+    if (!Console->LoadingMenu)
+        return;
+    ULevel* Entry = ((UGameEngine*)GEngine)->GEntry;
+    Entry->DestroyActor(Console->LoadingMenu, 0);
+    Entry->Tick(LEVELTICK_All, 0.f);
+    Console->LoadingMenu = NULL;
+}
+
+// 0x000ca62c
+void UConsole::execCreateLoadingMenu(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(UClass, MenuClass);
+    P_FINISH;
+    ULevel* Entry = ((UGameEngine*)GEngine)->GEntry;
+    DestroyLoadingMenu(this);
+    LoadingMenu = (AMenu*)Entry->SpawnActor(MenuClass, NAME_None, FVector(0.f, 0.f, 0.f), FRotator(0, 0, 0), NULL, 0, 0, NULL, NULL);
+}
+
+// 0x000ca56b
+void UConsole::execDestroyLoadingMenu(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    DestroyLoadingMenu(this);
+}
+
+// 0x000ca5cf
+void UConsole::execCleanupMenus(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    UGameEngine* GameEngine = (UGameEngine*)GEngine;
+    if (GameEngine->GEntry)
+        GameEngine->GEntry->CleanupDestroyed(1);
+    if (GameEngine->GLevel != GameEngine->GEntry)
+        GameEngine->GLevel->CleanupDestroyed(1);
+}
+
+// 0x00240c94, shared with the other empty natives
+void UConsole::execPauseLevelMusic(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+}
+
+void UConsole::execResumeLevelMusic(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+}
+
+// ---------------------------------------------------------------------------------------------- save games
+
+// 0x000ea9ce
+void APlayerController::execDeleteSaveGame(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STR(SaveName);
+    P_FINISH;
+    GEngine->Client->DeleteSaveAndContainer(SaveName);
+}
+
+// 0x000eaa3f
+void APlayerController::execSaveGameExists(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STR(SaveName);
+    P_FINISH;
+    FString Container;
+    *(DWORD*)Result = GEngine->Client->GetSaveContainer(SaveName, Container) != 0;
+}
+
+// 0x000eb003
+void APlayerController::execVerifySaveGame(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STR(SaveName);
+    P_FINISH;
+    *(DWORD*)Result = GEngine->Client->VerifySave(SaveName) != 0;
+}
+
+// 0x00101619. free space on the user drive, in 16 KB blocks.
+void APlayerController::execGetFreeDiscBlocks(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    *(INT*)Result = static_cast<INT>(static_cast<SQWORD>(GEngine->Client->GetFreeDiscSpace(FString(TEXT("U:")))) / 0x4000);
+}
+
+// pc's GForceFeedbackAvailable. never set on the xbox.
+static UBOOL GForceFeedbackAvailable = 0; // 0x004db4e8
+
+// 0x0019d542. pc's InitForceFeedback and ExitForceFeedback share this; the xbox has no force feedback device.
+static void ExitForceFeedback()
+{
+    GForceFeedbackAvailable = 0;
+}
+
+// 0x000e8680. the xbox plays no feedback effect; CopyToClipboard shares this body.
+void AActor::execPlayFeedbackEffect(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STR(EffectName);
+    P_FINISH;
+}
+
+// 0x000e86e8
+void AActor::execStopFeedbackEffect(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STR_OPTX(EffectName, TEXT("@#$%!"));
+    P_FINISH;
+    // the pc stops the named effect, or every effect for the default; the xbox has neither
+}
+
+// 0x000e9c66
+void AActor::execForceFeedbackSupported(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_UBOOL_OPTX(Enable, 1);
+    P_FINISH;
+    if (Enable)
+    {
+        UEngine* Engine = NULL;
+        for (INT i = 0; i < GObjObjects.Num() && !Engine; i++)
+            Engine = Cast<UEngine>(GObjObjects[i]);
+        if (Engine && Engine->Client && Engine->Client->Viewports.Num())
+            Engine->Client->Viewports[0]->GetWindow();
+    }
+    ExitForceFeedback();
+    *(DWORD*)Result = GForceFeedbackAvailable;
+}
+
+// 0x000e8680. no clipboard on the xbox.
+void APlayerController::execCopyToClipboard(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STR(Text);
+    P_FINISH;
+}
+
+// 0x000e9e06
+void APlayerController::execPasteFromClipboard(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STR(Unused);
+    P_FINISH;
+    *(FString*)Result = FString(TEXT(""));
+}
+
+// 0x000ff2a4
+void APlayerController::execResetKeyboard(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    UViewport* Viewport = Cast<UViewport>(Player);
+    if (Viewport && Viewport->Input)
+        Viewport->Input->GetClass()->ResetConfig();
+}
+
+// 0x0002da50
+void APlayerController::execX_ClientValidate(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STR(Challenge);
+    P_FINISH;
+    eventServerValidationResponse(GetCDKeyResponse(*Challenge));
+}
+
+// 0x0002dab1
+void APlayerController::execX_ServerValidationResponse(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STR(Response);
+    P_FINISH;
+    UNetConnection* Conn = Cast<UNetConnection>(Player);
+    if (Conn)
+        Conn->CDKeyResponse = Response;
+}
+
+// 0x000e9f97
+void APlayerController::execGetCurrentProfileName(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    *(FString*)Result = GProfileManager->GetCurrentProfileName();
+}
+
+// 0x000e9fde
+void APlayerController::execGetGlobalSettingsSaveName(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    *(FString*)Result = GGlobalSettingsSaveName;
+}
+
+// 0x000fdfac
+void APlayerController::execIsFullscreen(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    *(DWORD*)Result = GEngine->Client->Viewports[0]->IsFullscreen();
+}
+
+// 0x000e0c7e. the viewport's client keeps the video settings.
+void APlayerController::execSaveClientConfig(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    UViewport* Viewport = Cast<UViewport>(Player);
+    if (Viewport)
+        Viewport->GetOuter()->SaveConfig();
+}
+
+// 0x000e0b9f
+void APlayerController::execIgnoringViewportInput(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    UViewport* Viewport = Cast<UViewport>(Player);
+    *(DWORD*)Result = Viewport ? Viewport->IgnoringInput() : 0;
+}
+
+// 0x000e09f2. only a single player saves the bindings.
+void APlayerController::execSaveInputConfig(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    UViewport* Viewport = Cast<UViewport>(Player);
+    if (XLevel->Engine->Client->Viewports.Num() <= 1)
+        Viewport->Input->SaveConfig();
+}
+
+// 0x000e0c02
+void APlayerController::execIgnoreViewportInput(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_UBOOL(bIgnore);
+    P_FINISH;
+    UViewport* Viewport = Cast<UViewport>(Player);
+    if (Viewport)
+        Viewport->IgnoreInput(bIgnore != 0);
+}
+
+// 0x000fdf2e. 0 to 1 maps to a gamma of 0.5 to 2.5.
+void APlayerController::execSetNormalizedGamma(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_FLOAT(Gamma);
+    P_FINISH;
+    GEngine->Client->Gamma = Gamma * 2.f + 0.5f;
+    GEngine->Client->UpdateGamma();
+}
+
+// 0x000ffc65
+void APlayerController::execSetRumble(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_UBOOL(bRumble);
+    P_FINISH;
+    if (GEngine->Client->Viewports.Num() == 1)
+        bGlobalRumbleActive = bRumble;
+    bRumbleActive = bRumble;
+}
+
+// 0x000ffd30. with one viewport the client checks the pad; with more, the pad's own viewport does.
+void APlayerController::execControllerAttached(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_INT(Pad);
+    P_FINISH;
+    UClient* Client = GEngine->Client;
+    const INT Num = Client->Viewports.Num();
+    if (Num < 2)
+    {
+        *(DWORD*)Result = static_cast<BYTE>(Client->CheckPad(static_cast<BYTE>(Pad)));
+    }
+    else if (Pad >= Num)
+    {
+        *(DWORD*)Result = 0;
+    }
+    else
+    {
+        *(DWORD*)Result = Client->Viewports[Pad]->CheckPad();
+    }
+}
+
+// 0x000e0af2
+void APlayerController::execIgnoreOtherViewportInput(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_UBOOL(bIgnore);
+    P_FINISH;
+    UClient* Client = GEngine->Client;
+    for (INT i = 0; i < Client->Viewports.Num(); i++)
+    {
+        UViewport* Viewport = Client->Viewports[i];
+        if (Viewport != Cast<UViewport>(Player))
+            Viewport->IgnoreInput(bIgnore != 0);
+    }
+}
+
+// 0x000e5db4
+void APlayerController::execGetAllButtonMappings(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STR(Command);
+    P_GET_STRUCT_REF(TArray<INT>, Keys);
+    P_FINISH;
+    UViewport* Viewport = Cast<UViewport>(Player);
+    UBOOL Found = 0;
+    if (Command.Len())
+        Found = Viewport->Input->FindKeysForBinding(*Command, *Keys);
+    *(DWORD*)Result = static_cast<BYTE>(Found);
+}
+
+// 0x000ea00e. binds the key, and clears the command from the other keys when asked.
+void APlayerController::execChangeKeyBinding(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_BYTE(Key);
+    P_GET_STR(Command);
+    P_GET_UBOOL(bClearOthers);
+    P_FINISH;
+    const UBOOL bSplitScreen = XLevel->Engine->Client->Viewports.Num() > 1;
+    UInput* Input = Cast<UViewport>(Player)->Input;
+    if (Key)
+        Input->Bindings[Key] = Command;
+    if (bClearOthers)
+    {
+        for (INT i = 0; i < 255; i++)
+        {
+            if (Input->Bindings[i] == Command && i != Key)
+                Input->Bindings[i] = TEXT("");
+        }
+    }
+    if (!bSplitScreen)
+        Input->SaveConfig();
+    *(DWORD*)Result = Key != 0;
+}
+
+// 0x00101432
+void APlayerController::execUseControllerConfig(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STR(ConfigName);
+    P_FINISH;
+    UViewport* Viewport = Cast<UViewport>(Player);
+    if (Viewport->Input)
+        Viewport->Input->LoadConfig(1, NULL, *ConfigName);
+}
+
+// 0x000e5eb8
+void APlayerController::execGetPadInput(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_INT(Pad);
+    P_GET_STRUCT_REF(TArray<BYTE>, Buttons);
+    P_GET_STRUCT_REF(FVector, LeftStick);
+    P_GET_STRUCT_REF(FVector, RightStick);
+    P_FINISH;
+    UViewport* Viewport = Cast<UViewport>(Player);
+    if (Viewport)
+        static_cast<UClient*>(Viewport->GetOuter())->GetPadState(static_cast<BYTE>(Pad), *Buttons, *LeftStick, *RightStick);
+}
+
+// 0x000e9d09
+void APlayerController::execGetPlayerNetworkAddress(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    UNetConnection* Conn = Cast<UNetConnection>(Player);
+    if (Conn)
+        *(FString*)Result = Conn->LowLevelGetRemoteAddress();
+    else
+        *(FString*)Result = TEXT("");
+}
+
+// 0x000e9d93
+void APlayerController::execGetServerNetworkAddress(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    if (XLevel && XLevel->NetDriver && XLevel->NetDriver->ServerConnection)
+        *(FString*)Result = XLevel->NetDriver->ServerConnection->LowLevelGetRemoteAddress();
+    else
+        *(FString*)Result = TEXT("");
+}
+
+// 0x00102999. split screen players share the flag.
+void APlayerController::execPropagateBadCDKey(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    if (GEngine->Client->Viewports.Num() != 1)
+        return;
+    for (INT i = 0; i < GObjObjects.Num(); i++)
+    {
+        APlayerController* Other = Cast<APlayerController>(GObjObjects[i]);
+        if (Other && Other != this)
+            Other->bBadCDKey = bBadCDKey;
+    }
+}
+
+// 0x00103375
+void APlayerController::execPropagateMissingContent(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    if (GEngine->Client->Viewports.Num() != 1)
+        return;
+    for (INT i = 0; i < GObjObjects.Num(); i++)
+    {
+        APlayerController* Other = Cast<APlayerController>(GObjObjects[i]);
+        if (Other && Other != this)
+        {
+            Other->bMissingContent = bMissingContent;
+            Other->MissingContentName = MissingContentName;
+        }
+    }
+}
+
+// 0x00103a58
+void APlayerController::execGetMissionStart(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STR(LevelName);
+    P_FINISH;
+    *(FString*)Result = Cast<UGameEngine>(XLevel->Engine)->eventGetLevelMissionStart(LevelName);
+}
+
+// 0x00103aef. the string parameter is not used.
+void APlayerController::execGetNextLevel(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_INT(Index);
+    P_GET_STRUCT_REF(FString, Unused);
+    P_FINISH;
+    *(FString*)Result = Cast<UGameEngine>(GEngine)->eventGetNextLevel(Index);
+}
+
+// 0x00103417. back to the entry level's front end menu.
+void APlayerController::execExitLevel(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STR_OPTX(Menu, TEXT("XInterfaceCTMenus.CTMenuMain"));
+    P_FINISH;
+    UGameEngine* GameEngine = Cast<UGameEngine>(XLevel->Engine);
+    const FString URL = FString::Printf(TEXT("Entry.ctm?MENU=%s"), *Menu);
+    GameEngine->SetClientTravel(GEngine->Client->Viewports[0], *URL, 0, 0);
+    GameEngine->GEntry->GetLevelInfo()->NextURL = TEXT("");
+}
+
+// 0x00103088
+void APlayerController::execGetCurrentDateTimeString(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STRUCT_REF(FString, Date);
+    P_GET_STRUCT_REF(FString, Time);
+    P_FINISH;
+    INT Year, Month, DayOfWeek, Day, Hour, Min, Sec, MSec;
+    appSystemTime(Year, Month, DayOfWeek, Day, Hour, Min, Sec, MSec);
+    *Date = FString::Printf(TEXT("%02i-%02i-%04i"), Day, Month, Year);
+    *Time = FString::Printf(TEXT("%02i.%02i.%02i"), Hour, Min, Sec);
+}
+
+// 0x001014c9
+void APlayerController::execHaveAdequateDiscSpace(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_UBOOL(bSaveGame);
+    P_GET_UBOOL(bProfile);
+    P_GET_UBOOL(bXboxLive);
+    P_GET_UBOOL(bSecondSaveGame);
+    P_FINISH;
+    UClient* Client = GEngine->Client;
+    const SQWORD Free = static_cast<SQWORD>(Client->GetFreeDiscSpace(FString(TEXT("U:"))));
+    SQWORD Needed = 0;
+    if (bSaveGame)
+    {
+        Needed = static_cast<SQWORD>(Client->GetSaveGameDiscSpaceRequired());
+        if (bSecondSaveGame)
+            Needed += static_cast<SQWORD>(Client->GetSaveGameDiscSpaceRequired());
+    }
+    if (bProfile)
+        Needed += static_cast<SQWORD>(Client->GetProfileDiscSpaceRequired());
+    if (bXboxLive)
+        Needed += static_cast<SQWORD>(Client->GetXboxLiveDiscSpaceRequired());
+    *(DWORD*)Result = Free >= Needed;
+}
+
+// 0x001012ef
+void APlayerController::execGetNewLoadingHint(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STRUCT_REF(FString, Title);
+    P_GET_STRUCT_REF(FString, Text);
+    P_GET_INT_REF(PicIndex);
+    P_FINISH;
+    Cast<UGameEngine>(GEngine)->GetNewLoadingHint(*Title, *Text, *PicIndex);
+}
+
+// 0x00101750
+void APlayerController::execPlayMovie(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_UBOOL(bLoop);
+    P_GET_UBOOL(bInterruptable);
+    P_GET_UBOOL(bPauseMusic);
+    P_GET_UBOOL(bPauseSound);
+    P_GET_STR(MovieName);
+    P_GET_UBOOL(bDisassociatePads);
+    P_FINISH;
+    if (XLevel->Engine)
+        XLevel->Engine->PlayMovie(*MovieName, bLoop != 0, bInterruptable != 0, bPauseMusic != 0, bPauseSound != 0, bDisassociatePads != 0);
+}
+
+void APlayerController::ClientHearSound(AActor* Actor, USound* Sound, const FVector& Location, DWORD Flags)
+{
+    UAudioSubsystem* Audio = XLevel->Engine->Audio;
+    if (!LocalPlayerController() || !Audio || !Sound)
+        return;
+    if (Actor && Actor->bDeleteMe)
+        Actor = NULL;
+    UViewport* Viewport = Cast<UViewport>(Player);
+    INT ViewportIndex = INDEX_NONE;
+    static_cast<UClient*>(Viewport->GetOuter())->Viewports.FindItem(Viewport, ViewportIndex);
+    Audio->PlayUSound(Actor, Sound, Location, Flags, -1.f, ViewportIndex, 0.f);
+}
+
+// 0x0002be10
+void APlayerController::execX_ClientHearSound(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(AActor, Actor);
+    P_GET_OBJECT(USound, Sound);
+    P_GET_STRUCT(FVector, Location);
+    P_GET_INT(Flags);
+    P_FINISH;
+    ClientHearSound(Actor, Sound, Location, Flags);
+}
+
+// 0x001027d1. split screen players share the options.
+void APlayerController::execPropagateSettings(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    if (GEngine->Client->Viewports.Num() != 1)
+        return;
+    for (INT i = 0; i < GObjObjects.Num(); i++)
+    {
+        APlayerController* Other = Cast<APlayerController>(GObjObjects[i]);
+        if (!Other || Other == this)
+            continue;
+        if (Other->PlayerInput)
+        {
+            Other->PlayerInput->MouseSensitivity = PlayerInput->MouseSensitivity;
+            Other->PlayerInput->bInvertLook = PlayerInput->bInvertLook;
+            Other->PlayerInput->JoySensitivityUV = PlayerInput->JoySensitivityUV;
+            Other->PlayerInput->JoySensitivityXY = PlayerInput->JoySensitivityXY;
+        }
+        if (Other->myHUD)
+        {
+            Other->myHUD->bShowSubtitles = myHUD->bShowSubtitles;
+            Other->myHUD->bShowPromptText = myHUD->bShowPromptText;
+        }
+        Other->DifficultyDamageModifier = DifficultyDamageModifier;
+        Other->DamageModifierEasy = DamageModifierEasy;
+        Other->DamageModifierMedium = DamageModifierMedium;
+        Other->DamageModifierHard = DamageModifierHard;
+        Other->bVisor = bVisor;
+        Other->bAutoPullManeuvers = bAutoPullManeuvers;
+        Other->AimingHelp = AimingHelp;
+        Other->bGlobalRumbleActive = bGlobalRumbleActive;
+        Other->bRumbleActive = bRumbleActive;
+    }
 }
