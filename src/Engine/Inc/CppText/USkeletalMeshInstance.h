@@ -1,3 +1,12 @@
+    // skins the current lod for the renderer
+    FSkinnedVertexStream SkinnedStream;
+    // the lod being drawn, and the bounding sphere's size on screen (names invented)
+    INT                  CurrentLOD;
+    FLOAT                ScreenLODSize;
+    TArray<FSkelDebugVertex> DebugVerts;
+    // when positive, the lod to use counting from 1 (name invented)
+    INT                  ForcedLOD;
+    UBOOL                bDebugNormals;
     // the bone matrices of the last pose (name invented)
     TArray<FMatrix>      SpaceBases;
     // MeshToWorld when the pose was built (name invented)
@@ -69,6 +78,12 @@
     // 0x0004c082
     void GetFrame(AActor* Owner, FLevelSceneNode* SceneNode, FVector* Verts, INT Size, INT& LODRequest, DWORD TaskFlag);
     // 0x00041fba
+    // 0x000443d8
+    INT GetSkinnedVertexCount();
+    // 0x000483bb
+    void SkinVertices(FUntransformedVertex* Dest);
+    // 0x0004c577
+    void DrawImpostor(FActorRenderData* Data, FLevelSceneNode* SceneNode, FRenderInterface* RI, TMemLink<FDynamicLight*>* Lights);
     // 0x0004d6d3
     void Render(FActorRenderData* Data, FLevelSceneNode* SceneNode, TMemLink<FDynamicLight*>* Lights, TMemLink<FProjectorRenderInfo*>* Projectors, FRenderInterface* RI) override;
     FBox GetRenderBoundingBox(const AActor* Owner) override { return BoundingBox; }

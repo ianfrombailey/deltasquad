@@ -6005,6 +6005,52 @@ void APlayerController::execGetConfigValue(FFrame& Stack, RESULT_DECL)
     *static_cast<UBOOL*>(Result) = GConfig->GetString(*Section, *Key, *Value, File.Len() ? *File : nullptr);
 }
 
+void AEmitter::Initialize()
+{
+    if (Initialized)
+        return;
+    ParticleMaterial = static_cast<UParticleMaterial*>(StaticConstructObject(UParticleMaterial::StaticClass()));
+    const FLOAT OffsetZ = GlobalOffsetRange.Z.GetRand();
+    const FLOAT OffsetY = GlobalOffsetRange.Y.GetRand();
+    const FLOAT OffsetX = GlobalOffsetRange.X.GetRand();
+    GlobalOffset = FVector(OffsetX, OffsetY, OffsetZ);
+    TimeTillReset = TimeTillResetRange.GetRand();
+    Initialized = 1;
+    BoundingBox.Min = FVector(0.f, 0.f, 0.f);
+    BoundingBox.Max = FVector(0.f, 0.f, 0.f);
+    BoundingBox.IsValid = 0;
+    if (SpawnSound && GEngine && GEngine->Audio && Emitters.Num() > 0)
+        GEngine->Audio->PlayUSound(this, SpawnSound, Location, 0x400, -1.f, 0, 0);
+}
+
+INT AEmitter::UpdateParticleProjectors()
+{
+    INT Count = 0;
+    if (FCollisionHashBase* Hash = Level->XLevel->Hash)
+    {
+        const FVector Extent = (BoundingBox.Max - BoundingBox.Min) * 0.5f;
+        FMemMark Mark(GSceneMem);
+        for (FCheckResult* Hit = Hash->ActorPointCheck(GSceneMem, Location, Extent, 0x4000, 0, 0); Hit; Hit = Hit->GetNext())
+        {
+            AProjector* Projector = Cast<AProjector>(Hit->Actor);
+            if (Projector && Projector->bProjectParticles && (Projector->ProjectTag == NAME_None || Tag == Projector->ProjectTag))
+                Projector->FillParticleProjector(ParticleMaterial, Count++);
+        }
+        Mark.Pop();
+    }
+    ParticleMaterial->NumProjectors = Clamp(Count, 0, 4);
+    return ParticleMaterial->NumProjectors;
+}
+
+void AProjector::FillParticleProjector(UParticleMaterial* Material, INT Index)
+{
+    FParticleProjectorInfo& Info = Material->Projectors[Index];
+    Info.BitmapMaterial = Cast<UBitmapMaterial>(GetProjTexture());
+    Info.Matrix = Matrix;
+    Info.Projected = FOV != 0;
+    Info.BlendMode = FrameBufferBlendingOp;
+}
+
 void AEmitter::Kill()
 {
     for (INT i = 0; i < Emitters.Num(); i++)

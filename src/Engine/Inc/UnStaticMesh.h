@@ -88,11 +88,25 @@ public:
     TArray<FStaticMeshVertex> Vertices;
 };
 
-class FStaticMeshColorStream : public FRenderResource
+class FStaticMeshColorStream : public FVertexStream
 {
 public:
     // 0x00097de3
     FStaticMeshColorStream() { CacheId = MakeCacheId(RRT_VertexStream); Revision = 0; }
+
+    INT GetStride() override { return sizeof(FColor); }
+    // 0x00097ebd
+    INT GetSize() override { return Colors.Num() * sizeof(FColor); }
+    // 0x00097e3b
+    INT GetComponents(FVertexComponent* Components) override
+    {
+        Components[0] = { CT_Color, FVF_Specular };
+        return 1;
+    }
+    // 0x00097edb
+    void GetStreamData(void* Dest) override { memcpy(Dest, Colors.GetData(), GetSize()); }
+    // 0x00097f05
+    void GetRawStreamData(void** Dest, INT FirstVertex) override { *Dest = &Colors[FirstVertex]; }
 
     friend FArchive& operator<<(FArchive& Ar, FStaticMeshColorStream& S);
 
@@ -126,11 +140,26 @@ public:
 };
 
 // only in packages saved with a licensee version
-class FStaticMeshTangentStream : public FRenderResource
+class FStaticMeshTangentStream : public FVertexStream
 {
 public:
     // 0x00096d42
     FStaticMeshTangentStream() { CacheId = MakeCacheId(RRT_VertexStream); Revision = 0; }
+
+    INT GetStride() override { return sizeof(FStaticMeshTangentBinormal); }
+    // 0x00097d32
+    INT GetSize() override { return Tangents.Num() * sizeof(FStaticMeshTangentBinormal); }
+    // 0x00096d9a
+    INT GetComponents(FVertexComponent* Components) override
+    {
+        Components[0] = { CT_PackedNormal, FVF_Tangent };
+        Components[1] = { CT_PackedNormal, FVF_Binormal };
+        return 2;
+    }
+    // 0x00096db3
+    void GetStreamData(void* Dest) override { memcpy(Dest, Tangents.GetData(), GetSize()); }
+    // 0x00097d3f
+    void GetRawStreamData(void** Dest, INT FirstVertex) override { *Dest = &Tangents[FirstVertex]; }
 
     friend FArchive& operator<<(FArchive& Ar, FStaticMeshTangentStream& S);
 

@@ -18,10 +18,10 @@
     INT                  UnknownC8;
     INT                  UnknownCC;
     INT                  UnknownD0;
-    INT                  UnknownD4;
-    INT                  UnknownD8;
-    INT                  UnknownDC;
-    INT                  UnknownE0;
+    FLOAT                  UnknownD4;
+    FLOAT                  UnknownD8;
+    FLOAT                  UnknownDC;
+    FLOAT                  UnknownE0;
     INT                  UnknownE4;
     FLodMeshUnknownE8    UnknownE8;
     INT                  Unknown120;

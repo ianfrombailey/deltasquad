@@ -7,6 +7,7 @@
 #include "EngineClasses.h"
 #include "Karma.h"
 #include "UnEngineGlobals.h"
+#include "UnRenderUtil.h"
 
 // 0x0008ee9e
 FArchive& operator<<(FArchive& Ar, FKAggregateGeom& G)
@@ -5139,5 +5140,342 @@ void AKConstraint::execKGetConstraintTorque(FFrame& Stack, RESULT_DECL)
         FLOAT T[3];
         MdtConstraintGetTorque(Constraint, 0, T);
         *Torque = FVector(T[0] * K_ME2UScale, T[1] * K_ME2UScale, T[2] * K_ME2UScale);
+    }
+}
+
+namespace
+{
+    static const FLOAT GKWireSphere[24][6] =
+    {
+        { 0.f, 0.f, -1.f, 0.f, 0.7071f, -0.7071f },
+        { 0.f, 0.7071f, -0.7071f, 0.f, 1.f, 0.f },
+        { 0.f, 1.f, 0.f, 0.f, 0.7071f, 0.7071f },
+        { 0.f, 0.7071f, 0.7071f, 0.f, 0.f, 1.f },
+        { 0.f, 0.f, 1.f, 0.f, -0.7071f, 0.7071f },
+        { 0.f, -0.7071f, 0.7071f, 0.f, -1.f, 0.f },
+        { 0.f, -1.f, 0.f, 0.f, -0.7071f, -0.7071f },
+        { 0.f, -0.7071f, -0.7071f, 0.f, 0.f, -1.f },
+        { 0.f, 0.f, -1.f, 0.7071f, 0.f, -0.7071f },
+        { 0.7071f, 0.f, -0.7071f, 1.f, 0.f, 0.f },
+        { 1.f, 0.f, 0.f, 0.7071f, 0.f, 0.7071f },
+        { 0.7071f, 0.f, 0.7071f, 0.f, 0.f, 1.f },
+        { 0.f, 0.f, 1.f, -0.7071f, 0.f, 0.7071f },
+        { -0.7071f, 0.f, 0.7071f, -1.f, 0.f, 0.f },
+        { -1.f, 0.f, 0.f, -0.7071f, 0.f, -0.7071f },
+        { -0.7071f, 0.f, -0.7071f, 0.f, 0.f, -1.f },
+        { 0.f, -1.f, 0.f, 0.7071f, -0.7071f, 0.f },
+        { 0.7071f, -0.7071f, 0.f, 1.f, 0.f, 0.f },
+        { 1.f, 0.f, 0.f, 0.7071f, 0.7071f, 0.f },
+        { 0.7071f, 0.7071f, 0.f, 0.f, 1.f, 0.f },
+        { 0.f, 1.f, 0.f, -0.7071f, 0.7071f, 0.f },
+        { -0.7071f, 0.7071f, 0.f, -1.f, 0.f, 0.f },
+        { -1.f, 0.f, 0.f, -0.7071f, -0.7071f, 0.f },
+        { -0.7071f, -0.7071f, 0.f, 0.f, -1.f, 0.f },
+    };
+
+    static const FLOAT GKWireBox[12][6] =
+    {
+        { 1.f, -1.f, -1.f, 1.f, 1.f, -1.f },
+        { 1.f, 1.f, -1.f, 1.f, 1.f, 1.f },
+        { 1.f, 1.f, 1.f, 1.f, -1.f, 1.f },
+        { 1.f, -1.f, 1.f, 1.f, -1.f, -1.f },
+        { -1.f, -1.f, -1.f, -1.f, 1.f, -1.f },
+        { -1.f, 1.f, -1.f, -1.f, 1.f, 1.f },
+        { -1.f, 1.f, 1.f, -1.f, -1.f, 1.f },
+        { -1.f, -1.f, 1.f, -1.f, -1.f, -1.f },
+        { -1.f, -1.f, -1.f, 1.f, -1.f, -1.f },
+        { -1.f, 1.f, -1.f, 1.f, 1.f, -1.f },
+        { -1.f, 1.f, 1.f, 1.f, 1.f, 1.f },
+        { -1.f, -1.f, 1.f, 1.f, -1.f, 1.f },
+    };
+
+    static const FLOAT GKWireCylinder[20][6] =
+    {
+        { 0.f, -1.f, -1.f, 0.7071f, -0.7071f, -1.f },
+        { 0.7071f, -0.7071f, -1.f, 1.f, 0.f, -1.f },
+        { 1.f, 0.f, -1.f, 0.7071f, 0.7071f, -1.f },
+        { 0.7071f, 0.7071f, -1.f, 0.f, 1.f, -1.f },
+        { 0.f, 1.f, -1.f, -0.7071f, 0.7071f, -1.f },
+        { -0.7071f, 0.7071f, -1.f, -1.f, 0.f, -1.f },
+        { -1.f, 0.f, -1.f, -0.7071f, -0.7071f, -1.f },
+        { -0.7071f, -0.7071f, -1.f, 0.f, -1.f, -1.f },
+        { 0.f, -1.f, 1.f, 0.7071f, -0.7071f, 1.f },
+        { 0.7071f, -0.7071f, 1.f, 1.f, 0.f, 1.f },
+        { 1.f, 0.f, 1.f, 0.7071f, 0.7071f, 1.f },
+        { 0.7071f, 0.7071f, 1.f, 0.f, 1.f, 1.f },
+        { 0.f, 1.f, 1.f, -0.7071f, 0.7071f, 1.f },
+        { -0.7071f, 0.7071f, 1.f, -1.f, 0.f, 1.f },
+        { -1.f, 0.f, 1.f, -0.7071f, -0.7071f, 1.f },
+        { -0.7071f, -0.7071f, 1.f, 0.f, -1.f, 1.f },
+        { 0.f, -1.f, -1.f, 0.f, -1.f, 1.f },
+        { 0.f, 1.f, -1.f, 0.f, 1.f, 1.f },
+        { 1.f, 0.f, -1.f, 1.f, 0.f, 1.f },
+        { -1.f, 0.f, -1.f, -1.f, 0.f, 1.f },
+    };
+
+    typedef void (*KLineFunc)(const FVector& Start, const FVector& End, FLOAT R, FLOAT G, FLOAT B);
+
+    FVector KTransformPoint(const FLOAT* TM, const FVector& P)
+    {
+        return FVector(P.X * TM[0] + P.Y * TM[4] + P.Z * TM[8] + TM[12],
+            P.X * TM[1] + P.Y * TM[5] + P.Z * TM[9] + TM[13],
+            P.X * TM[2] + P.Y * TM[6] + P.Z * TM[10] + TM[14]);
+    }
+
+    void KDrawTable(const FLOAT (*Table)[6], INT First, INT Count, const FLOAT* TM, const FVector& Scale, KLineFunc Line)
+    {
+        for (INT i = First; i < First + Count; i++)
+        {
+            const FVector From(Table[i][0] * Scale.X, Table[i][1] * Scale.Y, Table[i][2] * Scale.Z);
+            const FVector To(Table[i][3] * Scale.X, Table[i][4] * Scale.Y, Table[i][5] * Scale.Z);
+            Line(KTransformPoint(TM, From), KTransformPoint(TM, To), 0.f, 0.5f, 1.f);
+        }
+    }
+
+    // 0x000811a2, with the shape drawers 0x000802d4, 0x00080ab6, 0x00080cb2, 0x000804e6, 0x00080e7b and 0x000810e2
+    void KDrawGeometry(McdGeometry* Geometry, const FLOAT* TM, KLineFunc Line)
+    {
+        switch (Geometry->TypeId & 0xff)
+        {
+        case 0:
+            break;
+        case 1:
+        {
+            const FLOAT Radius = McdSphereGetRadius(reinterpret_cast<McdSphere*>(Geometry));
+            KDrawTable(GKWireSphere, 0, 24, TM, FVector(Radius, Radius, Radius), Line);
+            break;
+        }
+        case 2:
+        {
+            FLOAT X, Y, Z;
+            McdBoxGetDimensions(reinterpret_cast<McdBox*>(Geometry), &X, &Y, &Z);
+            KDrawTable(GKWireBox, 0, 12, TM, FVector(X * 0.5f, Y * 0.5f, Z * 0.5f), Line);
+            break;
+        }
+        case 4:
+        {
+            McdCylinder* Cylinder = reinterpret_cast<McdCylinder*>(Geometry);
+            const FLOAT Radius = McdSphereGetRadius(reinterpret_cast<McdSphere*>(Geometry));
+            // 0x00186e80 is twice the half height, and this halves it again
+            const FLOAT HalfHeight = McdCylinderGetHalfHeight(Cylinder);
+            KDrawTable(GKWireCylinder, 0, 20, TM, FVector(Radius, Radius, HalfHeight), Line);
+            break;
+        }
+        case 5:
+        {
+            McdCylinder* Sphyl = reinterpret_cast<McdCylinder*>(Geometry);
+            const FLOAT Radius = McdSphereGetRadius(reinterpret_cast<McdSphere*>(Geometry));
+            const FLOAT HalfHeight = McdCylinderGetHalfHeight(Sphyl);
+            // the sphere's lower half below the body and upper half above it, then the sides
+            for (INT i = 0; i < 24; i++)
+            {
+                if (GKWireSphere[i][2] <= 0.f && GKWireSphere[i][5] <= 0.f)
+                {
+                    const FVector From(GKWireSphere[i][0] * Radius, GKWireSphere[i][1] * Radius, GKWireSphere[i][2] * Radius - HalfHeight);
+                    const FVector To(GKWireSphere[i][3] * Radius, GKWireSphere[i][4] * Radius, GKWireSphere[i][5] * Radius - HalfHeight);
+                    Line(KTransformPoint(TM, From), KTransformPoint(TM, To), 0.f, 0.5f, 1.f);
+                }
+            }
+            KDrawTable(GKWireCylinder, 16, 4, TM, FVector(Radius, Radius, HalfHeight), Line);
+            for (INT i = 0; i < 24; i++)
+            {
+                if (GKWireSphere[i][2] >= 0.f && GKWireSphere[i][5] >= 0.f)
+                {
+                    const FVector From(GKWireSphere[i][0] * Radius, GKWireSphere[i][1] * Radius, GKWireSphere[i][2] * Radius + HalfHeight);
+                    const FVector To(GKWireSphere[i][3] * Radius, GKWireSphere[i][4] * Radius, GKWireSphere[i][5] * Radius + HalfHeight);
+                    Line(KTransformPoint(TM, From), KTransformPoint(TM, To), 0.f, 0.5f, 1.f);
+                }
+            }
+            break;
+        }
+        case 7:
+        {
+            McdConvexMesh* Mesh = reinterpret_cast<McdConvexMesh*>(Geometry);
+            // each mesh gets a colour from its own address
+            const DWORD Tint = static_cast<DWORD>(reinterpret_cast<PTRINT>(Geometry));
+            const FLOAT R = ((Tint >> 16) & 0xff) * (1.f / 255.f);
+            const FLOAT G = ((Tint >> 8) & 0xff) * (1.f / 255.f);
+            const FLOAT B = (Tint & 0xff) * (1.f / 255.f);
+            for (INT f = 0; f < Mesh->Hull.NumFaces; f++)
+            {
+                const INT Count = McdConvexHullGetFaceEdgeCount(&Mesh->Hull, f);
+                for (INT e = 0; e < Count; e++)
+                {
+                    const FLOAT* A = McdConvexHullGetFaceVertex(&Mesh->Hull, f, e);
+                    const FLOAT* C = McdConvexHullGetFaceVertex(&Mesh->Hull, f, (e + 1) % Count);
+                    Line(KTransformPoint(TM, FVector(A[0], A[1], A[2])), KTransformPoint(TM, FVector(C[0], C[1], C[2])), R, G, B);
+                }
+            }
+            break;
+        }
+        case 8:
+        {
+            McdAggregate* Aggregate = reinterpret_cast<McdAggregate*>(Geometry);
+            for (INT i = 0; i < McdAggregateGetElementCount(Aggregate); i++)
+            {
+                const FLOAT* Element = McdAggregateGetElementTransformPtr(Aggregate, i);
+                FLOAT Combined[16];
+                for (INT r = 0; r < 4; r++)
+                {
+                    for (INT c = 0; c < 4; c++)
+                    {
+                        Combined[r * 4 + c] = TM[c] * Element[r * 4] + TM[4 + c] * Element[r * 4 + 1]
+                            + TM[8 + c] * Element[r * 4 + 2] + TM[12 + c] * Element[r * 4 + 3];
+                    }
+                }
+                KDrawGeometry(McdAggregateGetElementGeometry(Aggregate, i), Combined, Line);
+            }
+            break;
+        }
+        default:
+            MeWarning(0, "KModelDraw: Don't know how to draw this geometry type!\n");
+            break;
+        }
+    }
+
+    // 0x000811fb. the model's shape (1), body axes (2) and transform axes (4).
+    void KModelDraw(McdModel* Model, DWORD Flags, KLineFunc Line)
+    {
+        if (Flags & 1)
+            KDrawGeometry(McdModelGetGeometry(Model), McdModelGetTransformPtr(Model), Line);
+        if (Flags & 2)
+        {
+            if (MdtBody* Body = McdModelGetBody(Model))
+            {
+                const FLOAT* TM = MdtBodyGetTransformPtr(Body);
+                const FVector Origin(TM[12], TM[13], TM[14]);
+                for (INT i = 0; i < 3; i++)
+                {
+                    const FVector Axis = FVector(TM[i * 4], TM[i * 4 + 1], TM[i * 4 + 2]) * 0.25f;
+                    Line(Origin + Axis, Origin - Axis, 1.f, 0.f, 1.f);
+                }
+            }
+        }
+        if (Flags & 4)
+        {
+            const FLOAT* TM = McdModelGetTransformPtr(Model);
+            const FVector Origin(TM[12], TM[13], TM[14]);
+            for (INT i = 0; i < 3; i++)
+            {
+                const FVector Axis = FVector(TM[i * 4], TM[i * 4 + 1], TM[i * 4 + 2]) * 0.25f;
+                Line(Origin, Origin + Axis, i == 0 ? 1.f : 0.f, i == 1 ? 1.f : 0.f, i == 2 ? 1.f : 0.f);
+            }
+        }
+    }
+}
+
+void KDrawModelDebug(McdModel* Model)
+{
+    KModelDraw(Model, KGData->Unknown15020, KDrawLine);
+}
+
+void KDrawModelShape(McdModel* Model)
+{
+    KModelDraw(Model, 1, KDrawLine);
+}
+
+// 0x0008763d. the collision shapes (show flag 0x8000000) and the mass properties (0x2000).
+void UKMeshProps::DrawDebug(FRenderInterface* RI, DWORD ShowFlags)
+{
+    FLineBatcher Lines(RI, 1);
+    const FLOAT Scale = 50.f;
+    // the xbox passes a stale pointer as the convex colour; this uses the colour of the other shapes
+    const FColor ShapeColor(0xff, 0x7f, 0x00, 0xff);
+    const auto ScaledTM = [&](FMatrix TM)
+    {
+        TM.M[3][0] *= Scale;
+        TM.M[3][1] *= Scale;
+        TM.M[3][2] *= Scale;
+        return TM;
+    };
+    const auto DrawTable = [&](const FLOAT (*Table)[6], INT Count, const FMatrix& TM, const FVector& Size, const FVector& Offset, FColor Color)
+    {
+        for (INT i = 0; i < Count; i++)
+        {
+            const FVector From(Table[i][0] * Size.X + Offset.X, Table[i][1] * Size.Y + Offset.Y, Table[i][2] * Size.Z + Offset.Z);
+            const FVector To(Table[i][3] * Size.X + Offset.X, Table[i][4] * Size.Y + Offset.Y, Table[i][5] * Size.Z + Offset.Z);
+            Lines.DrawLine(TM.TransformFVector(From), TM.TransformFVector(To), Color);
+        }
+    };
+
+    if (ShowFlags & 0x8000000)
+    {
+        const FVector Zero(0.f, 0.f, 0.f);
+        for (INT i = 0; i < AggGeom.BoxElems.Num(); i++)
+        {
+            const FKBoxElem& Box = AggGeom.BoxElems[i];
+            DrawTable(GKWireBox, 12, ScaledTM(Box.TM), FVector(Box.X * 0.5f * Scale, Box.Y * 0.5f * Scale, Box.Z * 0.5f * Scale), Zero, ShapeColor);
+        }
+        for (INT i = 0; i < AggGeom.SphereElems.Num(); i++)
+        {
+            const FKSphereElem& Sphere = AggGeom.SphereElems[i];
+            const FLOAT Radius = Sphere.Radius * Scale;
+            DrawTable(GKWireSphere, 24, ScaledTM(Sphere.TM), FVector(Radius, Radius, Radius), Zero, ShapeColor);
+        }
+        for (INT i = 0; i < AggGeom.CylinderElems.Num(); i++)
+        {
+            const FKCylinderElem& Cylinder = AggGeom.CylinderElems[i];
+            const FLOAT Radius = Cylinder.Radius * Scale;
+            DrawTable(GKWireCylinder, 20, ScaledTM(Cylinder.TM), FVector(Radius, Radius, Cylinder.Height * 0.5f * Scale), Zero, ShapeColor);
+        }
+        for (INT i = 0; i < AggGeom.ConvexElems.Num(); i++)
+        {
+            const FKConvexElem& Convex = AggGeom.ConvexElems[i];
+            const FMatrix TM = ScaledTM(Convex.TM);
+            if (Convex.Unknown48.Num() == 0)
+            {
+                // no planes yet: a small cross on each vertex
+                for (INT v = 0; v < Convex.VertexData.Num(); v++)
+                {
+                    const FVector Point = Convex.VertexData[v] * Scale;
+                    Lines.DrawLine(TM.TransformFVector(Point - FVector(5.f, 0.f, 0.f)), TM.TransformFVector(Point + FVector(5.f, 0.f, 0.f)), ShapeColor);
+                    Lines.DrawLine(TM.TransformFVector(Point - FVector(0.f, 0.f, 5.f)), TM.TransformFVector(Point + FVector(0.f, 0.f, 5.f)), ShapeColor);
+                }
+                continue;
+            }
+            for (INT p = 0; p < Convex.Unknown48.Num(); p++)
+            {
+                const FPlane& Plane = Convex.Unknown48[p];
+                FVector AxisX, AxisY;
+                FVector(Plane).FindBestAxisVectors(AxisX, AxisY);
+                const FVector Center = FVector(Plane) * Plane.W;
+                const FVector X = AxisX * 262144.f;
+                const FVector Y = AxisY * 262144.f;
+                FPoly Poly;
+                Poly.Vertices.AddZeroed(4);
+                Poly.Vertices[0] = Center + X + Y;
+                Poly.Vertices[1] = Center - X + Y;
+                Poly.Vertices[2] = Center - X - Y;
+                Poly.Vertices[3] = Center + X - Y;
+                for (INT c = 0; c < Convex.Unknown48.Num(); c++)
+                {
+                    if (c == p)
+                        continue;
+                    const FPlane& Other = Convex.Unknown48[c];
+                    if (!Poly.Split(FVector(0.f, 0.f, 0.f) - FVector(Other), FVector(Other) * Other.W, 0))
+                    {
+                        Poly.Vertices.Empty();
+                        break;
+                    }
+                }
+                const INT Count = Poly.Vertices.Num();
+                for (INT v = 0; v < Count; v++)
+                    Lines.DrawLine(TM.TransformFVector(Poly.Vertices[v]), TM.TransformFVector(Poly.Vertices[(v + 1) % Count]), ShapeColor);
+            }
+        }
+    }
+
+    if (ShowFlags & 0x2000)
+    {
+        const FColor MassColor(0xff, 0x00, 0xff, 0xff);
+        const FVector Center = CenterOfMass * Scale;
+        const FVector Axes[3] = { FVector(12.5f, 0.f, 0.f), FVector(0.f, 12.5f, 0.f), FVector(0.f, 0.f, 12.5f) };
+        for (INT a = 0; a < 3; a++)
+            Lines.DrawLine(Center + Axes[a], Center - Axes[a], MassColor);
+        const FLOAT XX = InertiaTensor[0];
+        const FLOAT YY = InertiaTensor[3];
+        const FLOAT ZZ = InertiaTensor[5];
+        const FVector Size(appSqrt(((ZZ + YY) - XX) * 1.5f) * Scale, appSqrt(((ZZ + XX) - YY) * 1.5f) * Scale, appSqrt(((XX + YY) - ZZ) * 1.5f) * Scale);
+        DrawTable(GKWireBox, 12, FMatrix::Identity, Size, Center, MassColor);
     }
 }

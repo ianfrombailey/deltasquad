@@ -4,3 +4,5 @@
     FKAggregateGeom AggGeom;
 
     void Serialize(FArchive& Ar) override;
+    // 0x0008763d
+    void DrawDebug(class FRenderInterface* RI, DWORD ShowFlags);

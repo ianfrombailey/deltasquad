@@ -55,6 +55,8 @@ public:
     // 0x001371f7. a child view; it starts with its parent's transforms.
     explicit FSceneNode(FSceneNode* InParent);
 
+    // 0x001373d5. a world point on the screen; W keeps the depth before the divide.
+    FPlane Project(const FVector& World) const;
     // 0x001374f9. a point from the screen into the world.
     FVector Deproject(const FPlane& P) const;
 
@@ -221,6 +223,8 @@ struct FActorRenderData
 // a light the renderer lights with. 0x4c bytes on the xbox; the members after SortKey are not known.
 // 0x0005c6db
 FPlane FGetHSV(BYTE Hue, BYTE Saturation, BYTE Brightness);
+// 0x001606b3
+FLOAT PaletteBrightness(FColor C);
 
 class FDynamicLight
 {

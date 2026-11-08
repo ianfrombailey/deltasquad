@@ -13,5 +13,7 @@
     UBOOL ExcludeActor(AActor* Actor);
     // 0x0007648a. CT's name.
     UBOOL IsActorExcluded(AActor* Actor);
+    // 0x00077a1b, slot 0x1f0. fills a slot of a particle material with this projection.
+    virtual void FillParticleProjector(UParticleMaterial* Material, INT Index);
     // 0x00076458
     virtual UMaterial* GetProjTexture() { return ProjTexture; }

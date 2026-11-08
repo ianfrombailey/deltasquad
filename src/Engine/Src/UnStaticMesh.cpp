@@ -900,3 +900,28 @@ UBOOL UStaticMesh::PointCheck(FCheckResult& Result, AActor* Owner, const FVector
         Result.Normal = Result.Normal * (1.f / Result.Normal.Size());
     return 0;
 }
+
+void UStaticMesh::UpdateShaderUsage(AActor* Owner)
+{
+    ShaderUsage = 1;
+    for (INT i = 0; i < Sections.Num(); i++)
+    {
+        UMaterial* Skin = Owner->GetSkin(i);
+        if (!Skin)
+            Skin = Materials[i].Material;
+        if (!Skin)
+            Skin = static_cast<UMaterial*>(UMaterial::StaticClass()->GetDefaultObject())->DefaultMaterial;
+        UHardwareShader* Shader = Cast<UHardwareShader>(Skin);
+        if (UHardwareShaderWrapper* Wrapper = Cast<UHardwareShaderWrapper>(Skin))
+            Shader = Wrapper->ShaderImplementation;
+        if (!Shader)
+            continue;
+        INT Index;
+        if (Shader->StreamMapping.FindItem(FVF_Tangent, Index) || Shader->StreamMapping.FindItem(FVF_Binormal, Index))
+        {
+            ShaderUsage = 3;
+            return;
+        }
+        ShaderUsage = 2;
+    }
+}

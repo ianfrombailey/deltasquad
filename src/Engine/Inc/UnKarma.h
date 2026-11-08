@@ -163,3 +163,7 @@ inline INT KAggregateGeomCount(const FKAggregateGeom& G)
 {
     return G.SphereElems.Num() + G.BoxElems.Num() + G.CylinderElems.Num() + G.ConvexElems.Num() + G.SphylElems.Num();
 }
+
+// 0x000811fb with the debug flags set by the karma console commands, and with only the shape
+void KDrawModelDebug(struct McdModel* Model);
+void KDrawModelShape(struct McdModel* Model);

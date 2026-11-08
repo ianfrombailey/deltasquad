@@ -201,6 +201,15 @@ FSkySceneNode::FSkySceneNode(FLevelSceneNode* InParent, INT InViewZone)
 {
 }
 
+FPlane FSceneNode::Project(const FVector& World) const
+{
+    const FLOAT W = WorldToScreen.M[0][3] * World.X + WorldToScreen.M[1][3] * World.Y + WorldToScreen.M[2][3] * World.Z + WorldToScreen.M[3][3];
+    const FLOAT Inv = 1.f / W;
+    return FPlane((WorldToScreen.M[0][0] * World.X + WorldToScreen.M[1][0] * World.Y + WorldToScreen.M[2][0] * World.Z + WorldToScreen.M[3][0]) * Inv,
+        (WorldToScreen.M[0][1] * World.X + WorldToScreen.M[1][1] * World.Y + WorldToScreen.M[2][1] * World.Z + WorldToScreen.M[3][1]) * Inv,
+        (WorldToScreen.M[0][2] * World.X + WorldToScreen.M[1][2] * World.Y + WorldToScreen.M[2][2] * World.Z + WorldToScreen.M[3][2]) * Inv, W);
+}
+
 FVector FSceneNode::Deproject(const FPlane& P) const
 {
     const FLOAT X = P.X * P.W;
@@ -608,7 +617,7 @@ FPlane FGetHSV(BYTE Hue, BYTE Saturation, BYTE Brightness)
 }
 
 // 0x001606b3
-static FLOAT PaletteBrightness(FColor C)
+FLOAT PaletteBrightness(FColor C)
 {
     return (C.G * 1.5f + C.R + C.R + C.B) * 0.00065104169f;
 }

@@ -286,14 +286,69 @@ struct FSkelMeshSection
     void* Unknown1C;
 };
 
-class FSkinVertexStream : public FRenderResource
+class FSkinVertexStream : public FVertexStream
 {
 public:
     // 0x00047cb2
     FSkinVertexStream() { CacheId = MakeCacheId(RRT_VertexStream); Revision = 0; }
 
+    INT GetStride() override { return sizeof(FUntransformedVertex); }
+    // 0x000ab66d
+    INT GetSize() override { return Vertices.Num() * sizeof(FUntransformedVertex); }
+    // 0x00047d0d
+    INT GetComponents(FVertexComponent* Components) override
+    {
+        Components[0] = { CT_Float3, FVF_Position };
+        Components[1] = { CT_Float3, FVF_Normal };
+        Components[2] = { CT_Float2, FVF_TexCoord0 };
+        return 3;
+    }
+    // 0x00153a7a
+    void GetStreamData(void* Dest) override { memcpy(Dest, Vertices.GetData(), GetSize()); }
+    // 0x00153aa4
+    void GetRawStreamData(void** Dest, INT FirstVertex) override { *Dest = &Vertices[FirstVertex]; }
+
     friend FArchive& operator<<(FArchive& Ar, FSkinVertexStream& S);
 
+    TArray<FUntransformedVertex> Vertices;
+};
+
+// a vertex and normal kept for the normals debug draw
+struct FSkelDebugVertex
+{
+    FVector Position;
+    INT     Kind;   // how many bones move the vertex
+    FVector Normal;
+    INT     Kind2;
+};
+
+// 0x000454e8, vtable 0x003cc550. a mesh's vertices, or its instance skinning them on demand.
+class FSkinnedVertexStream : public FVertexStream
+{
+public:
+    FSkinnedVertexStream() { CacheId = MakeCacheId(RRT_VertexStream); Revision = 1; }
+
+    INT GetStride() override { return sizeof(FUntransformedVertex); }
+    // 0x00042f86
+    INT GetSize() override;
+    // 0x00045549
+    INT GetComponents(FVertexComponent* Components) override
+    {
+        Components[0] = { CT_Float3, FVF_Position };
+        Components[1] = { CT_Float3, FVF_Normal };
+        Components[2] = { CT_Float2, FVF_TexCoord0 };
+        return 3;
+    }
+    // 0x00042f21
+    void GetStreamData(void* Dest) override;
+    // 0x00042f64
+    void GetRawStreamData(void** Dest, INT FirstVertex) override
+    {
+        *Dest = bFromInstance ? nullptr : &Vertices[FirstVertex];
+    }
+
+    class USkeletalMeshInstance* Owner = nullptr;
+    UBOOL                        bFromInstance = 0;
     TArray<FUntransformedVertex> Vertices;
 };
 
@@ -320,8 +375,8 @@ struct FStaticLODModel
     TLazyArray<FMeshWedge>     Wedges;
     TLazyArray<FMeshFace>      Faces;
     TLazyArray<FVector>        Points;
-    INT                        UnknownC8;
-    INT                        UnknownCC;
+    FLOAT                      UnknownC8;  // the screen size this lod starts at
+    FLOAT                      UnknownCC;  // added to the screen size before leaving this lod
     INT                        UnknownD0;
     INT                        UnknownD4;
     INT                        UnknownD8;

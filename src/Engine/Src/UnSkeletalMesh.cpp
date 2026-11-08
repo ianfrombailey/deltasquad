@@ -2417,3 +2417,16 @@ void USkeletalMeshInstance::ForceBoneRefresh()
         GetFrame(Owner, nullptr, nullptr, 0, LODRequest, 2);
     }
 }
+
+INT FSkinnedVertexStream::GetSize()
+{
+    return (bFromInstance ? Owner->GetSkinnedVertexCount() : Vertices.Num()) * sizeof(FUntransformedVertex);
+}
+
+void FSkinnedVertexStream::GetStreamData(void* Dest)
+{
+    if (bFromInstance && Owner)
+        Owner->SkinVertices(static_cast<FUntransformedVertex*>(Dest));
+    else
+        memcpy(Dest, Vertices.GetData(), Vertices.Num() * sizeof(FUntransformedVertex));
+}

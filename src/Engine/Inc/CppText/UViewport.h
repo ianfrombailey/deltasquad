@@ -32,6 +32,13 @@
     FLOAT ScaleX = 1.f;         // 0x90, view space x per world unit
     FLOAT ScaleY = 1.f;         // 0x94
     INT FrameCount;             // 0x9c
+    INT Unknown11C;             // 0x11c, draws brush vertices as icons
+    INT Unknown124;             // 0x124, draws emitter bounds
+    INT Unknown128;             // 0x128, draws skeletal karma shapes
+    INT Unknown12C;             // 0x12c, draws skeletons
+    INT Unknown130;             // 0x130, hides skinned meshes
+    INT Unknown134;             // 0x134, draws vertex normals
+    INT Unknown13C;             // 0x13c, prints the lights on a skinned mesh
     DOUBLE LockTime;            // 0x170
     INT Unknown184;             // 0x184
     BYTE Unknown188;            // 0x188

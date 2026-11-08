@@ -6545,6 +6545,7 @@ class UVisionModeSniper : public UVisionMode
 {
     DECLARE_CLASS(UVisionModeSniper, UVisionMode, 0x0, UObject)
 public:
+#include "CppText/UVisionModeSniper.h"
 };
 
 class AWarpZoneInfo : public AZoneInfo
