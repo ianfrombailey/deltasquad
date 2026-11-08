@@ -16,6 +16,14 @@
     virtual void UnloadCurrentMap();
     // 0x00124114
     virtual ULevel* LoadMap(const FURL& URL, UPendingLevel* Pending, const TMap<FString, FString>* TravelInfo, FString& Error, UBOOL Unknown);
+    // 0x00121aa7. name invented.
+    void LoadLoadingHints();
+    // name invented, part of LoadMap
+    void ShowLoadingMenu(const FURL& URL, UPendingLevel* Pending);
+    // slot 0x114. pc name.
+    virtual void NotifyLevelChange();
+    // slot 0x104. pc name; the xbox takes a string.
+    virtual void SaveGame(const TCHAR* Name);
     // 0x0011e5aa. the master map holds the level's package and the server packages.
     virtual void BuildServerMasterMap(UNetDriver* NetDriver, ULevel* InLevel);
     // 0x0011d7c2. closes and drops the pending level.

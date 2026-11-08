@@ -117,6 +117,8 @@ public:
     DECLARE_FUNCTION(execCheckLoadLimits)
     DECLARE_FUNCTION(execLoadPlayerRecordResources)
     DECLARE_FUNCTION(execGetMutatorList)
+
+#include "CppText/UxUtil.h"
 };
 
 class UCacheGameTypes : public UxUtil
@@ -139,6 +141,8 @@ class UDecoText : public UObject
 public:
     FStringNoInit TextName;
     TArrayNoInit<FString> Rows;
+
+#include "CppText/UDecoText.h"
 };
 
 // native classes without script. their members are added when their code is decompiled.

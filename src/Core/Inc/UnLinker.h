@@ -220,6 +220,29 @@ public:
     BYTE                  Unknown90[16]; // printed as hex by a helper at 0x000c4335
 };
 
+// writes objects to a package file
+class ULinkerSave : public ULinker, public FArchive
+{
+    DECLARE_CLASS(ULinkerSave, ULinker, CLASS_Transient, UObject)
+public:
+    ULinkerSave() = default;
+    ULinkerSave(UObject* InParent, const TCHAR* InFilename, DWORD InFlags);
+    void Destroy() override;
+
+    void Serialize(void* V, INT Length) override;
+    using ULinker::Serialize;
+    INT MapName(FName* Name) override;
+    INT MapObject(UObject* Object) override;
+    INT Tell() override;
+    void Seek(INT Pos) override;
+    FArchive& operator<<(FName& Name) override;
+    FArchive& operator<<(UObject*& Object) override;
+
+    FArchive*   Saver = nullptr;
+    TArray<INT> ObjectIndices;
+    TArray<INT> NameIndices;
+};
+
 // reads objects out of a package file
 class ULinkerLoad : public ULinker, public FArchive
 {

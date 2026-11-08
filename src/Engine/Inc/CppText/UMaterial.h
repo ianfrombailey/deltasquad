@@ -12,3 +12,5 @@
     // the base class has no size
     virtual INT MaterialUSize() { return 0; }
     virtual INT MaterialVSize() { return 0; }
+    // slot 0x94. pc name.
+    virtual UBOOL RequiresSorting() { return 0; }

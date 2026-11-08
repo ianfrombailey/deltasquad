@@ -7,6 +7,7 @@ add_library(Core STATIC
     Src/FConfigCacheIni.cpp
     Src/FileManagerPosix.cpp
     Src/UnClass.cpp
+    Src/UnSave.cpp
     Src/CoreStructLayouts.cpp
     Src/UnCommandlet.cpp
     Src/UnLinker.cpp

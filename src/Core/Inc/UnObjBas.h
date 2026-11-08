@@ -263,6 +263,9 @@ public:
     // objects come from appMalloc in StaticAllocateObject
     static void operator delete(void* Ptr) { appFree(Ptr); }
     static UObject* GetTransientPackage();
+    // 0x00029392. saves InOuter's exports reachable from Base or carrying TopLevelFlags.
+    static UBOOL SavePackage(UObject* InOuter, UObject* Base, DWORD TopLevelFlags, const TCHAR* Filename, class FFeedbackContext* Error,
+        class ULinkerLoad* Conform, DWORD SaveFlags, DWORD MinFileSize);
     static UObject* StaticLoadObject(UClass* Class, UObject* InOuter, const TCHAR* Name, const TCHAR* Filename, DWORD LoadFlags, class UPackageMap* Sandbox);
     static UClass* StaticLoadClass(UClass* BaseClass, UObject* InOuter, const TCHAR* Name, const TCHAR* Filename, DWORD LoadFlags, class UPackageMap* Sandbox);
     static UObject* StaticAllocateObject(UClass* Class, UObject* InOuter = reinterpret_cast<UObject*>(-1), FName InName = NAME_None,

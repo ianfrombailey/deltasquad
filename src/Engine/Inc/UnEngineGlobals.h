@@ -80,6 +80,10 @@ public:
         BoxColor.AddItem(Color);
     }
 
+    // 0x0015d603. draws everything and forgets all but the staying lines.
+    void Render(class FRenderInterface* RI, UBOOL bZTest);
+    UBOOL HasLines() const { return LineStart.Num() + Unknown28.Num() + BoxArray.Num() > 0; }
+
     TArray<FVector> LineStart;
     TArray<FVector> LineEnd;
     TArray<FColor>  LineColor;

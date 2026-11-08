@@ -203,6 +203,23 @@ namespace
             return mkdir(HostPath.c_str(), 0755) == 0 || errno == EEXIST;
         }
 
+        QWORD GetFileTime(const TCHAR* Filename) override
+        {
+            struct stat Info;
+            return stat(ToHostPath(Filename).c_str(), &Info) == 0 ? static_cast<QWORD>(Info.st_mtime) : 0;
+        }
+
+        FString GetDefaultDirectory() override
+        {
+            char Buffer[1024];
+            return getcwd(Buffer, sizeof(Buffer)) ? FString(Buffer) : FString();
+        }
+
+        UBOOL Delete(const TCHAR* Filename, UBOOL RequireExists, UBOOL EvenReadOnly) override
+        {
+            return unlink(ToHostPath(Filename).c_str()) == 0 || !RequireExists;
+        }
+
         UBOOL SetDefaultDirectory(const TCHAR* Path) override
         {
             return !*Path || chdir(ToHostPath(Path).c_str()) == 0;

@@ -169,6 +169,57 @@ UBOOL UInput::FInputReplay::Stop()
     return 1;
 }
 
+UBOOL UInput::FInputReplay::Sync(FLOAT& DeltaSeconds)
+{
+    if (Ar)
+    {
+        if (bRecording)
+        {
+            NextType = 10;
+            INT Random = appRand();
+            if (Ar->IsLoading())
+                NextType = 0;
+            Ar->Serialize(&NextType, 1);
+            Ar->Serialize(&DeltaSeconds, 4);
+            Ar->Serialize(&Random, 2);
+            Ar->Flush();
+        }
+        else
+        {
+            if (NextType != 10)
+            {
+                GLog->Logf(NAME_Error, TEXT("Replay sync error, frame %d"), Frame);
+                Stop();
+                return 0;
+            }
+            const SWORD Random = static_cast<SWORD>(appRand());
+            SWORD Recorded;
+            Ar->Serialize(&DeltaSeconds, 4);
+            Ar->Serialize(&Recorded, 2);
+            if (Unknown18 > 0)
+                Unknown18--;
+            if (Ar->IsLoading())
+                NextType = 0;
+            Ar->Serialize(&NextType, 1);
+            if (NextType == 11)
+            {
+                FString Skipped;
+                *Ar << Skipped;
+                if (Ar->IsLoading())
+                    NextType = 0;
+                Ar->Serialize(&NextType, 1);
+            }
+            if (Recorded != Random && Frame > 0)
+            {
+                GLog->Logf(NAME_Error, TEXT("Replay random-number inconsistency, frame %d"), Frame);
+                Frame = -Frame;
+            }
+        }
+    }
+    Frame += Frame < 0 ? -1 : 1;
+    return 1;
+}
+
 UBOOL UInput::FInputReplay::ReadEvent(INT* Event, UBOOL bAll)
 {
     if (!Ar)
@@ -633,4 +684,26 @@ UBOOL UInput::FindKeysForBinding(const TCHAR* Command, TArray<INT>& Keys)
         }
     }
     return Found;
+}
+
+UBOOL UViewport::Lock(BYTE* HitData, INT* HitSize)
+{
+    LockTime = GUnknown462110;
+    FrameCount++;
+    bHitTesting = HitData != nullptr;
+    RI = RenDev->Lock(this, HitData, HitSize);
+    Unknown188 = (Actor && Actor->RendMap == 8) ? 16 : 1;
+    return RI != nullptr;
+}
+
+void UViewport::Unlock()
+{
+    RenDev->Unlock(RI);
+}
+
+void UViewport::Present()
+{
+    RenDev->Present(this);
+    Unknown7C = 0;
+    LastUpdateTime = LockTime;
 }

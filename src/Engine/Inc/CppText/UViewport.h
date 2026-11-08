@@ -18,6 +18,26 @@
     INT   SavedMisc1;
     INT   SavedMisc2;
 
+    // names invented
+    DOUBLE LastUpdateTime;      // 0x74
+    INT Unknown7C;              // 0x7c
+    INT Unknown88;              // 0x88
+    INT Unknown8C;              // 0x8c
+    FLOAT ScaleX = 1.f;         // 0x90, view space x per world unit
+    FLOAT ScaleY = 1.f;         // 0x94
+    INT FrameCount;             // 0x9c
+    DOUBLE LockTime;            // 0x170
+    INT Unknown184;             // 0x184
+    BYTE Unknown188;            // 0x188
+    INT Unknown18C;             // 0x18c, leaves the camera's zone at 0
+    UBOOL bHitTesting;          // 0x190
+
+    // 0x000af5bf, slot 0x80
+    virtual UBOOL Lock(BYTE* HitData = nullptr, INT* HitSize = nullptr);
+    // 0x000af1a8, slot 0x84
+    virtual void Unlock();
+    // 0x000af1bc, slot 0x88
+    virtual void Present();
     // 0x000af1da. ticks the input timers, then the UInput.
     virtual void ReadInput(FLOAT DeltaSeconds);
     // slot 0x7c. whether the viewport's pad is plugged in.
@@ -28,6 +48,11 @@
     virtual void OpenWindow(DWORD ParentWindow, UBOOL Temporary, INT NewX, INT NewY, INT OpenX, INT OpenY) = 0;
     // slot 0xa8, pure on the base viewport
     virtual void UpdateInput(UBOOL Reset, FLOAT DeltaSeconds) = 0;
+    // slot 0xb4. pc name; the xbox viewport has no mouse.
+    virtual void SetMouseCapture(UBOOL Capture, UBOOL Clip, UBOOL FocusOnly) {}
+    // slots 0xd8 and 0xdc. names invented. named markers around render passes; empty in the base.
+    virtual void BeginRenderEvent(const TCHAR* Name, BYTE R, BYTE G, BYTE B, BYTE A) {}
+    virtual void EndRenderEvent() {}
     // slot 0xac. the window handle; none on the xbox.
     virtual void* GetWindow() { return NULL; }
     // slots 0xcc and 0xd0
@@ -37,6 +62,8 @@
     virtual const TCHAR* GetLocalizedKeyName(BYTE Key) = 0;
 
     INT NoHUDArms;              // 0x154
+    INT Unknown120;             // 0x120, set when the working target exists
+    INT Unknown158;             // 0x158, cleared on level change
     // a client travel waiting for the next tick
     BYTE TravelType;            // 0x160
     FString TravelURL;          // 0x164

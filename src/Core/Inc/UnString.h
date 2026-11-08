@@ -149,6 +149,8 @@ DWORD appCycles();
 extern DOUBLE GSecondsPerCycle;
 const TCHAR* appTimestamp(UBOOL Date, UBOOL Time);
 void appSystemTime(INT& Year, INT& Month, INT& DayOfWeek, INT& Day, INT& Hour, INT& Min, INT& Sec, INT& MSec);
+// 0x0003b5af. a time from FFileManager::GetFileTime as local date and time.
+void appFileTimeToLocal(QWORD Time, INT& Year, INT& Month, INT& DayOfWeek, INT& Day, INT& Hour, INT& Min, INT& Sec, INT& MSec);
 
 // with everything statically linked this just returns a non-null handle, as on the xbox
 void* appGetDllHandle(const TCHAR* Filename);

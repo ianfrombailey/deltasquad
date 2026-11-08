@@ -378,7 +378,7 @@ UBOOL IMuseInit()
 }
 
 // glue: the level's music state decides what plays. every entry point checks that iMUSE runs and the level has a state.
-static UBOOL GIMuseBlockStart;       // 0x004ab454
+UBOOL GIMuseBlockStart;       // 0x004ab454
 static UBOOL GIMuseRestartBattle;    // 0x004ab455
 static FLOAT GIMuseBattleEndTime;    // 0x004ab468
 

@@ -2,3 +2,5 @@
     INT MaterialUSize() override { return Textures[0] ? Textures[0]->MaterialUSize() : 0; }
     // 0x0009dba1
     INT MaterialVSize() override { return Textures[0] ? Textures[0]->MaterialVSize() : 0; }
+    // 0x0009ffe6
+    UBOOL RequiresSorting() override { return AlphaBlending; }

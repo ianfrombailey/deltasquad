@@ -32,6 +32,43 @@
         struct { FString MenuClass; UBOOL bDisconnect; FString Msg1; FString Msg2; } Parms{MenuClass, bDisconnect, Msg1, Msg2};
         ProcessEvent(FindFunctionChecked(NAME_ClientOpenXMenu), &Parms);
     }
+    // 0x00121600
+    void eventShowMenu(const FString& MenuClass, const FString& Title, const FString& Text, const FString& PicName, const FString& Next)
+    {
+        static FName NAME_ShowMenu(TEXT("ShowMenu"), FNAME_Intrinsic);
+        struct { FString MenuClass; FString Title; FString Text; FString PicName; FString Next; } Parms{MenuClass, Title, Text, PicName, Next};
+        ProcessEvent(FindFunctionChecked(NAME_ShowMenu), &Parms);
+    }
+    // 0x00056485
+    void eventClientShowSingularMenu(const FString& Menu, const FString& Args)
+    {
+        static FName NAME_ClientShowSingularMenu(TEXT("ClientShowSingularMenu"), FNAME_Intrinsic);
+        struct { FString Menu; FString Args; } Parms{Menu, Args};
+        ProcessEvent(FindFunctionChecked(NAME_ClientShowSingularMenu), &Parms);
+    }
+    // 0x00121689
+    void eventSetProgressMessage(INT Index, const FString& S, FColor C)
+    {
+        static FName NAME_SetProgressMessage(TEXT("SetProgressMessage"), FNAME_Intrinsic);
+        struct { INT Index; FString S; FColor C; } Parms{Index, S, C};
+        ProcessEvent(FindFunctionChecked(NAME_SetProgressMessage), &Parms);
+    }
+    // 0x0011db32
+    void eventSetProgressTime(FLOAT T)
+    {
+        static FName NAME_SetProgressTime(TEXT("SetProgressTime"), FNAME_Intrinsic);
+        struct { FLOAT T; } Parms{T};
+        ProcessEvent(FindFunctionChecked(NAME_SetProgressTime), &Parms);
+    }
+    // 0x00052f9d
+    void eventClientCloseXMenu(UBOOL bCloseAll, UBOOL bCancel)
+    {
+        static FName NAME_ClientCloseXMenu(TEXT("ClientCloseXMenu"), FNAME_Intrinsic);
+        struct { UBOOL bCloseAll; UBOOL bCancel; } Parms{bCloseAll, bCancel};
+        ProcessEvent(FindFunctionChecked(NAME_ClientCloseXMenu), &Parms);
+    }
+    // 0x00103887. name invented. slot 0x22c: draws the queued player names and forgets them.
+    virtual void DrawPlayerNames(class FPlayerSceneNode* SceneNode);
     // 0x000563b8
     void eventClientMessage(const FString& S, FName Type)
     {

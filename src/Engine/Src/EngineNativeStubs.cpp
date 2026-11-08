@@ -15,30 +15,6 @@ void UInteraction::execScreenToWorld(FFrame& Stack, RESULT_DECL)
     NOT_DECOMPILED(0x000ca943);
 }
 
-// 0x000eb1b8
-void APlayerController::execGetSaveGames(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000eb1b8);
-}
-
-// 0x000eaacf
-void APlayerController::execCompareSaveGameTimes(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000eaacf);
-}
-
-// 0x000eada7
-void APlayerController::execGetMostRecentSaveGame(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000eada7);
-}
-
-// 0x000e916a
-void APlayerController::execChangeVoiceChatter(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e916a);
-}
-
 // 0x000dcada
 void UCanvas::execDrawActor(FFrame& Stack, RESULT_DECL)
 {
@@ -81,40 +57,16 @@ void UHelmet::execShowSquadCommandPrompt(FFrame& Stack, RESULT_DECL)
     NOT_DECOMPILED(0x000cb9c5);
 }
 
-// 0x000c84de
-void UMovie::execPlay(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000c84de);
-}
-
 // 0x000c8419
 void UMovieTexture::execInitializeMovie(FFrame& Stack, RESULT_DECL)
 {
     NOT_DECOMPILED(0x000c8419);
 }
 
-// 0x0007a931
-void AProjector::execAttachActor(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x0007a931);
-}
-
-// 0x0007a062
-void AProjector::execDetachActor(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x0007a062);
-}
-
 // 0x000c974b
 void UScriptedTexture::execDrawPortal(FFrame& Stack, RESULT_DECL)
 {
     NOT_DECOMPILED(0x000c974b);
-}
-
-// 0x000fac28
-void ASecurity::execNativePerform(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000fac28);
 }
 
 // 0x0002c264

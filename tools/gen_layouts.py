@@ -181,7 +181,7 @@ CPP_BASE_MEMBERS = {('Player', 'vfOut'): 'FOutputDevice', ('Player', 'vfExec'): 
 
 # generated headers of the packages a package's classes build on
 PACKAGE_DEPENDENCIES = {'Gameplay': ['Engine'], 'CTGame': ['Gameplay'], 'CTMarkers': ['CTGame'], 'IpDrv': ['Engine'], 'XGame': ['Engine'],
-                        'XInterface': ['Engine'], 'XInterfaceLive': ['XInterface']}
+                        'XInterface': ['Engine', 'XGame'], 'XInterfaceLive': ['XInterface']}
 
 CPF_NATIVE = 0x1000
 

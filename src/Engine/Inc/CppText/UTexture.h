@@ -3,3 +3,5 @@
 
     void Serialize(FArchive& Ar) override;
     INT DefaultLOD();
+    // 0x0005f5aa
+    UBOOL RequiresSorting() override { return bAlphaTexture; }

@@ -1,5 +1,9 @@
     UBOOL HighDetailActors;      // 0x38
     UBOOL SuperHighDetailActors; // 0x3c
+    UBOOL PrecacheOnFlip;        // 0x44
+    UBOOL Unknown4C;             // 0x4c, projectors are skipped while clear
+    UBOOL Unknown54;             // 0x54, child views use the stencil buffer
+    UBOOL Unknown64;             // 0x64, set when the device has no cubemap support
 
     // the platform's renderer. own virtuals from xbox slot 0x88, in the pc order. the D3D device on the xbox.
     virtual UBOOL Init() = 0;

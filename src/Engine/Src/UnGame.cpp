@@ -270,7 +270,14 @@ void UGameEngine::Init()
     // with linear saving on, the entry map is saved for linear loading the first time
     const FString EntryPath = FString(TEXT("../LinearMaps/Entry.")) + *FURL::DefaultMapExt;
     if (GSys->bLinearSave && GFileManager->FileSize(*EntryPath) <= 0)
-        NOT_DECOMPILED(0x001228c7);
+    {
+        GFileManager->MakeDirectory(TEXT("../LinearMaps"));
+        UObject::SavePackage(GEntry->GetOuter(), nullptr, 0, *EntryPath, GWarn, GLevel->GetLinker(), 0x20, 0);
+        UObject::LoadPackage(GEntry->GetOuter(), nullptr, 0);
+        for (INT i = 0; i < GObjObjects.Num(); i++)
+            if (GObjObjects[i])
+                GObjObjects[i]->SetFlags(0x8000000);
+    }
 
     for (INT i = 0; i < GObjObjects.Num(); i++)
     {
@@ -327,8 +334,30 @@ void UGameEngine::Init()
 void UGameEngine::SetProgress(const TCHAR* Str1, const TCHAR* Str2, FLOAT Seconds)
 {
     // only shows anything in a client's viewport
-    if (Client)
-        NOT_DECOMPILED(0x00121d0f);
+    if (!Client || !Client->Viewports.Num())
+        return;
+    APlayerController* Actor = Client->Viewports[0]->Actor;
+    if (Seconds == -1.f && Actor->myHUD)
+        Actor->myHUD->eventShowUpgradeMenu();
+    Actor->eventSetProgressMessage(0, Str1, FColor(255, 255, 255, 255));
+    Actor->eventSetProgressMessage(1, Str2, FColor(255, 255, 255, 255));
+    Actor->eventSetProgressTime(Seconds);
+}
+
+// 0x004ab454, set while the audio subsystem restarts around a level load
+extern UBOOL GIMuseBlockStart;
+
+// 0x0011f0ff
+static void SpawnViewportActors(UClient* Client, ULevel* Level, const FURL& URL)
+{
+    for (INT i = 0; i < Client->Viewports.Num(); i++)
+    {
+        UViewport* Viewport = Client->Viewports[i];
+        FString Error;
+        GLog->Logf(NAME_Log, TEXT("Spawning new actor for Viewport %s"), Viewport->GetName());
+        if (!Level->SpawnPlayActor(Viewport, 2, URL, Error))
+            GError->Logf(TEXT("%s"), *Error);
+    }
 }
 
 // 0x00122c5b
@@ -337,7 +366,7 @@ INT UGameEngine::Browse(const FURL& InURL, const TMap<FString, FString>* TravelI
     Error = TEXT("");
     FURL URL(InURL);
     if (Audio)
-        NOT_DECOMPILED(0x00122c8b);
+        Audio->LeaveVoiceChat();
 
     // a .unreal file names the server to link to
     const TCHAR* Map = *URL.Map;
@@ -362,11 +391,38 @@ INT UGameEngine::Browse(const FURL& InURL, const TMap<FString, FString>* TravelI
         return 0;
     }
     if (URL.HasOption(TEXT("failed")) || URL.HasOption(TEXT("entry")))
-        NOT_DECOMPILED(0x001232ca);
+    {
+        GLog->Logf(NAME_Log, LocalizeError(TEXT("AbortToEntry"), TEXT("Engine")));
+        if (GLevel && GLevel != GEntry)
+            UObject::ResetLoaders(GLevel->GetOuter(), 1, 0);
+        NotifyLevelChange();
+        GLevel = GEntry;
+        GLevel->GetLevelInfo()->LevelAction = 0;
+        SpawnViewportActors(Client, GLevel, URL);
+        if (Audio)
+            Audio->Stop();
+        if (URL.HasOption(TEXT("failed")) && !GPendingLevel)
+            SetProgress(LocalizeError(TEXT("ConnectionFailed"), TEXT("Engine")), TEXT(""), 6.f);
+        return 1;
+    }
     if (URL.HasOption(TEXT("restart")))
+    {
         URL = LastURL;
-    else if (URL.GetOption(TEXT("load="), nullptr))
-        NOT_DECOMPILED(0x00122efa);
+    }
+    else if (const TCHAR* Load = URL.GetOption(TEXT("load="), nullptr))
+    {
+        FString Container;
+        Client->GetSaveContainer(FString(Load), Container);
+        FString Path = GSys->SavePath;
+        Path *= *Container;
+        Path *= Load;
+        Path += TEXT(".cts?load");
+        FString LoadError;
+        if (!LoadMap(FURL(&LastURL, *Path, TRAVEL_Partial), nullptr, nullptr, LoadError, 1))
+            return 0;
+        LastURL = GLevel->URL;
+        return 1;
+    }
 
     if (URL.IsLocalInternal())
     {
@@ -387,14 +443,78 @@ INT UGameEngine::Browse(const FURL& InURL, const TMap<FString, FString>* TravelI
     return 0;
 }
 
-// 0x004321d8. a client flag the tick clears when there is no viewport; what it means is not known yet.
+// 0x004321d8. whether the last tick was paused or showing the windows cursor.
 static UBOOL GUnknown4321D8;
+
+// 0x0011e8aa
+static void ExportTravelActor(FOutputDevice& Out, AActor* Actor)
+{
+    if (!Actor->bTravel)
+        return;
+    if (Actor->GetFName() == NAME_None || Actor->GetFName() == NAME_InGameTempName)
+        Actor->Rename();
+    Out.Logf(TEXT("Class=%s Name=%s\r\n{\r\n"), Actor->GetClass()->GetPathName(), Actor->GetName());
+    for (TFieldIterator<UProperty> It(Actor->GetClass()); It; ++It)
+    {
+        UProperty* Prop = *It;
+        for (INT Index = 0; Index < Prop->ArrayDim; Index++)
+        {
+            TCHAR Value[1024];
+            if (!(Prop->PropertyFlags & CPF_Travel)
+                || !Prop->ExportText(Index, Value, reinterpret_cast<BYTE*>(Actor),
+                       reinterpret_cast<BYTE*>(Actor->GetClass()->GetDefaultObject()), 0))
+                continue;
+            Out.Log(Prop->GetName());
+            if (Prop->ArrayDim != 1)
+                Out.Logf(TEXT("[%i]"), Index);
+            Out.Log(TEXT("="));
+            // the xbox logs an actor reference's name and then its exported value as well
+            UObjectProperty* Ref = Cast<UObjectProperty>(Prop);
+            if (Ref && Ref->PropertyClass->IsChildOf(AActor::StaticClass()))
+            {
+                UObject* Other = *reinterpret_cast<UObject**>(reinterpret_cast<BYTE*>(Actor) + Prop->Offset + Index * Prop->GetElementSize());
+                Out.Logf(TEXT("%s\r\n"), Other ? Other->GetName() : TEXT("None"));
+            }
+            Out.Logf(TEXT("%s\r\n"), Value);
+        }
+    }
+    Out.Logf(TEXT("}\r\n"));
+}
+
+// 0x0011ea8e. names the unnamed actors of the inventory chain, then exports the whole chain.
+static void ExportTravelActors(FOutputDevice& Out, AActor* Pawn)
+{
+    for (AActor* Actor = Pawn; Actor; Actor = Actor->Inventory)
+        if (Actor->GetFName() == NAME_None || Actor->GetFName() == NAME_InGameTempName)
+            Actor->Rename();
+    for (AActor* Actor = Pawn; Actor; Actor = Actor->Inventory)
+        ExportTravelActor(Out, Actor);
+}
+
+static UConsole* GetViewportConsole(UViewport* Viewport)
+{
+    if (!Viewport || !Viewport->Actor || !Viewport->Actor->Player)
+        return nullptr;
+    return Viewport->Actor->Player->Console;
+}
 
 void UGameEngine::Tick(FLOAT DeltaSeconds)
 {
-    // the client's start of a tick: closed windows, demo replay, attract mode and auto pause
-    if (Client)
-        NOT_DECOMPILED(0x001266cb);
+    if (Client && !Client->Viewports.Num())
+    {
+        GLog->Logf(TEXT("All Windows Closed"));
+        appRequestExit(0);
+        return;
+    }
+    UViewport* Viewport = Client ? Client->Viewports[0] : nullptr;
+    if (Viewport)
+    {
+        // a paused replay waits for its next frame
+        UInput::FInputReplay& Replay = Viewport->Input->Replay;
+        if (Replay.bPaused && !Replay.Unknown18)
+            return;
+        Replay.Sync(DeltaSeconds);
+    }
 
     if (DeltaSeconds < 0.f)
         GError->Logf(TEXT("Negative delta time!"));
@@ -404,12 +524,13 @@ void UGameEngine::Tick(FLOAT DeltaSeconds)
     if (TimeUntilExit > 0.f && !GIsLoadingLevel)
     {
         ALevelInfo* Info = GLevel ? GLevel->GetLevelInfo() : nullptr;
-        if (!Info || Info->TimeSeconds >= 1.f || GLevel->IsPaused())
+        if (!GLevel || !Info || Info->TimeSeconds >= 1.f || GLevel->IsPaused())
         {
             ElapsedExitTime += DeltaSeconds;
-            // the client can also exit when no movie plays, and stops a playing one first
-            if (ExitDuringMovie && TimeUntilExit <= ElapsedExitTime)
+            if ((ExitDuringMovie || (Client && !Client->IsMoviePlaying())) && TimeUntilExit <= ElapsedExitTime)
             {
+                if (Client && Client->IsMoviePlaying())
+                    Client->StopMovie();
                 GIsRequestingExit = 1;
                 return;
             }
@@ -419,16 +540,132 @@ void UGameEngine::Tick(FLOAT DeltaSeconds)
             ElapsedExitTime = 0.f;
         }
     }
-    // auto pause needs a client
+
+    // opens the pause menu after TimeUntilAutoPause seconds without a menu in a standalone game
     if (TimeUntilAutoPause > 0.f && !GIsLoadingLevel)
-        ElapsedAutoPauseTime = 0.f;
-    GUnknown4321D8 = 0;
+    {
+        ALevelInfo* Info = GLevel ? GLevel->GetLevelInfo() : nullptr;
+        UConsole* Console = GetViewportConsole(Viewport);
+        if ((Info && Info->TimeSeconds < 1.f && !GLevel->IsPaused()) || !Info || Info->NetMode != 0 || !Client
+            || Client->IsMoviePlaying() || !Console || Console->eventShowingMenu())
+        {
+            ElapsedAutoPauseTime = 0.f;
+        }
+        else
+        {
+            ElapsedAutoPauseTime += DeltaSeconds;
+            if (TimeUntilAutoPause <= ElapsedAutoPauseTime)
+            {
+                Viewport->Actor->eventShowMenu(TEXT(""), TEXT(""), TEXT(""), TEXT(""), TEXT(""));
+                ElapsedAutoPauseTime = 0.f;
+                return;
+            }
+        }
+    }
+
+    // attract mode: the movie that plays over an idle menu or level
+    static UBOOL bMovieWasPlaying = 0; // 0x0047ef4c
+    if (Client)
+    {
+        if (!Client->IsMoviePlaying() && bMovieWasPlaying)
+        {
+            ALevelInfo* Info = GLevel ? GLevel->GetLevelInfo() : nullptr;
+            UPlayer* Player = (Info && Info->LocalPlayerController) ? Info->LocalPlayerController->Player : nullptr;
+            if (Player && bUseXInterface && GUseFrontEnd && Player->Console && Player->Console->eventShowingMenu())
+            {
+                Player->Console->eventRestartMenuBackgroundMusic(0);
+            }
+            else
+            {
+                if (Info)
+                    Info->Pauser = nullptr;
+                if (Audio)
+                {
+                    if (bMoviePausedLevelSound)
+                        Audio->PauseSound(nullptr, nullptr, 0);
+                    if (bMoviePausedLevelMusic)
+                        Audio->ResumeMusic();
+                }
+            }
+            bMovieWasPlaying = 0;
+            ElapsedInactiveAttractTime = 0.f;
+            InitialAttractTime = 0.f;
+        }
+        else if (Client->IsMoviePlaying())
+        {
+            bMovieWasPlaying = 1;
+        }
+        else if ((TimeUntilAttractMode > 0.f || InitialAttractTime > 0.f) && !GIsLoadingLevel)
+        {
+            ALevelInfo* Info = GLevel ? GLevel->GetLevelInfo() : nullptr;
+            if (Info && Info->TimeSeconds < 1.f)
+            {
+                ElapsedInactiveAttractTime = 0.f;
+            }
+            else if (bAttractDuringLevel || GLevel == GEntry)
+            {
+                UConsole* Console = GetViewportConsole(Viewport);
+                if (!AttractModeMenuClass.Len() || (Console && Console->eventShowingMenuClass(AttractModeMenuClass)))
+                {
+                    ElapsedInactiveAttractTime += DeltaSeconds;
+                    if ((TimeUntilAttractMode > 0.f && TimeUntilAttractMode <= ElapsedInactiveAttractTime)
+                        || (InitialAttractTime > 0.f && InitialAttractTime <= ElapsedInactiveAttractTime))
+                    {
+                        ElapsedInactiveAttractTime = 0.f;
+                        InitialAttractTime = 0.f;
+                        if (bAttractExitLevel)
+                        {
+                            if (InitialMenuClass != TEXT("") && bUseXInterface && Viewport->Actor && GUseFrontEnd)
+                                Viewport->Actor->eventClientOpenXMenu(InitialMenuClass, 0, TEXT(""), TEXT(""));
+                            FString Error;
+                            LoadMap(FURL(TEXT("Entry")), nullptr, nullptr, Error, 0);
+                        }
+                        PlayMovie(*AttractModeMovie, bLoopAttractModeMovie, 1, 1, 1, AttractModeMenuClass.Len() > 0);
+                        bMovieWasPlaying = 1;
+                    }
+                }
+            }
+        }
+    }
+
+    // captures the mouse except while paused or showing the windows cursor
+    if (Viewport && GLevel)
+    {
+        const UBOOL bPaused = GLevel->IsPaused() || Viewport->bShowWindowsMouse;
+        if (!bPaused)
+        {
+            if (GUnknown4321D8 && Client->CaptureMouse)
+                Viewport->SetMouseCapture(1, 1, 1);
+        }
+        else if (!GUnknown4321D8 && !Viewport->IsFullscreen())
+        {
+            Viewport->SetMouseCapture(0, 0, 0);
+        }
+        GStats.Unknown0 = !bPaused;
+        GUnknown4321D8 = bPaused;
+    }
+    else
+    {
+        GUnknown4321D8 = 0;
+    }
 
     UObject::StaticTick();
     GCache.Tick();
 
     if (GLevel)
+    {
+        if (Client)
+        {
+            ALevelInfo* Info = GLevel->GetLevelInfo();
+            Info->bDropDetail = DeltaSeconds > 1.f / Clamp(Client->MinDesiredFrameRate, 1.f, 100.f) && !GIsBenchmarking;
+            Info->bAggressiveLOD = DeltaSeconds > 1.f / Clamp(Client->MinDesiredFrameRate - 5.f, 1.f, 100.f) && !GIsBenchmarking;
+        }
         GLevel->Tick(LEVELTICK_All, DeltaSeconds);
+    }
+    if (Client && Client->Viewports.Num() && Viewport->Actor->XLevel != GLevel)
+        Viewport->Actor->XLevel->Tick(LEVELTICK_All, DeltaSeconds);
+    if (Client && Client->InteractionMaster)
+        Client->InteractionMaster->MasterProcessTick(DeltaSeconds);
 
     // server travel once the level's switch countdown runs out
     ALevelInfo* Info = GLevel ? GLevel->GetLevelInfo() : nullptr;
@@ -450,7 +687,13 @@ void UGameEngine::Tick(FLOAT DeltaSeconds)
                 {
                     APlayerController* PC = Cast<APlayerController>(GLevel->Actors[i]);
                     if (PC && PC->Player && PC->Pawn)
-                        NOT_DECOMPILED(0x0011ea8e);
+                    {
+                        FStringOutputDevice Out(TEXT(""));
+                        ExportTravelActors(Out, PC->Pawn);
+                        TravelInfo.Set(PC->PlayerReplicationInfo->PlayerName, Out);
+                        if (UViewport* TravelViewport = Cast<UViewport>(PC->Player))
+                            TravelViewport->TravelURL = TEXT("");
+                    }
                 }
             }
             const FString URL = Info->NextURL;
@@ -462,15 +705,103 @@ void UGameEngine::Tick(FLOAT DeltaSeconds)
         }
     }
 
-    // the viewport's own travel, the pending level and the client's tick
-    if (GPendingLevel)
-        NOT_DECOMPILED(0x001266cb);
+    UBOOL bTravelled = 0;
+    if (Viewport && Viewport->TravelURL != TEXT(""))
+    {
+        TMap<FString, FString> TravelInfo;
+        if (Viewport->TravelURL == TEXT("?RESTART"))
+        {
+            TravelInfo = GLevel->TravelInfo;
+        }
+        else if (Viewport->bTravelItems)
+        {
+            const FString& PlayerName = Viewport->Actor->PlayerReplicationInfo->PlayerName;
+            GLog->Logf(TEXT("Export travel for: %s"), *PlayerName);
+            FStringOutputDevice Out(TEXT(""));
+            ExportTravelActors(Out, Viewport->Actor->Pawn);
+            TravelInfo.Set(PlayerName, Out);
+        }
+        FString Error;
+        Browse(FURL(&LastURL, *Viewport->TravelURL, static_cast<ETravelType>(Viewport->TravelType)), &TravelInfo, Error);
+        Viewport->TravelURL = TEXT("");
+        bTravelled = 1;
+    }
+
+    if (!bTravelled)
+    {
+        // needs UNetPendingLevel
+        if (GPendingLevel)
+            NOT_DECOMPILED(0x001266cb);
+        if (Client)
+            Client->Tick();
+    }
 
     // the xbox also ticks an object at 0x00459600 here; nothing ever sets it
     GStats.Tick();
     CurrentTickRate = 1.f / (static_cast<FLOAT>(FStatRecord::Main().Pad1) * static_cast<FLOAT>(GSecondsPerCycle));
 
+    if (Viewport && Viewport->Input->Replay.Ar && !Viewport->Input->Replay.bRecording)
+    {
+        INT Event[3];
+        while (Viewport->Input->Replay.ReadEvent(Event, 1))
+            InputEvent(Viewport, Event[1], Event[0], *reinterpret_cast<FLOAT*>(&Event[2]));
+    }
+
+    // a pad pulled out brings up the disconnect menu, unless a menu that can't be interrupted is up
+    if (Client)
+    {
+        static const TCHAR* const Uninterruptible[] = { TEXT("MenuMatchMakingQuery"), TEXT("MenuWarningTransition"), TEXT("MenuLoadingProfile"),
+            TEXT("CTSavingMenu"), TEXT("CTSavingSettingsMenu"), TEXT("CTControllerDisconnect") };
+        for (INT i = 0; i < Client->Viewports.Num(); i++)
+        {
+            UViewport* PadViewport = Client->Viewports[i];
+            if (PadViewport->CheckPad())
+                continue;
+            UConsole* Console = PadViewport->Actor->Player->Console;
+            const FString MainMenu = InitialMenuClass.Right(InitialMenuClass.Len() - InitialMenuClass.InStr(TEXT("."), 1) - 1);
+            FString MenuName;
+            if (Console->CurMenu)
+                MenuName = Console->CurMenu->GetClass()->GetName();
+            if (MenuName != TEXT("") && MenuName == MainMenu)
+                continue;
+            UBOOL bShow = 1;
+            for (INT j = 0; j < ARRAY_COUNT(Uninterruptible) && bShow; j++)
+                bShow = MenuName != Uninterruptible[j];
+            if (!bShow)
+                continue;
+            if (Client->IsMoviePlaying())
+                Client->StopMovie();
+            PadViewport->Actor->eventClientShowSingularMenu(TEXT("XInterfaceCTMenus.CTControllerDisconnect"),
+                FString::Printf(TEXT("%i"), PadViewport->GamePadIndex + 1));
+        }
+    }
+
     GFrameCounter++;
+}
+
+// 0x00121dc5
+void UGameEngine::SaveGame(const TCHAR* Name)
+{
+    FString Container;
+    if (!Client->CreateSaveContainer(FString(Name), Container))
+        return;
+    FString Path = GSys->SavePath;
+    Path *= *Container;
+    Path *= Name;
+    Path += TEXT(".cts");
+
+    ALevelInfo* Info = GLevel->GetLevelInfo();
+    Info->LevelAction = 2;
+    GPeriodicCallbacks.Tick();
+    GLevel->CleanupDestroyed(1);
+    UObject::SavePackage(GLevel->GetOuter(), GLevel, 0, *Path, GWarn, nullptr, 0x40, Client->GetSaveGamePadSize());
+    for (INT i = 0; i < GLevel->Actors.Num(); i++)
+    {
+        if (AMover* Mover = Cast<AMover>(GLevel->Actors[i]))
+            Mover->SavedPos = FVector(-1.f, -1.f, -1.f);
+    }
+    Info->LevelAction = 0;
+    GCache.Flush(0, 0xffffffff, 0);
 }
 
 UBOOL UGameEngine::Exec(const TCHAR* Cmd, FOutputDevice& Ar)
@@ -480,16 +811,16 @@ UBOOL UGameEngine::Exec(const TCHAR* Cmd, FOutputDevice& Ar)
     {
         FString Error;
         // the client travels its first viewport
-        if (Client)
-            NOT_DECOMPILED(0x001233e7);
+        if (Client && Client->Viewports.Num())
+            SetClientTravel(Client->Viewports[0], Str, 0, TRAVEL_Partial);
         else if (!Browse(FURL(&LastURL, Str, TRAVEL_Partial), nullptr, Error) && Error != TEXT(""))
             Ar.Logf(TEXT("Open failed: %s"), *Error);
     }
     else if (ParseCommand(&Str, TEXT("START")))
     {
         FString Error;
-        if (Client)
-            NOT_DECOMPILED(0x00123497);
+        if (Client && Client->Viewports.Num())
+            SetClientTravel(Client->Viewports[0], Str, 0, TRAVEL_Absolute);
         else if (!Browse(FURL(&LastURL, Str, TRAVEL_Absolute), nullptr, Error) && Error != TEXT(""))
             Ar.Logf(TEXT("Start failed: %s"), *Error);
     }
@@ -500,8 +831,18 @@ UBOOL UGameEngine::Exec(const TCHAR* Cmd, FOutputDevice& Ar)
     else if (ParseCommand(&Str, TEXT("GAMELOG")))
     {
         // the rest goes to the client console's menu as HandleGameLog
-        if (GLevel->IsDedicatedServer() && Client)
-            NOT_DECOMPILED(0x001235bf);
+        if (GLevel->IsDedicatedServer() && Client && Client->Viewports.Num())
+        {
+            UViewport* Viewport = Client->Viewports[0];
+            UConsole* Console = (Viewport->Actor && Viewport->Actor->Player) ? Cast<UConsole>(Viewport->Actor->Player->Console) : nullptr;
+            UObject* Menu = Console ? Console->CurMenu : nullptr;
+            UFunction* Function = Menu ? Menu->FindFunctionGlobal(FName(TEXT("HandleGameLog"), FNAME_Add)) : nullptr;
+            if (Function)
+            {
+                FString Parms(Cmd + appStrlen(TEXT("GAMELOG ")));
+                Menu->ProcessEvent(Function, &Parms, nullptr);
+            }
+        }
     }
     else if (ParseCommand(&Str, TEXT("GET_HOST_DETAILS")))
     {
@@ -529,16 +870,37 @@ UBOOL UGameEngine::Exec(const TCHAR* Cmd, FOutputDevice& Ar)
     {
         FString Error;
         // the client goes back to the menu named by the defaults' DisconnectMenuClass and drops its connections
-        if (Client)
-            NOT_DECOMPILED(0x001237f7);
+        if (Client && Client->Viewports.Num())
+        {
+            UGameEngine* Defaults = static_cast<UGameEngine*>(GetClass()->GetDefaultObject());
+            FString URL;
+            if (!Defaults->DisconnectMenuClass.Len())
+            {
+                URL = FURL::DefaultLocalMap;
+            }
+            else
+            {
+                URL = FString::Printf(TEXT("Entry.ctm?MENU=%s?MENUARGS=\"%s\""), *Defaults->DisconnectMenuClass, *Defaults->DisconnectMenuArgs);
+                Defaults->DisconnectMenuClass = TEXT("");
+                Defaults->DisconnectMenuArgs = TEXT("");
+                Defaults->SaveConfig();
+            }
+            // closes the control channels of both server connections
+            if (GLevel && GLevel->NetDriver && GLevel->NetDriver->ServerConnection)
+                NOT_DECOMPILED(0x001238be);
+            if (GPendingLevel)
+                NOT_DECOMPILED(0x00123906);
+            Client->Exec(TEXT("XLIVE DISCONNECT"), *GLog);
+            SetClientTravel(Client->Viewports[0], *URL, 0, TRAVEL_Absolute);
+        }
         else if (!Browse(FURL(&LastURL, TEXT("?closed?Menu=XInterfaceCommon.MenuConnectionFailed"), TRAVEL_Absolute), nullptr, Error) && Error != TEXT(""))
             Ar.Logf(TEXT("Disconnect failed: %s"), *Error);
     }
     else if (ParseCommand(&Str, TEXT("RECONNECT")))
     {
         FString Error;
-        if (Client)
-            NOT_DECOMPILED(0x00123a67);
+        if (Client && Client->Viewports.Num())
+            SetClientTravel(Client->Viewports[0], *LastURL.String(), 0, TRAVEL_Absolute);
         else if (!Browse(FURL(LastURL), nullptr, Error) && Error != TEXT(""))
             Ar.Logf(TEXT("Reconnect failed: %s"), *Error);
     }
@@ -563,8 +925,12 @@ UBOOL UGameEngine::Exec(const TCHAR* Cmd, FOutputDevice& Ar)
     else if (ParseCommand(&Str, TEXT("SAVEGAME")))
     {
         // saves when the first viewport's pawn is alive in a standalone game. the xbox reads the client unchecked.
-        if (Client)
-            NOT_DECOMPILED(0x00123bb5);
+        if (Client && Client->Viewports.Num())
+        {
+            APawn* Pawn = Client->Viewports[0]->Actor->Pawn;
+            if (Pawn && Pawn->Health > 0.f && GLevel && GLevel->GetLevelInfo()->NetMode == 0)
+                SaveGame(Str);
+        }
     }
     else if (ParseCommand(&Cmd, TEXT("CANCEL")))
     {
@@ -584,7 +950,14 @@ UBOOL UGameEngine::Exec(const TCHAR* Cmd, FOutputDevice& Ar)
     {
         // recreates the audio subsystem on the same viewport
         if (Audio)
-            NOT_DECOMPILED(0x00123cf0);
+        {
+            UViewport* AudioViewport = Audio->Viewport;
+            Audio->Stop();
+            delete Audio;
+            InitAudio();
+            if (Audio)
+                Audio->Start(AudioViewport);
+        }
     }
     else if (GLevel && ParseCommand(&Cmd, TEXT("DUMPMEM")))
     {
@@ -597,8 +970,14 @@ UBOOL UGameEngine::Exec(const TCHAR* Cmd, FOutputDevice& Ar)
     {
         // the first viewport's location and view rotation
         FString Position;
-        if (Client)
-            NOT_DECOMPILED(0x00123de3);
+        if (Client && Client->Viewports.Num() && Client->Viewports[0]->Actor)
+        {
+            APlayerController* Controller = Client->Viewports[0]->Actor;
+            AActor* Viewer = Controller->Pawn ? static_cast<AActor*>(Controller->Pawn) : Controller;
+            const FLOAT RotationToDegrees = 360.f / 65536.f;
+            Position = FString::Printf(TEXT("%.0f,%.0f,%.0f,%.0f,%.0f"), Viewer->Location.X, Viewer->Location.Y, Viewer->Location.Z,
+                static_cast<SWORD>(Controller->Rotation.Yaw) * RotationToDegrees, static_cast<SWORD>(Controller->Rotation.Pitch) * RotationToDegrees);
+        }
         const FString Label(*Cmd ? Cmd : TEXT("MANUAL"));
         const FString MapName(GLevel->GetOutermostPackage()->GetName());
         GStats.SaveStatsToFile(MapName, Label, Position);
@@ -665,32 +1044,175 @@ FLOAT UGameEngine::GetMaxTickRate()
 
 void KTermActorKarma(AActor* Actor);
 
+// 0x0011e132
+void UGameEngine::NotifyLevelChange()
+{
+    if (Client)
+    {
+        for (INT i = 0; i < Client->Viewports.Num(); i++)
+            Client->Viewports[i]->Unknown158 = 0;
+        Client->Exec(TEXT("NOTIFY_LEVEL_CHANGE"), *GLog);
+    }
+    if (Audio)
+        Audio->StopAllMusic(0.f);
+}
+
+// 0x00121aa7. name invented.
+void UGameEngine::LoadLoadingHints()
+{
+    LoadingHints.Empty();
+    for (INT i = 0;; i++)
+    {
+        const FString TitleKey = FString::Printf(TEXT("HintTitle[%i]"), i);
+        const FString TextKey = FString::Printf(TEXT("HintText[%i]"), i);
+        const FString PicKey = FString::Printf(TEXT("HintPicIndex[%i]"), i);
+        const FString Title = Localize(TEXT("Hints"), *TitleKey, TEXT("Hints"), nullptr, 1);
+        const FString Text = Localize(TEXT("Hints"), *TextKey, TEXT("Hints"), nullptr, 1);
+        const FString Pic = Localize(TEXT("Hints"), *PicKey, TEXT("Hints"), nullptr, 1);
+        const INT PicIndex = appAtoi(*Pic);
+        if (Title == TEXT(""))
+            break;
+        FLoadingHint* Hint = new (&LoadingHints[LoadingHints.Add(1)]) FLoadingHint();
+        Hint->Title = Title;
+        Hint->Text = Text;
+        Hint->PicIndex = PicIndex;
+    }
+    GConfig->UnloadLocalizedFiles(TEXT("Hints"));
+}
+
+// the name a package's linker records in its first import, or NAME_None (0x000c3320)
+static FName GetLinkerImportName(ULinkerLoad* Linker)
+{
+    if ((Linker->Summary.FileVersion & 0xffff) < 0x9e || !Linker->ImportMap.Num() || Linker->ImportMap[0].ClassName != NAME_Package
+        || Linker->ImportMap[0].PackageIndex != 0)
+        return NAME_None;
+    return Linker->ImportMap[0].ObjectName;
+}
+
+// part of LoadMap: picks the map's loading screen from LevelLoadingInfo and hands it to the console.
+void UGameEngine::ShowLoadingMenu(const FURL& URL, UPendingLevel* Pending)
+{
+    APlayerController* Actor = Client->Viewports[0]->Actor;
+    LoadLoadingHints();
+    UConsole* Console = Cast<UConsole>(Actor->Player->Console);
+
+    FString MapName;
+    UObject::BeginLoad(TEXT(""));
+    if (ULinkerLoad* Linker = GetPackageLinker(nullptr, *URL.Map, 0, nullptr, nullptr))
+    {
+        MapName = *GetLinkerImportName(Linker);
+        delete Linker;
+    }
+    if (MapName == TEXT("") || MapName == TEXT("None") || MapName == TEXT("myLevel"))
+    {
+        MapName = URL.Map;
+        const INT Dot = MapName.InStr(TEXT("."), 1);
+        if (Dot > 0)
+            MapName = MapName.Left(Dot);
+    }
+    UObject::EndLoad();
+
+    FString MenuClass, Pic, Title, Text;
+    UBOOL bFound = 0, bShowHints = 0;
+    for (INT i = 0; i < LevelLoadingInfo.Num() && !bFound; i++)
+    {
+        const FLevelLoadingInfoEntry& Entry = LevelLoadingInfo[i];
+        if (Entry.MapName == MapName)
+        {
+            bFound = 1;
+            Pic = Entry.LoadingPic;
+            MenuClass = Entry.LoadingMenuClass;
+            Title = Entry.LoadingTitle;
+            Text = Entry.LoadingText;
+            bShowHints = Entry.LoadingShowHints;
+        }
+    }
+
+    const INT Progress = eventGetLevelProgressIdx(MapName);
+    if (Actor->LevelProgress < Progress)
+    {
+        Actor->LevelProgress = Progress;
+        Actor->SaveConfig();
+    }
+
+    if (!bFound)
+    {
+        Console->eventLoadingStarted(LoadingMenuClass, TEXT(""), TEXT(""), TEXT(""), 0);
+        return;
+    }
+    if (MenuClass == TEXT(""))
+        MenuClass = LoadingInfoMenuClass;
+
+    FString GameType;
+    if (Pending)
+    {
+        // the server's game type, from the pending level
+        NOT_DECOMPILED(0x00124857);
+    }
+    else
+    {
+        TCHAR GameClass[0x100] = { 0 };
+        for (INT i = 0; i < URL.Op.Num(); i++)
+            Parse(*URL.Op[i], TEXT("GAME="), GameClass, ARRAY_COUNT(GameClass));
+        if (appStrlen(GameClass))
+        {
+            if (!appStricmp(GameClass, TEXT("MPGame.DMGame")))
+                GameType = TEXT("DM");
+            else if (!appStricmp(GameClass, TEXT("MPGame.TDGame")))
+                GameType = TEXT("TD");
+            else if (!appStricmp(GameClass, TEXT("MPGame.CTFGame")))
+                GameType = TEXT("CTF");
+            else if (!appStricmp(GameClass, TEXT("MPGame.ASGame")))
+                GameType = TEXT("AS");
+        }
+    }
+    const FString* ModeName = nullptr;
+    if (GameType == TEXT("DM"))
+        ModeName = &DeathMatchStr;
+    else if (GameType == TEXT("TD"))
+        ModeName = &TeamDeathMatchStr;
+    else if (GameType == TEXT("CTF"))
+        ModeName = &CaptureTheFlagStr;
+    else if (GameType == TEXT("AS"))
+        ModeName = &AssaultStr;
+    if (ModeName)
+        Title = *ModeName + TEXT(" - ") + Title;
+    Console->eventLoadingStarted(MenuClass, Pic, Title, Text, bShowHints);
+}
+
 // 0x0011f1ac
 void UGameEngine::UnloadCurrentMap()
 {
-    // 0x0011e132, slot 0x114 on the xbox: the viewports forget their level, and the audio stops
     if (GLevel)
-    {
-        if (Client)
-            NOT_DECOMPILED(0x0011e132);
-        if (Audio)
-            NOT_DECOMPILED(0x0011e171);
-    }
+        NotifyLevelChange();
     // the viewports' controllers leave with the old level
     if (Client && GLevel != GEntry)
-        NOT_DECOMPILED(0x0011f1ec);
+    {
+        for (INT i = 0; i < Client->Viewports.Num(); i++)
+        {
+            UViewport* Viewport = Client->Viewports[i];
+            APlayerController* Actor = Viewport->Actor;
+            ULevel* Level = Actor->XLevel;
+            Actor->Player = nullptr;
+            Viewport->Actor = nullptr;
+            if (Actor->Pawn)
+                Level->DestroyActor(Actor->Pawn, 0);
+            Level->DestroyActor(Actor, 0);
+            // the xbox also returns the viewport's render chunks to their pool here (0x0016ff8d)
+        }
+    }
     if (GLevel)
     {
         if (GLevel != GEntry)
-            UObject::ResetLoaders(nullptr, 0, 0);
+            UObject::ResetLoaders(GLevel->GetOuter(), 1, 0);
         delete GLevel->NetDriver;
         GLevel->NetDriver = nullptr;
         delete GLevel->DemoRecDriver;
         GLevel->DemoRecDriver = nullptr;
         if (Audio)
-            NOT_DECOMPILED(0x0011f2dc);
-        if (Client)
-            NOT_DECOMPILED(0x0011dc21);
+            Audio->Stop();
+        if (Client && Client->Viewports.Num() && Client->Viewports[0]->Console)
+            Client->Viewports[0]->Console->eventMenuClose();
         GLevel->CleanupDestroyed(1);
         for (INT i = 0; i < GLevel->Actors.Num(); i++)
             if (GLevel->Actors[i])
@@ -756,9 +1278,18 @@ ULevel* UGameEngine::LoadMap(const FURL& URL, UPendingLevel* Pending, const TMap
         GLog->Logf(TEXT("%s pre-load stats: %s"), *URL.Map, *Stats.Describe());
     FLoadTimer TotalTimer;
     if (Audio)
-        NOT_DECOMPILED(0x00124289);
-    if (Client)
-        NOT_DECOMPILED(0x001242b6);
+    {
+        GLog->Logf(TEXT("LoadMap: Loading new level. Pausing/Stopping file caching."));
+        Audio->StopCaching();
+    }
+    if (GLevel && GLevel->IsDedicatedServer() && Client && Client->Viewports.Num())
+        Client->Viewports[0]->Actor->eventClientCloseXMenu(1, 0);
+    if (Client && Client->Viewports.Num() > 1)
+    {
+        for (INT i = 0; i < Client->Viewports.Num(); i++)
+            if (Client->Viewports[i] && Client->Viewports[i]->Actor)
+                Client->Viewports[i]->Actor->eventClientCloseXMenu(1, 0);
+    }
 
     const UBOOL bEntry = URL.Map == TEXT("Entry.ctm") && GEntry;
     GIsLoadingLevel = 1;
@@ -769,8 +1300,12 @@ ULevel* UGameEngine::LoadMap(const FURL& URL, UPendingLevel* Pending, const TMap
     UObject::BeginLoad(TEXT("level verify"));
     UObject::StaticLoadObject(ULevel::StaticClass(), nullptr, TEXT("MyLevel"), *URL.Map, LOAD_Unknown2 | LOAD_Throw | LOAD_Verify, nullptr);
     UObject::EndLoad();
-    if (Unknown && Client && !bEntry)
-        NOT_DECOMPILED(0x001244c1);
+    if (Unknown && Client && Client->Viewports.Num() && !bEntry)
+    {
+        UViewport* Viewport = Client->Viewports[0];
+        if (bUseXInterface && Viewport && Viewport->Actor && Viewport->Actor->Player && Viewport->Actor->Player->Console && GUseFrontEnd)
+            ShowLoadingMenu(URL, Pending);
+    }
 
     GWarn->BeginSlowTask(TEXT("Loading level"), 1);
     GLog->Logf(NAME_Log, TEXT("LoadMap: %s %s"), *URL.String(), appTimestamp(1, 1));
@@ -798,7 +1333,17 @@ ULevel* UGameEngine::LoadMap(const FURL& URL, UPendingLevel* Pending, const TMap
     }
     else if (GSys->bLinearSave && GEntry && GEntry != GLevel)
     {
-        NOT_DECOMPILED(0x001244ea);
+        // saves a linear copy of the level the first time it is loaded
+        const FString LinearPath = FString(TEXT("../LinearMaps")) * GLevel->GetOuter()->GetName() + TEXT(".") + *FURL::DefaultMapExt;
+        if (GFileManager->FileSize(*LinearPath) < 1)
+        {
+            GWarn->SetProgressRange(-1.f, 0.5f);
+            UObject::SavePackage(GLevel->GetOuter(), GLevel, 0, *LinearPath, GWarn, GLevel->GetLinker(), 0x20, 0);
+            UObject::LoadPackage(GLevel->GetOuter(), nullptr, 0);
+            if (Pending)
+                NOT_DECOMPILED(0x00124d9e);
+            GLevel->GetLevelInfo()->LevelAction = 0;
+        }
     }
 
     ALevelInfo* Info = GLevel->GetLevelInfo();
@@ -828,8 +1373,38 @@ ULevel* UGameEngine::LoadMap(const FURL& URL, UPendingLevel* Pending, const TMap
         if (Material)
             Material->ClearCachedPasses();
     }
-    if (GLevel->Engine->GRenDev)
-        NOT_DECOMPILED(0x00124b8a);
+    // a device without cubemap support drops every cubemap from the material graph
+    if (GLevel->Engine->GRenDev && GLevel->Engine->GRenDev->Unknown64)
+    {
+        const auto IsCubemap = [](UMaterial* Material) { return Material && Material->IsA(UCubemap::StaticClass()); };
+        for (INT i = 0; i < GObjObjects.Num(); i++)
+        {
+            UObject* Object = GObjObjects[i];
+            if (UModifier* Modifier = Cast<UModifier>(Object))
+            {
+                if (IsCubemap(Modifier->Material))
+                    Modifier->Material = nullptr;
+            }
+            else if (UCombiner* Combiner = Cast<UCombiner>(Object))
+            {
+                if (IsCubemap(Combiner->Material1))
+                {
+                    Combiner->Material1 = Combiner->Material2;
+                    Combiner->Material2 = nullptr;
+                }
+                if (IsCubemap(Combiner->Material2))
+                    Combiner->Material2 = nullptr;
+            }
+            else if (UShader* Shader = Cast<UShader>(Object))
+            {
+                UMaterial** const Slots[] = { &Shader->Diffuse, &Shader->Opacity, &Shader->Specular, &Shader->SpecularityMask,
+                    &Shader->SelfIllumination, &Shader->SelfIlluminationMask, &Shader->Detail };
+                for (UMaterial** Slot : Slots)
+                    if (IsCubemap(*Slot))
+                        *Slot = nullptr;
+            }
+        }
+    }
 
     // flag the entry level's actors that the new level doesn't own (object flag 0x400)
     if (GEntry && GLevel != GEntry)
@@ -919,8 +1494,11 @@ ULevel* UGameEngine::LoadMap(const FURL& URL, UPendingLevel* Pending, const TMap
     }
 
     Info->DetailMode = 2;
-    if (Client)
-        NOT_DECOMPILED(0x00124f6a);
+    if (Client && Client->Viewports.Num() && Client->Viewports[0]->RenDev)
+    {
+        URenderDevice* RenDev = Client->Viewports[0]->RenDev;
+        Info->DetailMode = RenDev->SuperHighDetailActors ? 2 : (RenDev->HighDetailActors != 0);
+    }
     if (GStatGraph)
         GStatGraph->Reset();
     GWarn->SetProgressRange(-1.f, 0.25f);
@@ -1080,7 +1658,30 @@ ULevel* UGameEngine::LoadMap(const FURL& URL, UPendingLevel* Pending, const TMap
     if (Info->Game)
         Info->GRI = Info->Game->GameReplicationInfo;
     if (Client)
-        NOT_DECOMPILED(0x00125f8c);
+    {
+        if (Audio && !GLevel->IsDedicatedServer() && Client->Viewports.Num())
+        {
+            GIMuseBlockStart = 1;
+            Audio->UAudioSubsystem::Start(Client->Viewports[0]);
+            GIMuseBlockStart = 0;
+        }
+        SpawnViewportActors(Client, GLevel->IsServer() ? GLevel : GEntry, URL);
+        for (INT i = 0; i < Client->Viewports.Num(); i++)
+        {
+            UViewport* Viewport = Client->Viewports[i];
+            Viewport->Input->ResetInput();
+            if (Viewport->RenDev)
+                Viewport->RenDev->PrecacheOnFlip = 1;
+        }
+        if (Audio && !GLevel->IsDedicatedServer() && Client->Viewports.Num())
+        {
+            GIMuseBlockStart = 1;
+            Audio->UAudioSubsystem::Start(nullptr);
+            GIMuseBlockStart = 0;
+            Audio->Start(Client->Viewports[0]);
+            GLog->Logf(TEXT(" %s init audio start time: %s"), *URL.Map, *Timer.Lap());
+        }
+    }
     GLevel->DetailChange(Info->DetailMode);
 
     LastURL = URL;
@@ -1100,8 +1701,26 @@ ULevel* UGameEngine::LoadMap(const FURL& URL, UPendingLevel* Pending, const TMap
         GCubemapManager->Reset();
     GWarn->EndSlowTask();
     FramePresentPending = 0;
-    if (Client)
-        NOT_DECOMPILED(0x001263fe);
+    UViewport* FirstViewport = (Client && Client->Viewports.Num()) ? Client->Viewports[0] : nullptr;
+    if (Unknown && FirstViewport && !bEntry)
+    {
+        UPlayer* Player = FirstViewport->Actor ? FirstViewport->Actor->Player : nullptr;
+        UConsole* Console = (bUseXInterface && Player && Player->Console) ? Cast<UConsole>(Player->Console) : nullptr;
+        if (bUseXInterface && Console && GUseFrontEnd)
+        {
+            Console->eventLoadingFinished();
+            LoadingHints.Empty();
+        }
+    }
+    if (FirstViewport)
+    {
+        if (appStrlen(MenuParam) >= 1)
+            FirstViewport->Actor->eventClientOpenXMenu(MenuParam, 0, MenuArgsParam, TEXT(""));
+        else if (GLevel->IsDedicatedServer())
+            FirstViewport->Actor->eventClientOpenXMenu(TEXT("XInterfaceLive.MenuDedicatedServer"), 0, MenuArgsParam, TEXT(""));
+        else if (GLevel->GetLevelInfo()->NetMode == 3)
+            FirstViewport->Actor->eventClientOpenXMenu(TEXT("XInterfaceCommon.MenuProgress"), 0, TEXT("CONNECTING"), TEXT(""));
+    }
 
     GLog->Logf(TEXT("Post load memory watermark: %d"), 0);
     GLog->Logf(TEXT("%s init time: %s"), *URL.Map, *TotalTimer.Lap());
@@ -1109,7 +1728,10 @@ ULevel* UGameEngine::LoadMap(const FURL& URL, UPendingLevel* Pending, const TMap
     GLog->Logf(TEXT("%s file load stats: %s"), GLevel->GetOuter()->GetName(), *Stats.Describe());
     GIsLoadingLevel = 0;
     if (Audio && GLevel && Info->bAsyncCacheFiles)
-        NOT_DECOMPILED(0x00126629);
+    {
+        GLog->Logf(TEXT("LoadMap: Level finished loading starting/resuming file caching"));
+        Audio->StartCaching();
+    }
     GLog->Logf(TEXT("Exiting LoadMap %s"), appTimestamp(1, 1));
     return GLevel;
 }
@@ -1129,11 +1751,56 @@ void UGameEngine::BuildServerMasterMap(UNetDriver* NetDriver, ULevel* InLevel)
     EndLoad();
 }
 
-// 0x0011e2f0. everything in it draws through the client's viewport.
+// 0x0011e2f0. draws a frame of the loading menu while a level loads.
 void UGameEngine::UpdateProgress()
 {
-    if (Client)
-        NOT_DECOMPILED(0x0011e2f0);
+    if (!GIsLoadingLevel || !Client || !Client->Viewports.Num())
+        return;
+    UViewport* Viewport = Client->Viewports[0];
+    if (!Viewport->RenDev || !Viewport->RI)
+        return;
+    if (!Viewport->Actor)
+    {
+        Viewport->Actor = LevelLoadingController;
+        Viewport->Actor->Player = Viewport;
+        Viewport->Actor->ShowFlags = 0x33c6844d;
+    }
+
+    UConsole* Console = nullptr;
+    if (bUseXInterface && Viewport->Actor && Viewport->Actor->Player && Viewport->Actor->Player->Console)
+        Console = Cast<UConsole>(Viewport->Actor->Player->Console);
+    if (bUseXInterface)
+    {
+        if (!Console)
+            return;
+        if (GUseFrontEnd)
+            Console->eventUpdateLoadingProgress(LoadProgressFraction);
+    }
+
+    static UBOOL bDrawing = 0;
+    if (!Console || !Console->LoadingMenu || !GUseFrontEnd || bDrawing)
+        return;
+    bDrawing = 1;
+    if (Viewport->Lock())
+    {
+        Viewport->RI->Clear(1, FColor(0, 0, 0, 255), 1, 1.f, 1, 0);
+        Viewport->Canvas->Update();
+        const INT SavedX = Viewport->Unknown88;
+        const INT SavedY = Viewport->Unknown8C;
+        Viewport->Unknown88 = 0;
+        Viewport->Unknown8C = 0;
+        Viewport->SizeX = Client->WindowedViewportX;
+        Viewport->SizeY = Client->WindowedViewportY;
+        Console->LoadingMenu->DrawMenu(Viewport->Canvas, 1);
+        Viewport->Canvas->Flush();
+        Viewport->Unknown184 = 0;
+        Viewport->Unknown88 = SavedX;
+        Viewport->Unknown8C = SavedY;
+        Viewport->Canvas->Update();
+        Viewport->Unlock();
+        Viewport->Present();
+    }
+    bDrawing = 0;
 }
 
 FString UGameEngine::GetLocalizedKeyName(BYTE Key)

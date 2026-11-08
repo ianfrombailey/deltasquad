@@ -168,6 +168,20 @@ const TCHAR* appTimestamp(UBOOL Date, UBOOL Time)
     return Result;
 }
 
+void appFileTimeToLocal(QWORD Time, INT& Year, INT& Month, INT& DayOfWeek, INT& Day, INT& Hour, INT& Min, INT& Sec, INT& MSec)
+{
+    const time_t Seconds = static_cast<time_t>(Time);
+    const tm* Local = localtime(&Seconds);
+    Year = Local->tm_year + 1900;
+    Month = Local->tm_mon + 1;
+    DayOfWeek = Local->tm_wday;
+    Day = Local->tm_mday;
+    Hour = Local->tm_hour;
+    Min = Local->tm_min;
+    Sec = Local->tm_sec;
+    MSec = 0;
+}
+
 // 0x0003b552. the local date and time, as the xbox's GetLocalTime gives it.
 void appSystemTime(INT& Year, INT& Month, INT& DayOfWeek, INT& Day, INT& Hour, INT& Min, INT& Sec, INT& MSec)
 {

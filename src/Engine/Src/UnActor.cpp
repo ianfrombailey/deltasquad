@@ -6388,6 +6388,259 @@ void APlayerController::execSaveGameExists(FFrame& Stack, RESULT_DECL)
     *(DWORD*)Result = GEngine->Client->GetSaveContainer(SaveName, Container) != 0;
 }
 
+// 0x000e916a
+void APlayerController::execChangeVoiceChatter(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STRUCT(FXboxAddr, xbAddr);
+    P_GET_INT(Handle);
+    P_GET_INT(VoiceChannels);
+    P_GET_UBOOL(bAdd);
+    P_FINISH;
+    if (XLevel->Engine->Audio)
+        XLevel->Engine->Audio->ChangeVoiceChatter(xbAddr, Handle, VoiceChannels, bAdd);
+}
+
+// 0x000c84de
+void UMovie::execPlay(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STR(Filename);
+    P_GET_UBOOL(UseSound);
+    P_GET_UBOOL(LoopMovie);
+    P_GET_INT_OPTX(FrameRate, 30);
+    P_FINISH;
+    delete FMovie;
+    FMovie = nullptr;
+
+    const FString Extension = Filename.Right(4).Caps();
+    INT Codec = 4;
+    if (Extension == TEXT(".BIK"))
+        Codec = 0;
+    else if (Extension == TEXT(".ROQ"))
+        Codec = 1;
+    else if (Extension == TEXT(".XMV"))
+        Codec = 2;
+    else if (Extension == TEXT(".AVI"))
+    {
+        // avi files shipped as xmv
+        Filename = Filename.Left(Filename.Len() - 4) + TEXT(".xmv");
+        Codec = 2;
+    }
+
+    if (GEngine->GRenDev)
+    {
+        FString Path(appBaseDir());
+        Path *= TEXT("..\\Movies\\");
+        Path += Filename;
+        FMovie = GEngine->GRenDev->GetNewMovie(Codec, Path, UseSound, FrameRate, 0);
+    }
+    if (FMovie)
+        FMovie->Play(LoopMovie);
+}
+
+// 0x0007a931. forgets expired render infos while it is here, then adds this projector's.
+void AProjector::execAttachActor(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(AActor, Actor);
+    P_FINISH;
+    if (!RenderInfo || !Actor)
+        return;
+    const FLOAT TimeSeconds = Level->TimeSeconds;
+    for (INT i = 0; i < Actor->Projectors.Num(); i++)
+    {
+        FProjectorRenderInfo* Info = Actor->Projectors[i];
+        UClient* Client = UTexture::__Client;
+        const UBOOL bDisabled = !Client->Decals || !Client->Projectors || !Client->Engine->GRenDev->Unknown4C;
+        if (Info->Expires != 0.0 && (bDisabled || static_cast<FLOAT>(Info->Expires) <= TimeSeconds
+            || (Info->Unknown8 != 0.0 && TimeSeconds - static_cast<FLOAT>(Info->Unknown8) > 1.f)))
+        {
+            if (--Info->ReferenceCount == 0)
+                delete Info;
+            Actor->Projectors.Remove(i);
+            i--;
+        }
+        else
+        {
+            Info->Unknown8 = TimeSeconds;
+        }
+    }
+    RenderInfo->ReferenceCount++;
+    Actor->Projectors.AddUniqueItem(RenderInfo);
+}
+
+// 0x0007a062
+void AProjector::execDetachActor(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(AActor, Actor);
+    P_FINISH;
+    if (!RenderInfo || !Actor)
+        return;
+    INT Index = INDEX_NONE;
+    for (INT i = 0; i < Actor->Projectors.Num() && Index == INDEX_NONE; i++)
+        if (Actor->Projectors[i] == RenderInfo)
+            Index = i;
+    if (Index != INDEX_NONE)
+    {
+        if (--RenderInfo->ReferenceCount == 0)
+            delete RenderInfo;
+        Actor->Projectors.Remove(Index);
+    }
+}
+
+// 16 bytes as 32 hex digits (0x000c4335, 0x0009c483)
+static FString DigestToString(const BYTE* Digest)
+{
+    FString Result;
+    for (INT i = 0; i < 16; i++)
+        Result += FString::Printf(TEXT("%02x"), Digest[i]);
+    return Result;
+}
+
+// 0x000fac28
+void ASecurity::execNativePerform(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_INT(SecType);
+    P_GET_STR(Param1);
+    P_GET_STR(Param2);
+    P_FINISH;
+    if (SecType == 0)
+    {
+        for (INT i = 0; i < GObjLoaders.Num(); i++)
+        {
+            if (!appStricmp(GObjLoaders[i]->LinkerRoot->GetName(), *Param1))
+            {
+                eventServerCallback(SecType, DigestToString(GObjLoaders[i]->Unknown90));
+                return;
+            }
+        }
+        eventServerCallback(255, TEXT("Package Not Loaded"));
+    }
+    else if (SecType == 1)
+    {
+        const FString FullName = FString::Printf(TEXT("function %s"), *Param1);
+        for (INT i = 0; i < GObjObjects.Num(); i++)
+        {
+            UFunction* Function = Cast<UFunction>(GObjObjects[i]);
+            if (Function && !appStricmp(Function->GetFullName(), *FullName))
+            {
+                eventServerCallback(SecType, DigestToString(Function->ScriptMD5));
+                return;
+            }
+        }
+        eventServerCallback(255, TEXT("Function Not Found"));
+    }
+    else if (SecType == 2)
+    {
+        FArchive* Reader = GFileManager->CreateFileReader(*Param1, 0);
+        if (!Reader)
+        {
+            eventServerCallback(255, TEXT("File was not found"));
+            return;
+        }
+        BYTE* Buffer = static_cast<BYTE*>(appMalloc(0x7fff));
+        FMD5Context Context;
+        appMD5Init(&Context);
+        while (Reader->Tell() < Reader->TotalSize())
+        {
+            const INT Count = Min(Reader->TotalSize() - Reader->Tell(), 0x7fff);
+            Reader->Serialize(Buffer, Count);
+            appMD5Update(&Context, Buffer, Count);
+        }
+        BYTE Digest[16];
+        appMD5Final(Digest, &Context);
+        eventServerCallback(SecType, DigestToString(Digest));
+        appFree(Buffer);
+        delete Reader;
+    }
+    else if (SecType == 3)
+    {
+        FString Packages;
+        for (INT i = 0; i < GObjLoaders.Num(); i++)
+        {
+            Packages += GObjLoaders[i]->LinkerRoot->GetName();
+            if (i < GObjLoaders.Num() - 1)
+                Packages += TEXT("|");
+        }
+        eventServerCallback(SecType, Packages);
+    }
+}
+
+typedef TArray<FString> FStringList;
+
+// 0x000eb1b8
+void APlayerController::execGetSaveGames(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STR(Prefix);
+    P_GET_REF(FStringList, SaveGames, FStringList());
+    P_GET_REF(FStringList, DateTime, FStringList());
+    P_FINISH;
+    TArray<FString> Containers;
+    GEngine->Client->GetSavesAndContainers(Prefix, *SaveGames, Containers);
+    for (INT i = 0; i < SaveGames->Num(); i++)
+    {
+        FString Path = GSys->SavePath;
+        Path *= *Containers[i];
+        Path *= *(*SaveGames)[i];
+        Path += TEXT(".cts");
+        const QWORD Time = GFileManager->GetFileTime(*Path);
+        if (!Time)
+        {
+            DateTime->AddItem(FString::Printf(TEXT("XX-XX-XXXX XX:XX:XX")));
+            continue;
+        }
+        INT Year, Month, DayOfWeek, Day, Hour, Min, Sec, MSec;
+        appFileTimeToLocal(Time, Year, Month, DayOfWeek, Day, Hour, Min, Sec, MSec);
+        DateTime->AddItem(FString::Printf(TEXT("%02i-%02i-%04i %02i:%02i:%02i"), Day, Month, Year, Hour, Min, Sec));
+    }
+}
+
+// 0x000eaacf
+void APlayerController::execCompareSaveGameTimes(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STR(Save1);
+    P_GET_STR(Save2);
+    P_FINISH;
+    FString Container1, Container2;
+    GEngine->Client->GetSaveContainer(Save1, Container1);
+    GEngine->Client->GetSaveContainer(Save2, Container2);
+    const FString Saved = GFileManager->GetDefaultDirectory();
+    GFileManager->SetDefaultDirectory(*GSys->SavePath);
+    Container1 *= *Save1;
+    Container1 += TEXT(".cts");
+    const QWORD Time1 = GFileManager->GetFileTime(*Container1);
+    Container2 *= *Save2;
+    Container2 += TEXT(".cts");
+    const QWORD Time2 = GFileManager->GetFileTime(*Container2);
+    GFileManager->SetDefaultDirectory(*Saved);
+    *(INT*)Result = Time1 == Time2 ? 0 : (Time1 < Time2 ? -1 : 1);
+}
+
+// 0x000eada7
+void APlayerController::execGetMostRecentSaveGame(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STR(Prefix);
+    P_GET_REF(FString, SaveGame, FString());
+    P_FINISH;
+    TArray<FString> Saves, Containers;
+    GEngine->Client->GetSavesAndContainers(Prefix, Saves, Containers);
+    QWORD Best = 1;
+    *SaveGame = TEXT("");
+    for (INT i = 0; i < Saves.Num(); i++)
+    {
+        const FString Saved = GFileManager->GetDefaultDirectory();
+        GFileManager->SetDefaultDirectory(*GSys->SavePath);
+        FString Path = Containers[i];
+        Path *= *Saves[i];
+        Path += TEXT(".cts");
+        const QWORD Time = GFileManager->GetFileTime(*Path);
+        GFileManager->SetDefaultDirectory(*Saved);
+        if (Best < Time)
+        {
+            Best = Time;
+            *SaveGame = Saves[i];
+        }
+    }
+}
+
 // 0x000eb003
 void APlayerController::execVerifySaveGame(FFrame& Stack, RESULT_DECL)
 {

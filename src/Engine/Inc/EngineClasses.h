@@ -3273,6 +3273,8 @@ public:
     BITFIELD OverrideAlpha : 1;
     BITFIELD AlphaEnable : 1;
     alignas(4) BYTE AlphaRef;
+
+#include "CppText/UFinalBlend.h"
 };
 
 class AFlashlight : public AActor
@@ -4086,6 +4088,8 @@ public:
     FLOAT WobbleAmplitute;
     BITFIELD VortexEffect : 1;
     alignas(4) BYTE Alpha;
+
+#include "CppText/UHsWorldDistortion.h"
 };
 
 class UI3DL2Listener : public UObject
@@ -5660,6 +5664,8 @@ public:
     FStringNoInit LastParams[2];
 
     DECLARE_FUNCTION(execNativePerform)
+
+#include "CppText/ASecurity.h"
 };
 
 class UShader : public URenderedMaterial

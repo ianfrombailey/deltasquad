@@ -208,6 +208,8 @@
     // 0x00109ea9. whether a trace with these flags from SourceActor can hit this actor.
     virtual UBOOL ShouldTrace(AActor* SourceActor, DWORD TraceFlags);
     // 0x00109bbb. the mesh, static mesh or anti portal, else the engine's cylinder.
+    // 0x0010c3d5. brings the render data's transform, lit leaves and ambient up to date.
+    void UpdateRenderData();
     virtual UPrimitive* GetPrimitive();
     // 0x000f6597. CT's name. world geometry is its own level geometry.
     virtual AActor* AssociatedLevelGeometry() { return bWorldGeometry ? this : nullptr; }

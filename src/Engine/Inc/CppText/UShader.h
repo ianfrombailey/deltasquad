@@ -2,3 +2,5 @@
     INT MaterialUSize() override;
     // 0x0009d7cf
     INT MaterialVSize() override;
+    // 0x0009d6df
+    UBOOL RequiresSorting() override { return (OutputBlending == 0 && Opacity) || OutputBlending == 2 || OutputBlending == 3 || OutputBlending == 5 || OutputBlending == 6; }

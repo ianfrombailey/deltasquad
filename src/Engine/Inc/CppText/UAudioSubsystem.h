@@ -195,6 +195,12 @@
     virtual void EmptyQueuedSources();
     // 0x00070b48, slot 0x170. 0 music, 1 voice, anything else sound.
     virtual FLOAT GetMasterVolumeMultiplier(INT Type);
+    // slot 0xec. pc name; empty in the base.
+    virtual void ChangeVoiceChatter(const struct FXboxAddr& Addr, INT Handle, INT VoiceChannels, UBOOL bAdd) {}
+    // slot 0xa0. name invented. empty in the base; called when a level finishes loading.
+    virtual void StartCaching() {}
+    // slot 0xa4. name invented. empty in the base; loading a level calls it to stop file caching.
+    virtual void StopCaching() {}
     // slot 0xa8. empty in the base; the xbox pauses its file caching.
     virtual void PauseCaching(UBOOL bPause) {}
     // 0x00075b00, slot 0xac

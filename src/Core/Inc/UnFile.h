@@ -41,10 +41,16 @@ public:
     virtual INT FileSize(const TCHAR* Filename) = 0;
     // bytes free on the drive holding Path; the xbox asks before saving ini files
     virtual SQWORD GetDiskFreeSpace(const TCHAR* Path) = 0;
+    // xbox slot 0x10
+    virtual UBOOL Delete(const TCHAR* Filename, UBOOL RequireExists = 0, UBOOL EvenReadOnly = 0) = 0;
     // xbox slot 0x18. renames Src to Dest; Replace allows overwriting an existing Dest.
     virtual UBOOL Move(const TCHAR* Dest, const TCHAR* Src, UBOOL Replace = 1, UBOOL EvenIfReadOnly = 0, UBOOL Attributes = 0) = 0;
     virtual UBOOL MakeDirectory(const TCHAR* Path, UBOOL Tree = 0) = 0;
     virtual UBOOL SetDefaultDirectory(const TCHAR* Path) = 0;
+    // xbox slot 0x1c. the file's last write time, 0 if it doesn't exist; only useful to compare or pass to appFileTimeToLocal.
+    virtual QWORD GetFileTime(const TCHAR* Filename) = 0;
+    // xbox slot 0x34
+    virtual FString GetDefaultDirectory() = 0;
     // xbox slot 0x2c
     virtual TArray<FString> FindFiles(const TCHAR* Wildcard, UBOOL Files, UBOOL Directories) = 0;
     // xbox slot 0x40. the port's file managers keep no counts, so these stay zero.
