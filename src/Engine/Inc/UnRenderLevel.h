@@ -47,6 +47,9 @@ struct FOcclusionTracker
     FOcclusionQuery* Pending[4] = {};
     FOcclusionQuery* Issued[4] = {};
 
+    UStaticMesh*     QueryMesh = nullptr; // 0x30, the unit cube the actor queries draw
+    // 0x001740ab. draws the bounds of everything waiting on a query.
+    void IssueQueries(FSceneNode* SceneNode);
     void Flush(FSceneNode* SceneNode);
 };
 
@@ -59,6 +62,8 @@ struct FBspDrawList
     INT     NumTriangles; // 0x0c
     INT*    Nodes;        // 0x10
 
+    // 0x0016f965, for a list the caller gives nodes to
+    explicit FBspDrawList(UModel* InModel) : Model(InModel), iSection(INDEX_NONE), NumNodes(0), NumTriangles(0), Nodes(nullptr) {}
     // 0x0016fa53
     FBspDrawList(UModel* InModel, INT InSection);
     // 0x001a36bd
@@ -73,7 +78,14 @@ struct FBspStencilDrawList : FBspDrawList
     FBspStencilDrawList(UModel* InModel, INT InSection, DWORD InMask) : FBspDrawList(InModel, InSection), StencilMask(InMask) {}
 };
 
-struct FBspLightDrawList;
+// the nodes of a section one dynamic light touches. 0x18 bytes on the xbox.
+struct FBspLightDrawList : FBspDrawList
+{
+    FDynamicLight* Light;    // 0x14
+
+    // 0x001a4781
+    FBspLightDrawList(const FBspDrawList& List, FDynamicLight* InLight) : FBspDrawList(List.Model, List.iSection), Light(InLight) {}
+};
 
 // the nodes of a section and the lights and projectors on them. 0x1c bytes on the xbox.
 struct FBspSectionDrawList : FBspDrawList
@@ -81,9 +93,89 @@ struct FBspSectionDrawList : FBspDrawList
     TMemLink<FBspLightDrawList*>* LightLists = nullptr;  // 0x14
     void*                         Projectors = nullptr;  // 0x18
 
+    explicit FBspSectionDrawList(UModel* InModel) : FBspDrawList(InModel) {}
     FBspSectionDrawList(UModel* InModel, INT InSection) : FBspDrawList(InModel, InSection) {}
     // 0x001a50b3
     void AddLitNode(INT iNode, FDynamicLight** Lights, INT NumLights, FProjectorRenderInfo** InProjectors, INT NumProjectors, FLevelSceneNode* SceneNode);
+};
+
+// polygons one projector leaves on something this frame
+struct FProjectorPrimitive
+{
+    INT NumIndices = 0;   // 0x04
+    INT NumVertices = 0;  // 0x08
+
+    virtual void GetIndices(_WORD* Dest, _WORD BaseVertex) = 0;
+    virtual void GetVertices(void* Dest) = 0;
+};
+
+// a static projector's stored polygons. 0x10 bytes on the xbox, vtable 0x003cff04.
+struct FStaticProjectorPrimitive : FProjectorPrimitive
+{
+    FStaticMeshProjectorRenderInfo* Info;  // 0x0c
+
+    // 0x00061ebc
+    explicit FStaticProjectorPrimitive(FStaticMeshProjectorRenderInfo* InInfo);
+    // 0x00061ee6
+    void GetIndices(_WORD* Dest, _WORD BaseVertex) override;
+    // 0x00061f22
+    void GetVertices(void* Dest) override;
+};
+
+// a static projector on a bsp node, whose polygon is a fan. vtable 0x003dfb0c.
+struct FBspStaticProjectorPrimitive : FStaticProjectorPrimitive
+{
+    // 0x001a36ed
+    explicit FBspStaticProjectorPrimitive(FStaticMeshProjectorRenderInfo* InInfo);
+    // 0x001a3719
+    void GetIndices(_WORD* Dest, _WORD BaseVertex) override;
+};
+
+// a dynamic projector clipped to a bsp node. 0x24 bytes on the xbox, vtable 0x003dfb14.
+struct FBspDynamicProjectorPrimitive : FProjectorPrimitive
+{
+    UMaterial*            BaseMaterial;  // 0x0c
+    FProjectorRenderInfo* Info;          // 0x10
+    FVector*              Points;        // 0x14
+    FVector               Normal;        // 0x18
+
+    // 0x001a3761
+    FBspDynamicProjectorPrimitive(UMaterial* InBase, const FVector& InNormal, FProjectorRenderInfo* InInfo, FVector* InPoints, INT NumPoints);
+    // 0x001a379c
+    void GetIndices(_WORD* Dest, _WORD BaseVertex) override;
+    // 0x001a37d0
+    void GetVertices(void* Dest) override;
+};
+
+// a block of primitives in a batch. 0x88 bytes on the xbox.
+struct FProjectorPrimitiveChunk
+{
+    enum { MaxItems = 32 };
+
+    INT                       FirstIndex;  // 0x00
+    FProjectorPrimitive*      Items[MaxItems];
+    FProjectorPrimitiveChunk* Next;        // 0x84
+};
+
+// the projector polygons drawn together with one material setup. 0x2c bytes on the xbox.
+struct FProjectorBatch
+{
+    FProjectorPrimitiveChunk* First = nullptr;  // 0x00
+    FProjectorPrimitiveChunk* Last = nullptr;   // 0x04
+    INT   NumPrimitives = 0;  // 0x08
+    UMaterial* BaseMaterial;  // 0x0c
+    UMaterial* Material;      // 0x10
+    DWORD MaterialBlending;   // 0x14
+    DWORD FrameBufferBlending; // 0x18
+    UBOOL bTwoSided;          // 0x1c
+    INT   Stride;             // 0x20
+    INT   VertexBytes = 0;    // 0x24
+    INT   IndexBytes = 0;     // 0x28
+
+    // 0x000620f7
+    FProjectorBatch(UMaterial* InBase, UMaterial* InMaterial, DWORD InMaterialBlending, DWORD InFrameBufferBlending, UBOOL InTwoSided);
+    // 0x00067180
+    void AddPrimitive(FProjectorPrimitive* Primitive);
 };
 
 // the static mesh sections to draw this frame, by batch. 0x14 bytes on the xbox.

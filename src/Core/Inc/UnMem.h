@@ -63,6 +63,8 @@ private:
 };
 
 extern FMemStack GMem;
+// 0x004595d4: for work popped within one draw
+extern FMemStack GSceneMem;
 
 // a point on a memory stack to free back to
 class FMemMark
@@ -93,6 +95,8 @@ BYTE appCeilLogTwo(DWORD Arg);
 // seeds rand() and appSRand
 void appRandInit(INT Seed);
 void appSRandInit(INT Seed);
+// 0x0003ae29. the seeded generator, 0 up to 1.
+FLOAT appSRand();
 // the crt rand(), scaled to the xbox's range of 0 to 32767 so script sees the same values
 inline INT appRand() { return static_cast<INT>(static_cast<unsigned long long>(rand()) * 32768 / (static_cast<unsigned long long>(RAND_MAX) + 1)); }
 // 0 to 1

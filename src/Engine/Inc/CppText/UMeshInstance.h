@@ -47,4 +47,6 @@
     // 0x00038383
     virtual FMatrix MeshToWorld() { return FMatrix::Identity; }
     // 0x00070cb0
+    // slot 0xec on the xbox
+    virtual void Render(FActorRenderData* Data, FLevelSceneNode* SceneNode, TMemLink<FDynamicLight*>* Lights, TMemLink<FProjectorRenderInfo*>* Projectors, FRenderInterface* RI) {}
     virtual FAnimChannel* GetChannel(const FPlayAnim& Anim) { return nullptr; }

@@ -3,6 +3,8 @@
     void ProcessEvent(UFunction* Function, void* Parms, void* Result = nullptr) override;
     // 0x0007e27c. the collision model karma made for the actor.
     virtual McdModel* getKModel() const;
+    // 0x000def68. slot 0x1c0 on the xbox.
+    virtual AActor* GetProjectorBase();
     // 0x001328d2. ticks the actor's owner and base first, then its animation, script, timers and physics.
     virtual UBOOL Tick(FLOAT DeltaTime, ELevelTick TickType);
     // 0x000e46af. runs the latent action and the state code.
@@ -170,6 +172,8 @@
         if (IsProbing(FName(NAME_Timer)))
             ProcessEvent(FindFunctionChecked(FName(NAME_Timer)), nullptr);
     }
+    // 0x0010bcc5
+    void Destroy() override;
     // 0x00052bf0. CT's name; called by DestroyActor after the Destroyed event.
     virtual void PostScriptDestroyed() {}
     // 0x0010542e. CT's name. nothing is posted by a client or when the game makes the AI deaf; a stimulus nobody kept

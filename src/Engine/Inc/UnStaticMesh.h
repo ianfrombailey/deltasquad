@@ -62,11 +62,26 @@ struct FStaticMeshTangentBinormal
     }
 };
 
-class FStaticMeshVertexStream : public FRenderResource
+class FStaticMeshVertexStream : public FVertexStream
 {
 public:
     // 0x00097d52
     FStaticMeshVertexStream() { CacheId = MakeCacheId(RRT_VertexStream); Revision = 0; }
+
+    INT GetStride() override { return sizeof(FStaticMeshVertex); }
+    // 0x00097dc3
+    INT GetSize() override { return Vertices.Num() * sizeof(FStaticMeshVertex); }
+    // 0x00097daa
+    INT GetComponents(FVertexComponent* Components) override
+    {
+        Components[0] = { CT_Float3, FVF_Position };
+        Components[1] = { CT_PackedNormal, FVF_Normal };
+        return 2;
+    }
+    // 0x00156894
+    void GetStreamData(void* Dest) override { memcpy(Dest, Vertices.GetData(), GetSize()); }
+    // 0x00097dd0
+    void GetRawStreamData(void** Dest, INT FirstVertex) override { *Dest = &Vertices[FirstVertex]; }
 
     friend FArchive& operator<<(FArchive& Ar, FStaticMeshVertexStream& S);
 
@@ -84,11 +99,25 @@ public:
     TArray<FColor> Colors;
 };
 
-class FStaticMeshUVStream : public FRenderResource
+class FStaticMeshUVStream : public FVertexStream
 {
 public:
     // 0x000984d3
     FStaticMeshUVStream() : CoordinateIndex(0) { CacheId = MakeCacheId(RRT_VertexStream); Revision = 0; }
+
+    INT GetStride() override { return sizeof(FStaticMeshUV); }
+    // 0x00097d32
+    INT GetSize() override { return UVs.Num() * sizeof(FStaticMeshUV); }
+    // 0x000984e9
+    INT GetComponents(FVertexComponent* Components) override
+    {
+        Components[0] = { CT_Float2, static_cast<BYTE>(FVF_TexCoord0 + CoordinateIndex) };
+        return 1;
+    }
+    // 0x00096db3
+    void GetStreamData(void* Dest) override { memcpy(Dest, UVs.GetData(), GetSize()); }
+    // 0x00097d3f
+    void GetRawStreamData(void** Dest, INT FirstVertex) override { *Dest = &UVs[FirstVertex]; }
 
     friend FArchive& operator<<(FArchive& Ar, FStaticMeshUVStream& S);
 

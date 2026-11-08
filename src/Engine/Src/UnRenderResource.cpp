@@ -1,4 +1,6 @@
 #include "EngineClasses.h"
+#include "UnRenderLevel.h"
+#include "UnRenderUtil.h"
 
 QWORD GRenderResourceCount = 0;
 
@@ -11,6 +13,9 @@ void FRenderResource::Serialize(FArchive& Ar)
 
 FProjectorRenderInfo::~FProjectorRenderInfo()
 {
-    // clears four receiver back pointers at 0x17c and deletes a renderer object at 0x160, neither known yet
-    NOT_DECOMPILED(0x00042643);
+    for (INT i = 0; i < 4; i++)
+        if (Queries[i])
+            Queries[i]->Actor = nullptr;
+    delete FrustumStream;
+    FrustumStream = nullptr;
 }

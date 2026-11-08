@@ -14,3 +14,6 @@
     virtual INT MaterialVSize() { return 0; }
     // slot 0x94. pc name.
     virtual UBOOL RequiresSorting() { return 0; }
+    virtual UBOOL IsTransparent() { return 0; }
+    // the texture coordinate streams it needs, one bit each
+    virtual BYTE RequiredUVStreams() { return 1; }

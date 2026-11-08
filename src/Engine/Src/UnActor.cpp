@@ -1,6 +1,8 @@
 #include "EngineClasses.h"
 #include "UnEngineGlobals.h"
 #include "Karma.h"
+
+void KTermActorKarma(AActor* Actor);
 #include "FConfigCacheIni.h"
 #include "UnPath.h"
 #include "UnProfile.h"
@@ -23,6 +25,80 @@ UPrimitive* AActor::GetPrimitive()
 McdModel* AActor::getKModel() const
 {
     return KParams ? KParams->KarmaData : nullptr;
+}
+
+void AActor::Destroy()
+{
+    if (GEngine && GEngine->Client && GEngine->Client->Viewports.Num() && GEngine->Client->Viewports[0])
+    {
+        APlayerController* Player = GEngine->Client->Viewports[0]->Actor;
+        if (Player && Player->Helmet)
+        {
+            // 0x000cb85b
+            UHelmet* Helmet = Player->Helmet;
+            if (Helmet->ObjectiveActor == this)
+            {
+                Helmet->ObjectiveActor = nullptr;
+                Helmet->bShowObjectiveTracker = 0;
+                Helmet->mCachedObjectiveVisInfo.mfElapsedVisCheckTime = Helmet->VisCheckFrequency;
+            }
+            for (INT i = 0; i < 20; i++)
+                if (Helmet->mCachedMarkerVisInfo[i].mpActor == this)
+                    Helmet->mCachedMarkerVisInfo[i].mpActor = nullptr;
+        }
+    }
+    if (bCorona)
+        GCoronas.Remove(this);
+
+    for (INT i = Projectors.Num(); i > 0; i = Projectors.Num())
+    {
+        FProjectorRenderInfo* Info = Projectors[i - 1];
+        if (--Info->ReferenceCount == 0)
+            delete Info;
+        Projectors.Remove(i - 1);
+    }
+    for (INT i = 0; i < StaticMeshProjectors.Num(); i++)
+    {
+        FStaticMeshProjectorRenderInfo* Entry = StaticMeshProjectors[i];
+        FProjectorRenderInfo* Info = Entry->RenderInfo;
+        if (--Info->ReferenceCount == 0)
+            delete Info;
+        delete Entry;
+    }
+    StaticMeshProjectors.Empty();
+
+    if (LightRenderData)
+    {
+        delete LightRenderData;
+        LightRenderData = nullptr;
+    }
+    if (ActorRenderData)
+    {
+        delete ActorRenderData;
+        ActorRenderData = nullptr;
+    }
+    KTermActorKarma(this);
+
+    if (!GIsGarbageCollecting && KParams && GetClass())
+    {
+        AActor* Default = static_cast<AActor*>(GetClass()->DefaultsClass->GetDefaultObject());
+        if (Default && KParams != Default->KParams)
+        {
+            delete KParams;
+            KParams = nullptr;
+        }
+    }
+
+    if (OctreeNodes.Num())
+    {
+        if (XLevel && XLevel->Hash)
+            XLevel->Hash->RemoveActor(this);
+        else
+            GLog->Logf(TEXT("Destroying Actor (%s) that is in Octree - but can't find Octree."), GetName());
+    }
+    if (GEngine && GEngine->GRenDev)
+        GEngine->GRenDev->ResourceMem(nullptr, this);
+    Super::Destroy();
 }
 
 // 0x0010b947

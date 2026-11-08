@@ -229,6 +229,7 @@ void appInit(const TCHAR* InCmdLine, FOutputDevice* InLog, FOutputDeviceError* I
 
     UObject::StaticInit();
     GMem.Init(65536);
+    GSceneMem.Init(65536);
     appPlatformInit();
 
     if (ParseParam(GCmdLine, TEXT("nolinear")))
@@ -400,6 +401,7 @@ void appPreExit()
     }
     UObject::StaticExit();
     GMem.Exit();
+    GSceneMem.Exit();
 }
 
 void appRequestExit(UBOOL Force)

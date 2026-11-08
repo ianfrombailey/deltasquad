@@ -39,7 +39,7 @@ FArchive& operator<<(FArchive& Ar, FBspNode& N)
     }
 
     if (!Ar.IsSaving() && !Ar.IsLoading())
-        N.Unknown5C.CountBytes(Ar);
+        N.Projectors.CountBytes(Ar);
     if (Ar.IsLoading())
         N.NodeFlags &= 0x1f;
     return Ar;

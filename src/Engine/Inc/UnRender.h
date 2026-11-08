@@ -219,6 +219,9 @@ struct FActorRenderData
 };
 
 // a light the renderer lights with. 0x4c bytes on the xbox; the members after SortKey are not known.
+// 0x0005c6db
+FPlane FGetHSV(BYTE Hue, BYTE Saturation, BYTE Brightness);
+
 class FDynamicLight
 {
 public:
@@ -231,7 +234,7 @@ public:
     FLOAT   InnerRadius = 0.f; // 0x34
     UBOOL   Dynamic = 0;       // 0x38
     UBOOL   Changed = 0;       // 0x3c
-    INT     Unknown40 = 0;     // 0x40
+    INT     Priority = 0;      // 0x40
     INT     SortKey = -1;      // 0x44
     FLOAT   Alpha = 1.f;       // 0x48
 
@@ -240,4 +243,6 @@ public:
     explicit FDynamicLight(AActor* InActor) : Actor(InActor) { Update(); }
     // 0x00160aac
     void Update();
+    // 0x001613e0. the light reaching a point with this surface normal, bShadowed cutting direct light.
+    FLOAT SampleIntensity(const FVector& Point, const FVector& Normal, UBOOL bShadowed) const;
 };

@@ -7,6 +7,9 @@
     INT                                     Unknown5C;
     INT                                     Unknown60;
     INT                                     Unknown64;
+    // the sector's center and radius
+    FVector                                 Location;
+    FLOAT                                   Radius;
     TArray<FStaticMeshProjectorRenderInfo*> Projectors;
     // the sector's vertex stream, and its first vertex there
     INT                                     Unknown80;
@@ -17,5 +20,15 @@
     INT                                     UnknownA8;
     INT                                     UnknownAC;
 
+    // 0x000617b4. a point of this sector in the heightmap.
+    INT GetGlobalVertex(INT X, INT Y);
+    // 0x00067232
+    UBOOL IsLayerUniform(INT Layer, BYTE Value);
+    // 0x0006732f
+    UBOOL IsTriangleVisible(INT Pass, INT X, INT Y, INT Triangle, INT Turned);
+    // 0x0006b884
+    void GenerateTriangles();
+    // 0x00067c32
+    void StaticLight(UBOOL bForce);
     void Serialize(FArchive& Ar) override;
     void PostLoad() override;

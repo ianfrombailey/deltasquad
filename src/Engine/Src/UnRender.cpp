@@ -579,7 +579,7 @@ void UModel::BoxLeaves(const FBox& Box, TArray<INT>& OutLeaves)
 }
 
 // 0x0005c6db
-static FPlane FGetHSV(BYTE Hue, BYTE Saturation, BYTE Brightness)
+FPlane FGetHSV(BYTE Hue, BYTE Saturation, BYTE Brightness)
 {
     const FLOAT Scaled = Brightness * 0.0054901959f;
     FLOAT Bright = (Scaled / (appSqrt(Scaled) + 0.01f)) * 0.7f;

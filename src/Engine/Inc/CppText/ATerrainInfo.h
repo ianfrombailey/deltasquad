@@ -1,3 +1,27 @@
+    // 0x00067f89
+    void PrecacheLayerWeights();
+    // 0x00062985
+    void CalcLayerTexCoords();
+    // 0x00069661
+    void UpdateVertices(FLOAT Time, INT StartX, INT StartY, INT EndX, INT EndY);
+    // 0x0006cb7a
+    void UpdateSectors(INT StartX, INT StartY, INT EndX, INT EndY, UBOOL bUpdateLighting);
+    // 0x000680f3
+    void CombineLayerWeights();
+    // 0x00062586
+    _WORD GetHeightmap(INT X, INT Y);
+    // 0x00062295
+    FVector HeightmapToWorld(const FVector& V) const;
+    // 0x00062645
+    FVector GetVertexNormal(INT X, INT Y);
+    // 0x000624a4. Layer -1 is the heightmap, -2 uses Texture's own coordinates.
+    BYTE GetLayerAlpha(INT X, INT Y, INT Layer, UTexture* Texture);
+    // 0x0006a12c
+    INT GetRenderCombination(TArray<INT>& InLayers, INT RenderMethod);
+    // 0x0006a7d9
+    void GenerateDecorations(INT iSector);
+    // 0x0006cca3
+    void Update(FLOAT Time, INT StartX = 0, INT StartY = 0, INT EndX = 0, INT EndY = 0, UBOOL bUpdateLighting = 0);
     // 0x00070064
     UPrimitive* GetPrimitive() override;
     void Serialize(FArchive& Ar) override;

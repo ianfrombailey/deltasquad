@@ -10,7 +10,7 @@ UBOOL               GIMuseStarted;
 ALevelInfo*         GIMuseLevelInfo;
 APawn*              GIMusePlayerPawn;
 FStatGraph*         GStatGraph;
-FRenderUnknown      GRenderUnknown;
+FCoronaRender       GCoronas;
 FTempLineBatcher*   GTempLineBatcher;
 UGlobalTempObjects* GGlobalTempObjects;
 UBOOL               GIsLoadingLevel;

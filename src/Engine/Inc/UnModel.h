@@ -35,8 +35,8 @@ struct FBspNode
     INT    iSection;
     INT    iFirstVertex;
     INT    iLightMap;
-    // reference counted objects, released by the model when it empties; never serialized
-    TArray<void*> Unknown5C;
+    // static projectors on this node, released by the model when it empties; never serialized
+    TArray<FStaticMeshProjectorRenderInfo*> Projectors;
 
     // 0x0007ee66. a node with polygons that is part of the csg (0x01 not csg, 0x20 new, plus ExtraFlags).
     UBOOL IsCsg(DWORD ExtraFlags = 0) const { return NumVertices > 0 && !(NodeFlags & (ExtraFlags | 0x21)); }

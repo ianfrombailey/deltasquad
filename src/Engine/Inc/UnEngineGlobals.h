@@ -144,45 +144,56 @@ public:
     FEngineMemStats Unknown1598;
 };
 
-// an element of FRenderUnknown's first array; its fields are not known yet
-struct FRenderUnknownEntry
+// a light's corona: its fade and when it was last traced. 0x18 bytes on the xbox.
+struct FCoronaEntry
 {
-    INT    Unknown0;
-    INT    Unknown4;
-    INT    Unknown8;
-    DOUBLE UnknownC;
-    INT    Unknown14;
+    AActor* Actor;       // 0x00
+    INT     ActorIndex;  // 0x04
+    FLOAT   Bright;      // 0x08
+    DOUBLE  LastTrace;   // 0x0c
+    UBOOL   bOccluded;   // 0x14
 };
 
-// a render-side cache with 64 slots, reset whenever the level or its detail mode changes. its class and its
-// virtual functions are not known yet; the xbox gives it a vtable at 0x003dcbac.
-class FRenderUnknown
+class FLevelSceneNode;
+class FRenderInterface;
+
+// the lights showing a corona. 0x718 bytes on the xbox, vtable 0x003dcbac.
+class FCoronaRender
 {
 public:
     // 0x00136bce
     void Reset()
     {
-        Unknown704 = 0.0;
-        Unknown710 = 0;
-        Unknown714 = 0;
-        Unknown70C = 0.f;
-        memset(Unknown4, 0, sizeof(Unknown4));
-        memset(Unknown604, 0, sizeof(Unknown604));
+        Time = 0.0;
+        NextFree = 0;
+        Count = 0;
+        Delta = 0.f;
+        memset(Entries, 0, sizeof(Entries));
+        memset(Added, 0, sizeof(Added));
     }
+    // 0x00136c5a
+    void Add(AActor* Actor);
+    // 0x00136c0b
+    void Remove(AActor* Actor);
+    // 0x0013761f
+    UBOOL IsOccluded(FLevelSceneNode* SceneNode, AActor* Actor);
+    // 0x001391ae. fades a visible light's corona in, adding it if it is new.
+    void Update(FLevelSceneNode* SceneNode, AActor* Actor, FLOAT DeltaTime);
+    // 0x0013d0ec
+    void Render(FLevelSceneNode* SceneNode, FRenderInterface* RI);
 
-    FRenderUnknownEntry Unknown4[64];
-    INT                 Unknown604[64];
-    DOUBLE              Unknown704;
-    FLOAT               Unknown70C;
-    INT                 Unknown710;
-    INT                 Unknown714;
+    FCoronaEntry Entries[64] = {};  // 0x004
+    AActor*      Added[64] = {};    // 0x604, the lights seen this frame
+    DOUBLE       Time = 0.0;        // 0x704
+    FLOAT        Delta = 0.f;       // 0x70c
+    INT          NextFree = 0;      // 0x710
+    INT          Count = 0;         // 0x714
 };
 
 // 0x004a9508
-// 0x004a9508
 extern FEngineStats        GEngineStats;
 // 0x004aacb0
-extern FRenderUnknown      GRenderUnknown;
+extern FCoronaRender       GCoronas;
 // 0x00462100
 extern FMemStack           GEngineMem;
 // 0x00462120

@@ -210,8 +210,62 @@ struct FActorLink
     FActorLink* Next;
 };
 
-// a 76 byte element of ULevel's array at 0x10f0; its fields are not known yet
-struct FLevelUnknown10F0
+struct FStaticMeshBatch;
+
+// a static mesh section in a batch. 0x14 bytes on the xbox.
+struct FStaticMeshBatchElement
 {
-    BYTE Data[76];
+    AActor* Actor;
+    INT     iSection;
+    INT     FirstIndex;
+    INT     NumTriangles;
+    _WORD   MinIndex;
+    _WORD   MaxIndex;
+};
+
+// the vertices of a batch, vtable 0x003df8a8
+class FStaticMeshBatchVertexStream : public FVertexStream
+{
+public:
+    // 0x0019a902
+    explicit FStaticMeshBatchVertexStream(UMaterial* Material);
+
+    INT GetStride() override { return Stride; }
+    INT GetSize() override { return Size; }
+    INT GetComponents(FVertexComponent* Components) override;
+    void GetStreamData(void* Dest) override;
+
+    FStaticMeshBatch* Batch = nullptr;  // 0x10
+    INT Size = 0;     // 0x14
+    INT NumUVs = 0;   // 0x18
+    INT Stride;       // 0x1c
+    UBOOL HasNormal = 1;  // 0x20
+};
+
+// the indices of a batch, vtable 0x003df8d4
+class FStaticMeshBatchIndexBuffer : public FIndexBuffer
+{
+public:
+    // 0x0019a986
+    FStaticMeshBatchIndexBuffer();
+
+    INT GetSize() override { return Size; }
+    void GetContents(void* Data) override;
+    INT GetIndexSize() override { return sizeof(_WORD); }
+
+    FStaticMeshBatch* Batch = nullptr;  // 0x10
+    INT Size = 0;                       // 0x14
+};
+
+// static meshes that share a material, drawn from one vertex stream. 0x4c bytes on the xbox; ULevel keeps them at 0x10f0.
+struct FStaticMeshBatch
+{
+    UMaterial* Material;                         // 0x00
+    UBOOL      bSorted;                          // 0x04
+    TArray<FStaticMeshBatchElement> Elements;    // 0x08
+    FStaticMeshBatchVertexStream    Vertices;    // 0x10
+    FStaticMeshBatchIndexBuffer     Indices;     // 0x34
+
+    // 0x0019b4e8
+    FStaticMeshBatch(UMaterial* InMaterial, UBOOL bNoSort);
 };

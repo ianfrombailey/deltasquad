@@ -137,8 +137,8 @@
     INT                         NetTag;
     // how many zone portals apart each pair of zones is; 255 when unconnected
     BYTE                        ZoneDist[64][64];
-    TArray<FLevelUnknown10F0>   Unknown10F0;
-    TArray<TArray<INT>>         Unknown10F8;
+    TArray<FStaticMeshBatch>    StaticMeshBatches;
+    TArray<TArray<AActor*>>     Unknown10F8;
     // the actors with an anti portal, by zone
     TArray<TArray<AActor*>>     Unknown1100;
     // reference counted, with the count at +4

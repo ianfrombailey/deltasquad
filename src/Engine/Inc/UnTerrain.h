@@ -21,11 +21,28 @@ struct FTerrainVertex
 };
 
 // name invented
-class FTerrainVertexStream : public FRenderResource
+class FTerrainVertexStream : public FVertexStream
 {
 public:
     // 0x000692ec
     FTerrainVertexStream() { CacheId = MakeCacheId(RRT_VertexStream); Revision = 0; }
+
+    INT GetStride() override { return sizeof(FTerrainVertex); }
+    // 0x00069375
+    INT GetSize() override { return Vertices.Num() * sizeof(FTerrainVertex); }
+    // 0x00069348
+    INT GetComponents(FVertexComponent* Components) override
+    {
+        Components[0] = { CT_Float3, FVF_Position };
+        Components[1] = { CT_PackedNormal, FVF_Normal };
+        Components[2] = { CT_Color, FVF_Diffuse };
+        Components[3] = { CT_Float2, FVF_TexCoord0 };
+        return 4;
+    }
+    // 0x00069382
+    void GetStreamData(void* Dest) override { memcpy(Dest, Vertices.GetData(), GetSize()); }
+    // 0x000693ac
+    void GetRawStreamData(void** Dest, INT FirstVertex) override { *Dest = &Vertices[FirstVertex]; }
 
     // 0x0006b5a9
     friend FArchive& operator<<(FArchive& Ar, FTerrainVertexStream& S)

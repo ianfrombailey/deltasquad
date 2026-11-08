@@ -420,3 +420,163 @@ void UMovie::execGetHeight(FFrame& Stack, RESULT_DECL)
     if (FMovie)
         *(INT*)Result = FMovie->GetHeight();
 }
+
+void UTexture::Clear(DWORD Color)
+{
+    if (Format != 5)
+        return;
+    DWORD* Data = reinterpret_cast<DWORD*>(Mips[0].DataArray.GetData());
+    for (INT i = 0; i < USize * VSize; i++)
+        Data[i] = Color;
+}
+
+void UTexture::Init(INT InUSize, INT InVSize)
+{
+    USize = UClamp = InUSize;
+    VSize = VClamp = InVSize;
+    UBits = appCeilLogTwo(USize);
+    VBits = appCeilLogTwo(VSize);
+    Mips.Empty();
+    const INT Texels = USize * VSize;
+    INT Bytes = 0;
+    switch (Format)
+    {
+    case 0: case 7: case 8: case 9: Bytes = Texels; break;
+    case 1: case 5: case 13: case 15: Bytes = Texels * 4; break;
+    case 2: case 10: case 12: case 14: Bytes = Texels * 2; break;
+    case 3: Bytes = Texels / 2; break;
+    case 4: Bytes = Texels * 3; break;
+    }
+    const INT Index = Mips.Add();
+    FMipmap* Mip = new (&Mips[Index]) FMipmap();
+    Mip->DataPtr = nullptr;
+    Mip->UBits = UBits;
+    Mip->VBits = VBits;
+    Mip->USize = 1 << UBits;
+    Mip->VSize = 1 << VBits;
+    Mip->DataArray.Add(Bytes);
+    memset(Mip->DataArray.GetData(), 0, Bytes);
+}
+
+void UTexture::ArithOp(UTexture* Source, INT Op)
+{
+    Source->Mips[0].DataArray.Load();
+    if (Format != 5)
+        return;
+    DWORD* Dest = reinterpret_cast<DWORD*>(Mips[0].DataArray.GetData());
+    const DWORD* Src = reinterpret_cast<const DWORD*>(Source->Mips[0].DataArray.GetData());
+    const FLOAT StepU = static_cast<FLOAT>(Source->USize) / static_cast<FLOAT>(USize);
+    const FLOAT StepV = static_cast<FLOAT>(Source->VSize) / static_cast<FLOAT>(VSize);
+    for (INT y = 0; y < VSize; y++)
+    {
+        for (INT x = 0; x < USize; x++)
+        {
+            DWORD& Pixel = Dest[y * USize + x];
+            const DWORD D = Pixel;
+            DWORD S = 0;
+            if (Source->Format == 5)
+                S = Src[static_cast<INT>(y * StepV) * Source->USize + static_cast<INT>(x * StepU)];
+            const DWORD Red = (S >> 16) & 0xff;
+            const DWORD Alpha = S >> 24;
+            switch (Op)
+            {
+            case 0: Pixel = S; break;
+            case 1:
+            {
+                const DWORD Sum = D + S;
+                Pixel = static_cast<INT>(Sum) > 0xff ? 0xff : Sum;
+                break;
+            }
+            case 2:
+            {
+                const DWORD Difference = D - S;
+                Pixel = static_cast<INT>(Difference) < 0 ? 0 : Difference;
+                break;
+            }
+            case 3: Pixel = (S * D) / 0xff; break;
+            case 4: Pixel = 0xff000000 | (Alpha << 16) | (Alpha << 8) | Alpha; break;
+            case 5:
+            {
+                const INT Inverse = 0xff - static_cast<INT>(Alpha);
+                const DWORD R = ((D >> 16) & 0xff) * Inverse / 0xff;
+                const DWORD G = ((D >> 8) & 0xff) * Inverse / 0xff;
+                const DWORD B = (D & 0xff) * Inverse / 0xff;
+                Pixel = 0xff000000 | (R << 16) | (G << 8) | B;
+                break;
+            }
+            case 6: Pixel = (D & 0xff00ffff) | (Red << 16); break;
+            case 7: Pixel = (D & 0xffff00ff) | (Red << 8); break;
+            case 8: Pixel = (D & 0xffffff00) | Red; break;
+            case 9: Pixel = (D & 0x00ffffff) | (Red << 24); break;
+            }
+        }
+    }
+}
+
+void UTexture::ConstantTimeTick()
+{
+    if (!AnimCurrent)
+        AnimCurrent = this;
+    AnimCurrent = AnimCurrent->AnimNext;
+    if (!AnimCurrent)
+        AnimCurrent = this;
+}
+
+void UTexture::Prime()
+{
+    while (PrimeCurrent < PrimeCount)
+    {
+        PrimeCurrent++;
+        ConstantTimeTick();
+    }
+}
+
+void UTexture::Tick(FLOAT DeltaSeconds)
+{
+    Prime();
+    if (MaxFrameRate == 0.f)
+    {
+        ConstantTimeTick();
+        return;
+    }
+    const auto FrameTime = [](FLOAT Rate)
+    {
+        FLOAT Clamped = 0.1f;
+        if (Rate >= 0.1f)
+            Clamped = Rate >= 100.f ? 100.f : Rate;
+        return 1.f / Clamped;
+    };
+    const FLOAT MinTime = FrameTime(MaxFrameRate);
+    const FLOAT MaxTime = FrameTime(MinFrameRate);
+    Accumulator += DeltaSeconds;
+    if (Accumulator < MinTime)
+        return;
+    if (Accumulator < MaxTime)
+    {
+        ConstantTimeTick();
+        Accumulator = 0.f;
+        return;
+    }
+    ConstantTimeTick();
+    Accumulator -= MaxTime;
+    if (Accumulator > MaxTime)
+        Accumulator = MaxTime;
+}
+
+void UTexture::Update(DOUBLE Time)
+{
+    DOUBLE& LastTime = *reinterpret_cast<DOUBLE*>(__LastUpdateTime);
+    if (LastTime < Time)
+    {
+        if (bRealtime)
+            bRealtimeChanged = 1;
+        Tick(static_cast<FLOAT>(Time - LastTime));
+    }
+    LastTime = Time;
+}
+
+UTexture* UTexture::Get(DOUBLE Time, UViewport* Viewport)
+{
+    Update(Time);
+    return AnimCurrent ? AnimCurrent : this;
+}

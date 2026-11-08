@@ -6,6 +6,11 @@
 #include "UnRenderUtil.h"
 #include "UnRenderLevel.h"
 
+// 0x004aacac: wraps at 0x1000, which marks a query that was never issued
+static DWORD GNextQueryIndex = 0;
+
+static FProjectorBatch* FindProjectorBatch(UMaterial* BaseMaterial, UMaterial* Material, DWORD MaterialBlending, DWORD FrameBufferBlending, UBOOL bTwoSided);
+
 static inline FLOAT PlaneDot(const FPlane& P, const FVector& V)
 {
     return (P | V) - P.W;
@@ -310,23 +315,6 @@ namespace
     }
 
     // 0x004aacb0: the actors with coronas seen this frame; the renderer at 0x0013d0ec reads them
-    struct FCoronaList
-    {
-        AActor* Actors[68] = {};
-        INT     Count = 0;
-
-        // 0x00136c5a
-        void Add(AActor* Actor)
-        {
-            INT i = 0;
-            while (i < Count && Actors[i] != Actor)
-                i++;
-            if (i == Count)
-                Actors[Count++] = Actor;
-            Count %= 64;
-        }
-    };
-    FCoronaList GCoronas;
 
     // the back to front walk: an actor goes before the first entry it is closer than
     void InsertTranslucentActor(FLevelRenderState* State, FActorRenderData* Data)
@@ -450,10 +438,100 @@ namespace
         PushLink(State->LeafVisibleActors, Data);
     }
 
-    // 0x0019e9f4
+    // 0x0008763d and 0x000811fb, karma debug draws
+    void DrawKarmaCollision(FRenderInterface* RI, DWORD ShowFlags)
+    {
+        NOT_DECOMPILED(0x0008763d);
+    }
+
+    void DrawKarmaModel(McdModel* Model)
+    {
+        NOT_DECOMPILED(0x000811fb);
+    }
+
+    // 0x0019e9f4. files a batched static mesh's sections and its projectors.
     void AddStaticMeshToBatches(FStaticMeshBatchList* Batches, FActorRenderData* Data, FLevelSceneNode* SceneNode, FRenderInterface* RI)
     {
-        NOT_DECOMPILED(0x0019e9f4);
+        AActor* Actor = Data->Actor;
+        UStaticMesh* Mesh = Actor->StaticMesh;
+        if (!Mesh)
+            return;
+        if (Actor->StaticSectionBatches.Num() == Mesh->Sections.Num())
+        {
+            for (INT i = 0; i < Mesh->Sections.Num(); i++)
+            {
+                const FBatchReference& Reference = Actor->StaticSectionBatches[i];
+                if (Reference.ElementIndex == INDEX_NONE)
+                    continue;
+                const INT iBatch = Reference.BatchIndex;
+                if (!Batches->BatchElements[iBatch])
+                {
+                    Batches->BatchElements[iBatch] = reinterpret_cast<INT*>(GMem.PushBytes(SceneNode->Level->StaticMeshBatches[iBatch].Elements.Num() * sizeof(INT), 16));
+                    Batches->NumElements[iBatch] = 0;
+                    Batches->Batches[Batches->NumBatches++] = iBatch;
+                }
+                Batches->BatchElements[iBatch][Batches->NumElements[iBatch]] = Reference.ElementIndex;
+                Batches->NumElements[iBatch]++;
+            }
+        }
+
+        const DWORD ShowFlags = SceneNode->Viewport->Actor->ShowFlags;
+        if (ShowFlags & 0x20000000)
+        {
+            AActor* ProjectorBase = Actor->GetProjectorBase();
+            const FLOAT TimeSeconds = Actor->Level->TimeSeconds;
+            for (INT i = 0; i < ProjectorBase->StaticMeshProjectors.Num(); i++)
+            {
+                FStaticMeshProjectorRenderInfo* Entry = ProjectorBase->StaticMeshProjectors[i];
+                FProjectorRenderInfo* Info = Entry->RenderInfo;
+                UClient* Client = UTexture::__Client;
+                const UBOOL bDisabled = !Client->Decals || !Client->Projectors || !Client->Engine->GRenDev->Unknown4C;
+                if (Info->Expires != 0.0 && (bDisabled || Info->Expires <= TimeSeconds
+                    || (Info->Unknown8 != 0.0 && TimeSeconds - Info->Unknown8 > 1.0)))
+                {
+                    if (--Info->ReferenceCount == 0)
+                        delete Info;
+                    delete Entry;
+                    ProjectorBase->StaticMeshProjectors.Remove(i);
+                    i--;
+                    continue;
+                }
+                Info->Unknown8 = TimeSeconds;
+                FProjectorBatch* Batch = FindProjectorBatch(static_cast<UMaterial*>(Entry->BaseMaterial), static_cast<UMaterial*>(Info->Material),
+                    Info->MaterialBlending, Info->FrameBufferBlending, Entry->bTwoSided);
+                Batch->AddPrimitive(new (GMem.PushBytes(sizeof(FStaticProjectorPrimitive), 16)) FStaticProjectorPrimitive(Entry));
+            }
+        }
+
+        if (Mesh->KarmaProps && Actor->bBlockKarma)
+        {
+            McdModel* Model = Actor->getKModel();
+            if (!Model)
+                DrawKarmaCollision(RI, ShowFlags);
+            else
+                DrawKarmaModel(Model);
+        }
+
+        if ((ShowFlags & 0x80000000) && Mesh->CollisionModel
+            && (Mesh->UseSimpleBoxCollision || Mesh->UseSimpleLineCollision || Mesh->UseSimpleKarmaCollision))
+        {
+            RI->PushState(0x8000000e);
+            RI->SetTransform(TT_LocalToWorld, Data->LocalToWorld);
+            UEngine* Engine = Cast<UClient>(SceneNode->Viewport->GetOuter())->Engine;
+            UModel* Model = Mesh->CollisionModel;
+            for (INT n = 0; n < Model->Nodes.Num(); n++)
+            {
+                const FBspNode& Node = Model->Nodes[n];
+                for (INT v = 0; v < Node.NumVertices; v++)
+                {
+                    const FVector& From = Model->Points[Model->Verts[Node.iVertPool + v].pVertex];
+                    const FVector& To = Model->Points[Model->Verts[Node.iVertPool + (v + 1) % Node.NumVertices].pVertex];
+                    FLineBatcher Lines(RI, 1);
+                    Lines.DrawLine(From, To, Engine->C_ScaleBoxHi);
+                }
+            }
+            RI->PopState(0);
+        }
     }
 
     // files a visible actor by how it draws
@@ -519,10 +597,10 @@ namespace
         if (Zone == SceneNode->InvisibleZone)
             return;
         // the leaf's static actors, whose filter result is kept on the actor
-        TArray<INT>& LeafStatics = State->Level->Unknown10F8[iLeaf];
+        TArray<AActor*>& LeafStatics = State->Level->Unknown10F8[iLeaf];
         for (INT i = 0; i < LeafStatics.Num(); i++)
         {
-            AActor* Actor = reinterpret_cast<AActor*>(static_cast<PTRINT>(LeafStatics[i]));
+            AActor* Actor = LeafStatics[i];
             if (Actor->StaticFilterState == 0)
                 Actor->StaticFilterState = SceneNode->FilterActor(Actor) ? 1 : 2;
             if (Actor->StaticFilterState == 1)
@@ -1154,9 +1232,640 @@ void FBspDrawList::AddNode(INT iNode)
     }
 }
 
+// 0x004aac60: the projector batches to draw at the end of the current pass
+static TMemLink<FProjectorBatch*>* GProjectorBatches = nullptr;
+
+FStaticProjectorPrimitive::FStaticProjectorPrimitive(FStaticMeshProjectorRenderInfo* InInfo) : Info(InInfo)
+{
+    NumVertices = InInfo->Vertices.Num();
+    NumIndices = InInfo->Indices.Num();
+}
+
+void FStaticProjectorPrimitive::GetIndices(_WORD* Dest, _WORD BaseVertex)
+{
+    for (INT i = 0; i < Info->Indices.Num(); i++)
+        *Dest++ = static_cast<_WORD>(Info->Indices[i] + BaseVertex);
+}
+
+// a projector's fade: all the way in, or the seconds it has left
+static FLOAT ProjectorFade(const FProjectorRenderInfo* Info)
+{
+    const DOUBLE Fade = Info->Expires == 0.0 ? 1.0 : Info->Expires - Info->Unknown8;
+    if (Fade < 0.0)
+        return 0.f;
+    return Fade >= 1.0 ? 1.f : static_cast<FLOAT>(Fade);
+}
+
+static DWORD ProjectorColor(FLOAT Alpha)
+{
+    INT Value = appRound(Alpha * 255.f);
+    if (Value < 0)
+        Value = 0;
+    else if (Value > 254)
+        Value = 255;
+    const DWORD Byte = static_cast<DWORD>(Value);
+    return Byte | (Byte << 8) | (Byte << 16) | (Byte << 24);
+}
+
+void FStaticProjectorPrimitive::GetVertices(void* Dest)
+{
+    FLOAT* Out = static_cast<FLOAT*>(Dest);
+    const FProjectorRenderInfo* RenderInfo = Info->RenderInfo;
+    for (INT i = 0; i < Info->Vertices.Num(); i++)
+    {
+        const FStaticProjectorVertex& Vertex = Info->Vertices[i];
+        const FVector Tex = RenderInfo->Matrix.TransformFVector(Vertex.Position);
+        Out[0] = Vertex.Position.X;
+        Out[1] = Vertex.Position.Y;
+        Out[2] = Vertex.Position.Z;
+        *reinterpret_cast<DWORD*>(&Out[3]) = ProjectorColor(Vertex.Attenuation * ProjectorFade(RenderInfo));
+        Out[4] = Tex.X;
+        Out[5] = Tex.Y;
+        Out[6] = (RenderInfo->Flags & 1) ? Tex.Z : 1.f;
+        Out += 7;
+        if (Info->BaseMaterial)
+        {
+            Out[0] = Info->BaseUVs[i].U;
+            Out[1] = Info->BaseUVs[i].V;
+            Out += 2;
+        }
+    }
+}
+
+static void FillFanIndices(_WORD* Dest, _WORD BaseVertex, INT NumVertices)
+{
+    for (INT i = 2; i < NumVertices; i++)
+    {
+        *Dest++ = BaseVertex;
+        *Dest++ = static_cast<_WORD>(BaseVertex + i - 1);
+        *Dest++ = static_cast<_WORD>(BaseVertex + i);
+    }
+}
+
+FBspStaticProjectorPrimitive::FBspStaticProjectorPrimitive(FStaticMeshProjectorRenderInfo* InInfo) : FStaticProjectorPrimitive(InInfo)
+{
+    NumIndices = (InInfo->Vertices.Num() - 2) * 3;
+}
+
+void FBspStaticProjectorPrimitive::GetIndices(_WORD* Dest, _WORD BaseVertex)
+{
+    FillFanIndices(Dest, BaseVertex, Info->Vertices.Num());
+}
+
+FBspDynamicProjectorPrimitive::FBspDynamicProjectorPrimitive(UMaterial* InBase, const FVector& InNormal, FProjectorRenderInfo* InInfo, FVector* InPoints, INT NumPoints)
+    : BaseMaterial(InBase), Info(InInfo), Points(InPoints), Normal(InNormal)
+{
+    NumVertices = NumPoints;
+    NumIndices = NumPoints * 3 - 6;
+}
+
+void FBspDynamicProjectorPrimitive::GetIndices(_WORD* Dest, _WORD BaseVertex)
+{
+    FillFanIndices(Dest, BaseVertex, NumVertices);
+}
+
+void FBspDynamicProjectorPrimitive::GetVertices(void* Dest)
+{
+    AProjector* Projector = Info->Projector;
+    const FVector Direction = Projector->Rotation.Vector();
+    const FLOAT InvDistance = 1.f / static_cast<FLOAT>(Projector->MaxTraceDistance);
+    FLOAT* Out = static_cast<FLOAT*>(Dest);
+    for (INT i = 0; i < NumVertices; i++)
+    {
+        const FVector& Point = Points[i];
+        const FVector Tex = Info->Matrix.TransformFVector(Point);
+        FLOAT Gradient = 1.f;
+        if (Info->Flags & 4)
+        {
+            const FLOAT Along = Direction | (Point - Projector->Location);
+            Gradient = 1.f - Along * Along * InvDistance * InvDistance;
+            if (Gradient < 0.f)
+                Gradient = 0.f;
+            else if (Gradient >= 1.f)
+                Gradient = 1.f;
+        }
+        Out[0] = Point.X;
+        Out[1] = Point.Y;
+        Out[2] = Point.Z;
+        *reinterpret_cast<DWORD*>(&Out[3]) = ProjectorColor(Gradient * ProjectorFade(Info));
+        Out[4] = Tex.X;
+        Out[5] = Tex.Y;
+        Out[6] = Tex.Z;
+        Out += 7;
+        if (BaseMaterial)
+        {
+            Out[0] = 0.f;
+            Out[1] = 0.f;
+            Out += 2;
+        }
+    }
+}
+
+FProjectorBatch::FProjectorBatch(UMaterial* InBase, UMaterial* InMaterial, DWORD InMaterialBlending, DWORD InFrameBufferBlending, UBOOL InTwoSided)
+    : BaseMaterial(InBase), Material(InMaterial), MaterialBlending(InMaterialBlending), FrameBufferBlending(InFrameBufferBlending),
+      bTwoSided(InTwoSided), Stride(InBase ? 0x24 : 0x1c)
+{
+}
+
+void FProjectorBatch::AddPrimitive(FProjectorPrimitive* Primitive)
+{
+    // 0x000666ad
+    if (!Last || NumPrimitives - Last->FirstIndex == FProjectorPrimitiveChunk::MaxItems)
+    {
+        auto* Chunk = reinterpret_cast<FProjectorPrimitiveChunk*>(GMem.PushBytes(sizeof(FProjectorPrimitiveChunk), 16));
+        Chunk->Next = nullptr;
+        if (!Last)
+        {
+            Chunk->FirstIndex = 0;
+            First = Chunk;
+        }
+        else
+        {
+            Chunk->FirstIndex = Last->FirstIndex + FProjectorPrimitiveChunk::MaxItems;
+            Last->Next = Chunk;
+        }
+        Last = Chunk;
+    }
+    Last->Items[NumPrimitives - Last->FirstIndex] = Primitive;
+    NumPrimitives++;
+    VertexBytes += Stride * Primitive->NumVertices;
+    IndexBytes += Primitive->NumIndices * sizeof(_WORD);
+}
+
+// the last batch that matches and still has room, or a new one
+static FProjectorBatch* FindProjectorBatch(UMaterial* BaseMaterial, UMaterial* Material, DWORD MaterialBlending, DWORD FrameBufferBlending, UBOOL bTwoSided)
+{
+    FProjectorBatch* Found = nullptr;
+    for (TMemLink<FProjectorBatch*>* Link = GProjectorBatches; Link; Link = Link->Next)
+    {
+        FProjectorBatch* Batch = Link->Value;
+        if (Batch->Material == Material && Batch->FrameBufferBlending == FrameBufferBlending
+            && Batch->MaterialBlending == MaterialBlending && Batch->BaseMaterial == BaseMaterial
+            && Batch->bTwoSided == bTwoSided && Batch->VertexBytes < 100000)
+            Found = Batch;
+    }
+    if (!Found)
+    {
+        Found = new (GMem.PushBytes(sizeof(FProjectorBatch), 16)) FProjectorBatch(BaseMaterial, Material, MaterialBlending, FrameBufferBlending, bTwoSided);
+        PushLink(GProjectorBatches, Found);
+    }
+    return Found;
+}
+
+// 0x001a50b3. adds a node with the dynamic lights and projectors on it.
 void FBspSectionDrawList::AddLitNode(INT iNode, FDynamicLight** Lights, INT NumLights, FProjectorRenderInfo** InProjectors, INT NumProjectors, FLevelSceneNode* SceneNode)
 {
-    NOT_DECOMPILED(0x001a50b3);
+    FBspNode& Node = Model->Nodes[iNode];
+    const FBspSurf& Surf = Model->Surfs[Node.iSurf];
+    const FBspSection& Section = Model->Sections[iSection];
+    const UBOOL bUnlit = (Section.PolyFlags & 0x400000) != 0;
+    AddNode(iNode);
+
+    if (!bUnlit && Section.iLightMapTexture != INDEX_NONE)
+    {
+        for (INT i = 0; i < NumLights; i++)
+        {
+            FDynamicLight* Light = Lights[i];
+            if ((GEngine && GEngine->UpdateDynamicLightmaps) || !Light->Dynamic)
+                continue;
+            UBOOL bTouches;
+            if (Light->Actor->LightEffect == 19)
+            {
+                const FLOAT Dot = (-Light->Direction) | Node.Plane;
+                bTouches = Dot > 0.f || (Dot < 0.f && (Surf.PolyFlags & 0x100));
+            }
+            else
+            {
+                const FVector Delta = Light->Position - Node.Unknown2C;
+                const FLOAT Reach = Light->Radius + Node.Unknown2C.W;
+                bTouches = (Delta | Delta) <= Reach * Reach;
+            }
+            if (!bTouches)
+                continue;
+            FBspLightDrawList* LightList = nullptr;
+            for (TMemLink<FBspLightDrawList*>* Link = LightLists; Link; Link = Link->Next)
+            {
+                if (Link->Value->Light == Light)
+                {
+                    LightList = Link->Value;
+                    break;
+                }
+            }
+            if (!LightList)
+            {
+                LightList = new (GMem.PushBytes(sizeof(FBspLightDrawList), 16)) FBspLightDrawList(*this, Light);
+                PushLink(LightLists, LightList);
+            }
+            LightList->AddNode(iNode);
+        }
+    }
+
+    for (INT i = 0; i < Node.Projectors.Num(); i++)
+    {
+        const FLOAT TimeSeconds = SceneNode->Viewport->Actor->GetViewTarget()->Level->TimeSeconds;
+        FStaticMeshProjectorRenderInfo* Entry = Node.Projectors[i];
+        FProjectorRenderInfo* Info = Entry->RenderInfo;
+        UClient* Client = UTexture::__Client;
+        const UBOOL bDisabled = !Client->Decals || !Client->Projectors || !Client->Engine->GRenDev->Unknown4C;
+        if (Info->Expires != 0.0 && (bDisabled || Info->Expires <= TimeSeconds
+            || (Info->Unknown8 != 0.0 && TimeSeconds - Info->Unknown8 > 1.0)))
+        {
+            if (--Info->ReferenceCount == 0)
+                delete Info;
+            delete Entry;
+            Node.Projectors.Remove(i);
+            i--;
+        }
+        else
+        {
+            Info->Unknown8 = TimeSeconds;
+        }
+    }
+
+    for (INT i = 0; i < Node.Projectors.Num(); i++)
+    {
+        FStaticMeshProjectorRenderInfo* Entry = Node.Projectors[i];
+        FProjectorRenderInfo* Info = Entry->RenderInfo;
+        if (bUnlit && !(Info->Flags & 2))
+            continue;
+        FProjectorBatch* Batch = FindProjectorBatch(static_cast<UMaterial*>(Entry->BaseMaterial), static_cast<UMaterial*>(Info->Material),
+            Info->MaterialBlending, Info->FrameBufferBlending, Entry->bTwoSided);
+        Batch->AddPrimitive(new (GMem.PushBytes(sizeof(FBspStaticProjectorPrimitive), 16)) FBspStaticProjectorPrimitive(Entry));
+    }
+
+    for (INT i = 0; i < NumProjectors; i++)
+    {
+        FProjectorRenderInfo* Info = InProjectors[i];
+        if (bUnlit && !(Info->Flags & 2))
+            continue;
+
+        FPoly Poly;
+        Poly.Init();
+        Poly.Vertices.Set(Node.NumVertices);
+        for (INT v = 0; v < Node.NumVertices; v++)
+            Poly.Vertices[v] = Model->Points[Model->Verts[Node.iVertPool + v].pVertex];
+        Poly.Normal = Node.Plane;
+
+        for (INT p = 0; p < 6; p++)
+        {
+            const FPlane& Plane = Info->FrustumPlanes[p];
+            const FVector Base(Plane.X * Plane.W, Plane.Y * Plane.W, Plane.Z * Plane.W);
+            if (!Poly.Split(Plane, Base, 1))
+            {
+                Poly.Vertices.Empty();
+                break;
+            }
+        }
+        if (Poly.Vertices.Num() <= 0)
+            continue;
+
+        UMaterial* SectionMaterial = Section.Material;
+        UMaterial* BaseMaterial = SectionMaterial;
+        UBOOL bTwoSided = 0;
+        if (Info->MaterialBlending == 0)
+        {
+            UShader* Shader = Cast<UShader>(SectionMaterial);
+            UTexture* Texture = Cast<UTexture>(SectionMaterial);
+            UFinalBlend* FinalBlend = Cast<UFinalBlend>(SectionMaterial);
+            if (!Texture || !(Texture->bMasked || Texture->bAlphaTexture))
+            {
+                if (Shader)
+                {
+                    BaseMaterial = Shader->Opacity ? SectionMaterial : nullptr;
+                    bTwoSided = Shader->TwoSided;
+                }
+                else if (FinalBlend && FinalBlend->FrameBufferBlending == 2)
+                {
+                    bTwoSided = FinalBlend->TwoSided;
+                }
+                else
+                {
+                    BaseMaterial = nullptr;
+                }
+            }
+        }
+
+        FProjectorBatch* Batch = FindProjectorBatch(BaseMaterial, static_cast<UMaterial*>(Info->Material), Info->MaterialBlending, Info->FrameBufferBlending, bTwoSided);
+
+        // the polygon's winding is flipped
+        const INT NumPoints = Poly.Vertices.Num();
+        FVector* Points = reinterpret_cast<FVector*>(GMem.PushBytes(NumPoints * sizeof(FVector), 16));
+        for (INT v = 0; v < NumPoints; v++)
+            Points[v] = Poly.Vertices[NumPoints - v - 1];
+        Batch->AddPrimitive(new (GMem.PushBytes(sizeof(FBspDynamicProjectorPrimitive), 16))
+            FBspDynamicProjectorPrimitive(BaseMaterial, Node.Plane, Info, Points, NumPoints));
+    }
+}
+
+void USkeletalMeshInstance::Render(FActorRenderData* Data, FLevelSceneNode* SceneNode, TMemLink<FDynamicLight*>* Lights, TMemLink<FProjectorRenderInfo*>* Projectors, FRenderInterface* RI)
+{
+    NOT_DECOMPILED(0x0004d6d3);
+}
+
+FStaticMeshBatchVertexStream::FStaticMeshBatchVertexStream(UMaterial* Material) : Stride(0x1c)
+{
+    CacheId = MakeCacheId(RRT_VertexStream);
+    const BYTE UsedUVs = Material->RequiredUVStreams();
+    BYTE Mask = 0xff;
+    for (INT i = 0; i < 8; i++, Mask <<= 1)
+    {
+        if (!(UsedUVs & Mask))
+        {
+            NumUVs = i;
+            break;
+        }
+    }
+    Stride = NumUVs * 8 + 0x1c;
+    Revision = 1;
+}
+
+// 0x0019a7dc
+INT FStaticMeshBatchVertexStream::GetComponents(FVertexComponent* Components)
+{
+    INT Num = 0;
+    Components[Num++] = { CT_Float3, FVF_Position };
+    if (HasNormal)
+        Components[Num++] = { CT_Float3, FVF_Normal };
+    Components[Num++] = { CT_Color, FVF_Diffuse };
+    for (INT i = 0; i < NumUVs; i++)
+        Components[Num++] = { CT_Float2, static_cast<BYTE>(FVF_TexCoord0 + i) };
+    return Num;
+}
+
+// 0x000960a3
+static void UpdateStaticMeshInstanceLighting(UStaticMeshInstance* Instance, AActor* Actor)
+{
+    NOT_DECOMPILED(0x000960a3);
+}
+
+// 0x00042244. each channel added and saturated.
+static FColor AddColors(FColor A, FColor B)
+{
+    const auto Add = [](BYTE X, BYTE Y) { const INT Sum = X + Y; return static_cast<BYTE>(Sum > 255 ? 255 : Sum); };
+    return FColor(Add(A.B, B.B), Add(A.G, B.G), Add(A.R, B.R), Add(A.A, B.A));
+}
+
+// half the actor's ambient, as a vertex color
+static FColor HalfAmbient(const FColor& Ambient)
+{
+    const FLOAT Scale = 1.f / 255.f;
+    return FColor(FPlane(Ambient.R * Scale * 0.5f, Ambient.G * Scale * 0.5f, Ambient.B * Scale * 0.5f, Ambient.A * Scale * 0.5f));
+}
+
+// 0x0019b000. the batch's vertices in world space, lit by the actors' ambient.
+void FStaticMeshBatchVertexStream::GetStreamData(void* Dest)
+{
+    BYTE* Out = static_cast<BYTE*>(Dest);
+    for (INT e = 0; e < Batch->Elements.Num(); e++)
+    {
+        const FStaticMeshBatchElement& Element = Batch->Elements[e];
+        AActor* Actor = Element.Actor;
+        FActorRenderData* RenderData = GetRenderData(Actor);
+        UStaticMesh* Mesh = Actor->StaticMesh;
+        const FStaticMeshSection& Section = Mesh->Sections[Element.iSection];
+
+        UStaticMeshInstance* Instance = Actor->StaticMeshInstance;
+        if (Instance && Instance->Unknown30.Colors.Num() == Mesh->VertexStream.Vertices.Num())
+            UpdateStaticMeshInstanceLighting(Instance, Actor);
+        else
+            Instance = nullptr;
+
+        const INT NumStreams = Mesh->UVStreams.Num() < NumUVs ? Mesh->UVStreams.Num() : NumUVs;
+        for (INT v = Section.MinVertexIndex; v <= Section.MaxVertexIndex; v++, Out += Stride)
+        {
+            const FStaticMeshVertex& Vertex = Mesh->VertexStream.Vertices[v];
+            FLOAT* Floats = reinterpret_cast<FLOAT*>(Out);
+            const FVector Position = RenderData->LocalToWorld.TransformFVector(Vertex.Position);
+            Floats[0] = Position.X;
+            Floats[1] = Position.Y;
+            Floats[2] = Position.Z;
+            if (HasNormal)
+            {
+                const FVector Normal = RenderData->LocalToWorld.TransformNormal(Vertex.Normal.Unpack());
+                Floats[3] = Normal.X;
+                Floats[4] = Normal.Y;
+                Floats[5] = Normal.Z;
+                Floats += 3;
+            }
+            FColor* OutColor = reinterpret_cast<FColor*>(Floats + 3);
+            if (Actor->bUnlit)
+                *reinterpret_cast<DWORD*>(OutColor) = 0xff7f7f7f;
+            else if (Instance)
+                *OutColor = AddColors(Instance->Unknown30.Colors[v], HalfAmbient(RenderData->AmbientColor));
+            else
+                *OutColor = HalfAmbient(RenderData->AmbientColor);
+
+            FLOAT* UVs = Floats + 4;
+            INT s = 0;
+            for (; s < NumStreams; s++)
+            {
+                UVs[s * 2] = Mesh->UVStreams[s].UVs[v].U;
+                UVs[s * 2 + 1] = Mesh->UVStreams[s].UVs[v].V;
+            }
+            for (; s < NumUVs; s++)
+            {
+                UVs[s * 2] = 0.f;
+                UVs[s * 2 + 1] = 0.f;
+            }
+        }
+    }
+}
+
+FStaticMeshBatchIndexBuffer::FStaticMeshBatchIndexBuffer()
+{
+    CacheId = MakeCacheId(RRT_IndexBuffer);
+}
+
+// 0x0019a9d8. backwards for a mirrored actor.
+void FStaticMeshBatchIndexBuffer::GetContents(void* Data)
+{
+    _WORD* Out = static_cast<_WORD*>(Data);
+    _WORD BaseVertex = 0;
+    for (INT e = 0; e < Batch->Elements.Num(); e++)
+    {
+        const FStaticMeshBatchElement& Element = Batch->Elements[e];
+        AActor* Actor = Element.Actor;
+        FActorRenderData* RenderData = GetRenderData(Actor);
+        const FStaticMeshSection& Section = Actor->StaticMesh->Sections[Element.iSection];
+        const _WORD* In = &Actor->StaticMesh->IndexBuffer.Indices[Section.FirstIndex];
+        for (INT t = 0; t < Section.NumPrimitives; t++, In += 3, Out += 3)
+        {
+            const _WORD Base = static_cast<_WORD>(BaseVertex - Section.MinVertexIndex);
+            if (RenderData->Determinant >= 0.f)
+            {
+                Out[0] = In[0] + Base;
+                Out[1] = In[1] + Base;
+                Out[2] = In[2] + Base;
+            }
+            else
+            {
+                Out[0] = In[2] + Base;
+                Out[1] = In[1] + Base;
+                Out[2] = In[0] + Base;
+            }
+        }
+        BaseVertex = static_cast<_WORD>(BaseVertex + 1 + Section.MaxVertexIndex - Section.MinVertexIndex);
+    }
+}
+
+AActor* AActor::GetProjectorBase()
+{
+    if (!bCollideActors && bAcceptsProjectors && Base)
+        return Base->GetProjectorBase();
+    return this;
+}
+
+FStaticMeshBatch::FStaticMeshBatch(UMaterial* InMaterial, UBOOL bNoSort)
+    : Material(InMaterial), Vertices(InMaterial)
+{
+    bSorted = InMaterial->RequiresSorting() && !bNoSort;
+    Vertices.Batch = this;
+    Indices.Batch = this;
+}
+
+// 0x00076404
+UBOOL FProjectorRenderInfo::DrawFrustum(FRenderInterface* RI)
+{
+    if (!Projector)
+        return 0;
+    if (!FrustumStream)
+        FrustumStream = new FFrustumLineStream(RI);
+    FrustumStream->Draw(Projector->FrustumVertices);
+    return 1;
+}
+
+namespace
+{
+    // 0x004ab404 and 0x004ab400: the depth-only material the queries draw with
+    UShader* GQueryShader = nullptr;
+    UFinalBlend* GQueryMaterial = nullptr;
+
+    UStaticMesh* GetQueryMesh(FOcclusionTracker& Tracker)
+    {
+        if (!Tracker.QueryMesh)
+        {
+            Tracker.QueryMesh = Cast<UStaticMesh>(UObject::StaticLoadObject(UStaticMesh::StaticClass(), nullptr, TEXT("BumpMesh.Rendering.CubeOfDeath"), nullptr, 0x2002, nullptr));
+            GGlobalTempObjects->AddGlobalObject(reinterpret_cast<UObject**>(&Tracker.QueryMesh));
+        }
+        return Tracker.QueryMesh;
+    }
+}
+
+void FOcclusionTracker::IssueQueries(FSceneNode* SceneNode)
+{
+    UViewport* Viewport = SceneNode->Viewport;
+    const INT Slot = FindSlot(Viewports, Viewport);
+    DiscardFinishedQueries(*this, Viewport, Slot);
+    FRenderInterface* RI = Viewport->RI;
+    RI->PushState(0x8000000e);
+
+    UStaticMesh* Cube = GetQueryMesh(*this);
+    FVertexStream* Stream = &Cube->VertexStream;
+    RI->SetVertexStreams(VS_FixedFunction, &Stream, 1);
+    RI->SetIndexBuffer(&Cube->IndexBuffer, 0);
+    RI->SetStencilOp(8, 1, 0xff, 1, 1, 1, 0xff);
+
+    if (!GQueryShader)
+    {
+        GQueryShader = static_cast<UShader*>(UObject::StaticConstructObject(UShader::StaticClass()));
+        GGlobalTempObjects->AddGlobalObject(reinterpret_cast<UObject**>(&GQueryShader));
+        GQueryShader->Wireframe = 1;
+    }
+    if (!GQueryMaterial)
+    {
+        GQueryMaterial = static_cast<UFinalBlend*>(UObject::StaticConstructObject(UFinalBlend::StaticClass()));
+        GGlobalTempObjects->AddGlobalObject(reinterpret_cast<UObject**>(&GQueryMaterial));
+        GQueryMaterial->Material = GQueryShader;
+        GQueryMaterial->AlphaTest = 1;
+        GQueryMaterial->ZTest = 1;
+        GQueryMaterial->ZWrite = 0;
+        GQueryMaterial->FrameBufferBlending = 0;
+    }
+
+    const INT Mode = SceneNode->CanUseHardwareOcclusion() ? Cast<UClient>(Viewport->GetOuter())->HWCull : 0;
+    const UBOOL bWrite = Mode == 2;
+    if (GQueryMaterial->AlphaWriteEnable != bWrite)
+    {
+        GQueryMaterial->AlphaWriteEnable = bWrite;
+        GQueryMaterial->ColorWriteEnable = bWrite;
+        GQueryMaterial->MaterialCacheFlags = 0x40000000;
+    }
+    RI->SetMaterial(GQueryMaterial, nullptr, nullptr, nullptr);
+
+    void* SectionData = GetQueryMesh(*this)->Sections[0].Unknown14;
+    TArray<FOcclusionQuery*> ProjectorQueries;
+    for (FOcclusionQuery* Query = Pending[Slot]; Query; Query = Query->Next)
+    {
+        if (Query->Projector)
+        {
+            ProjectorQueries.AddItem(Query);
+            continue;
+        }
+        if (Query->Index <= 0x1000)
+            continue;
+        const FBox& Box = Query->Actor->BoundingBox;
+        const FVector Extent = (Box.Max - Box.Min) * 0.5f;
+        const FVector Center = Box.GetCenter();
+        if (RI->BeginOcclusionQuery())
+        {
+            RI->SetTransform(TT_LocalToWorld, FScaleMatrix(Extent) * FTranslationMatrix(Center));
+            RI->SetupPushPasses(reinterpret_cast<INT*>(SectionData), 1);
+            const _WORD Index = static_cast<_WORD>(GNextQueryIndex);
+            GNextQueryIndex = (GNextQueryIndex + 1) % 0x1000;
+            Query->Index = Index;
+            RI->EndOcclusionQuery(Index);
+        }
+    }
+
+    RI->SetTransform(TT_LocalToWorld, FMatrix::Identity);
+    RI->SetIndexBuffer(nullptr, 0);
+    for (INT i = 0; i < ProjectorQueries.Num(); i++)
+    {
+        // 0x0016fbfc
+        FOcclusionQuery* Query = ProjectorQueries[i];
+        if (RI->BeginOcclusionQuery())
+        {
+            Query->Projector->DrawFrustum(RI);
+            const _WORD Index = static_cast<_WORD>(GNextQueryIndex);
+            GNextQueryIndex = (GNextQueryIndex + 1) % 0x1000;
+            Query->Index = Index;
+            RI->EndOcclusionQuery(Index);
+        }
+    }
+    RI->PopState(0);
+}
+
+// 0x00461e14
+static UProjectorMaterial* GProjectorInfoMaterial = nullptr;
+
+UProjectorMaterial* FProjectorRenderInfo::GetMaterial(UMaterial* BaseMaterial)
+{
+    if (!GProjectorInfoMaterial)
+    {
+        GProjectorInfoMaterial = static_cast<UProjectorMaterial*>(UObject::StaticConstructObject(UProjectorMaterial::StaticClass()));
+        GGlobalTempObjects->AddGlobalObject(reinterpret_cast<UObject**>(&GProjectorInfoMaterial));
+    }
+    UProjectorMaterial* Out = GProjectorInfoMaterial;
+    if (UShader* Shader = Cast<UShader>(BaseMaterial))
+        Out->bTwoSided = Shader->TwoSided;
+    else if (UFinalBlend* FinalBlend = Cast<UFinalBlend>(BaseMaterial))
+        Out->bTwoSided = FinalBlend->TwoSided;
+    else
+        Out->bTwoSided = 0;
+    Out->Gradient = static_cast<UBitmapMaterial*>(Unknown1C);
+    Out->Projected = static_cast<UMaterial*>(Material);
+    Out->BaseMaterial = BaseMaterial;
+    Out->BaseMaterialBlending = MaterialBlending;
+    Out->FrameBufferBlending = FrameBufferBlending;
+    Out->Matrix = Matrix;
+    Out->GradientMatrix = GradientMatrix;
+    Out->bProjected = Flags & 1;
+    Out->bProjectOnUnlit = (Flags >> 1) & 1;
+    Out->bGradient = (Flags >> 2) & 1;
+    Out->bProjectOnAlpha = (Flags >> 3) & 1;
+    Out->bProjectOnBackfaces = (Flags >> 4) & 1;
+    Out->bStaticProjector = 0;
+    return Out;
 }
 
 // 0x0016fcbd. reads back the viewport's queries from the last frame.
@@ -1205,16 +1914,633 @@ namespace
     // 0x004ab3fc: stamps the lights already considered for the current actor
     INT GLightTag = 0;
 
-    // 0x00171385. the light set for a sphere; null when it has no lights.
-    void* BuildActorLighting(const FSphere& Sphere, FDynamicLight** Lights, INT NumLights)
+    // what an actor remembers about a light between frames. 0x34 bytes on the xbox.
+    struct FActorLightState
     {
-        NOT_DECOMPILED(0x00171385);
+        AActor* Actor;          // 0x00
+        INT     ActorIndex;     // 0x04
+        UClass* ActorClass;     // 0x08
+        DOUBLE  NextTraceTime;  // 0x0c
+        UBOOL   bInRange;       // 0x14
+        UBOOL   bFading;        // 0x18
+        UBOOL   bVisible;       // 0x1c
+        UBOOL   bWasVisible;    // 0x20
+        FVector LastPosition;   // 0x24
+        FLOAT   FadeDistance;   // 0x30
+    };
+
+    // the cached light states of one actor. 0x684 bytes on the xbox.
+    struct FActorLightCache
+    {
+        enum { MaxLights = 32 };
+
+        FActorLightState States[MaxLights];
+        INT              Num;  // 0x680
+    };
+
+    // 0x0016ff99. how much a light matters to a sphere; 0 means not at all.
+    void UpdateLightPriority(const FSphere& Sphere, FDynamicLight* Light)
+    {
+        AActor* Actor = Light->Actor;
+        if (Actor->LightEffect == 19 || Actor->bLightPriorityOverride)
+        {
+            Light->Priority = 0x7ffffffe;
+            return;
+        }
+        const FVector Center(Sphere.X, Sphere.Y, Sphere.Z);
+        const FLOAT Reach = Light->Radius + Sphere.W;
+        const FVector Delta = Center - Light->Position;
+        const FLOAT DistanceSquared = Delta | Delta;
+        const INT Falloff = appRound((1.f - DistanceSquared / (Reach * Reach)) * Actor->LightBrightness * 1024.f);
+        if (!Actor->LightCone)
+        {
+            Light->Priority = Falloff;
+            return;
+        }
+        if (DistanceSquared < Sphere.W * Sphere.W)
+        {
+            Light->Priority = static_cast<INT>(Actor->LightBrightness * 1024.f);
+            return;
+        }
+        const FLOAT Scale = DistanceSquared != 0.f ? 1.f / appSqrt(DistanceSquared) : 1.f;
+        const FLOAT Dot = (Light->Direction | Delta) * Scale;
+        const FLOAT Cone = 1.f - Actor->LightCone * 0.00390625f;
+        if (Dot <= 0.f || Dot <= Cone * Cone)
+        {
+            const FLOAT Spread = (Sphere.W / appSqrt(DistanceSquared) + Dot) * 1.4f;
+            if (Spread <= 0.f || Spread <= Cone * Cone)
+            {
+                Light->Priority = 0;
+                return;
+            }
+        }
+        Light->Priority = Falloff;
     }
 
-    // 0x001409a7
-    void RenderActorToScene(AActor* Actor, FLevelSceneNode* SceneNode, void* Lighting, TMemLink<FProjectorRenderInfo*>* Projectors, FRenderInterface* RI)
+    // 0x00171385. fades the actor's lights in and out as they become visible; returns up to four lights on it.
+    TMemLink<FDynamicLight*>* BuildActorLighting(FLevelSceneNode* SceneNode, FActorRenderData* Data, const FSphere& Sphere, FDynamicLight** Lights, INT NumLights)
     {
-        NOT_DECOMPILED(0x001409a7);
+        AActor* DataActor = Data->Actor;
+        const INT ActorIndex = DataActor ? DataActor->GetIndex() : 0;
+        const QWORD CacheId = static_cast<QWORD>(ActorIndex) * 0x100 + 0x30;
+        FMemCache::FCacheItem* Item = nullptr;
+        auto* Cache = reinterpret_cast<FActorLightCache*>(GCache.Get(CacheId, Item));
+        if (!Cache)
+        {
+            Cache = reinterpret_cast<FActorLightCache*>(GCache.Create(CacheId, Item, sizeof(FActorLightCache)));
+            Cache->Num = 0;
+            Data->Unknown114 = -1;
+        }
+
+        const FVector Center(Sphere.X, Sphere.Y, Sphere.Z);
+        TMemLink<FDynamicLight*>* Result = nullptr;
+        INT NumResult = 0;
+
+        if (Data->Unknown118 == GUnknown462110)
+        {
+            for (INT i = 0; i < Cache->Num; i++)
+            {
+                FActorLightState& State = Cache->States[i];
+                FDynamicLight* Light = GetLightData(State.Actor);
+                const UBOOL bFadeOut = State.Actor->ShadowAmbient && State.Actor->bLightObstructed && !State.bVisible && State.bInRange;
+                if (!State.bVisible && !State.bWasVisible && !bFadeOut && !State.bFading)
+                    continue;
+
+                FLOAT Alpha;
+                if (State.bFading)
+                {
+                    Alpha = State.FadeDistance / Sphere.W;
+                    if (!State.bVisible)
+                        Alpha = 1.f - Alpha;
+                }
+                else
+                    Alpha = State.bVisible ? 1.f : 0.f;
+                Light->Alpha = Alpha;
+                if (Alpha <= 0.f && !State.bFading && !bFadeOut)
+                    break;
+                if (NumResult < 4)
+                {
+                    PushLink(Result, Light);
+                    NumResult++;
+                }
+            }
+            Item->Unlock();
+            return Result;
+        }
+
+        Data->Unknown118 = GUnknown462110;
+        const UBOOL bFirstUpdate = Data->Unknown114 == 0;
+
+        INT NumKept = 0;
+        for (INT i = 0; i < Cache->Num; i++)
+        {
+            FActorLightState& State = Cache->States[i];
+            AActor* Actor = State.Actor;
+            if (!Actor || Actor != GObjObjects[State.ActorIndex] || State.ActorClass != Actor->GetClass() || Actor->bDeleteMe)
+                continue;
+            FDynamicLight* Light = GetLightData(Actor);
+            if (!Light)
+                continue;
+            UpdateLightPriority(Sphere, Light);
+            if (Light->Priority <= 0)
+                continue;
+            if (NumKept != i)
+                Cache->States[NumKept] = State;
+            Cache->States[NumKept].bInRange = bFirstUpdate && Light->Actor->bStatic;
+            NumKept++;
+        }
+        Cache->Num = NumKept;
+        Sort(Cache->States, Cache->Num, [](const FActorLightState& A, const FActorLightState& B)
+        {
+            return GetLightData(B.Actor)->Priority - GetLightData(A.Actor)->Priority;
+        });
+
+        for (INT i = 0; i < NumLights; i++)
+            UpdateLightPriority(Sphere, Lights[i]);
+        if (NumLights)
+            Sort(Lights, NumLights, [](FDynamicLight* A, FDynamicLight* B) { return B->Priority - A->Priority; });
+
+        for (INT i = 0; i < NumLights; i++)
+        {
+            FDynamicLight* Light = Lights[i];
+            INT Slot = INDEX_NONE;
+            for (INT j = 0; j < Cache->Num && Slot == INDEX_NONE; j++)
+                if (Cache->States[j].Actor == Light->Actor)
+                    Slot = j;
+            if (Slot != INDEX_NONE)
+            {
+                Cache->States[Slot].bInRange = 1;
+                continue;
+            }
+            if (Light->Priority <= 0)
+                continue;
+            if (Cache->Num < FActorLightCache::MaxLights)
+                Slot = Cache->Num++;
+            else
+            {
+                INT Lowest = Light->Priority;
+                for (INT j = 0; j < Cache->Num; j++)
+                {
+                    FDynamicLight* Other = GetLightData(Cache->States[j].Actor);
+                    if ((!Other->Actor->bStatic || Light->Actor->bStatic) && Other->Priority < Lowest)
+                    {
+                        Slot = j;
+                        Lowest = Other->Priority;
+                    }
+                }
+            }
+            if (Slot == INDEX_NONE)
+                continue;
+            FActorLightState& State = Cache->States[Slot];
+            State.Actor = Light->Actor;
+            State.ActorIndex = Light->Actor->GetIndex();
+            State.ActorClass = Light->Actor->GetClass();
+            State.NextTraceTime = 0.0;
+            State.bVisible = 0;
+            State.bWasVisible = 0;
+            State.bFading = 0;
+            State.bInRange = 1;
+        }
+
+        UViewport* Viewport = SceneNode->Viewport;
+        const FLOAT Radius = Sphere.W;
+        for (INT i = 0; i < Cache->Num; i++)
+        {
+            FActorLightState& State = Cache->States[i];
+            FDynamicLight* Light = GetLightData(State.Actor);
+            if (State.NextTraceTime > Viewport->LockTime)
+                continue;
+            State.bWasVisible = State.bVisible;
+            if (!State.bInRange)
+                State.bVisible = 0;
+            else if (!DataActor->bLightingVisibility || !State.Actor->bStatic)
+                State.bVisible = 1;
+            else
+            {
+                const FVector LightPosition = State.Actor->LightEffect == 19 ? Center - Light->Direction * 65536.f : Light->Position;
+                FVector ToLight = LightPosition - Center;
+                const FLOAT DistanceSquared = ToLight | ToLight;
+                FLOAT Distance = 0.f;
+                if (DistanceSquared != 0.f)
+                {
+                    Distance = appSqrt(DistanceSquared);
+                    ToLight = ToLight * (1.f / Distance);
+                }
+                if (Sphere.W <= Distance)
+                {
+                    FCheckResult Hit;
+                    State.bVisible = Viewport->Actor->XLevel->SingleLineCheck(Hit, DataActor, LightPosition, Center + ToLight * Sphere.W, 0x304, FVector(0.f, 0.f, 0.f));
+                }
+                else
+                    State.bVisible = 1;
+                if (State.bVisible != State.bWasVisible)
+                {
+                    State.LastPosition = Center;
+                    if (State.NextTraceTime == 0.0)
+                    {
+                        State.bFading = 0;
+                        Light->Alpha = State.bVisible ? 1.f : 0.f;
+                    }
+                    else
+                    {
+                        State.FadeDistance = State.bFading ? Radius - State.FadeDistance : 0.f;
+                        State.bFading = 1;
+                    }
+                }
+            }
+            State.NextTraceTime = (appSRand() + 1.0) * 0.1f + Viewport->LockTime;
+        }
+
+        FLOAT TotalWeight = 0.f;
+        FLOAT DistanceSum = 0.f;
+        FVector DirectionSum(0.f, 0.f, 0.f);
+        for (INT i = 0; i < Cache->Num; i++)
+        {
+            FActorLightState& State = Cache->States[i];
+            FDynamicLight* Light = GetLightData(State.Actor);
+            State.Actor->bLightObstructed = 0;
+            UBOOL bFadeOut = 0;
+            if (!State.bVisible && State.bInRange && State.Actor->ShadowAmbient)
+            {
+                State.Actor->bLightObstructed = 1;
+                bFadeOut = 1;
+            }
+            if (!State.bVisible && !State.bWasVisible && !bFadeOut && !State.bFading)
+                continue;
+
+            FLOAT Alpha;
+            if (State.bFading)
+            {
+                const FVector Moved = State.LastPosition - Center;
+                State.LastPosition = Center;
+                State.FadeDistance += appSqrt(Moved | Moved);
+                if (State.FadeDistance <= Radius)
+                    Alpha = State.FadeDistance / Radius;
+                else
+                {
+                    State.bFading = 0;
+                    Alpha = 1.f;
+                }
+                if (!State.bVisible)
+                    Alpha = 1.f - Alpha;
+            }
+            else
+                Alpha = State.bVisible ? 1.f : 0.f;
+
+            if (State.Actor->bLightObstructed && State.bFading)
+                State.Actor->bLightObstructed = 0;
+            Light->Alpha = Alpha;
+            if (Alpha <= 0.f && !State.bFading && !bFadeOut)
+                continue;
+
+            if (NumResult < 4)
+            {
+                PushLink(Result, Light);
+                NumResult++;
+            }
+
+            FVector Direction;
+            FLOAT Distance;
+            FLOAT Weight = 1.f;
+            if (State.Actor->LightEffect == 19)
+            {
+                Direction = -Light->Direction;
+                Distance = 100.f;
+            }
+            else
+            {
+                Direction = Light->Position - Center;
+                const FLOAT DistanceSquared = Direction | Direction;
+                Distance = 0.f;
+                if (DistanceSquared != 0.f)
+                {
+                    Distance = appSqrt(DistanceSquared);
+                    Direction = Direction * (1.f / Distance);
+                }
+                if (Light->Radius < Distance)
+                    Weight = 0.f;
+                else
+                {
+                    FLOAT Fall = 1.f - (Distance - Light->InnerRadius) / (Light->Radius - Light->InnerRadius);
+                    if (Fall < 0.f)
+                        Fall = 0.f;
+                    else if (Fall >= 1.f)
+                        Fall = 1.f;
+                    Weight = Fall * 2.f;
+                }
+                if (Weight <= 0.f)
+                    continue;
+            }
+            Weight = State.Actor->LightBrightness * Light->Alpha * Weight;
+            if (TotalWeight == 0.f && Weight == 0.f)
+                Weight = 1e-05f;
+            TotalWeight += Weight;
+            DistanceSum += Distance * Weight;
+            DirectionSum = DirectionSum + Direction * Weight;
+        }
+
+        if (NumResult > 0 && TotalWeight > 0.f)
+        {
+            const FLOAT LengthSquared = DirectionSum | DirectionSum;
+            FLOAT Concentration = (1.f / TotalWeight) * appSqrt(LengthSquared);
+            if (Concentration < 0.f)
+                Concentration = 0.f;
+            else if (Concentration >= 1.f)
+                Concentration = 1.f;
+            const FLOAT AverageDistance = (1.f / TotalWeight) * DistanceSum;
+            Data->Unknown0EC[6] = Concentration;
+            if (LengthSquared != 0.f)
+                DirectionSum = DirectionSum * (1.f / appSqrt(LengthSquared));
+            Data->Unknown0EC[0] = DirectionSum.X * AverageDistance;
+            Data->Unknown0EC[1] = DirectionSum.Y * AverageDistance;
+            Data->Unknown0EC[2] = DirectionSum.Z * AverageDistance;
+            Data->Unknown0EC[3] = DirectionSum.X;
+            Data->Unknown0EC[4] = DirectionSum.Y;
+            Data->Unknown0EC[5] = DirectionSum.Z;
+        }
+
+        Item->Unlock();
+        return Result;
+    }
+
+    void RenderStaticMeshActor(FActorRenderData* Data, FLevelSceneNode* SceneNode, TMemLink<FDynamicLight*>* Lighting, TMemLink<FProjectorRenderInfo*>* Projectors, FRenderInterface* RI)
+    {
+        NOT_DECOMPILED(0x0019fe7c);
+    }
+
+    void RenderBrushActor(FActorRenderData* Data, FLevelSceneNode* SceneNode, FRenderInterface* RI)
+    {
+        NOT_DECOMPILED(0x000ac98d);
+    }
+
+    // 0x001390fb. the four corners of a sprite. vtable 0x003dcc68.
+    class FSpriteVertexStream : public FVertexStream
+    {
+    public:
+        struct FVertex
+        {
+            FVector Position;
+            FColor  Color;
+            FLOAT   U;
+            FLOAT   V;
+        };
+
+        FVertex Vertices[4];
+
+        FSpriteVertexStream() { CacheId = MakeCacheId(RRT_VertexStream); }
+
+        INT GetStride() override { return sizeof(FVertex); }
+        INT GetSize() override { return sizeof(Vertices); }
+        // 0x00139164
+        INT GetComponents(FVertexComponent* Components) override
+        {
+            Components[0] = { CT_Float3, FVF_Position };
+            Components[1] = { CT_Color, FVF_Diffuse };
+            Components[2] = { CT_Float2, FVF_TexCoord0 };
+            return 3;
+        }
+        // 0x00139185
+        void GetStreamData(void* Dest) override { memcpy(Dest, Vertices, sizeof(Vertices)); }
+        // 0x0013919a
+        void GetRawStreamData(void** Dest, INT FirstVertex) override { *Dest = &Vertices[FirstVertex]; }
+    };
+
+    // 0x0049f10c: the material a texture sprite draws with
+    UFinalBlend* GSpriteBlend = nullptr;
+
+    // 0x00140109. a camera facing quad.
+    void RenderSpriteActor(AActor* Actor, FLevelSceneNode* SceneNode, FRenderInterface* RI)
+    {
+        const UBOOL bIconScale = !(Actor->IconScale == 1.f || Actor->IconScale <= 0.f);
+        UMaterial* Material = Actor->Texture;
+        const FLOAT USize = static_cast<FLOAT>(Material->MaterialUSize());
+        const auto AxisScale = [&](FLOAT Scale3D) { return bIconScale ? Actor->IconScale : Actor->DrawScale * Scale3D; };
+
+        const FVector HalfX = SceneNode->CameraX.SafeNormal() * AxisScale(Actor->DrawScale3D.X) * USize * 0.5f;
+        const FVector HalfY = (-SceneNode->CameraY.SafeNormal()) * AxisScale(Actor->DrawScale3D.Y) * USize * 0.5f;
+
+        const FColor White{ FPlane(1.f, 1.f, 1.f, 1.f) };
+        const FVector Location = Actor->Location;
+
+        UTexture* Texture = Cast<UTexture>(Material);
+        if (Texture)
+        {
+            if (!GSpriteBlend)
+            {
+                GSpriteBlend = static_cast<UFinalBlend*>(UObject::StaticConstructObject(UFinalBlend::StaticClass()));
+                GGlobalTempObjects->AddGlobalObject(reinterpret_cast<UObject**>(&GSpriteBlend));
+            }
+            if (GSpriteBlend->Material != Texture)
+            {
+                GSpriteBlend->MaterialCacheFlags = 0x40000000;
+                GSpriteBlend->Material = Texture;
+            }
+            GSpriteBlend->TwoSided = 1;
+            if (Texture->bMasked || Actor->Style == 2)
+            {
+                GSpriteBlend->FrameBufferBlending = 0;
+                GSpriteBlend->ZWrite = 1;
+                GSpriteBlend->ZTest = 1;
+                GSpriteBlend->AlphaTest = 1;
+                GSpriteBlend->AlphaRef = 0x7f;
+            }
+            else if (Texture->bAlphaTexture)
+            {
+                GSpriteBlend->FrameBufferBlending = 2;
+                GSpriteBlend->ZWrite = 0;
+                GSpriteBlend->ZTest = 1;
+                GSpriteBlend->AlphaTest = 1;
+                GSpriteBlend->AlphaRef = 0;
+            }
+            else
+            {
+                UBOOL bBlend = 1;
+                switch (Actor->Style)
+                {
+                case 3: GSpriteBlend->FrameBufferBlending = 4; break;
+                case 4: GSpriteBlend->FrameBufferBlending = 1; break;
+                case 6: GSpriteBlend->FrameBufferBlending = 6; break;
+                case 7: GSpriteBlend->FrameBufferBlending = 5; break;
+                default: bBlend = 0; break;
+                }
+                if (bBlend)
+                {
+                    GSpriteBlend->ZWrite = 0;
+                    GSpriteBlend->ZTest = 1;
+                    GSpriteBlend->AlphaTest = 0;
+                }
+            }
+            Material = GSpriteBlend;
+        }
+
+        FSpriteVertexStream Stream;
+        Stream.Vertices[0] = { Location - HalfX - HalfY, White, 0.f, 0.f };
+        Stream.Vertices[1] = { Location + HalfX - HalfY, White, 1.f, 0.f };
+        Stream.Vertices[2] = { Location + HalfX + HalfY, White, 1.f, 1.f };
+        Stream.Vertices[3] = { Location - HalfX + HalfY, White, 0.f, 1.f };
+
+        const INT FirstVertex = RI->SetDynamicStream(VS_FixedFunction, &Stream);
+        RI->SetTransform(TT_LocalToWorld, FMatrix::Identity);
+        RI->EnableLighting(0, 1, 0, nullptr, 0, FSphere(FVector(0.f, 0.f, 0.f), 0.f), 0);
+        RI->SetMaterial(Material, nullptr, nullptr, nullptr);
+        RI->SetIndexBuffer(nullptr, 0);
+        RI->DrawPrimitive(PT_TriangleFan, FirstVertex, 2, INDEX_NONE, INDEX_NONE);
+    }
+
+    void RenderEmitterActor(FActorRenderData* Data, FLevelSceneNode* SceneNode, TMemLink<FDynamicLight*>* Lighting, FRenderInterface* RI)
+    {
+        NOT_DECOMPILED(0x000fcc63);
+    }
+
+    void RenderFluidSurfaceActor(FActorRenderData* Data, FLevelSceneNode* SceneNode, TMemLink<FDynamicLight*>* Lighting, FRenderInterface* RI)
+    {
+        NOT_DECOMPILED(0x000a346c);
+    }
+
+    void UpdateFrameFXActor(UFrameFX* FrameFX, AActor* Actor, UViewport* Viewport)
+    {
+        NOT_DECOMPILED(0x00145e73);
+    }
+
+    // 0x000aa7f7. what a hit test reports for an actor.
+    struct HActor
+    {
+        void*   VTable = nullptr;
+        INT     Size = 0;
+        INT     Unknown8 = 0;
+        AActor* Actor;
+    };
+
+    // 0x001409a7. draws an actor by its draw type.
+    void RenderActorToScene(FActorRenderData* Data, FLevelSceneNode* SceneNode, TMemLink<FDynamicLight*>* Lighting, TMemLink<FProjectorRenderInfo*>* Projectors, FRenderInterface* RI)
+    {
+        UViewport* Viewport = SceneNode->Viewport;
+        AActor* Actor = Data->Actor;
+        if (Viewport->bHitTesting)
+        {
+            HActor Hit;
+            Hit.Actor = Actor;
+            Viewport->PushHit(&Hit, sizeof(Hit));
+        }
+
+        if ((Actor->DrawType == 8 || Actor->DrawType == 2) && GCubemapManager)
+            GCubemapManager->SetActor(Actor, 0);
+
+        UBOOL bFogChanged = 0;
+        UBOOL bSavedFog = 0;
+        if (Actor->bDisableFog && RI->IsFogEnabled())
+        {
+            bSavedFog = RI->EnableFog(0);
+            bFogChanged = 1;
+        }
+
+        UFrameFX* FrameFX = Viewport->Actor->FrameFX;
+        if (FrameFX && Actor->AttachmentBone == NAME_None)
+            UpdateFrameFXActor(FrameFX, Actor, Viewport);
+
+        Actor->LastRenderTime = Actor->Level->TimeSeconds;
+
+        if (Actor->DrawType == 8 && Actor->StaticMesh)
+            RenderStaticMeshActor(Data, SceneNode, Lighting, Projectors, RI);
+        else if (Actor->DrawType == 2 && Actor->Mesh)
+        {
+            Actor->Mesh->MeshGetInstance(Actor)->Render(Data, SceneNode, Lighting, Projectors, RI);
+            if (Cast<USkeletalMesh>(Actor->Mesh))
+            {
+                for (INT Pass = 0; Pass < 2; Pass++)
+                {
+                    for (INT i = 0; i < Actor->Attached.Num(); i++)
+                    {
+                        AActor* Attached = Actor->Attached[i];
+                        if (!Attached || Attached->bCriticalAttachment)
+                            continue;
+                        const UBOOL bTranslucent = Attached->Style == 5 || Attached->Style == 8;
+                        if (bTranslucent != Pass || Attached->bDeleteMe)
+                            continue;
+                        const FName SavedBone = Attached->AttachmentBone;
+                        if (SavedBone == NAME_None)
+                            continue;
+                        Attached->AttachmentBone = NAME_None;
+                        const UBOOL bShow = SceneNode->FilterActor(Attached);
+                        Attached->AttachmentBone = SavedBone;
+                        if (!bShow || !SceneNode->FilterAttachment(Attached))
+                            continue;
+                        Attached->ClearRenderData();
+                        RenderActorToScene(GetRenderData(Attached), SceneNode, Lighting, Projectors, RI);
+                    }
+                }
+            }
+        }
+        else if (Actor->DrawType == 3 && Cast<ABrush>(Actor) && Actor->Brush)
+            RenderBrushActor(Data, SceneNode, RI);
+        else if (Actor->DrawType == 1 && Actor->Texture && Viewport->Actor->RendMap != 0x1e)
+            RenderSpriteActor(Actor, SceneNode, RI);
+        else if (Actor->DrawType == 10 && Cast<AEmitter>(Actor))
+            RenderEmitterActor(Data, SceneNode, Lighting, RI);
+        else if (Actor->DrawType == 12 && Cast<AFluidSurfaceInfo>(Actor))
+            RenderFluidSurfaceActor(Data, SceneNode, Lighting, RI);
+
+        if (GCubemapManager)
+            GCubemapManager->SetActor(nullptr, 0);
+        if (FrameFX && Actor->AttachmentBone == NAME_None)
+            UpdateFrameFXActor(FrameFX, nullptr, nullptr);
+
+        APawn* Pawn = Cast<APawn>(Actor);
+        if (Pawn && Pawn->Shadow && Lighting)
+        {
+            // the projector follows the actor's averaged light
+            AShadowProjector* Shadow = static_cast<AShadowProjector*>(Pawn->Shadow);
+            FVector Direction(Data->Unknown0EC[0], Data->Unknown0EC[1], Data->Unknown0EC[2]);
+            FLOAT Distance = 0.f;
+            const FLOAT LengthSquared = Direction | Direction;
+            if (LengthSquared != 0.f)
+            {
+                Distance = appSqrt(LengthSquared);
+                Direction = Direction * (1.f / Distance);
+            }
+            const FLOAT UnitSquared = Direction | Direction;
+            if (UnitSquared != 0.f)
+                Direction = Direction * (1.f / appSqrt(UnitSquared));
+            Shadow->LightDistance = Distance;
+            Shadow->LightDirection = Direction;
+            Shadow->ShadowIntensity = Data->Unknown0EC[6];
+        }
+
+        if (Actor->DrawType == 11 && Actor->AntiPortal && (Viewport->Actor->ShowFlags & 0x800000))
+        {
+            FLineBatcher Lines(RI, 0);
+            const FColor Color = Actor->bSelected ? FColor(0x00, 0x80, 0xff, 0xff) : FColor(0x00, 0x40, 0x80, 0xff);
+            RI->SetTransform(TT_LocalToWorld, Data->LocalToWorld);
+            for (INT f = 0; f < Actor->AntiPortal->Faces.Num(); f++)
+            {
+                const UConvexVolume::FFace& Face = Actor->AntiPortal->Faces[f];
+                const INT Count = Face.Vertices.Num();
+                for (INT v = 0; v < Count; v++)
+                    Lines.DrawLine(Face.Vertices[v], Face.Vertices[(v + 1) % Count], Color);
+            }
+        }
+
+        if (bFogChanged)
+            RI->EnableFog(bSavedFog);
+
+        // 0x00141066 calls the actor's editor draw when SceneNode->FilterAttachment(*(0x0043e9c0 + 0xcc)); nothing writes that global, so it is left out.
+        if (Viewport->bHitTesting)
+            Viewport->PopHit(0);
+
+        if (!Cast<UClient>(Viewport->GetOuter())->LightOpt)
+        {
+            Data->Unknown114 = 1;
+            return;
+        }
+        if ((Actor->DrawType == 8 && Actor->StaticMesh) || (Actor->DrawType == 2 && Actor->Mesh))
+        {
+            Data->Unknown114 = Data->Unknown114 == -1 ? 1 : 0;
+            if (!Actor->bStatic && (Data->Location - Actor->Location).SizeSquared() > 3.f)
+            {
+                Data->Location = Actor->Location;
+                Data->Unknown114 = -1;
+            }
+        }
     }
 
     // 0x0003825e. the actor whose lighting this one borrows.
@@ -1238,7 +2564,7 @@ namespace
         UModel* Model = State->Model;
         AActor* Actor = Data->Actor;
         UBOOL bLitAny = Data->bTranslucent;
-        void* Lighting = nullptr;
+        TMemLink<FDynamicLight*>* Lighting = nullptr;
         TMemLink<FProjectorRenderInfo*>* ActorProjectors = nullptr;
         const FSphere Sphere = Data->BoundingSphere;
 
@@ -1357,7 +2683,7 @@ namespace
                 }
             }
 
-            Lighting = BuildActorLighting(Sphere, Picked, NumPicked);
+            Lighting = BuildActorLighting(SceneNode, Data, Sphere, Picked, NumPicked);
             if (!Lighting)
             {
                 Data->Unknown0EC[0] = NearestDir.X;
@@ -1374,21 +2700,160 @@ namespace
         {
             RI->PushState(0x8000000e);
             RI->SetCullMode(static_cast<ECullMode>(SceneNode->Determinant * Data->Determinant < 0.f ? 1 : 0));
-            RenderActorToScene(Actor, SceneNode, Lighting, ActorProjectors, RI);
+            RenderActorToScene(Data, SceneNode, Lighting, ActorProjectors, RI);
             RI->PopState(0);
         }
     }
 
-    // 0x001740ab
-    void RenderTranslucentBsp(FLevelRenderState* State)
+
+    // 0x0019ab6a. a batch's indices sorted back to front for this frame, vtable 0x003df8f0.
+    class FSortedBatchIndices : public FIndexBuffer
     {
-        NOT_DECOMPILED(0x001740ab);
+    public:
+        FSortedBatchIndices(FStaticMeshBatch* InBatch, INT* InElements, INT InNumElements, const FVector& InViewOrigin)
+            : Batch(InBatch), Elements(InElements), NumElements(InNumElements), ViewOrigin(InViewOrigin), Size(0)
+        {
+            for (INT i = 0; i < NumElements; i++)
+                Size += Batch->Elements[Elements[i]].NumTriangles * 6;
+        }
+
+        INT GetSize() override { return Size; }
+        void GetContents(void* Data) override;
+        INT GetIndexSize() override { return sizeof(_WORD); }
+
+    private:
+        FStaticMeshBatch* Batch;
+        INT* Elements;
+        INT NumElements;
+        FVector ViewOrigin;
+        INT Size;
+    };
+
+    struct FSortedTriangle
+    {
+        INT   Key;
+        INT   Index[3];
+    };
+
+    // 0x0019ba1b
+    int CompareSortedTriangles(const void* A, const void* B)
+    {
+        return static_cast<const FSortedTriangle*>(B)->Key - static_cast<const FSortedTriangle*>(A)->Key;
     }
 
-    // 0x0019abd5
+    // 0x0019b531. far actors keep their order, near ones sort back to front.
+    void FSortedBatchIndices::GetContents(void* Data)
+    {
+        _WORD* Out = static_cast<_WORD*>(Data);
+        for (INT e = 0; e < NumElements; e++)
+        {
+            const FStaticMeshBatchElement& Element = Batch->Elements[Elements[e]];
+            FActorRenderData* RenderData = GetRenderData(Element.Actor);
+            UStaticMesh* Mesh = Element.Actor->StaticMesh;
+            const FStaticMeshSection& Section = Mesh->Sections[Element.iSection];
+            const _WORD* In = &Mesh->IndexBuffer.Indices[Section.FirstIndex];
+            const _WORD Base = static_cast<_WORD>(Element.MinIndex - Section.MinVertexIndex);
+            const UBOOL bFront = RenderData->Determinant >= 0.f;
+            const FVector ToSphere = FVector(RenderData->BoundingSphere.X, RenderData->BoundingSphere.Y, RenderData->BoundingSphere.Z) - ViewOrigin;
+            if ((ToSphere | ToSphere) >= 67108864.f)
+            {
+                for (INT t = 0; t < Section.NumPrimitives; t++, In += 3, Out += 3)
+                {
+                    Out[0] = In[bFront ? 0 : 2] + Base;
+                    Out[1] = In[1] + Base;
+                    Out[2] = In[bFront ? 2 : 0] + Base;
+                }
+                continue;
+            }
+
+            FMemMark Mark(GMem);
+            const FVector LocalView = RenderData->WorldToLocal.TransformFVector(ViewOrigin);
+            auto* Triangles = reinterpret_cast<FSortedTriangle*>(GMem.PushBytes(Section.NumTriangles * sizeof(FSortedTriangle), 16));
+            const auto DistanceKey = [&](INT iVertex)
+            {
+                const FVector Delta = Mesh->VertexStream.Vertices[iVertex].Position - LocalView;
+                return appRound(Delta | Delta);
+            };
+            for (INT t = 0; t < Section.NumTriangles; t++, In += 3)
+            {
+                FSortedTriangle& Triangle = Triangles[t];
+                Triangle.Index[0] = In[0];
+                Triangle.Index[1] = In[1];
+                Triangle.Index[2] = In[2];
+                INT Key = DistanceKey(In[2]);
+                const INT Middle = DistanceKey(In[1]);
+                if (Key <= Middle)
+                    Key = Middle;
+                const INT First = DistanceKey(In[0]);
+                if (Key <= First)
+                    Key = First;
+                Triangle.Key = Key;
+            }
+            qsort(Triangles, Section.NumTriangles, sizeof(FSortedTriangle), CompareSortedTriangles);
+            for (INT t = 0; t < Section.NumTriangles; t++, Out += 3)
+            {
+                const FSortedTriangle& Triangle = Triangles[t];
+                Out[0] = static_cast<_WORD>(Triangle.Index[bFront ? 0 : 2]) + Base;
+                Out[1] = static_cast<_WORD>(Triangle.Index[1]) + Base;
+                Out[2] = static_cast<_WORD>(Triangle.Index[bFront ? 2 : 0]) + Base;
+            }
+            Mark.Pop();
+        }
+    }
+
+    // 0x0019abd5. draws the frame's batches, unsorted ones first.
     void RenderStaticMeshBatches(FLevelRenderState* State, FLevelSceneNode* SceneNode, FRenderInterface* RI)
     {
-        NOT_DECOMPILED(0x0019abd5);
+        FStaticMeshBatchList& List = State->Batches;
+        UViewport* Viewport = SceneNode->Viewport;
+        RI->SetTransform(TT_LocalToWorld, FMatrix::Identity);
+        RI->SetCullMode(CM_CW);
+        const UBOOL bReportUploads = !Viewport->Unknown18C && State->Client->ReportDynamicUploads;
+
+        for (INT i = 0; i < List.NumBatches; i++)
+        {
+            const INT iBatch = List.Batches[i];
+            FStaticMeshBatch& Batch = List.Level->StaticMeshBatches[iBatch];
+            if (Batch.bSorted)
+                continue;
+            RI->EnableLighting(0, ViewportHasDynamicLights(Viewport), 1, nullptr, Viewport->Actor->RendMap == 7, FSphere(FVector(0.f, 0.f, 0.f), 0.f), 0);
+            RI->SetMaterial(Batch.Material, nullptr, nullptr, nullptr);
+            FVertexStream* Stream = &Batch.Vertices;
+            const INT Uploaded = RI->SetVertexStreams(VS_FixedFunction, &Stream, 1);
+            if (Uploaded && bReportUploads)
+                GLog->Logf(TEXT("Uploading Unsorted Batch: Index=[%u] Size=[%u]"), i, Uploaded);
+            RI->SetIndexBuffer(&Batch.Indices, 0);
+            for (INT e = 0; e < List.NumElements[iBatch]; e++)
+            {
+                const FStaticMeshBatchElement& Element = Batch.Elements[List.BatchElements[iBatch][e]];
+                RI->DrawPrimitive(PT_TriangleList, Element.FirstIndex, Element.NumTriangles, Element.MinIndex, Element.MaxIndex);
+            }
+        }
+
+        for (INT i = 0; i < List.NumBatches; i++)
+        {
+            const INT iBatch = List.Batches[i];
+            FStaticMeshBatch& Batch = List.Level->StaticMeshBatches[iBatch];
+            if (!Batch.bSorted)
+                continue;
+            RI->EnableLighting(0, ViewportHasDynamicLights(Viewport), 1, nullptr, Viewport->Actor->RendMap == 7, FSphere(FVector(0.f, 0.f, 0.f), 0.f), 0);
+            RI->SetMaterial(Batch.Material, nullptr, nullptr, nullptr);
+            FVertexStream* Stream = &Batch.Vertices;
+            FSortedBatchIndices Indices(&Batch, List.BatchElements[iBatch], List.NumElements[iBatch], SceneNode->ViewOrigin);
+            const INT Uploaded = RI->SetVertexStreams(VS_FixedFunction, &Stream, 1);
+            if (Uploaded && bReportUploads)
+                GLog->Logf(TEXT("Uploading Sorted Batch: Index=[%u] Size=[%u]"), i, Uploaded);
+            INT FirstIndex = RI->SetDynamicIndexBuffer(&Indices, 0);
+            for (INT e = 0; e < List.NumElements[iBatch]; e++)
+            {
+                const FStaticMeshBatchElement& Element = Batch.Elements[List.BatchElements[iBatch][e]];
+                RI->DrawPrimitive(PT_TriangleList, FirstIndex, Element.NumTriangles, Element.MinIndex, Element.MaxIndex);
+                FirstIndex += Element.NumTriangles * 3;
+            }
+        }
+
+        List.NumBatches = 0;
+        memset(List.BatchElements, 0, List.Level->StaticMeshBatches.Num() * sizeof(INT*));
     }
 
     // what a hit test reports for a bsp surface. 0x10 bytes on the xbox, with a vtable where the first field is.
@@ -1441,10 +2906,273 @@ namespace
     // the solid colour material the lighting view modes draw with
     UShader* GLightingModeShader = nullptr;
 
-    // 0x001a5817
+    // 0x001a48b2. the 2D falloff of a dynamic light on a surface: white in the middle, black at the edge. vtable 0x003dfb58.
+    class FLightAttenuationTexture : public FTexture
+    {
+    public:
+        explicit FLightAttenuationTexture(INT InSize) : Size(InSize) { CacheId = MakeCacheId(RRT_Texture); }
+
+        INT GetWidth() override { return Size; }
+        INT GetHeight() override { return Size; }
+        INT GetFirstMip() override { return 0; }
+        INT GetNumMips() override { return 1; }
+        BYTE GetFormat() override { return 5; }
+        BYTE GetUClamp() override { return 1; }
+        BYTE GetVClamp() override { return 1; }
+        void* GetRawTextureData(INT MipIndex) override { return nullptr; }
+        // 0x001a4916
+        UBOOL GetTextureData(INT MipIndex, void* Dest, INT DestStride, BYTE DestFormat, UBOOL ColoredMips, UBOOL UnloadMip) override
+        {
+            DWORD* Out = static_cast<DWORD*>(Dest);
+            const FLOAT Center = (Size - 1) * 0.5f;
+            const FLOAT Radius = (Size - 2) - Center;
+            for (INT y = 0; y < Size; y++)
+            {
+                const FLOAT DY = (y - Center) * (y - Center);
+                for (INT x = 0; x < Size; x++, Out++)
+                {
+                    const FLOAT DX = x - Center;
+                    const FLOAT Distance = appSqrt(DX * DX + DY);
+                    if (Distance >= Radius)
+                        *Out = 0;
+                    else
+                    {
+                        const FLOAT Value = (1.f - Distance / Radius) * 0.5f;
+                        const FColor Color{ FPlane(Value, Value, Value, Value) };
+                        memcpy(Out, &Color, sizeof(DWORD));
+                    }
+                }
+            }
+            return 1;
+        }
+        void UnloadRawTextureData(INT MipIndex) override {}
+        UTexture* GetUTexture() override { return nullptr; }
+
+    private:
+        INT Size;
+    };
+
+    // 0x001a4a85. the polygons a light touches, with the falloff in texture 1. vtable 0x003dfba8.
+    class FBspLightStream : public FVertexStream
+    {
+    public:
+        FBspLightStream(FBspLightDrawList* InList, FDynamicLight* InLight) : List(InList), Light(InLight)
+        {
+            CacheId = MakeCacheId(RRT_VertexStream);
+            if (Light->Actor->LightCone)
+                NOT_DECOMPILED(0x001a3a2f);
+        }
+
+        INT GetStride() override { return 0x24; }
+        INT GetSize() override { return List->NumTriangles * 0x6c; }
+        // 0x001a4b03
+        INT GetComponents(FVertexComponent* Components) override
+        {
+            Components[0] = { CT_Float3, FVF_Position };
+            Components[1] = { CT_Color, FVF_Diffuse };
+            Components[2] = { CT_Float2, FVF_TexCoord0 };
+            Components[3] = { CT_Float3, FVF_TexCoord1 };
+            return 4;
+        }
+        // 0x001a4b50
+        void GetStreamData(void* Dest) override;
+
+    private:
+        FBspLightDrawList* List;
+        FDynamicLight* Light;
+        FMatrix SpotMatrix{};  // 0x18
+    };
+
+    void FBspLightStream::GetStreamData(void* Dest)
+    {
+        FLOAT* Out = static_cast<FLOAT*>(Dest);
+        UModel* Model = List->Model;
+        const FBspVertex* Vertices = &Model->Sections[List->iSection].VertexStream.Vertices[0];
+        const FLOAT RadiusSquared = Light->Radius * Light->Radius;
+        for (INT n = 0; n < List->NumNodes; n++)
+        {
+            const FBspNode& Node = Model->Nodes[List->Nodes[n]];
+            const FLOAT Distance = Node.Plane | Light->Position;
+            const FLOAT Height = Distance - Node.Plane.W;
+            const FLOAT Extent = appSqrt(RadiusSquared - Height * Height);
+            const FLOAT Fade = appSqrt(1.f - Abs(Height) / Light->Radius);
+            FColor Color{ FPlane(Light->Color.X * Fade, Light->Color.Y * Fade, Light->Color.Z * Fade, Light->Color.W * Fade) };
+            Color.A = 0xff;
+            Color = RenderColor(Color);
+            FVector AxisX, AxisY;
+            FVector(Node.Plane).FindBestAxisVectors(AxisX, AxisY);
+
+            const auto Emit = [&](const FBspVertex& Vertex)
+            {
+                Out[0] = Vertex.Position.X;
+                Out[1] = Vertex.Position.Y;
+                Out[2] = Vertex.Position.Z;
+                memcpy(&Out[3], &Color, sizeof(DWORD));
+                Out[4] = Vertex.U;
+                Out[5] = Vertex.V;
+                if (Light->Actor->LightCone)
+                {
+                    const FVector T = SpotMatrix.TransformFVector(Vertex.Position);
+                    Out[6] = T.X;
+                    Out[7] = T.Y;
+                    Out[8] = T.Z;
+                }
+                else
+                {
+                    const FVector Delta = Vertex.Position - Light->Position;
+                    const FLOAT Scale = Extent * 2.f;
+                    Out[6] = (AxisX | Delta) / Scale + 0.5f;
+                    Out[7] = (AxisY | Delta) / Scale + 0.5f;
+                    Out[8] = 1.f;
+                }
+                Out += 9;
+            };
+            const INT First = Node.iFirstVertex;
+            for (INT t = 0; t < Node.NumVertices - 2; t++)
+            {
+                Emit(Vertices[First]);
+                Emit(Vertices[First + t + 2]);
+                Emit(Vertices[First + t + 1]);
+            }
+        }
+    }
+
+    // 0x004db528, 0x004db524, 0x004db50c: the materials the pass draws with
+    UFinalBlend* GLightPassBlend = nullptr;
+    UProxyBitmapMaterial* GLightPassWhite = nullptr;
+    UCombiner* GLightPassCombiner = nullptr;
+    // 0x004db510: a white texture for the lighting view
+    FSolidColorTexture GLightPassWhiteTexture(FColor(0xff, 0xff, 0xff, 0xff));
+    // 0x004db52c
+    FLightAttenuationTexture GLightAttenuation(0x40);
+
+    // 0x001a5817. adds a dynamic light on top of a section's surfaces.
     void RenderBspLightPass(FBspLightDrawList* List, FLevelSceneNode* SceneNode, FRenderInterface* RI)
     {
-        NOT_DECOMPILED(0x001a5817);
+        if (List->NumTriangles < 1)
+            return;
+        const FBspSection& Section = List->Model->Sections[List->iSection];
+        RI->PushState(0x8000000e);
+        FDynamicLight* Light = List->Light;
+        const BYTE LightEffect = Light->Actor->LightEffect;
+        if (LightEffect == 0 || LightEffect == 13 || LightEffect == 20)
+        {
+            if (!GLightPassBlend)
+            {
+                GLightPassBlend = static_cast<UFinalBlend*>(UObject::StaticConstructObject(UFinalBlend::StaticClass()));
+                GGlobalTempObjects->AddGlobalObject(reinterpret_cast<UObject**>(&GLightPassBlend));
+                GLightPassBlend->ZWrite = 0;
+            }
+            GLightPassBlend->AlphaTest = 0;
+            GLightPassBlend->AlphaRef = 0;
+
+            if (SceneNode->Viewport->Actor->RendMap == 7)
+            {
+                if (!GLightPassWhite)
+                {
+                    GLightPassWhite = static_cast<UProxyBitmapMaterial*>(UObject::StaticConstructObject(UProxyBitmapMaterial::StaticClass()));
+                    GGlobalTempObjects->AddGlobalObject(reinterpret_cast<UObject**>(&GLightPassWhite));
+                    GLightPassWhite->SetTextureInterface(&GLightPassWhiteTexture);
+                }
+                GLightPassBlend->FrameBufferBlending = 4;
+                GLightPassBlend->Material = GLightPassWhite;
+            }
+            else
+            {
+                UMaterial* Material = Section.Material;
+                UShader* Shader = Cast<UShader>(Material);
+                UTexture* Texture = Cast<UTexture>(Material);
+                UFinalBlend* FinalBlend = Cast<UFinalBlend>(Material);
+                UMaterial* Diffuse = Material;
+                UMaterial* Mask = nullptr;
+                if (Shader)
+                {
+                    Diffuse = Shader->Diffuse;
+                    if (Shader->Opacity)
+                    {
+                        GLightPassBlend->FrameBufferBlending = 6;
+                        Mask = Shader->Opacity;
+                    }
+                    else
+                        GLightPassBlend->FrameBufferBlending = 4;
+                    if (Shader->OutputBlending == 1)
+                        GLightPassBlend->FrameBufferBlending = 4;
+                }
+                else if (Texture)
+                {
+                    if (Texture->bAlphaTexture)
+                    {
+                        GLightPassBlend->FrameBufferBlending = 6;
+                        Mask = Texture;
+                    }
+                    else
+                    {
+                        if (Texture->bMasked)
+                        {
+                            GLightPassBlend->AlphaTest = 1;
+                            GLightPassBlend->AlphaRef = 0x7f;
+                            Mask = Texture;
+                        }
+                        GLightPassBlend->FrameBufferBlending = 4;
+                    }
+                }
+                else if (FinalBlend)
+                {
+                    Diffuse = FinalBlend->Material;
+                    if (FinalBlend->FrameBufferBlending == 2)
+                    {
+                        GLightPassBlend->FrameBufferBlending = 6;
+                        Mask = Diffuse;
+                    }
+                    else
+                        GLightPassBlend->FrameBufferBlending = 4;
+                    GLightPassBlend->AlphaTest = FinalBlend->AlphaTest;
+                    GLightPassBlend->AlphaRef = FinalBlend->AlphaRef;
+                }
+                else if (!Material)
+                    Diffuse = static_cast<UMaterial*>(UMaterial::StaticClass()->GetDefaultObject())->DefaultMaterial;
+
+                GLightPassBlend->MaterialCacheFlags = 0;
+                if (GLightPassBlend->Material != Diffuse)
+                {
+                    GLightPassBlend->MaterialCacheFlags = 0x40000000;
+                    GLightPassBlend->Material = Diffuse;
+                }
+                if (Mask && Mask != Diffuse)
+                {
+                    if (!GLightPassCombiner)
+                    {
+                        GLightPassCombiner = static_cast<UCombiner*>(UObject::StaticConstructObject(UCombiner::StaticClass()));
+                        GGlobalTempObjects->AddGlobalObject(reinterpret_cast<UObject**>(&GLightPassCombiner));
+                    }
+                    if (GLightPassCombiner->Material1 != Diffuse)
+                    {
+                        GLightPassBlend->MaterialCacheFlags = 0x40000000;
+                        GLightPassCombiner->Material1 = Diffuse;
+                    }
+                    if (GLightPassCombiner->Mask != Mask)
+                    {
+                        GLightPassBlend->MaterialCacheFlags = 0x40000000;
+                        GLightPassCombiner->Mask = Mask;
+                    }
+                    GLightPassCombiner->CombineOperation = 0;
+                    GLightPassCombiner->AlphaOperation = 0;
+                    GLightPassBlend->Material = GLightPassCombiner;
+                }
+            }
+
+            FBspLightStream Stream(List, Light);
+            if (!Light->Actor->LightCone)
+                RI->EnableLighting(0, 1, 1, &GLightAttenuation, 0, FSphere(FVector(0.f, 0.f, 0.f), 0.f), 0);
+            else
+                NOT_DECOMPILED(0x00136196);
+            GLightPassBlend->MaterialCacheFlags |= 0x20000000;
+            RI->SetMaterial(GLightPassBlend, nullptr, nullptr, nullptr);
+            const INT FirstVertex = RI->SetDynamicStream(VS_FixedFunction, &Stream);
+            RI->SetIndexBuffer(nullptr, 0);
+            RI->DrawPrimitive(PT_TriangleList, FirstVertex, List->NumTriangles, INDEX_NONE, INDEX_NONE);
+        }
+        RI->PopState(0);
     }
 
     // a hue for the debug colour views: the 8 bit id, three ways
@@ -1611,10 +3339,134 @@ namespace
         RI->PopState(0);
     }
 
-    // 0x0019ba28
-    void RenderProjectedShadow(void* Shadow, FLevelSceneNode* SceneNode, FRenderInterface* RI)
+    // 0x0019a824. the vertices of a projector batch.
+    class FProjectorBatchVertices : public FVertexStream
     {
-        NOT_DECOMPILED(0x0019ba28);
+    public:
+        FProjectorBatchVertices(FProjectorBatch* InBatch, INT InSize)
+            : Batch(InBatch), Size(InSize), Stride(InBatch->BaseMaterial ? 0x24 : 0x1c) {}
+
+        INT GetStride() override { return Stride; }
+        INT GetSize() override { return Size; }
+        // 0x0019a85e
+        INT GetComponents(FVertexComponent* Components) override
+        {
+            Components[0] = { CT_Float3, FVF_Position };
+            Components[1] = { CT_Color, FVF_Diffuse };
+            Components[2] = { CT_Float3, FVF_TexCoord0 };
+            if (!Batch->BaseMaterial)
+                return 3;
+            Components[3] = { CT_Float2, FVF_TexCoord1 };
+            return 4;
+        }
+        // 0x0019a893
+        void GetStreamData(void* Dest) override
+        {
+            BYTE* Out = static_cast<BYTE*>(Dest);
+            FProjectorPrimitiveChunk* Chunk = Batch->First;
+            INT Slot = 0;
+            for (INT i = 0; i < Batch->NumPrimitives; i++)
+            {
+                FProjectorPrimitive* Primitive = Chunk->Items[Slot];
+                Primitive->GetVertices(Out);
+                Out += Primitive->NumVertices * Stride;
+                if (++Slot >= FProjectorPrimitiveChunk::MaxItems)
+                {
+                    Chunk = Chunk->Next;
+                    Slot = 0;
+                }
+            }
+        }
+
+    private:
+        FProjectorBatch* Batch;
+        INT Size;
+        INT Stride;
+    };
+
+    // 0x0019af66. the indices of a projector batch.
+    class FProjectorBatchIndices : public FIndexBuffer
+    {
+    public:
+        FProjectorBatchIndices(FProjectorBatch* InBatch, INT InSize) : Batch(InBatch), Size(InSize) {}
+
+        INT GetSize() override { return Size; }
+        // 0x0019af92
+        void GetContents(void* Data) override
+        {
+            _WORD* Out = static_cast<_WORD*>(Data);
+            FProjectorPrimitiveChunk* Chunk = Batch->First;
+            INT Slot = 0;
+            _WORD BaseVertex = 0;
+            for (INT i = 0; i < Batch->NumPrimitives; i++)
+            {
+                FProjectorPrimitive* Primitive = Chunk->Items[Slot];
+                Primitive->GetIndices(Out, BaseVertex);
+                Out += Primitive->NumIndices;
+                BaseVertex = static_cast<_WORD>(BaseVertex + Primitive->NumVertices);
+                if (++Slot >= FProjectorPrimitiveChunk::MaxItems)
+                {
+                    Chunk = Chunk->Next;
+                    Slot = 0;
+                }
+            }
+        }
+        INT GetIndexSize() override { return sizeof(_WORD); }
+
+    private:
+        FProjectorBatch* Batch;
+        INT Size;
+    };
+
+    // 0x004db4dc: the material a batch draws with
+    UProjectorMaterial* GProjectorBatchMaterial = nullptr;
+
+    // 0x0019ba28
+    void RenderProjectorBatch(FProjectorBatch* Batch, FLevelSceneNode* SceneNode, FRenderInterface* RI)
+    {
+        if (!GProjectorBatchMaterial)
+        {
+            GProjectorBatchMaterial = static_cast<UProjectorMaterial*>(UObject::StaticConstructObject(UProjectorMaterial::StaticClass()));
+            GGlobalTempObjects->AddGlobalObject(reinterpret_cast<UObject**>(&GProjectorBatchMaterial));
+            GProjectorBatchMaterial->bStaticProjector = 1;
+        }
+        UProjectorMaterial* Material = GProjectorBatchMaterial;
+        if (Material->Projected != Batch->Material)
+        {
+            Material->MaterialCacheFlags = 0x40000000;
+            Material->Projected = Batch->Material;
+        }
+        if (Material->BaseMaterial != Batch->BaseMaterial)
+        {
+            Material->MaterialCacheFlags = 0x40000000;
+            Material->BaseMaterial = Batch->BaseMaterial;
+        }
+        if (Material->BaseMaterialBlending != Batch->MaterialBlending)
+        {
+            Material->MaterialCacheFlags = 0x40000000;
+            Material->BaseMaterialBlending = static_cast<BYTE>(Batch->MaterialBlending);
+        }
+        if (Material->FrameBufferBlending != Batch->FrameBufferBlending)
+        {
+            Material->MaterialCacheFlags = 0x40000000;
+            Material->FrameBufferBlending = static_cast<BYTE>(Batch->FrameBufferBlending);
+        }
+        UShadowBitmapMaterial* Shadow = Cast<UShadowBitmapMaterial>(Batch->Material);
+        if (Shadow && Shadow->Dirty)
+            Material->MaterialCacheFlags = 0x40000000;
+        Material->bStaticProjector = 1;
+        Material->bTwoSided = Batch->bTwoSided ? 1 : 0;
+
+        RI->PushState(0x8000000e);
+        RI->EnableLighting(0, 1, 0, nullptr, 0, FSphere(FVector(0.f, 0.f, 0.f), 0.f), 0);
+        RI->SetMaterial(Material, nullptr, nullptr, nullptr);
+        RI->SetZBias(1);
+        FProjectorBatchVertices Vertices(Batch, Batch->VertexBytes);
+        FProjectorBatchIndices Indices(Batch, Batch->IndexBytes);
+        const INT BaseVertex = RI->SetDynamicStream(VS_FixedFunction, &Vertices);
+        const INT FirstIndex = RI->SetDynamicIndexBuffer(&Indices, BaseVertex);
+        RI->DrawPrimitive(PT_TriangleList, FirstIndex, static_cast<DWORD>(Batch->IndexBytes) / 6, 0, Batch->VertexBytes / Batch->Stride - 1);
+        RI->PopState(0);
     }
 
     // starts or ends the actor's occlusion query around its draw
@@ -1626,9 +3478,6 @@ namespace
         if (MaskVisible(Data->QueryMask, FindSlot(Data->Viewports, Viewport)))
             Viewport->RI->BeginOcclusionQuery();
     }
-
-    // 0x004aacac: wraps at 0x1000, which marks a query that was never issued
-    DWORD GNextQueryIndex = 0;
 
     void EndActorQuery(FLevelSceneNode* SceneNode, FActorRenderData* Data)
     {
@@ -1654,7 +3503,11 @@ namespace
     // 0x001a50b3 and 0x001a5ec9 with a one node list
     void RenderTranslucentNode(FLevelRenderState* State, FTranslucentDraw* Draw, FLevelSceneNode* SceneNode, FRenderInterface* RI)
     {
-        NOT_DECOMPILED(0x001a50b3);
+        FBspSectionDrawList List(State->Model);
+        List.iSection = State->Model->Nodes[Draw->iNode].iSection;
+        List.Nodes = &Draw->iNode;
+        List.AddLitNode(Draw->iNode, Draw->Lights, Draw->NumLights, Draw->Projectors, Draw->NumProjectors, SceneNode);
+        RenderBspDrawList(&List, SceneNode, RI);
     }
 
     void RenderActorWithQuery(FLevelRenderState* State, FActorRenderData* Data)
@@ -1697,8 +3550,6 @@ namespace
 {
     // 0x0049f180: the target frame effects draw into
     FAuxRenderTarget* GFrameFXTarget = nullptr;
-    // 0x004aac60: the shadows to draw at the end of the current pass
-    TMemLink<void*>* GProjectedShadows = nullptr;
     // 0x004ab2b4 and 0x004ab3c4, cleared by each top level view
     INT GUnknown4AB2B4[64];
     INT GUnknown4AB3C4 = 0;
@@ -1731,9 +3582,9 @@ namespace
         State->DistortionActors = nullptr;
         State->Unknown36C = 0;
         State->Batches.Level = Level;
-        State->Batches.Batches = reinterpret_cast<INT*>(GMem.PushBytes(Level->Unknown10F0.Num() * sizeof(INT), 16));
-        State->Batches.BatchElements = PushZeroed<INT*>(Level->Unknown10F0.Num());
-        State->Batches.NumElements = reinterpret_cast<INT*>(GMem.PushBytes(Level->Unknown10F0.Num() * sizeof(INT), 16));
+        State->Batches.Batches = reinterpret_cast<INT*>(GMem.PushBytes(Level->StaticMeshBatches.Num() * sizeof(INT), 16));
+        State->Batches.BatchElements = PushZeroed<INT*>(Level->StaticMeshBatches.Num());
+        State->Batches.NumElements = reinterpret_cast<INT*>(GMem.PushBytes(Level->StaticMeshBatches.Num() * sizeof(INT), 16));
         State->Batches.NumBatches = 0;
         State->SectionDrawLists = PushZeroed<FBspSectionDrawList*>(Model->Sections.Num());
         State->DrawSections = nullptr;
@@ -1742,25 +3593,878 @@ namespace
         State->ChildNodes = nullptr;
     }
 
+    // 0x00065da9. the quads of a sector a projector falls on. 0x38 bytes on the xbox, vtable 0x003cff18.
+    class FTerrainProjectorIndices : public FIndexBuffer
+    {
+    public:
+        FTerrainProjectorIndices(UTerrainSector* InSector, FProjectorRenderInfo* InInfo, INT InMinX, INT InMinY, INT InMaxX, INT InMaxY, FTerrainProjectorIndices* InNext)
+            : Sector(InSector), Info(InInfo), Next(InNext), MinX(InMinX), MinY(InMinY), MaxX(InMaxX), MaxY(InMaxY) {}
+
+        // 0x00065dfe
+        INT GetSize() override { return (MaxY - MinY + 1) * (MaxX - MinX + 1) * 0xc; }
+        // 0x00065e16
+        void GetContents(void* Data) override;
+        INT GetIndexSize() override { return sizeof(_WORD); }
+
+        UTerrainSector* Sector;
+        FProjectorRenderInfo* Info;
+        FTerrainProjectorIndices* Next;
+        INT MinX, MinY, MaxX, MaxY;
+        INT NumTriangles = 0;     // 0x2c
+        INT MinIndex = 0xffff;    // 0x30
+        INT MaxIndex = 0;         // 0x34
+    };
+
+    void FTerrainProjectorIndices::GetContents(void* Data)
+    {
+        _WORD* Out = static_cast<_WORD*>(Data);
+        ATerrainInfo* Terrain = Sector->Info;
+        const auto Outcode = [&](const FVector& P)
+        {
+            DWORD Code = 0;
+            for (INT i = 0; i < 6; i++)
+                if (PlaneDot(Info->FrustumPlanes[i], P) <= 0.f)
+                    Code |= 1 << i;
+            return Code;
+        };
+        const auto AddTriangle = [&](INT A, INT B, INT C, INT Low, INT High)
+        {
+            *Out++ = static_cast<_WORD>(A);
+            *Out++ = static_cast<_WORD>(B);
+            *Out++ = static_cast<_WORD>(C);
+            NumTriangles++;
+            if (Low < MinIndex)
+                MinIndex = Low;
+            if (High > MaxIndex)
+                MaxIndex = High;
+        };
+
+        for (INT y = MinY; y <= MaxY; y++)
+        {
+            for (INT x = MinX; x <= MaxX; x++)
+            {
+                const INT Stride = Sector->Unknown58 + 1;
+                const INT V0 = Stride * y + Sector->Unknown84 + x;
+                const INT V1 = V0 + 1;
+                const INT V2 = (y + 1) * Stride + Sector->Unknown84 + 1 + x;
+                const INT V3 = V2 - 1;
+                const INT GX = x + Sector->Unknown60;
+                const INT GY = y + Sector->Unknown64;
+                const DWORD C0 = Outcode(Terrain->GetVertexFromStreamData(GX, GY)->Position);
+                const DWORD C1 = Outcode(Terrain->GetVertexFromStreamData(GX + 1, GY)->Position);
+                const DWORD C2 = Outcode(Terrain->GetVertexFromStreamData(GX + 1, GY + 1)->Position);
+                const DWORD C3 = Outcode(Terrain->GetVertexFromStreamData(GX, GY + 1)->Position);
+                if (!Terrain->GetEdgeTurnBitmap(GX, GY))
+                {
+                    if (!(C0 & C3 & C2))
+                        AddTriangle(V0, V3, V2, V0, V2);
+                    if (!(C0 & C2 & C1))
+                        AddTriangle(V0, V2, V1, V0, V2);
+                }
+                else
+                {
+                    if (!(C0 & C3 & C1))
+                        AddTriangle(V0, V3, V1, V0, V3);
+                    if (!(C3 & C2 & C1))
+                        AddTriangle(V3, V2, V1, V1, V2);
+                }
+            }
+        }
+    }
+
+    // one sector's pass, sorted to share state. 0x24 bytes on the xbox.
+    struct FTerrainPass
+    {
+        INT PassKey;                   // 0x00
+        INT NumLayers;                 // 0x04
+        FTerrainSectorUnknown28* Pass; // 0x08
+        FTerrainVertexStream* Stream;  // 0x0c
+        FLOAT Distance;                // 0x10
+        FDynamicLight* Lights[4];      // 0x14
+    };
+
+    // 0x00069219. the triangles of several sector passes drawn at once, vtable 0x003d0030.
+    class FTerrainPassIndices : public FIndexBuffer
+    {
+    public:
+        explicit FTerrainPassIndices(INT MaxPasses)
+        {
+            CacheId = MakeCacheId(RRT_IndexBuffer);
+            Passes = reinterpret_cast<FTerrainPass**>(GSceneMem.PushBytes(MaxPasses * sizeof(FTerrainPass*), 16));
+        }
+
+        // 0x00065d1f
+        void Reset()
+        {
+            CacheId = MakeCacheId(RRT_IndexBuffer);
+            NumPasses = 0;
+            MinIndex = 0x7fffffff;
+            MaxIndex = 0;
+            NumTriangles = 0;
+        }
+        // 0x00065d69
+        void AddPass(FTerrainPass* Pass)
+        {
+            Passes[NumPasses++] = Pass;
+            if (Pass->Pass->Unknown18 < MinIndex)
+                MinIndex = Pass->Pass->Unknown18;
+            if (Pass->Pass->Unknown1C > MaxIndex)
+                MaxIndex = Pass->Pass->Unknown1C;
+            NumTriangles += Pass->Pass->Unknown10;
+        }
+
+        // 0x0006924e
+        INT GetSize() override
+        {
+            INT Total = 0;
+            for (INT i = 0; i < NumPasses; i++)
+                Total += Passes[i]->Pass->Unknown8.Num();
+            return Total * sizeof(_WORD);
+        }
+        // 0x00069276
+        void GetContents(void* Data) override
+        {
+            BYTE* Out = static_cast<BYTE*>(Data);
+            for (INT i = 0; i < NumPasses; i++)
+            {
+                const TArray<_WORD>& Indices = Passes[i]->Pass->Unknown8;
+                memcpy(Out, Indices.GetData(), Indices.Num() * sizeof(_WORD));
+                Out += Indices.Num() * sizeof(_WORD);
+            }
+        }
+        INT GetIndexSize() override { return sizeof(_WORD); }
+
+        FTerrainPass** Passes;
+        INT NumPasses = 0;          // 0x14
+        INT MinIndex = 0x7fffffff;  // 0x18
+        INT MaxIndex = 0;           // 0x1c
+        INT NumTriangles = 0;       // 0x20
+    };
+
+    // 0x00061c6a
+    INT CompareTerrainPasses(const FTerrainPass& A, const FTerrainPass& B)
+    {
+        if (A.Stream < B.Stream)
+            return 1;
+        if (B.Stream < A.Stream)
+            return -1;
+        if (B.PassKey != A.PassKey)
+            return B.PassKey - A.PassKey;
+        if (B.NumLayers != A.NumLayers)
+            return A.NumLayers - B.NumLayers;
+        if (A.Pass->Unknown4 < B.Pass->Unknown4)
+            return 1;
+        if (B.Pass->Unknown4 < A.Pass->Unknown4)
+            return -1;
+        return static_cast<INT>(B.Distance - A.Distance);
+    }
+
+    // what a hit test reports for terrain. vtable 0x003cfee8.
+    struct HTerrain
+    {
+        void* VTable = nullptr;
+        INT   Size = 0;
+        INT   Unknown8 = 0;
+        ATerrainInfo* Terrain;
+    };
+
+    // 0x00461668, 0x00461664, 0x00461660
+    UConstantColor* GTerrainWireColor = nullptr;
+    UShader* GTerrainWireShader = nullptr;
+    UTerrainMaterial* GTerrainMaterial = nullptr;
+
     // 0x0006ce7d
     void RenderTerrain(ATerrainInfo* Terrain, FLevelSceneNode* SceneNode, FRenderInterface* RI, FZoneVisibility* Visibility,
         FDynamicLight** Lights, INT NumLights, FProjectorRenderInfo** Projectors, INT NumProjectors)
     {
-        NOT_DECOMPILED(0x0006ce7d);
+        // 0x0006ce56
+        if (Terrain->JustLoaded)
+        {
+            Terrain->Update(0.f);
+            Terrain->JustLoaded = 0;
+        }
+        UViewport* Viewport = SceneNode->Viewport;
+        RI->PushState(0x8000000e);
+        RI->SetTransform(TT_LocalToWorld, FMatrix::Identity);
+        if (Viewport->bHitTesting)
+        {
+            HTerrain Hit;
+            Hit.Terrain = Terrain;
+            Viewport->PushHit(&Hit, sizeof(Hit));
+        }
+
+        const auto IsVisible = [&](UTerrainSector* Sector) { return !Visibility || Visibility->BoxVisible(Sector->BoundingBox); };
+        const auto DrawSolid = [&](UMaterial* Material)
+        {
+            for (INT i = 0; i < Terrain->Sectors.Num(); i++)
+            {
+                UTerrainSector* Sector = Terrain->Sectors[i];
+                if (!IsVisible(Sector) || !Sector->UnknownA0)
+                    continue;
+                FVertexStream* Stream = &Terrain->VertexStreams[Sector->Unknown80];
+                RI->SetVertexStreams(VS_FixedFunction, &Stream, 1);
+                RI->EnableLighting(0, 0, 0, nullptr, 0, FSphere(FVector(0.f, 0.f, 0.f), 0.f), 0);
+                RI->SetMaterial(Material, nullptr, nullptr, nullptr);
+                RI->SetIndexBuffer(&Sector->Unknown88, 0);
+                RI->DrawPrimitive(PT_TriangleList, 0, Sector->UnknownA0, Sector->UnknownA8, Sector->UnknownAC);
+            }
+        };
+
+        if (Viewport->Actor->RendMap == 1)
+        {
+            if (!GTerrainWireColor)
+            {
+                GTerrainWireColor = static_cast<UConstantColor*>(UObject::StaticConstructObject(UConstantColor::StaticClass()));
+                GGlobalTempObjects->AddGlobalObject(reinterpret_cast<UObject**>(&GTerrainWireColor));
+            }
+            if (!GTerrainWireShader)
+            {
+                GTerrainWireShader = static_cast<UShader*>(UObject::StaticConstructObject(UShader::StaticClass()));
+                GGlobalTempObjects->AddGlobalObject(reinterpret_cast<UObject**>(&GTerrainWireShader));
+                GTerrainWireShader->Diffuse = GTerrainWireColor;
+                GTerrainWireShader->Wireframe = 1;
+            }
+            GTerrainWireColor->Color = GEngine->C_TerrainWire;
+            DrawSolid(GTerrainWireShader);
+        }
+        else if (Terrain->CollapsedLayers && Viewport->RenDev->Unknown68)
+            DrawSolid(Terrain->CollapsedLayers);
+        else
+        {
+            FMemMark Mark(GSceneMem);
+            INT* VisibleSectors = reinterpret_cast<INT*>(GSceneMem.PushBytes(Terrain->Sectors.Num() * sizeof(INT), 16));
+            INT NumVisible = 0;
+            INT NumPasses = 0;
+            for (INT i = 0; i < Terrain->Sectors.Num(); i++)
+            {
+                UTerrainSector* Sector = Terrain->Sectors[i];
+                if (IsVisible(Sector))
+                {
+                    VisibleSectors[NumVisible++] = i;
+                    NumPasses += Sector->Unknown28.Num();
+                }
+            }
+
+            auto** SectorProjectors = reinterpret_cast<FTerrainProjectorIndices**>(GSceneMem.PushBytes(Terrain->Sectors.Num() * sizeof(void*), 16));
+            memset(SectorProjectors, 0, Terrain->Sectors.Num() * sizeof(void*));
+
+            const FCoords ToHeightmap(Terrain->ToHeightmap[0], Terrain->ToHeightmap[1], Terrain->ToHeightmap[2], Terrain->ToHeightmap[3]);
+            const INT SectorSize = Terrain->TerrainSectorSize;
+            for (INT p = 0; p < NumProjectors; p++)
+            {
+                FProjectorRenderInfo* Info = Projectors[p];
+                if (!Info->Projector->bProjectTerrain)
+                    continue;
+                const FBox Box = Info->Projector->Box.TransformBy(ToHeightmap);
+                const INT MinX = appRound(Box.Min.X);
+                const INT MaxX = appRound(Box.Max.X);
+                const INT MinY = appRound(Box.Min.Y);
+                const INT MaxY = appRound(Box.Max.Y);
+                const auto Clamp = [](INT V, INT High) { return V < 0 ? 0 : (V >= High ? High : V); };
+                for (INT sy = MinY / SectorSize; sy <= MaxY / SectorSize; sy++)
+                {
+                    if (sy < 0 || sy >= Terrain->SectorsY)
+                        continue;
+                    for (INT sx = MinX / SectorSize; sx <= MaxX / SectorSize; sx++)
+                    {
+                        if (sx < 0 || sx >= Terrain->SectorsX)
+                            continue;
+                        const INT iSector = Terrain->SectorsX * sy + sx;
+                        UTerrainSector* Sector = Terrain->Sectors[iSector];
+                        // 0x00061bb8
+                        const FBox& A = Info->Projector->Box;
+                        const FBox& B = Sector->BoundingBox;
+                        if (B.Max.X < A.Min.X || A.Max.X < B.Min.X || B.Max.Y < A.Min.Y || A.Max.Y < B.Min.Y || B.Max.Z < A.Min.Z || A.Max.Z < B.Min.Z)
+                            continue;
+                        const INT LastX = Sector->Unknown58 - 1;
+                        const INT LastY = Sector->Unknown5C - 1;
+                        const INT OffsetX = SectorSize * sx;
+                        const INT OffsetY = SectorSize * sy;
+                        SectorProjectors[iSector] = new (GSceneMem.PushBytes(sizeof(FTerrainProjectorIndices), 16)) FTerrainProjectorIndices(Sector, Info,
+                            Clamp(MinX - OffsetX, LastX), Clamp(MinY - OffsetY, LastY), Clamp(MaxX - OffsetX, LastX), Clamp(MaxY - OffsetY, LastY), SectorProjectors[iSector]);
+                    }
+                }
+            }
+
+            auto* Passes = reinterpret_cast<FTerrainPass*>(GSceneMem.PushBytes(NumPasses * sizeof(FTerrainPass), 16));
+            INT NumOut = 0;
+            for (INT v = 0; v < NumVisible; v++)
+            {
+                UTerrainSector* Sector = Terrain->Sectors[VisibleSectors[v]];
+                const FVector ToView = Sector->Location - SceneNode->ViewOrigin;
+                const FLOAT Distance = appSqrt(ToView | ToView);
+
+                FDynamicLight* Touching[8] = {};
+                INT NumTouching = 0;
+                for (INT l = 0; l < NumLights; l++)
+                {
+                    FDynamicLight* Light = Lights[l];
+                    if (!Light->Dynamic && !Light->Changed)
+                        continue;
+                    const FBox Reach = Sector->BoundingBox.ExpandBy(Light->Radius);
+                    if (Reach.Min.X <= Light->Position.X && Light->Position.X <= Reach.Max.X
+                        && Reach.Min.Y <= Light->Position.Y && Light->Position.Y <= Reach.Max.Y
+                        && Reach.Min.Z <= Light->Position.Z && Light->Position.Z <= Reach.Max.Z)
+                    {
+                        Touching[NumTouching++] = Light;
+                        if (NumTouching >= 8)
+                            break;
+                    }
+                }
+
+                for (INT i = 0; i < Sector->Unknown28.Num(); i++)
+                {
+                    FTerrainSectorUnknown28& SectorPass = Sector->Unknown28[i];
+                    FTerrainRenderCombination& Combination = Terrain->RenderCombinations[SectorPass.Unknown4];
+                    FTerrainPass& Pass = Passes[NumOut++];
+                    Pass.PassKey = (i == 0 || Combination.Unknown8 == 2) ? i : 1;
+                    Pass.NumLayers = Combination.Unknown0.Num();
+                    Pass.Pass = &SectorPass;
+                    Pass.Stream = &Terrain->VertexStreams[Sector->Unknown80];
+                    Pass.Distance = Distance;
+                    for (INT l = 0; l < 4; l++)
+                        Pass.Lights[l] = Touching[l];
+                }
+            }
+
+            // 0x00066a40
+            Sort(Passes, NumOut, [](const FTerrainPass& Item, const FTerrainPass& Best) { return CompareTerrainPasses(Best, Item); });
+
+            FTerrainPassIndices Indices(NumOut);
+            for (INT p = 0; p < NumOut; p++)
+            {
+                Indices.Reset();
+                Indices.AddPass(&Passes[p]);
+                if (GEngine->GRenDev->GetRenderCaps()->HardwareTL)
+                {
+                    INT Next = p + 1;
+                    for (; Next < NumOut; Next++)
+                    {
+                        const FTerrainPass& A = Passes[Next - 1];
+                        const FTerrainPass& B = Passes[Next];
+                        // 0x00061c43
+                        if (A.PassKey != B.PassKey || A.Stream != B.Stream || A.Pass->Unknown4 != B.Pass->Unknown4 || memcmp(A.Lights, B.Lights, sizeof(A.Lights)))
+                            break;
+                        Indices.AddPass(&Passes[Next]);
+                        p = Next;
+                    }
+                }
+
+                FTerrainPass& Pass = Passes[p];
+                FTerrainRenderCombination& Combination = Terrain->RenderCombinations[Pass.Pass->Unknown4];
+                FVertexStream* Stream = Pass.Stream;
+                RI->SetVertexStreams(VS_FixedFunction, &Stream, 1);
+                const INT FirstIndex = RI->SetDynamicIndexBuffer(&Indices, 0);
+
+                if (!GTerrainMaterial)
+                {
+                    GTerrainMaterial = static_cast<UTerrainMaterial*>(UObject::StaticConstructObject(UTerrainMaterial::StaticClass()));
+                    GGlobalTempObjects->AddGlobalObject(reinterpret_cast<UObject**>(&GTerrainMaterial));
+                }
+                GTerrainMaterial->UseFallback = 0;
+                GTerrainMaterial->FirstPass = Pass.PassKey == 0;
+                GTerrainMaterial->RenderMethod = Combination.Unknown8;
+                GTerrainMaterial->Layers.Set(Combination.Unknown0.Num());
+                for (INT l = 0; l < Combination.Unknown0.Num(); l++)
+                {
+                    const FTerrainLayer& Layer = Terrain->Layers[Combination.Unknown0[l]];
+                    FTerrainMaterialLayer& Out = GTerrainMaterial->Layers[l];
+                    Out.Texture = Layer.Texture;
+                    if (Combination.Unknown8 == 0)
+                        Out.AlphaWeight = Layer.LayerWeightMap;
+                    else if (Combination.Unknown8 == 1)
+                        Out.AlphaWeight = l == 0 ? static_cast<UBitmapMaterial*>(Combination.UnknownC) : nullptr;
+                    else if (Combination.Unknown8 == 2)
+                        Out.AlphaWeight = Layer.AlphaMap;
+                    Out.TextureMatrix = Layer.TerrainMatrix;
+                }
+
+                const FVector ViewLocation = SceneNode->ViewActor ? SceneNode->ViewActor->Location : FVector(0.f, 0.f, 0.f);
+                if (Viewport->Actor->RendMap == 6)
+                    RI->EnableLighting(0, 0, 0, nullptr, 0, FSphere(FVector(0.f, 0.f, 0.f), 0.f), 0);
+                else
+                    RI->EnableLighting(1, 1, 1, nullptr, 0, FSphere(ViewLocation, Terrain->TerrainScale.Size()), 0);
+                RI->SetMaterial(GTerrainMaterial, nullptr, nullptr, nullptr);
+                for (INT l = 0; l < 4; l++)
+                    RI->SetLight(l, Pass.Lights[l], 1.f);
+                RI->DrawPrimitive(PT_TriangleList, FirstIndex, Indices.NumTriangles, Indices.MinIndex, Indices.MaxIndex);
+            }
+
+            if (Viewport->Actor->ShowFlags & 0x20000000)
+            {
+                for (INT v = 0; v < NumVisible; v++)
+                {
+                    UTerrainSector* Sector = Terrain->Sectors[VisibleSectors[v]];
+                    if (Sector->Projectors.Num())
+                    {
+                        RI->PushState(0x8000000e);
+                        for (INT i = 0; i < Sector->Projectors.Num(); i++)
+                        {
+                            const FLOAT TimeSeconds = Terrain->Level->TimeSeconds;
+                            FStaticMeshProjectorRenderInfo* Entry = Sector->Projectors[i];
+                            FProjectorRenderInfo* Info = Entry->RenderInfo;
+                            UClient* Client = UTexture::__Client;
+                            const UBOOL bDisabled = !Client->Decals || !Client->Projectors || !Client->Engine->GRenDev->Unknown4C;
+                            if (Info->Expires != 0.0 && (bDisabled || Info->Expires <= TimeSeconds
+                                || (Info->Unknown8 != 0.0 && TimeSeconds - Info->Unknown8 > 1.0)))
+                            {
+                                if (--Info->ReferenceCount == 0)
+                                    delete Info;
+                                delete Entry;
+                                Sector->Projectors.Remove(i);
+                                i--;
+                                continue;
+                            }
+                            Info->Unknown8 = TimeSeconds;
+                            FProjectorBatch* Batch = FindProjectorBatch(static_cast<UMaterial*>(Entry->BaseMaterial), static_cast<UMaterial*>(Info->Material),
+                                Info->MaterialBlending, Info->FrameBufferBlending, Entry->bTwoSided);
+                            Batch->AddPrimitive(new (GMem.PushBytes(sizeof(FStaticProjectorPrimitive), 16)) FStaticProjectorPrimitive(Entry));
+                        }
+                        RI->PopState(0);
+                    }
+                    FTerrainProjectorIndices* Dynamic = SectorProjectors[VisibleSectors[v]];
+                    if (Dynamic)
+                    {
+                        RI->PushState(0x8000000e);
+                        for (; Dynamic; Dynamic = Dynamic->Next)
+                        {
+                            RI->EnableLighting(0, 0, 0, nullptr, 0, FSphere(FVector(0.f, 0.f, 0.f), 0.f), 0);
+                            RI->SetMaterial(Dynamic->Info->GetMaterial(nullptr), nullptr, nullptr, nullptr);
+                            FVertexStream* Stream = &Terrain->VertexStreams[Sector->Unknown80];
+                            RI->SetVertexStreams(VS_FixedFunction, &Stream, 1);
+                            const INT FirstIndex = RI->SetDynamicIndexBuffer(Dynamic, 0);
+                            if (Dynamic->NumTriangles)
+                                RI->DrawPrimitive(PT_TriangleList, FirstIndex, Dynamic->NumTriangles, Dynamic->MinIndex, Dynamic->MaxIndex);
+                        }
+                        RI->PopState(0);
+                    }
+                }
+            }
+            Mark.Pop();
+        }
+
+        if (Viewport->bHitTesting)
+            Viewport->PopHit(0);
+        RI->PopState(0);
+        RI->SetTransform(TT_LocalToWorld, FMatrix::Identity);
     }
 
-    // 0x0006dfc3
+    // 0x00431128 and 0x0043112c held the sort signs on the xbox; here they are captured by the sort calls
+    // 0x00461670, 0x0046166c
+    UColorModifier* GDecoModifier = nullptr;
+
+    // 0x0006dfc3. static meshes scattered over the terrain, far sectors first.
     void RenderTerrainDecoLayers(ATerrainInfo* Terrain, FLevelSceneNode* SceneNode, FRenderInterface* RI, FZoneVisibility* Visibility)
     {
-        NOT_DECOMPILED(0x0006dfc3);
+        if (!Terrain->DecoLayers.Num())
+            return;
+        // 0x0006ce56
+        if (Terrain->JustLoaded)
+        {
+            Terrain->Update(0.f);
+            Terrain->JustLoaded = 0;
+        }
+
+        FLOAT MaxMeshRadius = 0.f;
+        for (INT l = 0; l < Terrain->DecoLayers.Num(); l++)
+        {
+            FDecorationLayer& Layer = Terrain->DecoLayers[l];
+            if (!Layer.StaticMesh)
+                continue;
+            const FVector Half = (Layer.StaticMesh->BoundingBox.Max - Layer.StaticMesh->BoundingBox.Min) * 0.5f;
+            const FLOAT Extent = Max(Max(Half.X, Half.Y), Half.Z);
+            // 0x0006435b
+            const auto RangeMax = [](const FRange& R) { return R.Min < R.Max ? R.Max : R.Min; };
+            const FLOAT Scale = Max(Max(RangeMax(Layer.ScaleMultiplier.X), RangeMax(Layer.ScaleMultiplier.Y)), RangeMax(Layer.ScaleMultiplier.Z));
+            if (MaxMeshRadius < Scale * Extent)
+                MaxMeshRadius = Scale * Extent;
+        }
+
+        INT* SectorOrder = reinterpret_cast<INT*>(appMalloc(Terrain->Sectors.Num() * sizeof(INT)));
+        for (INT i = Terrain->Sectors.Num() - 1; i >= 0; i--)
+        {
+            const FVector Delta = Terrain->DecoLayerData[0].Sectors[i].Location - SceneNode->ViewOrigin;
+            SectorOrder[i] = static_cast<INT>(appSqrt(Delta | Delta)) * 0x10000 + i;
+        }
+        const BYTE FirstOrder = Terrain->DecoLayers[0].DrawOrder;
+        if (FirstOrder)
+        {
+            // 0x00066c1e
+            const INT Sign = FirstOrder != 2 ? 1 : -1;
+            Sort(SectorOrder, Terrain->Sectors.Num(), [Sign](INT Item, INT Best) { return (Item - Best) * Sign; });
+        }
+        for (INT i = Terrain->Sectors.Num() - 1; i >= 0; i--)
+        {
+            const INT iSector = SectorOrder[i] & 0xffff;
+            UTerrainSector* Sector = Terrain->Sectors[iSector];
+            if (!Visibility->BoxVisible(Sector->BoundingBox.ExpandBy(MaxMeshRadius)))
+                continue;
+            for (INT l = 0; l < Terrain->DecoLayers.Num(); l++)
+            {
+                FDecorationLayer& Layer = Terrain->DecoLayers[l];
+                if (!Layer.StaticMesh || !Layer.ShowOnTerrain)
+                    continue;
+                FDecoSectorInfo& Data = Terrain->DecoLayerData[l].Sectors[iSector];
+                const INT Count = Data.DecoInfo.Num();
+                if (!Count)
+                    continue;
+                const FVector ToSector = Data.Location - SceneNode->ViewOrigin;
+                const FLOAT Reach = Layer.FadeoutRadius.Max + Data.Radius + MaxMeshRadius;
+                if ((ToSector | ToSector) > Reach * Reach)
+                    continue;
+
+                const FLOAT FadeRange = Layer.FadeoutRadius.Max - Layer.FadeoutRadius.Min;
+                const FLOAT InvFade = FadeRange != 0.f ? 1.f / FadeRange : 1.f;
+                INT NumVisible = 0;
+                for (INT d = 0; d < Count; d++)
+                {
+                    FDecoInfo& Info = Data.DecoInfo[d];
+                    const FVector Delta = Info.Location - SceneNode->ViewOrigin;
+                    const FLOAT Distance = appSqrt(Delta | Delta);
+                    Info.TempScale.Y = Distance;
+                    if (Distance <= Layer.FadeoutRadius.Max)
+                    {
+                        Info.TempScale.X = Distance > Layer.FadeoutRadius.Min ? 1.f - (Distance - Layer.FadeoutRadius.Min) * InvFade : 1.f;
+                        Info.Distance = (static_cast<INT>(Distance) << 19) | (Info.Distance & 0xffff);
+                        NumVisible++;
+                    }
+                    else
+                        Info.TempScale.X = -1.f;
+                }
+                if (!NumVisible)
+                    continue;
+
+                if (Layer.LitDirectional)
+                {
+                    INT Used = 0;
+                    TArray<FDynamicLight> SunLights;
+                    SunLights.Empty(Sector->Unknown30.Num());
+                    for (INT s = 0; s < Sector->Unknown30.Num(); s++)
+                    {
+                        AActor* Actor = static_cast<AActor*>(Sector->Unknown30[s].Unknown0);
+                        if (Actor->LightEffect != 19)
+                            continue;
+                        const INT Index = SunLights.Add();
+                        new (&SunLights[Index]) FDynamicLight(Actor);
+                        SunLights[Index].Color = FPlane(0.572f, 0.572f, 0.572f, 1.f);
+                        RI->SetLight(Used++, &SunLights[Index], 1.f);
+                    }
+                    for (; Used < 8; Used++)
+                        RI->SetLight(Used, nullptr, 1.f);
+                }
+                RI->EnableLighting(Layer.LitDirectional ? 1 : 0, 0, 1, nullptr, SceneNode->Viewport->Actor->RendMap == 7, FSphere(FVector(0.f, 0.f, 0.f), 0.f), 0);
+
+                UStaticMesh* Mesh = Layer.StaticMesh;
+                FVertexStream* Streams[9] = { &Mesh->VertexStream };
+                INT NumStreams = 1;
+                for (INT u = 0; u < Mesh->UVStreams.Num(); u++)
+                    Streams[NumStreams++] = &Mesh->UVStreams[u];
+                RI->SetVertexStreams(VS_FixedFunction, Streams, NumStreams);
+                RI->SetIndexBuffer(&Mesh->IndexBuffer, 0);
+
+                for (INT s = 0; s < Mesh->Sections.Num(); s++)
+                {
+                    const FStaticMeshSection& Section = Mesh->Sections[s];
+                    if (!Section.NumPrimitives)
+                        continue;
+                    UMaterial* Material = Mesh->Materials[s].Material;
+                    if (!Material)
+                    {
+                        UViewport* Viewport = SceneNode->Viewport;
+                        Material = Viewport->Actor->Level->DefaultTexture->Get(Viewport->LockTime, Viewport);
+                    }
+                    if (!GDecoModifier)
+                    {
+                        GDecoModifier = static_cast<UColorModifier*>(UObject::StaticConstructObject(UColorModifier::StaticClass()));
+                        GGlobalTempObjects->AddGlobalObject(reinterpret_cast<UObject**>(&GDecoModifier));
+                    }
+                    if (GDecoModifier->Material != Material)
+                    {
+                        GDecoModifier->MaterialCacheFlags = 0x80000000;
+                        GDecoModifier->Material = Material;
+                        GDecoModifier->CachedType = 0;
+                    }
+                    RI->SetMaterial(GDecoModifier, nullptr, nullptr, nullptr);
+
+                    if (Layer.DrawOrder)
+                    {
+                        // 0x00066d77
+                        const INT Sign = Layer.DrawOrder == 2 ? 1 : -1;
+                        Sort(Data.DecoInfo.GetData(), Count, [Sign](const FDecoInfo& Item, const FDecoInfo& Best) { return (Item.Distance - Best.Distance) * Sign; });
+                    }
+                    for (INT d = 0; d < Count; d++)
+                    {
+                        const FDecoInfo& Info = Data.DecoInfo[d];
+                        if (Info.TempScale.X < 0.f)
+                            continue;
+                        const FMatrix Transform = FScaleMatrix(Info.Scale) * FRotationTranslationMatrix(Info.Rotation, FVector(0.f, 0.f, 0.f)) * FTranslationMatrix(Info.Location);
+                        RI->SetTransform(TT_LocalToWorld, Transform);
+                        FColor Color = Info.Color;
+                        Color.A = static_cast<BYTE>(static_cast<INT>(Color.A * Info.TempScale.X));
+                        RI->SetGlobalColor(Color);
+                        RI->DrawPrimitive(Section.IsStrip ? PT_TriangleStrip : PT_TriangleList, Section.FirstIndex, Section.NumPrimitives, Section.MinVertexIndex, Section.MaxVertexIndex);
+                    }
+                }
+            }
+        }
+        appFree(SectorOrder);
     }
 
-    // 0x0013d0ec
-    void RenderCoronas(FLevelSceneNode* SceneNode, FRenderInterface* RI)
+    // 0x0049f108: the additive material coronas draw with
+    UFinalBlend* GCoronaBlend = nullptr;
+}
+
+void FCoronaRender::Add(AActor* Actor)
+{
+    INT i = 0;
+    while (i < Count && Added[i] != Actor)
+        i++;
+    if (i == Count)
+        Added[Count++] = Actor;
+    Count %= 64;
+}
+
+void FCoronaRender::Remove(AActor* Actor)
+{
+    for (INT i = 0; i < Count; i++)
     {
-        NOT_DECOMPILED(0x0013d0ec);
+        if (Added[i] == Actor)
+        {
+            Added[i] = nullptr;
+            break;
+        }
+    }
+    for (INT i = 0; i < 64; i++)
+    {
+        if (Entries[i].Actor == Actor)
+        {
+            Entries[i].Actor = nullptr;
+            return;
+        }
+    }
+}
+
+    // 0x0013761f. traces to the light every so often and keeps the answer between.
+    UBOOL FCoronaRender::IsOccluded(FLevelSceneNode* SceneNode, AActor* Actor)
+    {
+        INT Slot = 0;
+        while (Slot < 64 && Entries[Slot].Actor != Actor)
+            Slot++;
+        if (Slot < 64 && Time - Entries[Slot].LastTrace < (appRand() * 3.0518509447574615e-05 + 1.0) * 0.33f)
+            return Entries[Slot].bOccluded;
+
+        FCheckResult Hit;
+        AActor* Source = SceneNode->Viewport->Actor->bBehindView ? nullptr : SceneNode->ViewActor;
+        const UBOOL bOccluded = !Actor->XLevel->SingleLineCheck(Hit, Source, Actor->Location, SceneNode->ViewOrigin, 0x2287, FVector(0.f, 0.f, 0.f));
+        if (Slot < 64)
+        {
+            Entries[Slot].bOccluded = bOccluded;
+            Entries[Slot].LastTrace = Time;
+        }
+        return bOccluded;
     }
 
+    // 0x001391ae. fades a visible light's corona in, adding it if it is new.
+    void FCoronaRender::Update(FLevelSceneNode* SceneNode, AActor* Actor, FLOAT DeltaTime)
+    {
+        if (!Actor || !Actor->bCorona || !Actor->Skins.Num() || !Cast<UTexture>(Actor->Skins[0]) || Actor->bDeleteMe)
+            return;
+        if (IsOccluded(SceneNode, Actor))
+            return;
+        INT Slot = 0;
+        while (Slot < 64 && Entries[Slot].Actor != Actor)
+            Slot++;
+        const FLOAT Step = Actor->ScaleGlow * DeltaTime * 2.f;
+        if (Slot < 64)
+        {
+            const FLOAT Bright = Step + Entries[Slot].Bright;
+            Entries[Slot].Bright = Bright >= 1.f ? 1.f : Bright;
+            return;
+        }
+        while (NextFree < 64 && Entries[NextFree].Actor)
+            NextFree++;
+        if (NextFree >= 64)
+            return;
+        FCoronaEntry& Entry = Entries[NextFree];
+        Entry.Actor = Actor;
+        Entry.ActorIndex = Actor->XLevel->GetActorIndex(Actor);
+        Entry.Bright = Step >= 1.f ? 1.f : Step;
+        Entry.bOccluded = 0;
+        Entry.LastTrace = Time;
+    }
+
+void FCoronaRender::Render(FLevelSceneNode* SceneNode, FRenderInterface* RI)
+{
+        FSpriteVertexStream Stream;
+        UViewport* Viewport = SceneNode->Viewport;
+        const FLOAT Elapsed = static_cast<FLOAT>((Viewport->LockTime - GCoronas.Time) * 3.0);
+        GCoronas.Delta = Elapsed < 1.f ? Elapsed : 1.f;
+        GCoronas.Time = Viewport->LockTime;
+
+        for (INT i = 0; i < 64; i++)
+        {
+            FCoronaEntry& Entry = GCoronas.Entries[i];
+            if (!Entry.Actor)
+                continue;
+            Entry.Bright -= Entry.Actor->ScaleGlow * GCoronas.Delta;
+            if (Entry.Bright < 0.f)
+                Entry.Actor = nullptr;
+        }
+        for (INT i = 0; i < 64; i++)
+            if (GCoronas.Added[i])
+                GCoronas.Update(SceneNode, GCoronas.Added[i], GCoronas.Delta);
+        GCoronas.NextFree = 0;
+        RI->SetDistanceFog(0, 0.f, 0.f, FColor(0, 0, 0, 0));
+        RI->SetTransform(TT_LocalToWorld, FMatrix::Identity);
+
+        for (INT i = 0; i < 64; i++)
+        {
+            FCoronaEntry& Entry = GCoronas.Entries[i];
+            AActor* Actor = Entry.Actor;
+            ALight* Light = Cast<ALight>(Actor);
+            ULevel* Level = Viewport->Actor->XLevel;
+            if (!Actor || Level->Actors.Num() < Entry.ActorIndex || Level->Actors[Entry.ActorIndex] != Actor || Actor->bDeleteMe || !Actor->Skins.Num())
+            {
+                Entry.Actor = nullptr;
+                continue;
+            }
+
+            if (Viewport->bHitTesting)
+            {
+                HActor Hit;
+                Hit.Actor = Actor;
+                Viewport->PushHit(&Hit, sizeof(Hit));
+            }
+
+            const FVector Center = SceneNode->Deproject(FPlane(0.f, 0.f, 0.f, 1.f));
+            FVector Up = SceneNode->Deproject(FPlane(0.f, -1.f, 0.f, 1.f)) - Center;
+            FVector Right = SceneNode->Deproject(FPlane(1.f, 0.f, 0.f, 1.f)) - Center;
+            FVector Normal = Right ^ Up;
+            Up = Up.SafeNormal();
+            Right = Right.SafeNormal();
+            Normal = Normal.SafeNormal();
+
+            const BYTE Hue = Actor->LightHue;
+            FPlane Tint(0.f, 0.f, 0.f, 0.f);
+            if (Hue < 0x56)
+                Tint = FPlane((0x55 - Hue) * 0.011764706f, Hue * 0.011764706f, 0.f, 0.f);
+            else if (Hue < 0xab)
+                Tint = FPlane(0.f, (0xaa - Hue) * 0.011764706f, (Hue - 0x55) * 0.011764706f, 0.f);
+            else
+                Tint = FPlane((Hue - 0xaa) * 0.011764706f, 0.f, (0xff - Hue) * 0.011904762f, 0.f);
+            const FLOAT Saturation = Actor->LightSaturation * (1.f / 255.f);
+            FPlane Color(((1.f - Tint.X) * Saturation + Tint.X) * Entry.Bright,
+                ((1.f - Tint.Y) * Saturation + Tint.Y) * Entry.Bright,
+                ((1.f - Tint.Z) * Saturation + Tint.Z) * Entry.Bright, 0.f);
+
+            const FVector ToActor = Actor->Location - SceneNode->ViewOrigin;
+            FLOAT DistanceScale = appSqrt(ToActor | ToActor) * 0.001f;
+            if (DistanceScale < 0.01f)
+                DistanceScale = 0.01f;
+            else if (DistanceScale >= 10.f)
+                DistanceScale = 10.f;
+
+            FVector XAxis = Right;
+            FVector YAxis = Up;
+            if (Actor->DrawScale3D.X == Actor->DrawScale3D.Y || Actor->DrawScale3D.Z <= 0.f)
+            {
+                if (Light && (Light->CoronaRotation != 0.f || Light->CoronaRotationOffset != 0.f))
+                {
+                    const INT Angle = static_cast<INT>(DistanceScale * Light->CoronaRotation * 16384.f + Light->CoronaRotationOffset);
+                    const FLOAT S = GMath.SinTab(Angle);
+                    const FLOAT C = GMath.CosTab(Angle);
+                    const FLOAT T = 1.f - C;
+                    const auto Rotate = [&](const FVector& V)
+                    {
+                        return FVector((T * Normal.X * Normal.X + C) * V.X + (T * Normal.X * Normal.Y - S * Normal.Z) * V.Y + (S * Normal.Y + T * Normal.X * Normal.Z) * V.Z,
+                            (T * Normal.Y * Normal.Y + C) * V.Y + (T * Normal.Y * Normal.Z - S * Normal.X) * V.Z + (S * Normal.Z + T * Normal.X * Normal.Y) * V.X,
+                            (T * Normal.Z * Normal.Z + C) * V.Z + (T * Normal.X * Normal.Z - S * Normal.Y) * V.X + (S * Normal.X + T * Normal.Y * Normal.Z) * V.Y);
+                    };
+                    XAxis = Rotate(Right);
+                    YAxis = Rotate(Up);
+                }
+            }
+            else
+            {
+                const auto Apply = [&](FVector V)
+                {
+                    const FLOAT YawS = GMath.SinTab(Actor->Rotation.Yaw);
+                    const FLOAT YawC = GMath.CosTab(Actor->Rotation.Yaw);
+                    V = FVector(V.X * YawC + V.Y * YawS, V.Y * YawC - V.X * YawS, V.Z);
+                    const FLOAT PitchS = GMath.SinTab(Actor->Rotation.Pitch);
+                    const FLOAT PitchC = GMath.CosTab(Actor->Rotation.Pitch);
+                    V = FVector(V.Z * PitchS + V.X * PitchC, V.Y, V.Z * PitchC - V.X * PitchS);
+                    const FLOAT RollS = GMath.SinTab(Actor->Rotation.Roll);
+                    const FLOAT RollC = GMath.CosTab(Actor->Rotation.Roll);
+                    return FVector(V.X, V.Y * RollC - V.Z * RollS, V.Y * RollS + V.Z * RollC);
+                };
+                const FVector RowX = Apply(FVector(1.f, 0.f, 0.f));
+                const FVector RowY = Apply(FVector(0.f, 1.f, 0.f));
+                const FVector RowZ = Apply(FVector(0.f, 0.f, 1.f));
+                const FVector AxisA(RowX.X, RowY.X, RowZ.X);
+                const FVector AxisB(RowX.Y, RowY.Y, RowZ.Y);
+                const FVector AxisC(RowX.Z, RowY.Z, RowZ.Z);
+                const FLOAT Facing = (1.f - Abs(AxisA | Normal)) * (1.f - Abs(AxisB | Normal));
+                const FLOAT Scale = appSqrt(Facing);
+                const FColor Faded{ FPlane(Color.X * Scale, Color.Y * Scale, Color.Z * Scale, 0.f) };
+                const FLOAT ToUnit = 1.f / 255.f;
+                Color = FPlane(Faded.R * ToUnit, Faded.G * ToUnit, Faded.B * ToUnit, Faded.A * ToUnit);
+                XAxis = AxisA;
+                YAxis = AxisC;
+            }
+
+            FLOAT SizeX = Actor->DrawScale * Actor->DrawScale3D.X * DistanceScale * 512.f;
+            FLOAT SizeY = Actor->DrawScale3D.Y * Actor->DrawScale * DistanceScale * 512.f;
+            if (Light)
+            {
+                const auto Limit = [&](FLOAT V) { return V < Light->MinCoronaSize ? Light->MinCoronaSize : (V >= Light->MaxCoronaSize ? Light->MaxCoronaSize : V); };
+                SizeX = Limit(SizeX);
+                SizeY = Limit(SizeY);
+            }
+            const FVector HalfX = XAxis * SizeX;
+            const FVector HalfY = YAxis * SizeY;
+
+            FColor Vertex = RenderColor(FColor(Color));
+            Vertex.A = 0xff;
+            const FVector Location = Actor->Location;
+            Stream.Vertices[0] = { Location - HalfX - HalfY, Vertex, 0.f, 0.f };
+            Stream.Vertices[1] = { Location + HalfX - HalfY, Vertex, 1.f, 0.f };
+            Stream.Vertices[2] = { Location + HalfX + HalfY, Vertex, 1.f, 1.f };
+            Stream.Vertices[3] = { Location - HalfX + HalfY, Vertex, 0.f, 1.f };
+
+            UMaterial* Skin = Actor->Skins[0];
+            UTexture* Texture = Cast<UTexture>(Skin);
+            const UBOOL bAlpha = Texture && Texture->bAlphaTexture;
+            if (!GCoronaBlend)
+            {
+                GCoronaBlend = static_cast<UFinalBlend*>(UObject::StaticConstructObject(UFinalBlend::StaticClass()));
+                GGlobalTempObjects->AddGlobalObject(reinterpret_cast<UObject**>(&GCoronaBlend));
+            }
+            if (GCoronaBlend->Material != Skin)
+            {
+                GCoronaBlend->MaterialCacheFlags = 0x40000000;
+                GCoronaBlend->Material = Skin;
+            }
+            GCoronaBlend->TwoSided = 1;
+            GCoronaBlend->FrameBufferBlending = 4;
+            GCoronaBlend->ZWrite = 0;
+            GCoronaBlend->ZTest = 0;
+            GCoronaBlend->AlphaTest = bAlpha;
+            GCoronaBlend->AlphaRef = 0;
+
+            RI->EnableLighting(0, 1, 0, nullptr, 0, FSphere(FVector(0.f, 0.f, 0.f), 0.f), 0);
+            RI->SetMaterial((Light && Light->UseOwnFinalBlend) ? Skin : static_cast<UMaterial*>(GCoronaBlend), nullptr, nullptr, nullptr);
+            const INT FirstVertex = RI->SetDynamicStream(VS_FixedFunction, &Stream);
+            RI->SetIndexBuffer(nullptr, 0);
+            RI->DrawPrimitive(PT_TriangleFan, FirstVertex, 2, INDEX_NONE, INDEX_NONE);
+
+            if (Viewport->bHitTesting)
+                Viewport->PopHit(0);
+        }
+    }
+
+namespace
+{
     // whether the zone can show terrain to this view
     UBOOL ZoneDrawsTerrain(FLevelRenderState* State, INT Zone, AZoneInfo* ZoneActor)
     {
@@ -1852,12 +4556,12 @@ namespace
     void FlushProjectedShadows(FLevelSceneNode* SceneNode, FRenderInterface* RI)
     {
         if (!SceneNode->Viewport->bHitTesting)
-            for (TMemLink<void*>* Link = GProjectedShadows; Link; Link = Link->Next)
-                RenderProjectedShadow(Link->Value, SceneNode, RI);
-        GProjectedShadows = nullptr;
+            for (TMemLink<FProjectorBatch*>* Link = GProjectorBatches; Link; Link = Link->Next)
+                RenderProjectorBatch(Link->Value, SceneNode, RI);
+        GProjectorBatches = nullptr;
     }
 
-    void RenderTranslucents(FLevelRenderState* State, FLevelSceneNode* SceneNode, FRenderInterface* RI, TMemLink<void*>* SavedShadows)
+    void RenderTranslucents(FLevelRenderState* State, FLevelSceneNode* SceneNode, FRenderInterface* RI, TMemLink<FProjectorBatch*>* SavedShadows)
     {
         TArray<FActorRenderData*> Particles;
         for (FTranslucentDraw* Draw = State->Translucents; Draw; Draw = Draw->Next)
@@ -1878,7 +4582,7 @@ namespace
             }
             FlushProjectedShadows(SceneNode, RI);
         }
-        GProjectedShadows = SavedShadows;
+        GProjectorBatches = SavedShadows;
         for (INT i = 0; i < Particles.Num(); i++)
             RenderActorWithQuery(State, Particles[i]);
     }
@@ -1950,8 +4654,8 @@ void RenderLevel(FLevelSceneNode* SceneNode, FRenderInterface* RI)
     GGatherLightCount = NumLights;
 
     InitRenderLists(State);
-    TMemLink<void*>* SavedShadows = GProjectedShadows;
-    GProjectedShadows = nullptr;
+    TMemLink<FProjectorBatch*>* SavedShadows = GProjectorBatches;
+    GProjectorBatches = nullptr;
 
     // the zones this view can look into
     if (Viewport->Unknown18C == 0)
@@ -2051,14 +4755,14 @@ void RenderLevel(FLevelSceneNode* SceneNode, FRenderInterface* RI)
         RenderChildNodes(State, RI);
     }
 
-    RenderTranslucentBsp(State);
+    GOcclusion.IssueQueries(SceneNode);
     RenderDecoLayers(State, SceneNode, RI);
     RenderTranslucents(State, SceneNode, RI, SavedShadows);
 
     if (!SceneNode->Parent && (Viewport->Actor->ShowFlags & 0x400000))
     {
         RI->PushState(0x8000000e);
-        RenderCoronas(SceneNode, RI);
+        GCoronas.Render(SceneNode, RI);
         RI->PopState(0);
     }
 

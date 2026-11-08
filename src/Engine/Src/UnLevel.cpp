@@ -2,6 +2,7 @@
 
 #include "EngineClasses.h"
 #include "UnEngineGlobals.h"
+#include "UnRender.h"
 #include "Karma.h"
 
 void KInitActorKarma(AActor* Actor);
@@ -124,7 +125,7 @@ void ULevel::Destroy()
         NOT_DECOMPILED(0x000a6475);
     if (KarmaWorld && KarmaBridge)
         KTermLevelKarma(this);
-    GRenderUnknown.Reset();
+    GCoronas.Reset();
     ULevelBase::Destroy();
 }
 
@@ -175,7 +176,7 @@ void ULevel::Serialize(FArchive& Ar)
     {
         if (Hash)
             Hash->Serialize(Ar);
-        Unknown10F0.CountBytes(Ar);
+        StaticMeshBatches.CountBytes(Ar);
         Unknown10F8.CountBytes(Ar);
         for (INT i = 0; i < Unknown10F8.Num(); i++)
             Unknown10F8[i].CountBytes(Ar);
@@ -398,7 +399,7 @@ INT ULevel::ServerTickClients(FLOAT DeltaSeconds)
 // cameras get their saved view settings back. cameras no viewport claimed are destroyed.
 void ULevel::ReconcileActors()
 {
-    GRenderUnknown.Reset();
+    GCoronas.Reset();
     for (INT i = 0; i < Actors.Num(); i++)
     {
         AActor* Actor = Actors[i];
@@ -1782,7 +1783,7 @@ FCheckResult* ULevel::MultiLineCheck(FMemStack& Mem, const FVector& End, const F
 
 void ULevel::DetailChange(BYTE NewDetail)
 {
-    GRenderUnknown.Reset();
+    GCoronas.Reset();
     GetLevelInfo()->DetailMode = NewDetail;
     if (GetLevelInfo()->Game)
         GetLevelInfo()->Game->eventDetailChange();
@@ -1807,7 +1808,130 @@ UBOOL ULevel::IsPaused()
     return Info->Pauser && Info->PauseDelay <= Info->TimeSeconds;
 }
 void ULevel::WelcomePlayer(UNetConnection* Connection, TCHAR* Optional) { NOT_DECOMPILED(0x000a6eea); }
-void ULevel::BuildRenderData() { NOT_DECOMPILED(0x000a8815); }
+// 0x000a7c6b. each zone's terrains.
+static void ListZoneTerrains(ULevel* Level)
+{
+    UModel* Model = Level->Model;
+    if (!Model)
+        return;
+    for (INT i = 0; i < 64; i++)
+        if (Model->Zones[i].ZoneActor)
+            static_cast<AZoneInfo*>(Model->Zones[i].ZoneActor)->Terrains.Empty();
+    for (INT i = 0; i < Level->Actors.Num(); i++)
+    {
+        AActor* Actor = Level->Actors[i];
+        if (!Actor || Actor->bDeleteMe || !Actor->IsA(ATerrainInfo::StaticClass()))
+            continue;
+        Actor->SetZone(1, 0);
+        if (Level->Actors[i]->Region.Zone)
+        {
+            ATerrainInfo* Terrain = Cast<ATerrainInfo>(Level->Actors[i]);
+            Level->Actors[i]->Region.Zone->Terrains.AddUniqueItem(Terrain);
+        }
+    }
+    if (Level->Actors[0])
+        static_cast<AZoneInfo*>(Level->Actors[0])->Terrains.Empty();
+}
+
+// 0x0019bc03. returns the element's index, or INDEX_NONE for an empty section.
+static INT AddBatchElement(FStaticMeshBatch& Batch, AActor* Actor, INT iSection)
+{
+    const FStaticMeshSection& Section = Actor->StaticMesh->Sections[iSection];
+    if (!Section.NumPrimitives)
+        return INDEX_NONE;
+    const INT Index = Batch.Elements.Add();
+    FStaticMeshBatchElement& Element = Batch.Elements[Index];
+    Element.Actor = Actor;
+    Element.iSection = iSection;
+    Element.FirstIndex = Batch.Indices.Size >> 1;
+    Element.NumTriangles = Section.NumPrimitives;
+    Element.MinIndex = static_cast<_WORD>(Batch.Vertices.Size / Batch.Vertices.Stride);
+    Element.MaxIndex = static_cast<_WORD>(Element.MinIndex - Section.MinVertexIndex + Section.MaxVertexIndex);
+    Batch.Indices.Size += Section.NumPrimitives * 6;
+    Batch.Vertices.Size += (Section.MaxVertexIndex - Section.MinVertexIndex + 1) * Batch.Vertices.Stride;
+    return Index;
+}
+
+// 0x000a8815. builds what the renderer keeps per zone and leaf, and the static mesh batches.
+void ULevel::BuildRenderData()
+{
+    ListZoneTerrains(this);
+
+    for (INT i = 0; i < Model->NumZones; i++)
+    {
+        AZoneInfo* Zone = Cast<AZoneInfo>(GetZoneActor(i));
+        const FPlane Color = FGetHSV(Zone->AmbientHue, Zone->AmbientSaturation, Zone->AmbientBrightness);
+        Zone->AmbientVector = FVector(Color.X, Color.Y, Color.Z);
+    }
+
+    for (INT i = 0; i < Model->UnknownA4.Num(); i++)
+        Unknown10F8.AddZeroed();
+
+    for (INT i = 0; i < Actors.Num(); i++)
+    {
+        AActor* Actor = Actors[i];
+        if (!Actor || !Actor->bStatic)
+            continue;
+        if (!Actor->ActorRenderData)
+            Actor->ActorRenderData = new FActorRenderData(Actor);
+        if (Actor->ActorRenderData->Revision != Actor->RenderRevision)
+            Actor->UpdateRenderData();
+        for (INT l = 0; l < Actor->Leaves.Num(); l++)
+            Unknown10F8[Actor->Leaves[l]].AddItem(Actor);
+    }
+
+    for (INT i = 0; i < Model->NumZones; i++)
+        Unknown1100.AddZeroed();
+
+    for (INT i = 0; i < Actors.Num(); i++)
+    {
+        AActor* Actor = Actors[i];
+        if (!Actor || !Actor->bStatic || Actor->bHidden || Actor->DrawType != 8 || !Actor->StaticMesh)
+            continue;
+        if (Actor->Projectors.Num() != 0 || Actor->bDontBatch || !Engine->UseStaticMeshBatching)
+            continue;
+        UStaticMesh* Mesh = Actor->StaticMesh;
+        for (INT s = 0; s < Mesh->Sections.Num(); s++)
+        {
+            UMaterial* Material = Actor->GetSkin(s);
+            if (!Material)
+                Material = Mesh->Materials[s].Material;
+            if (!Material)
+                Material = static_cast<UMaterial*>(UMaterial::StaticClass()->GetDefaultObject())->DefaultMaterial;
+
+            INT iBatch = INDEX_NONE;
+            for (INT b = 0; b < StaticMeshBatches.Num() && iBatch == INDEX_NONE; b++)
+            {
+                const FStaticMeshBatch& Batch = StaticMeshBatches[b];
+                if (Batch.Material == Material && (!Actor->bDisableSorting || !Batch.bSorted) && Batch.Vertices.Size < 0x80000)
+                    iBatch = b;
+            }
+            if (iBatch == INDEX_NONE)
+            {
+                iBatch = StaticMeshBatches.Add();
+                new (&StaticMeshBatches[iBatch]) FStaticMeshBatch(Material, Actor->bDisableSorting);
+            }
+            const INT iElement = AddBatchElement(StaticMeshBatches[iBatch], Actor, s);
+            const INT iReference = Actor->StaticSectionBatches.Add();
+            Actor->StaticSectionBatches[iReference].BatchIndex = iBatch;
+            Actor->StaticSectionBatches[iReference].ElementIndex = iElement;
+        }
+    }
+
+    INT VertexBytes = 0;
+    INT IndexBytes = 0;
+    for (INT b = 0; b < StaticMeshBatches.Num(); b++)
+    {
+        FStaticMeshBatch& Batch = StaticMeshBatches[b];
+        VertexBytes += Batch.Vertices.Size;
+        IndexBytes += Batch.Indices.Size;
+        // the array may have moved them
+        Batch.Vertices.Batch = &Batch;
+        Batch.Indices.Batch = &Batch;
+    }
+    GLog->Logf(TEXT("Static mesh batches: %u vertex bytes, %u index bytes"), VertexBytes, IndexBytes);
+    Unknown1118 = 1;
+}
 
 // 0x000a5fc9. movers always count as heard; otherwise the source's SoundOcclusion picks the test: 0 and 2 the bsp,
 // 3 a trace that also hits static meshes, anything else no test.

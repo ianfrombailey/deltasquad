@@ -18,6 +18,14 @@ enum ECullMode
     CM_None,
 };
 
+// what the render device can do (from CT's UnRenDev.h)
+struct FRenderCaps
+{
+    INT   MaxSimultaneousTerrainLayers;
+    INT   PixelShaderVersion;
+    UBOOL HardwareTL;
+};
+
 enum ETransformType
 {
     TT_LocalToWorld,

@@ -69,6 +69,8 @@
     // 0x0004c082
     void GetFrame(AActor* Owner, FLevelSceneNode* SceneNode, FVector* Verts, INT Size, INT& LODRequest, DWORD TaskFlag);
     // 0x00041fba
+    // 0x0004d6d3
+    void Render(FActorRenderData* Data, FLevelSceneNode* SceneNode, TMemLink<FDynamicLight*>* Lights, TMemLink<FProjectorRenderInfo*>* Projectors, FRenderInterface* RI) override;
     FBox GetRenderBoundingBox(const AActor* Owner) override { return BoundingBox; }
     // 0x00095059
     FSphere GetRenderBoundingSphere(const AActor* Owner) override { return BoundingSphere; }

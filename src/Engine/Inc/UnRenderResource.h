@@ -276,7 +276,11 @@ void SerializeStreamData(FArchive& Ar, TArray<T>& Data)
 
 // what the renderer keeps for an actor and for a light (names from CT's FActorRenderDataPtr and FLightRenderDataPtr).
 // layouts unknown; 0x144 and 0x4c bytes on the xbox.
+template <class T> struct TMemLink;
+class UMaterial;
 struct FActorRenderData;
+class FLevelSceneNode;
+class FRenderInterface;
 class FDynamicLight;
 typedef FDynamicLight FLightRenderData;
 
@@ -295,11 +299,17 @@ struct FProjectorRenderInfo
     DOUBLE      Unknown8;
     // the level time the projection ends
     DOUBLE      Expires;
-    UObject*    Unknown18;
+    UObject*    Material;   // 0x18
     UObject*    Unknown1C;
+    BYTE        MaterialBlending;     // 0x20
+    BYTE        FrameBufferBlending;  // 0x21
+    FMatrix     Matrix;     // 0x24, world to projected texture
     FVector     BoxCenter;  // 0xa4
     FVector     BoxExtent;  // 0xb0
     FPlane      FrustumPlanes[6]; // 0xbc
+    FMatrix     GradientMatrix;  // 0x11c
+    DWORD       Flags;      // 0x15c, the UProjectorMaterial bits: 1 projected, 2 on unlit, 4 gradient
+    class FFrustumLineStream* FrustumStream = nullptr;  // 0x160
     // per viewport slot, as in FActorRenderData
     BYTE        VisibleMask = 0;  // 0x168
     UViewport*  Viewports[4] = {};  // 0x16c
@@ -307,23 +317,44 @@ struct FProjectorRenderInfo
 
     // 0x00042643
     ~FProjectorRenderInfo();
+    // 0x00076404. false once the projector has detached.
+    UBOOL DrawFrustum(FRenderInterface* RI);
+    // 0x0007a62c. the shared material set up for this projector.
+    class UProjectorMaterial* GetMaterial(UMaterial* BaseMaterial);
 };
 
 // 0x00061e8c
 inline FArchive& operator<<(FArchive& Ar, FProjectorRenderInfo* Info)
 {
-    return Ar << Info->Unknown18 << Info->Unknown1C;
+    return Ar << Info->Material << Info->Unknown1C;
 }
+
+// a clipped vertex of a static projector
+struct FStaticProjectorVertex
+{
+    FVector Position;
+    FLOAT   Attenuation;
+};
+
+struct FProjectorBaseUV
+{
+    FLOAT U;
+    FLOAT V;
+};
 
 // a projector attached to a static mesh or terrain sector (name from CT's FStaticMeshProjectorRenderInfoPtr)
 struct FStaticMeshProjectorRenderInfo
 {
-    FProjectorRenderInfo* RenderInfo;
-    UObject*              Unknown4;
+    FProjectorRenderInfo*         RenderInfo;   // 0x00
+    UObject*                      BaseMaterial; // 0x04
+    TArray<FStaticProjectorVertex> Vertices;    // 0x08
+    TArray<FProjectorBaseUV>      BaseUVs;      // 0x10
+    TArray<_WORD>                 Indices;      // 0x18
+    UBOOL                         bTwoSided;    // 0x20
 };
 
 // 0x00061ea5
 inline FArchive& operator<<(FArchive& Ar, FStaticMeshProjectorRenderInfo* Info)
 {
-    return Ar << Info->RenderInfo << Info->Unknown4;
+    return Ar << Info->RenderInfo << Info->BaseMaterial;
 }
