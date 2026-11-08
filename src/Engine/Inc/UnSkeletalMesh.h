@@ -359,6 +359,16 @@ struct FStaticLODModel
     FStaticLODModel() : Unknown0(0), Unknown14(0), UnknownC8(0), UnknownCC(0), UnknownD0(0), UnknownD4(0), UnknownD8(0), UnknownDC(0) {}
 
     friend FArchive& operator<<(FArchive& Ar, FStaticLODModel& M);
+    // 0x0016626d. point normals from the faces, packed into each skin point.
+    void CalcPointNormals();
+    // 0x0016676c. reorders the faces so that neighbours draw together.
+    void OptimizeFaceOrder();
+    // 0x00166eb1. packs the influences and wedges for the skinning code and builds the sections.
+    void BuildSkinData(USkeletalMesh* Mesh);
+    // 0x001661e0
+    void ClearRenderData();
+    // 0x00166a38. drops unused points and wedges and trims the influences to the bone budget.
+    void TrimUnused();
 
     // set once SkinData is in the packed form PackSkinData makes
     INT                        Unknown0;

@@ -7256,3 +7256,292 @@ void APlayerController::execPropagateSettings(FFrame& Stack, RESULT_DECL)
         Other->bRumbleActive = bRumbleActive;
     }
 }
+
+static void CallPawnHitEvent(APawn* Pawn, const TCHAR* Name, UClass* DamageType, const FVector& HitLocation)
+{
+    struct { UClass* DamageType; FVector HitLocation; } Parms = { DamageType, HitLocation };
+    Pawn->ProcessEvent(Pawn->FindFunctionChecked(FName(Name, FNAME_Intrinsic)), &Parms);
+}
+
+// 0x000f2179
+void APawn::UpdateMovementAnimation(FLOAT DeltaTime)
+{
+    if (Level->NetMode == 1)
+        return;
+    Mesh->MeshGetInstance(this);
+    if (!Mesh->IsA(USkeletalMesh::StaticClass()))
+        return;
+
+    const auto StopChannel = [&](INT Channel)
+    {
+        FPlayAnim Anim;
+        Anim.BlendAlpha = 1.f;
+        Anim.Rate = 1.f;
+        Anim.Frame = -1.f;
+        Anim.Channel = Channel;
+        PlayAnim(Anim);
+    };
+
+    if (bTearOff || bIncapacitated)
+    {
+        if (!bTearOff || bPlayedDeath)
+        {
+            if (bIncapacitated && Health <= 0.f && !bPlayedDeath)
+                CallPawnHitEvent(this, TEXT("PlayIncapacitated"), HitDamageType, TakeHitLocation);
+        }
+        else
+        {
+            {
+                struct { UClass* DamageType; FVector HitLocation; DWORD Unknown; } Parms = { HitDamageType, TakeHitLocation, 0 };
+                ProcessEvent(FindFunctionChecked(FName(TEXT("PlayDying"), FNAME_Intrinsic)), &Parms);
+            }
+        }
+        StopChannel(2);
+        return;
+    }
+
+    UBOOL bChanged = 0;
+    if (bIsCrouched != bWasCrouched || bIsWalking != bWasWalking)
+    {
+        bWasCrouched = bIsCrouched;
+        bWasWalking = bIsWalking;
+        bChanged = 1;
+    }
+    if ((OldPhysics == 2) != (Physics == 2) && Physics != 1)
+    {
+        if (bWasOnGround && Velocity.Z > 0.f)
+            ProcessEvent(FindFunctionChecked(FName(TEXT("PlayJump"), FNAME_Intrinsic)), nullptr);
+        else
+            ProcessEvent(FindFunctionChecked(FName(TEXT("PlayFalling"), FNAME_Intrinsic)), nullptr);
+    }
+    if (Physics != OldPhysics && Physics != 2)
+        bChanged = 1;
+    else if (Acceleration.IsZero() != OldAcceleration.IsZero())
+        bChanged = 1;
+    if (bChanged)
+        eventChangeAnimation();
+    OldPhysics = Physics;
+    bWasOnGround = Physics == 1;
+
+    UBOOL bMoving = !Acceleration.IsZero() || Velocity.X * Velocity.X + Velocity.Y * Velocity.Y + Velocity.Z * Velocity.Z > 1.f;
+    const UBOOL bAimTurned = UpdateAim(DeltaTime);
+
+    if (Physics == 2 || Level->TimeSeconds < MovementBlendStartTime)
+    {
+        StopChannel(1);
+    }
+    else if (!bMoving)
+    {
+        if (!OldAcceleration.IsZero())
+            eventChangeAnimation();
+        StopChannel(2);
+        if (Physics == 4)
+        {
+            if (bEnableTurn)
+            {
+                FRotator Delta(static_cast<SWORD>(DesiredRotation.Pitch - Rotation.Pitch), static_cast<SWORD>(DesiredRotation.Yaw - Rotation.Yaw), 0);
+                if (!Delta.IsZero())
+                {
+                    const INT MaxYaw = static_cast<INT>(RotationRate.Yaw * DeltaTime);
+                    const INT MaxPitch = static_cast<INT>(RotationRate.Pitch * DeltaTime);
+                    FRotator NewRotation = Rotation;
+                    NewRotation.Pitch += Clamp(Delta.Pitch, -MaxPitch, MaxPitch);
+                    NewRotation.Yaw += Clamp(Delta.Yaw, -MaxYaw, MaxYaw);
+                    SetRotation(NewRotation);
+                }
+            }
+        }
+        else if (bEnableTurn && !MeshInstance->IsAnimating(0))
+        {
+            INT Delta = static_cast<SWORD>(DesiredRotation.Yaw - Rotation.Yaw);
+            const INT Limit = static_cast<INT>(MaxAimYaw * 145.63555908203125f);
+            UBOOL bDone = 0;
+            if (Limit < Abs(Delta))
+            {
+                static FName NAME_Turn180Right(TEXT("Turn180Right"), FNAME_Intrinsic);
+                static FName NAME_Turn180Left(TEXT("Turn180Left"), FNAME_Intrinsic);
+                FName TurnAnim;
+                if (bHas180Turns && !bIsCrouched && 0x8012 - Limit < Abs(Delta))
+                    TurnAnim = Delta > 0 ? NAME_Turn180Right : NAME_Turn180Left;
+                else
+                    TurnAnim = Delta > 0 ? TurnRightAnim : TurnLeftAnim;
+                const FMeshAnimSeq* Seq = Mesh->GetAnimNamed(TurnAnim, 0);
+                if (Seq && Seq->NumFrames >= 2 && static_cast<const FSkelAnimSeq*>(Seq)->RootRotation.RotationAngle() * Seq->Rate != 0.f)
+                {
+                    FPlayAnim Anim;
+                    Anim.Sequence = TurnAnim;
+                    Anim.BlendAlpha = 1.f;
+                    Anim.Rate = 1.f;
+                    Anim.Frame = -1.f;
+                    Anim.Channel = 1;
+                    bDone = MeshInstance->PlayAnim(Anim);
+                }
+                if (!bDone && !bRotateToDesired)
+                    Delta += Delta > 0 ? -Limit : Limit;
+            }
+            if (!bDone && Delta != 0 && (bRotateToDesired || !bAimTurned))
+            {
+                const INT MaxYaw = static_cast<INT>(RotationRate.Yaw * DeltaTime);
+                FRotator NewRotation = Rotation;
+                NewRotation.Yaw += Clamp(Delta, -MaxYaw, MaxYaw);
+                SetRotation(NewRotation);
+            }
+        }
+        OldAcceleration = Acceleration;
+        return;
+    }
+    else
+    {
+        StopChannel(1);
+        FVector Direction = Velocity.IsZero() ? Acceleration : Velocity;
+        const FLOAT SizeSquared = Direction.X * Direction.X + Direction.Y * Direction.Y + Direction.Z * Direction.Z;
+        if (SizeSquared != 0.f)
+            Direction = Direction * (1.f / appSqrt(SizeSquared));
+
+        // 0 forward, 1 backward, 2 left, 3 right, 4 up, 5 down
+        INT Dir = 0;
+        const FVector Facing = Rotation.Vector();
+        const FLOAT Forward = Facing.X * Direction.X + Facing.Y * Direction.Y + Facing.Z * Direction.Z;
+        if (!bEnableTurn || bEnableAim)
+        {
+            if (Forward < -0.5f)
+            {
+                Dir = 1;
+            }
+            else if (Forward <= 0.5f)
+            {
+                const FVector Facing2 = Rotation.Vector();
+                const FLOAT Side = Facing2.Y * Direction.X - Facing2.X * Direction.Y;
+                if (Side > 0.5f)
+                    Dir = 2;
+                else if (Side < -0.5f)
+                    Dir = 3;
+                else
+                    Dir = Direction.Z > 0.f ? 4 : 5;
+            }
+        }
+
+        if (bEnableTurn && !MeshInstance->IsAnimating(0))
+        {
+            INT Pitch;
+            INT Yaw;
+            INT Roll;
+            if (!bRotateToDesired && Physics != 4 && Level->NetMode == 0)
+            {
+                const FRotator ToDirection = Direction.Rotation();
+                Pitch = static_cast<SWORD>(ToDirection.Pitch);
+                Yaw = static_cast<SWORD>(ToDirection.Yaw);
+                Roll = static_cast<SWORD>(ToDirection.Roll);
+                if (Dir == 1)
+                    Yaw = static_cast<SWORD>(Yaw - 0x8000);
+            }
+            else
+            {
+                Yaw = static_cast<SWORD>(DesiredRotation.Yaw);
+                Pitch = static_cast<SWORD>(DesiredRotation.Pitch);
+                Roll = Physics == 4 ? static_cast<SWORD>(static_cast<SWORD>(Yaw - Rotation.Yaw) * FlyingRollMult)
+                    : static_cast<SWORD>(DesiredRotation.Roll);
+            }
+            const INT DeltaRoll = static_cast<SWORD>(Roll - Rotation.Roll);
+            const INT DeltaPitch = static_cast<SWORD>(Pitch - Rotation.Pitch);
+            INT DeltaYaw = static_cast<SWORD>(Yaw - Rotation.Yaw);
+            if (bEnableAim)
+            {
+                const INT Reverse = static_cast<SWORD>(Rotation.Yaw - DesiredRotation.Yaw - 0x8000);
+                if ((Reverse + DeltaYaw) * Reverse < 0)
+                    DeltaYaw += DeltaYaw < 0 ? 0x10000 : -0x10000;
+            }
+            const INT MaxYaw = static_cast<INT>(static_cast<FLOAT>(RotationRate.Yaw << 1) * DeltaTime);
+            const INT MaxPitch = static_cast<INT>(static_cast<FLOAT>(RotationRate.Pitch << 1) * DeltaTime);
+            const INT MaxRoll = static_cast<INT>(static_cast<FLOAT>(RotationRate.Roll << 1) * DeltaTime);
+            const INT StepYaw = Clamp(DeltaYaw, -MaxYaw, MaxYaw);
+            const INT StepPitch = Clamp(DeltaPitch, -MaxPitch, MaxPitch);
+            const INT StepRoll = Clamp(DeltaRoll, -MaxRoll, MaxRoll);
+            if (Physics == 4)
+            {
+                if (StepYaw != 0 || StepPitch != 0 || StepRoll != 0)
+                    SetRotation(FRotator(Rotation.Pitch + StepPitch, Rotation.Yaw + StepYaw, Rotation.Roll + StepRoll));
+            }
+            else if (StepYaw != 0)
+            {
+                SetRotation(FRotator(Rotation.Pitch, Rotation.Yaw + StepYaw, Rotation.Roll));
+            }
+        }
+
+        FName AnimName = MovementAnim;
+        if (Physics == 4 && bCanFly)
+        {
+            static const TCHAR* const FlyNames[6] = {TEXT("FlyForward"), TEXT("FlyBackward"), TEXT("FlyLeft"), TEXT("FlyRight"), TEXT("FlyUp"), TEXT("FlyDown")};
+            AnimName = FName(bHasFullFlyAnims ? FlyNames[Dir] : FlyNames[0], FNAME_Add);
+        }
+        else if (Dir == 1)
+        {
+            FString BackwardName(*MovementAnim);
+            const INT Found = BackwardName.InStr(TEXT("Forward"));
+            if (Found >= 0)
+                BackwardName = BackwardName.Left(Found) + TEXT("Backward") + BackwardName.Mid(Found + 7);
+            const FName Backward(*BackwardName, FNAME_Add);
+            if (Mesh->GetAnimNamed(Backward, 1))
+                AnimName = Backward;
+        }
+
+        FLOAT Rate = 1.f;
+        const FMeshAnimSeq* Seq = Mesh->GetAnimNamed(AnimName, 0);
+        FLOAT GroundSpeed = 0.f;
+        if (Seq && Seq->NumFrames >= 2)
+            GroundSpeed = Seq->Rate / static_cast<FLOAT>(Seq->NumFrames - 1) * static_cast<const FSkelAnimSeq*>(Seq)->RootTranslation.Size();
+        if (GroundSpeed > 0.f)
+            Rate = Velocity.Size() / GroundSpeed;
+
+        FPlayAnim Anim;
+        Anim.Sequence = AnimName;
+        Anim.bLoop = 1;
+        Anim.BlendAlpha = 1.f;
+        Anim.Rate = Rate;
+        Anim.Frame = -1.f;
+        Anim.Channel = 2;
+        PlayAnim(Anim);
+        OldAcceleration = Acceleration;
+        return;
+    }
+    StopChannel(2);
+    OldAcceleration = Acceleration;
+}
+
+UBOOL APawn::UpdateAim(FLOAT DeltaTime)
+{
+    static FName NAME_Aim(TEXT("Aim"), FNAME_Intrinsic);
+    static FName NAME_AimStart(TEXT("AimStart"), FNAME_Intrinsic);
+    USkeletalMeshInstance* Instance = Cast<USkeletalMeshInstance>(MeshInstance);
+    if (!bEnableAim && !Instance)
+        return 0;
+    FBoneDirector Director(FDirectorBone::ByName(NAME_Aim), FBonePlace(bEnableAim ? DesiredRotation : Rotation), 2, FDirectorBone::ByName(NAME_AimStart),
+        MaxAimYaw * 0.01745329238474369f, AimSpeed * DeltaTime);
+    if (!Instance)
+        return 0;
+    const bool bPlaced = Instance->SetBonePlace(Director);
+    return bEnableAim && bPlaced;
+}
+
+void APawn::UpdateAnimation(FLOAT DeltaSeconds)
+{
+    if (!bInterpolating && Mesh)
+    {
+        if (bPhysicsAnimUpdate)
+            UpdateMovementAnimation(DeltaSeconds);
+        else
+            UpdateAim(DeltaSeconds);
+    }
+    if (Weapon && !Weapon->bDeleteMe)
+    {
+        const UBOOL bFirstPerson = IsLocallyControlled() && IsHumanControlled() && Controller->GetViewTarget() == this
+            && !static_cast<APlayerController*>(Controller)->bBehindView;
+        if (!bFirstPerson)
+            XLevel->FarMoveActor(Weapon, Location, 0, 0, 1);
+    }
+    if (bUpdateEyeheight && IsProbing(FName(NAME_UpdateEyeHeight)))
+    {
+        struct { FLOAT DeltaTime; } Parms{DeltaSeconds};
+        ProcessEvent(FindFunctionChecked(FName(NAME_UpdateEyeHeight)), &Parms);
+    }
+}

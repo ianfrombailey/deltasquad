@@ -1592,6 +1592,8 @@ public:
     FStringNoInit PickupForce;
     BYTE PickupType;
     UMesh* AlternateHUDArmsMesh;
+
+#include "CppText/APickup.h"
 };
 
 class AAmmo : public APickup
@@ -1623,6 +1625,8 @@ public:
     UMaterial* StatusIcon;
     FStringNoInit ItemName;
     UMesh* AlternateHUDArmsMesh;
+
+#include "CppText/AInventory.h"
 };
 
 class AAmmunition : public AInventory
@@ -1667,6 +1671,8 @@ public:
     UTexPanner2D* PannerDigit10;
     UTexPanner2D* PannerDigit100;
     BITFIELD bHighPrecision : 1;
+
+#include "CppText/AAmmunition.h"
 };
 
 class UAnimNotify : public UObject
@@ -2962,7 +2968,7 @@ public:
     FLOAT Accumulator;
     TArrayNoInit<FMipmap> Mips;  // C++ only
     BYTE CompFormat;
-    INT RenderInterface;
+    class FStaticTexture* RenderInterface;
     INT __LastUpdateTime[2];
 
 #include "CppText/UTexture.h"
@@ -2973,7 +2979,9 @@ class UCubemap : public UTexture
     DECLARE_CLASS(UCubemap, UTexture, 0x40, UObject)
 public:
     UTexture* Faces[6];
-    INT CubemapRenderInterface;
+    class FStaticCubemap* CubemapRenderInterface;
+
+#include "CppText/UCubemap.h"
 };
 
 class UDamageType : public UObject
@@ -3573,6 +3581,8 @@ class AReplicationInfo : public AInfo
 {
     DECLARE_CLASS(AReplicationInfo, AInfo, 0x0, UObject)
 public:
+
+#include "CppText/AReplicationInfo.h"
 };
 
 class AGameReplicationInfo : public AReplicationInfo
@@ -3609,6 +3619,8 @@ public:
     AActor* Winner;
     TArrayNoInit<APlayerReplicationInfo*> PRIArray;
     FVector FlagPos;
+
+#include "CppText/AGameReplicationInfo.h"
 };
 
 class AGameStats : public AInfo
@@ -3996,6 +4008,8 @@ public:
     DECLARE_FUNCTION(execLoadSubtitles)
     DECLARE_FUNCTION(execPotentialSubtitledSoundPlayed)
     DECLARE_FUNCTION(execShowSquadCommandPrompt)
+
+#include "CppText/UHelmet.h"
 };
 
 class UHsBumpDiffBlend : public UHardwareShaderWrapper
@@ -5252,6 +5266,8 @@ public:
     BYTE SelectedCursor;
     UInteractionMaster* InteractionMaster;
     TArrayNoInit<UInteraction*> LocalInteractions;
+
+#include "CppText/UPlayer.h"
 };
 
 class UPlayerInput : public UObject
@@ -5349,6 +5365,8 @@ public:
     FStringNoInit xuid;
     FStringNoInit Gamertag;
     INT Skill;
+
+#include "CppText/APlayerReplicationInfo.h"
 };
 
 class APlayerStart : public ANavigationPoint
@@ -5385,6 +5403,8 @@ public:
     FStringNoInit ExpireMessage;
     USound* ActivateSound;
     USound* DeActivateSound;
+
+#include "CppText/APowerups.h"
 };
 
 class AProjectile : public AActor
@@ -6060,6 +6080,8 @@ public:
     UStaticMesh* Meshes[2];
     BYTE bActive;
     BYTE bLastActive;
+
+#include "CppText/AStationaryWeapons.h"
 };
 
 class UStimulus : public UObject
@@ -6758,6 +6780,8 @@ public:
     FName MPPawnMeleeAnim;
     FName MPPawnThrowAnim;
     UClass* ProjectileClass;
+
+#include "CppText/AWeaponAttachment.h"
 };
 
 // native classes without script. their members are added when their code is decompiled.
@@ -6812,6 +6836,8 @@ public:
 class UChannelDownload : public UDownload
 {
     DECLARE_CLASS(UChannelDownload, UDownload, 0xc, UObject)
+public:
+#include "CppText/UChannelDownload.h"
 };
 
 // 244 bytes on the xbox
@@ -6858,12 +6884,16 @@ public:
 class UPendingLevel : public ULevelBase
 {
     DECLARE_CLASS(UPendingLevel, UObject, 0x1, UObject)
+public:
+#include "CppText/UPendingLevel.h"
 };
 
 // 156 bytes on the xbox
 class UDemoPlayPendingLevel : public UPendingLevel
 {
     DECLARE_CLASS(UDemoPlayPendingLevel, UPendingLevel, 0x8, UObject)
+public:
+#include "CppText/UDemoPlayPendingLevel.h"
 };
 
 // 16044 bytes on the xbox
@@ -6894,6 +6924,8 @@ public:
 class UDemoRecDriver : public UNetDriver
 {
     DECLARE_CLASS(UDemoRecDriver, UNetDriver, 0xc, UObject)
+public:
+#include "CppText/UDemoRecDriver.h"
 };
 
 // 372 bytes on the xbox
@@ -7016,6 +7048,8 @@ public:
 class UNetPendingLevel : public UPendingLevel
 {
     DECLARE_CLASS(UNetPendingLevel, UPendingLevel, 0x8, UObject)
+public:
+#include "CppText/UNetPendingLevel.h"
 };
 
 // 176 bytes on the xbox
@@ -7042,6 +7076,8 @@ class UPackageCheckInfo : public UObject
 class UPackageMapLevel : public UPackageMap
 {
     DECLARE_CLASS(UPackageMapLevel, UPackageMap, 0x8, UObject)
+public:
+#include "CppText/UPackageMapLevel.h"
 };
 
 // 52 bytes on the xbox

@@ -6,6 +6,10 @@
     UBOOL Exec(const TCHAR* Cmd, FOutputDevice& Ar) override;
     // 0x001266cb. ticks the level and the client, and travels when the level asks to.
     void Tick(FLOAT DeltaSeconds) override;
+    // 0x0011f6ab
+    void Draw(UViewport* Viewport, UBOOL Blit = 1, BYTE* HitData = nullptr, INT* HitSize = nullptr) override;
+    // 0x0011dfd1, slot 0x10c
+    virtual void PaintProgress();
     // 0x0011eb07. the server's tick rate limit from its net driver's settings.
     FLOAT GetMaxTickRate() override;
     // 0x00121d03

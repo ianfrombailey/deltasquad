@@ -1,6 +1,16 @@
     // the client whose detail settings pick each texture's first loaded mip
     static UClient* __Client;
 
+    // 0x0005f4ba
+    UTexture();
+    // 0x0005c486
+    void Destroy() override;
+    // 0x0005c4a8
+    void PostEditChange() override;
+    // 0x0005ca8b. loads every mip the detail level uses.
+    void LoadMips();
+    // 0x0005f580
+    FBaseTexture* GetRenderInterface() override;
     void Serialize(FArchive& Ar) override;
     INT DefaultLOD();
     // 0x0005f5aa
@@ -20,6 +30,7 @@
     // 0x0005cad3
     virtual void Clear(DWORD Color);
     // 0x0005fa2e. makes one blank mip.
+    BYTE ConvertDXT(INT MipIndex, UBOOL bNoReduce, UBOOL bKeepCompressed, DWORD** Out);
     virtual void Init(INT InUSize, INT InVSize);
     // 0x0005cb07. combines Source into this rgba texture by Op.
     virtual void ArithOp(UTexture* Source, INT Op);

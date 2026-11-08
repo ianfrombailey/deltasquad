@@ -119,6 +119,16 @@ public:
 
 class UTexture;
 
+// a texture with six faces
+class FCubemap : public FBaseTexture
+{
+public:
+    FCubemap* GetCubemapInterface() override { return this; }
+    virtual UBOOL UnknownCubemap40() { return 0; }
+    // the frame of a face at the moment the cubemap was last updated
+    virtual FBaseTexture* GetFace(INT Face) = 0;
+};
+
 // a texture whose texels the renderer reads. the xbox order of these slots differs from the pc.
 class FTexture : public FBaseTexture
 {

@@ -40,3 +40,5 @@
         static FName NAME_ReleaseGrenade(TEXT("ReleaseGrenade"), FNAME_Intrinsic);
         ProcessEvent(FindFunctionChecked(NAME_ReleaseGrenade), NULL);
     }
+    // 0x0010888d, slot 0x7c.
+    INT* GetOptimizedRepList(BYTE* Recent, void* Retire, INT* Ptr, UPackageMap* Map, UActorChannel* Channel) override;

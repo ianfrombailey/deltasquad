@@ -120,3 +120,5 @@
         static FName NAME_PreClientTravel(TEXT("PreClientTravel"), FNAME_Intrinsic);
         ProcessEvent(FindFunctionChecked(NAME_PreClientTravel), NULL);
     }
+    // 0x00107b02, slot 0x7c.
+    INT* GetOptimizedRepList(BYTE* Recent, void* Retire, INT* Ptr, UPackageMap* Map, UActorChannel* Channel) override;

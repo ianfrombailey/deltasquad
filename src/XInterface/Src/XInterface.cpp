@@ -2404,11 +2404,11 @@ void AMenuBase::Tick(FMenuDecoText* DecoText, FLOAT DeltaTime)
     }
 }
 
+// 0x0023f339. keeps the movie playing while the game is paused; the level tick covers it otherwise.
 void AMenuBase::Tick(FMenuMovie* Movie, FLOAT DeltaTime)
 {
-    // ticks the movie texture (its vtable slot 0xc4) when there is one and a level flag at +0x3a8 is set.
-    // the port's UMovieTexture has no such virtual yet.
-    NOT_DECOMPILED(0x0023f339);
+    if (Movie->MovieTex && Level->Pauser)
+        Movie->MovieTex->ConstantTimeTick();
 }
 
 void AMenuBase::LayoutMenuScrollBar(FMenuScrollBar* ScrollBar, FLOAT Fraction)

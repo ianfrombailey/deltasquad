@@ -1,3 +1,5 @@
+    // 0x00167ba4. makes one lod model from the raw mesh; a zero Rate removes the last one.
+    void GenerateLodModel(INT Index, FLOAT Rate, FLOAT ScreenSize, INT MaxInfluences, UBOOL bReorder);
     INT                             Unknown124;
     TLazyArray<FVector>             Points;
     TLazyArray<FMeshWedge>          RawWedges;

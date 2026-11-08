@@ -152,3 +152,5 @@
         static FName NAME_ThrowScav(TEXT("ThrowScav"), FNAME_Intrinsic);
         ProcessEvent(FindFunctionChecked(NAME_ThrowScav), NULL);
     }
+    // 0x00107882, slot 0x7c.
+    INT* GetOptimizedRepList(BYTE* Recent, void* Retire, INT* Ptr, UPackageMap* Map, UActorChannel* Channel) override;

@@ -4,6 +4,7 @@
 #include "UnRender.h"
 #include "UnEngineGlobals.h"
 #include "UnRenderUtil.h"
+#include "UnAudio.h"
 
 FSceneNode::FSceneNode(FSceneNode* InParent)
     : Viewport(InParent->Viewport)
@@ -2833,6 +2834,2180 @@ namespace
     }
 }
 
+namespace
+{
+    // 0x0019cede. splats stay grouped by material, new ones go before the first of the same material.
+    void AddSplat(UHelmet* Helmet, UMaterial* Decal, FLOAT X, FLOAT Y, FLOAT Scale, FLOAT Rotation, FLOAT WipeDelay, FLOAT Time)
+    {
+        INT Index = 0;
+        for (; Index < Helmet->Splatters.Num(); Index++)
+        {
+            if (Helmet->Splatters[Index].SplatDecal == Decal)
+                break;
+        }
+        Helmet->Splatters.Insert(Index, 1, sizeof(FSplatInfo));
+        FSplatInfo& Splat = Helmet->Splatters[Index];
+        Splat.SplatDecal = Decal;
+        Splat.SplatPosition = FVector(X, Y, Scale);
+        Splat.SplatRotation = Rotation;
+        if (!Helmet->Dirty || WipeDelay + Time < Helmet->NextWipeTime)
+            Helmet->NextWipeTime = WipeDelay + Time;
+        Helmet->Dirty = 1;
+    }
+
+    // 0x0019cc80. the wiper sweeping across and the splats still on the visor.
+    void DrawSplats(UHelmet* Helmet, UViewport* Viewport)
+    {
+        const FLOAT WiperX = (1.f - Helmet->WipeProgress) * 864.f - 64.f;
+        FCanvasUtil* Util = Viewport->Canvas->pCanvasUtil;
+        if (Helmet->bWiping && Helmet->HSWiper)
+        {
+            Helmet->HSWiper->VSConstants[4].Value.W = appRand() * 3.0518509447574615e-05f;
+            Helmet->HSWiper->VSConstants[4].Value.Y = 1.f;
+            Util->DrawIcon(Helmet->HSWiper, WiperX, 0.f, 64.f, 600.f, 0.f, 0.f, 1.f, 1.f);
+        }
+        if (!Helmet->Dirty)
+            return;
+        UMaterial* LastBitmap = nullptr;
+        const INT Count = Helmet->Splatters.Num();
+        for (INT Index = 0; Index < Count; Index++)
+        {
+            const FSplatInfo& Splat = Helmet->Splatters[Index];
+            UBitmapMaterial* Bitmap = Cast<UBitmapMaterial>(Splat.SplatDecal);
+            if (!Bitmap)
+                continue;
+            if (Bitmap != LastBitmap)
+                Util->Flush();
+            UHardwareShader* Effect = Helmet->HSHitEffect;
+            Effect->Textures[0] = Bitmap;
+            Effect->VSConstants[6].Value.X = 6.f;
+            Effect->VSConstants[6].Value.Y = Util->InvIconCanvasHeight * 3.125f;
+            Effect->VSConstants[6].Value.Z = (WiperX + 4.f) * 0.0012499999720603228f * -6.f;
+            Effect->VSConstants[6].Value.W = appRand() * 3.0518509447574615e-05f;
+            Util->DrawRotatedIcon(Splat.SplatRotation, Effect, Splat.SplatPosition.X, Splat.SplatPosition.Y, 0.f, 0.f, 0.f, 0.f, 1.f, 1.f,
+                Splat.SplatPosition.Z, Splat.SplatPosition.Z);
+            LastBitmap = Bitmap;
+        }
+    }
+
+    // 0x0019cfb1. adds blood and hit splats, rain from the zone, runs the wiper, then draws.
+    void UpdateSplats(UHelmet* Helmet, UViewport* Viewport)
+    {
+        static FLOAT LastSplatTime = Viewport->Actor->Level->TimeSeconds;
+        const FLOAT Time = Viewport->Actor->Level->TimeSeconds;
+        if (Time != LastSplatTime)
+        {
+            LastSplatTime = Time;
+            AHUD* HUD = Viewport->Actor->myHUD;
+            if (!HUD)
+                return;
+            APawn* Pawn = HUD->PlayerOwner->Pawn;
+            if (!Helmet->bWiping)
+            {
+                APawn* Killed = Pawn->EnemyKilledThisFrame;
+                if (Killed && (Killed->Location - Pawn->Location).SizeSquared() < 300.f * 300.f && Killed->VisorBloodSplatters.Num())
+                {
+                    UMaterial* Decal = Killed->VisorBloodSplatters[appRand() % Killed->VisorBloodSplatters.Num()];
+                    if (Decal)
+                    {
+                        const FLOAT X = appRand() * 0.012207403779029846f + 200.f;
+                        const FLOAT Y = appRand() * 0.012207403779029846f + 100.f;
+                        const FLOAT Scale = appRand() * 6.103701889514923e-05f + 1.7999999523162842f;
+                        const INT Rotation = appRand();
+                        HelmetPlaySound(HUD, HUD->BloodSplatter, 0);
+                        AddSplat(Helmet, Decal, X, Y, Scale, static_cast<FLOAT>(Rotation), Helmet->BloodWipeDelay, Time);
+                    }
+                }
+                if (!Helmet->bWiping && Pawn->LastHitDamageType && Time - Pawn->LastHitLocalTime <= 0.f)
+                {
+                    UDamageType* Damage = static_cast<UDamageType*>(Pawn->LastHitDamageType->GetDefaultObject());
+                    UBOOL bSplat = Pawn->Health < Helmet->HitLowHealth;
+                    if (Pawn->MaxHealth > 0.f && Helmet->HitLargeDamage / Pawn->MaxHealth <= Helmet->LastHealth - Pawn->Health / Pawn->MaxHealth)
+                        bSplat = 1;
+                    if (Time < Damage->VisorHitDelayNeed + Helmet->HitLastTime)
+                        bSplat = 0;
+                    if (bSplat && Damage->VisorHitDecals.Num())
+                    {
+                        UMaterial* Decal = Damage->VisorHitDecals[appRand() % Damage->VisorHitDecals.Num()];
+                        if (Decal)
+                        {
+                            const FLOAT Scale = appRand() * (Damage->VisorHitScaleMax - Damage->VisorHitScaleMin) * 3.0518509447574615e-05f
+                                + Damage->VisorHitScaleMin;
+                            const FLOAT X = appRand() * 0.012207403779029846f + 200.f;
+                            const FLOAT Y = appRand() * 0.012207403779029846f + 100.f;
+                            const INT Rotation = appRand();
+                            AddSplat(Helmet, Decal, X, Y, Scale, static_cast<FLOAT>(Rotation), Helmet->HitWipeDelay, Time);
+                            if (Damage->VisorHitSound)
+                                HelmetPlaySound(HUD, Damage->VisorHitSound, 0);
+                            Helmet->HitLastTime = Time;
+                        }
+                    }
+                }
+            }
+            if (Helmet->FrameFX && Helmet->FrameFX->ViewZone)
+            {
+                AZoneInfo* Zone = Helmet->FrameFX->ViewZone;
+                if (Zone->SplattersPerMinute != 0.f)
+                {
+                    const FLOAT Chance = Zone->SplattersPerMinute * GUnknown462114 * 0.01666666753590107f;
+                    if (appRand() * 3.0518509447574615e-05f < Chance && Zone->SplatterTextures.Num())
+                    {
+                        UMaterial* Decal = Zone->SplatterTextures[appRand() % Zone->SplatterTextures.Num()];
+                        if (Decal)
+                        {
+                            const FLOAT Scale = appRand() * (Zone->SplatterScaleMax - Zone->SplatterScaleMin) * 3.0518509447574615e-05f
+                                + Zone->SplatterScaleMin;
+                            const FLOAT X = appRand() * 0.024414807558059692f;
+                            const FLOAT Y = appRand() * 0.01831110566854477f;
+                            const INT Rotation = appRand();
+                            AddSplat(Helmet, Decal, X, Y, Scale, static_cast<FLOAT>(Rotation), Zone->SplatterWiperDelay, Time);
+                            if (Zone->SplatterSound)
+                                HelmetPlaySound(HUD, Zone->SplatterSound, 0);
+                        }
+                    }
+                }
+            }
+            if (Helmet->Dirty && !Helmet->bWiping && Helmet->NextWipeTime <= Time)
+            {
+                Helmet->bWiping = 1;
+                HelmetPlaySound(HUD, HUD->Wiper, 2);
+                Helmet->WipeProgress = 0.f;
+            }
+            if (Helmet->bWiping)
+            {
+                if (Helmet->WipeTime > 0.f)
+                    Helmet->WipeProgress += GUnknown462114 / Helmet->WipeTime;
+                else
+                    Helmet->WipeProgress = 1.f;
+                if (Helmet->WipeProgress >= 1.f)
+                {
+                    Helmet->Dirty = 0;
+                    Helmet->bWiping = 0;
+                    HelmetStopSound(HUD, HUD->Wiper, 0.5f);
+                    Helmet->WipeProgress = 0.f;
+                    // 0x0019ced1
+                    Helmet->Splatters.Empty();
+                }
+            }
+        }
+        DrawSplats(Helmet, Viewport);
+    }
+}
+
+namespace
+{
+    // the box prompts are written in
+    void SetPromptArea(UCanvas* Canvas, FLOAT ScaleX, FLOAT ScaleY)
+    {
+        Canvas->OrgX = ScaleX * 218.f;
+        Canvas->OrgY = ScaleY * 45.f;
+        Canvas->ClipX = ScaleX * 364.f;
+        Canvas->ClipY = ScaleY * 390.f;
+    }
+
+    // 0x000a4b66. first key bound to the command, 0 if there is none.
+    INT FindBoundKey(UInput* Input, const TCHAR* Command)
+    {
+        for (INT Key = 0; Key < 255; Key++)
+        {
+            if (appStricmp(*Input->Bindings[Key], Command) == 0)
+                return Key;
+        }
+        return 0;
+    }
+
+    // 0x000cb934
+    UTexture* HelmetButtonTexture(UHelmet* Helmet, INT Key)
+    {
+        switch (Key)
+        {
+        case 200: return Helmet->TexAButton;
+        case 201: return Helmet->TexBButton;
+        case 202: return Helmet->TexXButton;
+        case 203: return Helmet->TexYButton;
+        case 204: return Helmet->TexBlackButton;
+        case 205: return Helmet->TexWhiteButton;
+        default: return nullptr;
+        }
+    }
+
+    // 0x000cf6cd. each @ in the text is replaced by the button bound to the next function, or its quoted key name.
+    void DrawButtonPrompt(UHelmet* Helmet, UViewport* Viewport, FLOAT ScaleX, FLOAT ScaleY, FColor Color, const FString& Text, TArray<FString>& Funcs)
+    {
+        UCanvas* Canvas = Viewport->Canvas;
+        SetPromptArea(Canvas, ScaleX, ScaleY);
+        Canvas->DrawColor = Color;
+        TArray<UTexture*> Icons;
+        FString Out;
+        INT NextFunc = 0;
+        for (INT Index = 0; Index < Text.Len(); Index++)
+        {
+            TCHAR Char[2] = { (*Text)[Index], 0 };
+            if (Char[0] != '@')
+            {
+                Out += Char;
+                continue;
+            }
+            const FString& Func = Funcs[NextFunc++];
+            const INT Key = Func.Len() ? FindBoundKey(Viewport->Input, *Func) : 0;
+            UTexture* Button = HelmetButtonTexture(Helmet, Key);
+            if (Button)
+            {
+                Out += Char;
+                Icons.AddItem(Button);
+            }
+            else
+            {
+                Out += FString(TEXT("'")) + FString(Viewport->Input->GetKeyName(Key)).Caps() + TEXT("'");
+            }
+        }
+        Canvas->WrappedIconPrintf(Helmet->Orbit15Font, ScaleX, ScaleY, 1, Icons, '@', TEXT("%s"), *Out);
+    }
+
+    // restarts the fade when the prompt is new or its text changed, and gives the text alpha
+    FColor PromptColor(UHelmet* Helmet, const FString& Text, FString& LastText, FLOAT& StartTime, FLOAT Now, UBOOL bShownLastFrame)
+    {
+        if (!bShownLastFrame || !(Text == *LastText))
+            StartTime = Now;
+        const FLOAT Elapsed = Now - StartTime;
+        const FLOAT Alpha = Elapsed < Helmet->PromptFadeInTime ? Elapsed / Helmet->PromptFadeInTime * 220.f : 220.f;
+        return ArgbColor(0xa4c8d0 | (static_cast<DWORD>(static_cast<INT>(Alpha)) << 24));
+    }
+
+    // 0x000d033e
+    UBOOL DrawGenericPrompt(UHelmet* Helmet, UViewport* Viewport, FLOAT ScaleX, FLOAT ScaleY, UBOOL bShownLastFrame)
+    {
+        if (!(Helmet->GenericPromptText == TEXT("")))
+        {
+            const FLOAT Now = Viewport->Actor->Level->TimeSeconds;
+            if (!bShownLastFrame || !(Helmet->GenericPromptText == *Helmet->LastGenericPromptText))
+                Helmet->fGenericPromptStartTime = Now;
+            const FLOAT Elapsed = Now - Helmet->fGenericPromptStartTime;
+            if (Elapsed < Helmet->GenericPromptTime)
+            {
+                FLOAT Alpha;
+                if (Elapsed < Helmet->PromptFadeInTime)
+                    Alpha = Elapsed / Helmet->PromptFadeInTime * 220.f;
+                else if (Helmet->GenericPromptFlash)
+                    Alpha = static_cast<FLOAT>((sin(Now * 10.f) + 1.0) * 128.0);
+                else
+                    Alpha = 220.f;
+                FColor Color = ArgbColor(0xa4c8d0 | (static_cast<DWORD>(static_cast<INT>(Alpha)) << 24));
+                Helmet->LastGenericPromptText = Helmet->GenericPromptText;
+                DrawButtonPrompt(Helmet, Viewport, ScaleX, ScaleY, Color, Helmet->GenericPromptText, Helmet->GenericPromptButtonFuncs);
+                return 1;
+            }
+            Helmet->GenericPromptText = TEXT("");
+            Helmet->GenericPromptButtonFuncs.Empty();
+        }
+        return 0;
+    }
+
+    // 0x000d07d5
+    UBOOL DrawRemoveScavPrompt(UHelmet* Helmet, UViewport* Viewport, FLOAT ScaleX, FLOAT ScaleY, UBOOL bShownLastFrame)
+    {
+        if (!Viewport->Actor->myHUD->bScavangerHead)
+            return 0;
+        const FColor Color = PromptColor(Helmet, Helmet->RemoveScavPromptText, Helmet->LastRemoveScavPromptText, Helmet->fRemoveScavPromptStartTime,
+            Viewport->Actor->Level->TimeSeconds, bShownLastFrame);
+        Helmet->LastRemoveScavPromptText = Helmet->RemoveScavPromptText;
+        DrawButtonPrompt(Helmet, Viewport, ScaleX, ScaleY, Color, Helmet->RemoveScavPromptText, Helmet->RemoveScavPromptButtonFuncs);
+        return 1;
+    }
+
+    // 0x000d0c45, 0x000d0d2e and 0x000d0e17. the prompt for one kind of target under the crosshair.
+    UBOOL DrawTargetPrompt(UHelmet* Helmet, UViewport* Viewport, APlayerController* Owner, BYTE TargetType, FLOAT ScaleX, FLOAT ScaleY,
+        const FString& Text, FString& LastText, FLOAT& StartTime, TArray<FString>& Funcs, UBOOL bShownLastFrame)
+    {
+        if (!Owner->Target || Owner->TargetType != TargetType)
+            return 0;
+        const FColor Color = PromptColor(Helmet, Text, LastText, StartTime, Viewport->Actor->Level->TimeSeconds, bShownLastFrame);
+        LastText = Text;
+        DrawButtonPrompt(Helmet, Viewport, ScaleX, ScaleY, Color, Text, Funcs);
+        return 1;
+    }
+
+    // 0x000cda9a
+    FColor GetTeamColor(UObject* Team)
+    {
+        FColor Result(0, 0, 0, 0);
+        Team->ProcessEvent(Team->FindFunctionChecked(FName(TEXT("GetTeamColor"), FNAME_Intrinsic)), &Result);
+        return Result;
+    }
+
+    // 0x000cf661
+    FString GetHudDescription(UObject* Object)
+    {
+        FString Result;
+        Object->ProcessEvent(Object->FindFunctionChecked(FName(TEXT("GetHudDescription"), FNAME_Intrinsic)), &Result);
+        return Result;
+    }
+
+    // 0x000cbeda. the checkpoint saved message.
+    void DrawCheckpointSave(UHelmet* Helmet, UViewport* Viewport, APlayerController* Owner, FLOAT DeltaTime, FLOAT ScaleX, FLOAT ScaleY)
+    {
+        if (!Helmet->bCheckpointSave)
+            return;
+        Helmet->ElapsedCheckpointSaveTime += DeltaTime;
+        if (Helmet->ElapsedCheckpointSaveTime > Helmet->CheckpointSaveTime || (Owner->Level && Owner->Level->Pauser))
+        {
+            Helmet->bCheckpointSave = 0;
+            Helmet->ElapsedCheckpointSaveTime = 0.f;
+            return;
+        }
+        FCanvasUtil* Util = Viewport->Canvas->pCanvasUtil;
+        const INT X = static_cast<INT>(ScaleX * 400.f);
+        const FColor Color = ArgbColor(0xff78c8ff);
+        Util->DrawString(X, static_cast<INT>(ScaleY * 350.f), *Helmet->Checkpoint, Helmet->Orbit15Font, Color, ScaleX, ScaleX, true);
+        Util->DrawString(X, static_cast<INT>(ScaleY * 370.f), *Helmet->XboxCheckpointAddition, Helmet->Orbit15Font, Color,
+            ScaleX * 0.8f, ScaleX * 0.8f, true);
+    }
+}
+
+namespace
+{
+    // 0x000cbd2a. the incapacitated warning, or that the squad is unavailable when dead.
+    UBOOL DrawIncapacitatedMessage(UHelmet* Helmet, UViewport* Viewport, APlayerController* Owner, FLOAT ScaleX, FLOAT ScaleY)
+    {
+        UCanvas* Canvas = Viewport->Canvas;
+        APawn* Pawn = Owner->Pawn;
+        if (Pawn->bIncapacitated)
+        {
+            const BYTE Alpha = static_cast<BYTE>(static_cast<INT>(appSRand() * 135.f + 120.f));
+            Canvas->OrgX = appSRand() * 3.f - 1.5f;
+            Canvas->DrawColor = ArgbColor(0x00872323 | (static_cast<DWORD>(Alpha) << 24));
+            Canvas->CurX = 0.f;
+            Canvas->CurY = 0.f;
+            Canvas->OrgY = ScaleY * 490.f + appSRand() * 3.f - 1.5f;
+            Canvas->WrappedPrintf(Helmet->Orbit15Font, ScaleX, ScaleY, 1, TEXT("%s"), *Helmet->IncapacitatedText);
+            return 1;
+        }
+        if (Owner->Pawn->Health > 0.f || Pawn->bIncapacitatedOnTurret || Viewport->Actor->myHUD->GameTypeMaterial)
+            return 0;
+        Canvas->OrgX = appSRand() * 3.f - 1.5f;
+        Canvas->DrawColor = ArgbColor(0xff872323);
+        Canvas->CurX = 0.f;
+        Canvas->CurY = 0.f;
+        Canvas->OrgY = ScaleY * 300.f + appSRand() * 3.f - 1.5f;
+        Canvas->WrappedPrintf(Helmet->Orbit15Font, ScaleX * 1.25f, ScaleY * 1.25f, 1, TEXT("%s"), *Helmet->SquadUnavailableText);
+        return 1;
+    }
+
+    // 0x000cdb91. the squad stance name, and the target's health when engaging.
+    UBOOL DrawSquadStance(UHelmet* Helmet, UViewport* Viewport, APlayerController* Owner, FLOAT ScaleX, FLOAT ScaleY)
+    {
+        ASquad* Squad = Owner->Pawn->Squad;
+        if (!Squad || !Squad->SquadMembers.Num())
+            return 0;
+        UCanvas* Canvas = Viewport->Canvas;
+        UBOOL bEngaging = 0;
+        if (Squad->GetHUDStanceParams()->ActivateCue == 4 && Squad->CommandedEnemy && Squad->CommandedEnemy->IsA(APawn::StaticClass()))
+        {
+            APawn* Enemy = static_cast<APawn*>(Squad->CommandedEnemy);
+            bEngaging = Enemy->Shields + Enemy->Health > 0.f;
+        }
+        if (Helmet->StanceGlowTime <= 0.f && !bEngaging)
+            return 0;
+        Canvas->OrgX = 0.f;
+        Canvas->OrgY = 0.f;
+        const FString Text = Squad->Level->TimeSeconds - Squad->LastRecallTime >= 1.f ? Squad->GetHUDStanceParams()->StanceName.Caps()
+            : FString(*Helmet->CancelManeuverText);
+        const UBOOL bVisorLayout = static_cast<UClient*>(Viewport->GetOuter())->Viewports.Num() <= 1 && Owner->bVisor && Viewport->Actor->Level->NetMode == 0;
+        Canvas->CurX = ScaleX * (bVisorLayout ? 65.f : 75.f);
+        Canvas->CurY = ScaleY * (bVisorLayout ? 365.f : 400.f);
+        const FLOAT Glow = Helmet->StanceGlowTime * 85.f;
+        Canvas->DrawColor = bEngaging ? ArgbColor(0xc0ff8080) : ArgbColor(0xa4c8d0 | (static_cast<DWORD>(static_cast<INT>(Glow)) << 24));
+        if (Squad->SquadMembers.Num() > 1)
+            Canvas->WrappedPrintf(Helmet->Orbit8Font, ScaleX, ScaleY, 0, TEXT("%s"), *Text);
+        if (bEngaging)
+        {
+            Canvas->CurX = ScaleX * (bVisorLayout ? 65.f : 75.f);
+            Canvas->CurY = ScaleY * (bVisorLayout ? 345.f : 380.f);
+            Canvas->WrappedPrintf(Helmet->Orbit8Font, ScaleX, ScaleY, 0, TEXT("%s"), *Helmet->EngageTargetHealthText);
+        }
+        return 1;
+    }
+
+    // 0x000ce4ab
+    UBOOL DrawCurrentObjective(UHelmet* Helmet, UViewport* Viewport, APlayerController* Owner, FLOAT ScaleX, FLOAT ScaleY, UBOOL bShownLastFrame)
+    {
+        if (!Owner->Objectives)
+            return 0;
+        UCanvas* Canvas = Viewport->Canvas;
+        SetPromptArea(Canvas, ScaleX, ScaleY);
+        for (INT Index = 0; Index < Owner->Objectives->NumObjectives; Index++)
+        {
+            FSingleObjective& Objective = Owner->Objectives->MissionObj[Index];
+            if (Objective.Stat != 1)
+                continue;
+            const FString Text = Objective.Objective.Caps();
+            const FColor Color = PromptColor(Helmet, Text, Helmet->LastCurrentObjectiveText, Helmet->fCurrentObjectiveStartTime,
+                Viewport->Actor->Level->TimeSeconds, bShownLastFrame);
+            Canvas->DrawColor = Color;
+            Canvas->WrappedPrintf(Helmet->Orbit15Font, ScaleX, ScaleY, 1, TEXT("%s"), *Text);
+            Helmet->LastCurrentObjectiveText = Text;
+            return 1;
+        }
+        return 0;
+    }
+
+    // 0x000ce659. the name of the pickup just taken, fading in then out over two seconds.
+    UBOOL DrawLastPickup(UHelmet* Helmet, UViewport* Viewport, FLOAT ScaleX, FLOAT ScaleY, UBOOL bShownLastFrame)
+    {
+        AHUD* HUD = Viewport->Actor->myHUD;
+        const FLOAT Now = Viewport->Actor->Level->TimeSeconds;
+        if (!HUD || !HUD->LastPickup || HUD->LastPickupTime <= Now - 2.f)
+            return 0;
+        const UBOOL bEnglish = FString(UObject::GetLanguage()).Caps() == TEXT("INT");
+        UCanvas* Canvas = Viewport->Canvas;
+        SetPromptArea(Canvas, ScaleX, ScaleY);
+        FString Text;
+        if (!bEnglish)
+            Text = HUD->LastPickup->PickupMessage.Caps();
+        if (bEnglish || Text == TEXT(""))
+            Text = static_cast<APickup*>(HUD->LastPickup->GetClass()->GetDefaultObject())->PickupMessage.Caps();
+        if (!bShownLastFrame || !(Text == *Helmet->LastPickupText))
+            Helmet->fPickupStartTime = Now;
+        FLOAT Fade = (Now - HUD->LastPickupTime) * 255.5f;
+        if (Fade > 255.f)
+            Fade = 511.f - Fade;
+        Canvas->DrawColor = ArgbColor(0xa4c8d0 | (static_cast<DWORD>(static_cast<INT>(Fade)) << 24));
+        Canvas->WrappedPrintf(Helmet->Orbit15Font, ScaleX, ScaleY, 1, TEXT("%s"), *Text);
+        Helmet->LastPickupText = Text;
+        return 1;
+    }
+
+    // 0x000d0467. only some languages use the level's own pickup name.
+    UBOOL DrawPickupPrompt(UHelmet* Helmet, UViewport* Viewport, APlayerController* Owner, FLOAT ScaleX, FLOAT ScaleY, UBOOL bShownLastFrame)
+    {
+        const UBOOL bEnglish = FString(UObject::GetLanguage()).Caps() == TEXT("INT");
+        APickup* Pickup = nullptr;
+        for (INT Index = 0; Index < Owner->Pawn->Touching.Num() && !Pickup; Index++)
+        {
+            AActor* Other = Owner->Pawn->Touching[Index];
+            if (Other && !Other->bDeleteMe && Other->IsA(APickup::StaticClass()) && Owner->TargetType == 6 && Owner->Target == Other
+                && static_cast<APickup*>(Other)->PickupType == 2 && !Other->bHidden)
+                Pickup = static_cast<APickup*>(Other);
+        }
+        if (!Pickup)
+            return 0;
+        const FString Default = static_cast<APickup*>(Pickup->GetClass()->GetDefaultObject())->PickupMessage.Caps();
+        const FString Own = Pickup->PickupMessage.Caps();
+        const FString Text = Helmet->PickupPromptText + ((bEnglish || Own == TEXT("")) ? *Default : *Own);
+        const FColor Color = PromptColor(Helmet, Text, Helmet->LastPickupPromptText, Helmet->fPickupPromptStartTime,
+            Viewport->Actor->Level->TimeSeconds, bShownLastFrame);
+        Helmet->LastPickupPromptText = Text;
+        DrawButtonPrompt(Helmet, Viewport, ScaleX, ScaleY, Color, Text, Helmet->PickupPromptButtonFuncs);
+        return 1;
+    }
+}
+
+namespace
+{
+    // 0x000d08b8
+    UBOOL DrawMarkerPrompt(UHelmet* Helmet, UViewport* Viewport, APlayerController* Owner, FLOAT ScaleX, FLOAT ScaleY, UBOOL bShownLastFrame)
+    {
+        if ((Owner->TargetType != 4 && Owner->TargetType != 5) || !Owner->TargetMarker)
+            return 0;
+        ASquadMarker* Marker = Owner->TargetMarker;
+        TArray<FString> NoFuncs;
+        TArray<FString>* Funcs = &NoFuncs;
+        FString Text;
+        UBOOL bCancel = Owner->TargetType == 5;
+        if (!bCancel)
+        {
+            switch (Marker->GetMarkerUsability(Owner->Pawn, 0))
+            {
+            case 0:
+                Text = TEXT("MARKER NOT SET UP PROPERLY");
+                break;
+            case 1:
+                if (Owner->Pawn && Owner->Pawn->Squad && Owner->Pawn->Squad->CountAliveMembers(0))
+                    Text = Marker->IrrelevantPromptText;
+                if (Text.Len() == 0)
+                    return 0;
+                break;
+            case 2:
+                Text = Helmet->SquadIncapacitatedText;
+                break;
+            case 3:
+                Text = Helmet->SquadOccupiedText;
+                break;
+            case 4:
+                switch (Marker->eventCurrentMarkerAction())
+                {
+                case 1:
+                    Text = Marker->ActivatePromptText.Caps();
+                    Funcs = &Marker->ActivatePromptButtonFuncs;
+                    break;
+                case 2:
+                    bCancel = 1;
+                    break;
+                default:
+                    return 0;
+                }
+                break;
+            default:
+                break;
+            }
+        }
+        if (bCancel)
+        {
+            Text = Marker->CancelPromptText.Caps();
+            Funcs = &Marker->CancelPromptButtonFuncs;
+        }
+        const FColor Color = PromptColor(Helmet, Text, Helmet->LastMarkerText, Helmet->fMarkerStartTime,
+            Viewport->Actor->Level->TimeSeconds, bShownLastFrame);
+        Helmet->LastMarkerText = Text;
+        DrawButtonPrompt(Helmet, Viewport, ScaleX, ScaleY, Color, Text, *Funcs);
+        return 1;
+    }
+
+    // 0x000d0b0c
+    UBOOL DrawActivatePrompt(UHelmet* Helmet, UViewport* Viewport, APlayerController* Owner, FLOAT ScaleX, FLOAT ScaleY, UBOOL bShownLastFrame)
+    {
+        if (!Owner->Target || Owner->TargetType != 8)
+            return 0;
+        AActivateItem* Item = static_cast<AActivateItem*>(Owner->Target);
+        FString Text = Item->ActivatePromptText;
+        if (Item->ActivateItemType == 7 && Owner->Pawn->Health / Owner->Pawn->MaxHealth >= 1.f)
+            Text = Helmet->FullHealthText;
+        const FColor Color = PromptColor(Helmet, Text, Helmet->LastActivateText, Helmet->fActivateStartTime,
+            Viewport->Actor->Level->TimeSeconds, bShownLastFrame);
+        Helmet->LastActivateText = Text;
+        DrawButtonPrompt(Helmet, Viewport, ScaleX, ScaleY, Color, Text, Item->ActivatePromptButtonFuncs);
+        return 1;
+    }
+
+    // the text prompt shown last frame, one bit per kind
+    void SetPromptShownFlags(UHelmet* Helmet, DWORD Bits)
+    {
+        Helmet->bSubtitleTextLastFrame = (Bits >> 17) & 1;
+        Helmet->bGenericPromptTextLastFrame = (Bits >> 18) & 1;
+        Helmet->bCurrentObjectiveTextLastFrame = (Bits >> 19) & 1;
+        Helmet->bMarkerTextLastFrame = (Bits >> 20) & 1;
+        Helmet->bActivateTextLastFrame = (Bits >> 21) & 1;
+        Helmet->bDetonateTextLastFrame = (Bits >> 22) & 1;
+        Helmet->bPickupTextLastFrame = (Bits >> 23) & 1;
+        Helmet->bTurretTextLastFrame = (Bits >> 24) & 1;
+        Helmet->bReviveTextLastFrame = (Bits >> 25) & 1;
+        Helmet->bPickupPromptTextLastFrame = (Bits >> 26) & 1;
+        Helmet->bRemoveScavPromptTextLastFrame = (Bits >> 27) & 1;
+    }
+
+    // 0x000d0f00. only the highest priority prompt is written each frame.
+    void DrawHelmetPrompts(UHelmet* Helmet, UViewport* Viewport, APlayerController* Owner, FLOAT ScaleX, FLOAT ScaleY)
+    {
+        AHUD* HUD = Viewport->Actor->myHUD;
+        const BYTE TargetType = Owner->TargetType;
+        if (TargetType == 9 || TargetType == 12 || TargetType == 3 || TargetType == 8 || TargetType == 4 || TargetType == 5)
+            SetSquadCommandPrompt(Helmet, 0);
+        const FLOAT Now = Viewport->Actor->Level->TimeSeconds;
+        if (Helmet->LastTime < 0.f)
+            Helmet->LastTime = Now;
+        if (Now < Helmet->LastTime)
+            Helmet->LastTime = Now;
+
+        UCanvas* Canvas = Viewport->Canvas;
+        const FLOAT SavedClipX = Canvas->ClipX;
+        const FLOAT SavedClipY = Canvas->ClipY;
+        const FLOAT SavedOrgX = Canvas->OrgX;
+        const FLOAT SavedOrgY = Canvas->OrgY;
+        const FLOAT PromptOrgX = ScaleX * 218.f;
+        SetPromptArea(Canvas, ScaleX, ScaleY);
+
+        const auto RestoreCanvas = [&]()
+        {
+            Canvas->ClipX = static_cast<FLOAT>(static_cast<INT>(SavedClipX));
+            Canvas->ClipY = static_cast<FLOAT>(static_cast<INT>(SavedClipY));
+            Canvas->OrgX = static_cast<FLOAT>(static_cast<INT>(SavedOrgX));
+            Canvas->OrgY = static_cast<FLOAT>(static_cast<INT>(SavedOrgY));
+        };
+        const auto FinishTop = [&](DWORD Bits)
+        {
+            SetPromptShownFlags(Helmet, Bits);
+            RestoreCanvas();
+            DrawSquadStance(Helmet, Viewport, Owner, ScaleX, ScaleY);
+            DrawIncapacitatedMessage(Helmet, Viewport, Owner, ScaleX, ScaleY);
+        };
+
+        if (DrawGenericPrompt(Helmet, Viewport, ScaleX, ScaleY, Helmet->bGenericPromptTextLastFrame))
+        {
+            FinishTop(1u << 18);
+            return;
+        }
+        if (HUD->bShowPromptText && DrawRemoveScavPrompt(Helmet, Viewport, ScaleX, ScaleY, Helmet->bRemoveScavPromptTextLastFrame))
+        {
+            FinishTop((1u << 18) | (1u << 27));
+            return;
+        }
+        if (DrawHelmetSubtitle(Helmet, Viewport, ScaleX, ScaleY, Helmet->bSubtitleTextLastFrame))
+        {
+            FinishTop((1u << 17) | (static_cast<DWORD>(Helmet->bRemoveScavPromptTextLastFrame) << 27));
+            return;
+        }
+
+        UBOOL bNoMessages = 1;
+        Canvas->OrgY = 45.f;
+        for (INT Index = 0; Index < HUD->CriticalMessageDisplayCount; Index++)
+        {
+            FConsoleMessage& Message = HUD->CriticalMessages[Index];
+            if (!(Message.Text == TEXT("")) && !(Message.MessageLife + 1.f <= Now))
+            {
+                FColor Color = Message.TextColor;
+                // the xbox scales alpha by a negative time here, so the low byte wraps
+                if (Message.MessageLife <= Now)
+                    Color.A = static_cast<BYTE>(static_cast<INT>((Message.MessageLife - Now) * Color.A));
+                Canvas->OrgX = PromptOrgX;
+                Canvas->DrawColor = Color;
+                SetPromptShownFlags(Helmet, 0);
+                bNoMessages = 0;
+                Canvas->WrappedPrintf(Helmet->Orbit15Font, ScaleX, ScaleY, 1, TEXT("%s"), *Message.Text);
+            }
+            if (Message.MessageLife + 1.f < Now && Index < HUD->CriticalMessageCount - 1)
+            {
+                for (INT Next = Index; Next < HUD->CriticalMessageCount - 1; Next++)
+                {
+                    HUD->CriticalMessages[Next].Text = HUD->CriticalMessages[Next + 1].Text;
+                    HUD->CriticalMessages[Next].TextColor = HUD->CriticalMessages[Next + 1].TextColor;
+                    HUD->CriticalMessages[Next].MessageLife = HUD->CriticalMessages[Next + 1].MessageLife;
+                    HUD->CriticalMessages[Next].PRI = HUD->CriticalMessages[Next + 1].PRI;
+                    if (Next == HUD->CriticalMessageDisplayCount - 1)
+                        HUD->CriticalMessages[Next].MessageLife += Now + 1.f;
+                }
+                HUD->CriticalMessages[HUD->CriticalMessageCount - 1].Text = TEXT("");
+            }
+        }
+
+        DWORD Shown = 0;
+        UBOOL bAny = 0;
+        if (bNoMessages && HUD->LastPickup && !(HUD->LastPickupTime <= Now - 2.f))
+        {
+            DrawLastPickup(Helmet, Viewport, ScaleX, ScaleY, Helmet->bPickupTextLastFrame);
+            Shown = 1u << 23;
+            bAny = 1;
+        }
+        else if (bNoMessages)
+        {
+            // the kinds are chosen by target type alone, what they draw does not change which flag is kept
+            const UBOOL bPrompts = HUD->bShowPromptText;
+            UBOOL bPickupPrompt = 0;
+            if (TargetType == 9 && bPrompts)
+            {
+                DrawTargetPrompt(Helmet, Viewport, Owner, 9, ScaleX, ScaleY, Helmet->DemolitionReadyPromptText, Helmet->LastDetonateText,
+                    Helmet->fDetonateStartTime, Helmet->DemolitionReadyPromptButtonFuncs, Helmet->bDetonateTextLastFrame);
+                Shown = 1u << 22;
+                bAny = 1;
+            }
+            else if (TargetType == 12 && bPrompts)
+            {
+                DrawTargetPrompt(Helmet, Viewport, Owner, 12, ScaleX, ScaleY, Helmet->MountTurretPromptText, Helmet->LastTurretText,
+                    Helmet->fTurretStartTime, Helmet->MountTurretPromptButtonFuncs, Helmet->bTurretTextLastFrame);
+                Shown = 1u << 24;
+                bAny = 1;
+            }
+            else if (TargetType == 3 && bPrompts)
+            {
+                DrawTargetPrompt(Helmet, Viewport, Owner, 3, ScaleX, ScaleY, Helmet->ReviveSquadmatePromptText, Helmet->LastReviveText,
+                    Helmet->fReviveStartTime, Helmet->ReviveSquadmatePromptButtonFuncs, Helmet->bReviveTextLastFrame);
+                Shown = 1u << 25;
+                bAny = 1;
+            }
+            else if (TargetType == 8 && bPrompts)
+            {
+                DrawActivatePrompt(Helmet, Viewport, Owner, ScaleX, ScaleY, Helmet->bActivateTextLastFrame);
+                Shown = 1u << 21;
+                bAny = 1;
+            }
+            else if ((TargetType == 4 || TargetType == 5) && bPrompts)
+            {
+                DrawMarkerPrompt(Helmet, Viewport, Owner, ScaleX, ScaleY, Helmet->bMarkerTextLastFrame);
+                Shown = 1u << 20;
+                bAny = 1;
+            }
+            else
+            {
+                bPickupPrompt = DrawPickupPrompt(Helmet, Viewport, Owner, ScaleX, ScaleY, Helmet->bPickupPromptTextLastFrame);
+                if (bPickupPrompt)
+                    SetSquadCommandPrompt(Helmet, 0);
+                if (bPickupPrompt && bPrompts)
+                {
+                    Shown = 1u << 26;
+                    bAny = 1;
+                }
+                else if (HUD->bShowCurrentObjective)
+                {
+                    DrawCurrentObjective(Helmet, Viewport, Owner, ScaleX, ScaleY, Helmet->bCurrentObjectiveTextLastFrame);
+                    Shown = 1u << 19;
+                    bAny = 1;
+                }
+            }
+        }
+        if (bAny)
+            SetPromptShownFlags(Helmet, Shown);
+        RestoreCanvas();
+        DrawIncapacitatedMessage(Helmet, Viewport, Owner, ScaleX, ScaleY);
+        DrawSquadStance(Helmet, Viewport, Owner, ScaleX, ScaleY);
+    }
+}
+
+namespace
+{
+    // 0x000cf955. squad members behind the player and the tactical frame.
+    void DrawTacticalOverlay(UHelmet* Helmet, UViewport* Viewport, APlayerController* Owner, FLOAT DeltaTime, FLOAT ScaleX, FLOAT ScaleY, UBOOL bFirstFrame)
+    {
+        static FLOAT OpenTime = 0.f;
+        static FLOAT SpinAngle = 0.f;
+        FCanvasUtil* Util = Viewport->Canvas->pCanvasUtil;
+        APawn* Pawn = Owner->Pawn;
+        FColor Color = ArgbColor(0x5cffffff);
+        UMaterial* Icons = Helmet->LargeVisorIcons;
+        const FLOAT V1 = 321.f / Icons->MaterialVSize();
+        const FLOAT U2 = 39.f / Icons->MaterialUSize();
+        const FLOAT V2 = 359.f / Icons->MaterialVSize();
+        Util->SetIconColor(Color);
+        if (Pawn->Squad && Pawn->Squad->SquadMembers.Num() > 1)
+        {
+            INT LeftCount = 0;
+            INT RightCount = 0;
+            const INT Count = Pawn->Squad->SquadMembers.Num();
+            for (INT Index = 1; Index < Count; Index++)
+            {
+                APawn* Member = Owner->Pawn->Squad->SquadMembers[Index].Pawn;
+                if (!Member)
+                    continue;
+                if (Member == Owner->Target)
+                    Color = FColor(Member->EnhancedVisionColor.R, Member->EnhancedVisionColor.G, Member->EnhancedVisionColor.B, 0x5c);
+                const AActor* Facing = (Pawn->IsA(APawn::StaticClass()) && Pawn->Controller) ? static_cast<AActor*>(Pawn->Controller) : Pawn;
+                const FRotator ToMember = (Member->Location - Pawn->Location).Rotation();
+                INT Yaw = Facing->Rotation.Yaw % 0xffff;
+                if (Yaw < 0)
+                    Yaw += 0xffff;
+                INT Dir = ToMember.Yaw % 0xffff;
+                if (Dir < 0)
+                    Dir += 0xffff;
+                INT Diff = Yaw - Dir;
+                if (Diff < 0)
+                    Diff += 0xffff;
+                if (Diff >= 0xe000 || Diff <= 0x2000)
+                    continue;
+                const FColor TextColor(Member->EnhancedVisionColor.R, Member->EnhancedVisionColor.G, Member->EnhancedVisionColor.B, 0x5c);
+                INT& Side = Diff < 0x8000 ? LeftCount : RightCount;
+                Side++;
+                const FLOAT Offset = Side == 2 ? -40.f : (Side == 3 ? 40.f : 0.f);
+                const FLOAT Y = Offset + 274.260009765625f;
+                const UBOOL bLeft = Diff < 0x8000;
+                Util->DrawRotatedIcon(bLeft ? 16535.f : -16535.f, Icons, bLeft ? 100.f : 700.f, Y, bLeft ? 19.5f : -19.5f, 25.740001678466797f, 0.f,
+                    V1, U2, V2, 1.f, 1.f);
+                const FString Description = GetHudDescription(Member);
+                Util->DrawString(static_cast<INT>(ScaleX * (bLeft ? 129.5f : 670.5f)), static_cast<INT>(Y * ScaleY), *Description, Helmet->Orbit15Font,
+                    TextColor, ScaleX, ScaleY, true);
+            }
+        }
+
+        if (bFirstFrame)
+            OpenTime = 0.f;
+        else if (OpenTime < 2.f)
+            OpenTime += DeltaTime;
+
+        UMaterial* Line = Helmet->TexTacticalLine;
+        const FLOAT LineW = static_cast<FLOAT>(Line->MaterialUSize());
+        const FLOAT LineH = static_cast<FLOAT>(Line->MaterialVSize());
+        const FLOAT X = 63.f - LineW * 0.5f;
+        const FLOAT Half = LineH * 0.5f;
+        const FLOAT TopY = 182.f - Half;
+        const FLOAT Hidden = OpenTime < 2.f ? LineH - OpenTime * 0.5f * LineH : 0.f;
+        const FLOAT V = 1.f - Hidden / Line->MaterialVSize();
+        Util->SetIconColor(Color);
+        const FLOAT Shown = LineH - Hidden;
+        const FLOAT MirrorX = 800.f - X;
+        Util->DrawIcon(Line, X, TopY, LineW, Shown, 1.f, 0.f, 0.f, V);
+        Util->DrawIcon(Line, MirrorX, TopY, -LineW, Shown, 1.f, 0.f, 0.f, V);
+        const FLOAT BottomY = Half + 352.f;
+        Util->DrawIcon(Line, X, BottomY, LineW, Hidden - LineH, 1.f, 0.f, 0.f, V);
+        Util->DrawIcon(Line, MirrorX, BottomY, -LineW, Hidden - LineH, 1.f, 0.f, 0.f, V);
+
+        UMaterial* Graphic = Helmet->TexTacticalGraphic;
+        const FLOAT GraphicW = static_cast<FLOAT>(Graphic->MaterialUSize());
+        const FLOAT GraphicH = static_cast<FLOAT>(Graphic->MaterialVSize());
+        SpinAngle += DeltaTime * 32768.f;
+        if (SpinAngle >= 65535.f)
+            SpinAngle -= 65535.f;
+        Util->DrawRotatedIcon(SpinAngle, Graphic, 100.f, 140.f, GraphicW, GraphicH, 0.f, 0.f, 1.f, 1.f, 1.f, 1.f);
+    }
+}
+
+namespace
+{
+    // 0x00042244. each channel added and saturated.
+    FColor AddColors(FColor A, FColor B)
+    {
+        const auto Add = [](BYTE X, BYTE Y) { const INT Sum = X + Y; return static_cast<BYTE>(Sum > 255 ? 255 : Sum); };
+        return FColor(Add(A.B, B.B), Add(A.G, B.G), Add(A.R, B.R), Add(A.A, B.A));
+    }
+
+    // 0x000ce8be. the menu shown when dead and waiting for the squad.
+    void DrawIncapacitatedMenu(UHelmet* Helmet, UViewport* Viewport, FLOAT ScaleX, FLOAT ScaleY, UBOOL bShownLastFrame)
+    {
+        static INT ChosenItem = -1;
+        static UBOOL bUpHeld = 0;
+        static UBOOL bDownHeld = 0;
+        static UBOOL bSelectHeld = 0;
+        const UBOOL bFrench = FString(UObject::GetLanguage()).Caps() == TEXT("FRT");
+        FCanvasUtil* Util = Viewport->Canvas->pCanvasUtil;
+        AHUD* HUD = Viewport->Actor->myHUD;
+        const FLOAT Time = Viewport->Actor->Level->TimeSeconds;
+        if (!bShownLastFrame)
+            ChosenItem = -1;
+        const UBOOL bHasSaves = Viewport->Actor->CachedNumSaves > 0;
+        const INT LastItem = (bHasSaves ? 1 : 0) + 1;
+
+        if (!Viewport->Input->KeyDown(0xd0))
+        {
+            bUpHeld = 0;
+        }
+        else if (!bUpHeld)
+        {
+            if (--Helmet->IncapMenuSelectedItem < 0)
+                Helmet->IncapMenuSelectedItem = LastItem;
+            HelmetPlaySound(HUD, HUD->IncapMenuChange, 0);
+            bUpHeld = 1;
+        }
+        if (!Viewport->Input->KeyDown(0xd1))
+        {
+            bDownHeld = 0;
+        }
+        else if (!bDownHeld)
+        {
+            if (LastItem < ++Helmet->IncapMenuSelectedItem)
+                Helmet->IncapMenuSelectedItem = 0;
+            HelmetPlaySound(HUD, HUD->IncapMenuChange, 0);
+            bDownHeld = 1;
+        }
+        if (!Viewport->Input->KeyDown(200))
+        {
+            bSelectHeld = 0;
+        }
+        else if (!bSelectHeld)
+        {
+            bSelectHeld = 1;
+            HelmetPlaySound(HUD, HUD->IncapMenuSelect, 0);
+            if (HUD->PlayerOwner && HUD->PlayerOwner->Pawn && HUD->PlayerOwner->Pawn->Squad)
+            {
+                APawn* Pawn = HUD->PlayerOwner->Pawn;
+                if (Helmet->IncapMenuSelectedItem == 0)
+                {
+                    Pawn->Squad->IncapMaintainOrders(Pawn);
+                    ChosenItem = 0;
+                }
+                else if (Helmet->IncapMenuSelectedItem == 1)
+                {
+                    Pawn->Squad->IncapReviveSquadLeader(Pawn);
+                    ChosenItem = 1;
+                }
+                else if (Helmet->IncapMenuSelectedItem == 2)
+                {
+                    HUD->PlayerOwner->eventClientShowSingularMenu(FString(TEXT("XInterfaceCTMenus.CTIncapLoadConfirmMenu")), FString(TEXT("")));
+                }
+            }
+        }
+
+        const FLOAT Width = bFrench ? 377.5f : 357.5f;
+        const FLOAT CapLeft = ((Width - 70.f) * 0.5f + 70.f) - 10.f;
+        const FLOAT CapX1 = CapLeft * ScaleX;
+        const FLOAT CapX2 = (CapLeft + 20.f) * ScaleX;
+        UMaterial* Icons = Helmet->CloneVisorIcons;
+        const FColor CapColor = ArgbColor(0xc0a4c8d0);
+        Util->DrawTile(CapX1, ScaleY * 207.5f, CapX2, ScaleY * 217.5f, 243.f, 222.f, 255.f, 207.f, 0.f, Icons, CapColor);
+
+        const FLOAT ItemX1 = ScaleX * 70.f;
+        const FLOAT ItemX2 = Width * ScaleX;
+        const INT TextX = static_cast<INT>(ScaleX * 80.f);
+        const FLOAT TextScaleX = ScaleX * 0.699999988079071f;
+        const FLOAT TextScaleY = ScaleY * 0.699999988079071f;
+        const auto DrawItem = [&](INT Item, FLOAT Y1, FLOAT Y2, FLOAT TextY, const FString& Text)
+        {
+            const UBOOL bSelected = Helmet->IncapMenuSelectedItem == Item;
+            DWORD TileBits = bSelected ? 0xc0ffffff : 0x5c808080;
+            DWORD TextBits = bSelected ? 0xc0000000 : 0x5cffffff;
+            if (ChosenItem == Item)
+            {
+                const DWORD Alpha = static_cast<BYTE>(static_cast<INT>((sin(Time * 10.f) + 1.0) * 128.0));
+                TileBits = (TileBits & 0xffffff) | (Alpha << 24);
+                TextBits = (TextBits & 0xffffff) | (Alpha << 24);
+            }
+            Util->DrawTile(ItemX1, ScaleY * Y1, ItemX2, ScaleY * Y2, 5.f, 96.f, 5.f, 96.f, 0.f, Helmet->IncapMenuButton, ArgbColor(TileBits));
+            Util->DrawString(TextX, static_cast<INT>(ScaleY * TextY), *Text, Helmet->Orbit15Font, ArgbColor(TextBits), TextScaleX, TextScaleY, false);
+        };
+        DrawItem(0, 222.5f, 247.5f, 226.5f, Helmet->IncapMenuMaintainText);
+        DrawItem(1, 252.5f, 277.5f, 256.5f, Helmet->IncapMenuRecallText);
+        FLOAT BottomY = 277.5f;
+        if (bHasSaves)
+        {
+            BottomY = 307.5f;
+            DrawItem(2, 282.5f, 307.5f, 286.5f, Helmet->IncapMenuReloadPCText);
+        }
+        Util->DrawTile(CapX1, (BottomY + 5.f) * ScaleY, CapX2, (BottomY + 5.f + 10.f) * ScaleY, 243.f, 207.f, 255.f, 222.f, 0.f, Icons, CapColor);
+    }
+
+    // 0x000d0085. the scrolling text columns while incapacitated.
+    void DrawIncapacitatedScreen(UHelmet* Helmet, FLOAT DeltaTime, UViewport* Viewport, FLOAT ScaleX, FLOAT ScaleY, UBOOL bShownLastFrame)
+    {
+        static FLOAT Scroll = 0.f;
+        Scroll += DeltaTime;
+        INT Height = static_cast<INT>(Scroll * 8.f) * 8;
+        FLOAT Offset = 0.f;
+        UTexture* Column = Helmet->TexText01;
+        if (Height > 0x90)
+        {
+            Offset = static_cast<FLOAT>(Height - 0x90);
+            const FLOAT Wrap = static_cast<FLOAT>(Column->VSize + 0x90);
+            Height = 0x90;
+            if (Wrap < Offset)
+                Offset -= Wrap;
+        }
+        FCanvasUtil* Util = Viewport->Canvas->pCanvasUtil;
+        const FLOAT Width = static_cast<FLOAT>(Column->USize);
+        const FLOAT Top = ScaleY * 100.f;
+        const FLOAT Bottom = static_cast<FLOAT>(Height) * ScaleY + Top;
+        const FColor Color = ArgbColor(0x5cffffff);
+        // the xbox also has a right hand column behind a flag nothing sets
+        const FLOAT Left = ScaleX * 585.f;
+        Util->DrawTile(Left, Top, Width * ScaleX + Left, Bottom, 0.f, Offset, Width, static_cast<FLOAT>(Height) + Offset, 0.f, Column, Color);
+        if (Viewport->Actor->Pawn->Health <= 0.f)
+            DrawIncapacitatedMenu(Helmet, Viewport, ScaleX, ScaleY, bShownLastFrame);
+    }
+}
+
+// 0x000d1672. the status display for split screen and the views without the full visor.
+static void DrawHelmetStatus(UHelmet* Helmet, UViewport* Viewport)
+{
+    const FString Language = FString(UObject::GetLanguage()).Caps();
+    const UBOOL bFrench = Language == TEXT("FRT");
+    const UBOOL bGerman = Language == TEXT("DET");
+    const UBOOL bItalian = Language == TEXT("ITT");
+    const UBOOL bSpanish = Language == TEXT("EST");
+
+    APlayerController* Actor = Viewport->Actor;
+    AHUD* HUD = Actor->myHUD;
+    if (HUD && HUD->PlayerOwner && (!HUD->PlayerOwner->Pawn || HUD->PlayerOwner->Pawn->eventIsDeadOrIncapacitated()) && GEngine->Audio)
+    {
+        if (Helmet->PlayingShieldChargeSound)
+        {
+            HelmetStopSound(HUD, HUD->ShieldRecharging, 0.f);
+            Helmet->PlayingShieldChargeSound = 0;
+        }
+        if (Helmet->PlayingHealthChargeSound)
+        {
+            HelmetStopSound(HUD, HUD->HealthRecharging, 0.f);
+            Helmet->PlayingHealthChargeSound = 0;
+        }
+    }
+    if (Actor->bBehindView || !HUD)
+        return;
+    APlayerController* Owner = HUD->PlayerOwner;
+    APawn* Pawn = Owner->Pawn;
+    if (!Pawn || !Owner->XLevel)
+        return;
+
+    const FLOAT Time = Actor->Level->TimeSeconds;
+    if (Helmet->LastTime < 0.f)
+        Helmet->LastTime = Time;
+    if (Time < Helmet->LastTime)
+        Helmet->LastTime = Time;
+    const FLOAT DeltaTime = Time - Helmet->LastTime;
+    const UBOOL bSplit = static_cast<UClient*>(Viewport->GetOuter())->Viewports.Num() > 1;
+    const UBOOL bVisor = !bSplit && Owner->bVisor && Actor->Level->NetMode == 0;
+
+    UpdateSplats(Helmet, Viewport);
+
+    UBOOL bSniper = 0;
+    UBOOL bBowcaster = 0;
+    UBOOL bZoomed = 0;
+    if (Pawn->Weapon)
+    {
+        const FString WeaponName(Pawn->Weapon->GetClass()->GetName());
+        if (WeaponName == TEXT("DC17mSniper") || WeaponName == TEXT("DC17mSniperMP"))
+        {
+            bSniper = 1;
+            if (Owner->FovAngle < 85.f)
+            {
+                bZoomed = 1;
+                SetSquadCommandPrompt(Helmet, 0);
+            }
+        }
+        else if ((WeaponName == TEXT("Bowcaster") || WeaponName == TEXT("BowcasterMP")) && Owner->FovAngle < 85.f)
+        {
+            bBowcaster = 1;
+            bZoomed = 1;
+            SetSquadCommandPrompt(Helmet, 0);
+        }
+    }
+
+    Helmet->bInTacticalVisionMode = 0;
+    if (Pawn->CurrentUserVisionMode == 1)
+        Helmet->bInTacticalVisionMode = 1;
+
+    UCanvas* Canvas = Viewport->Canvas;
+    if (!Canvas->pCanvasUtil)
+        Canvas->pCanvasUtil = new FCanvasUtil(&Viewport->RenderTarget, Viewport->RI);
+    FCanvasUtil* Util = Canvas->pCanvasUtil;
+    if (!bVisor)
+        Util->bCurvedSurface = 1;
+    const FLOAT CanvasW = 800.0f / Viewport->SizeX;
+    const FLOAT CanvasH = 600.0f / Viewport->SizeY;
+    const FLOAT ScaleX = 1.f / CanvasW;
+    const FLOAT ScaleY = 1.f / CanvasH;
+    Util->SetIconCanvasScale(CanvasW, CanvasH);
+    Util->IconZ = 0.f;
+    FLOAT TextScaleX = ScaleX;
+    if (bFrench || bGerman || bItalian)
+        TextScaleX = ScaleX * 0.75f;
+
+    UMaterial* Icons = Helmet->CloneVisorIcons;
+    UMaterial* MPIcons = Helmet->MPVisorIcons;
+    const auto SinAlpha = [&](FLOAT Freq) { return static_cast<BYTE>(static_cast<INT>(sin(Time * Freq) * 200.0 + 55.0)); };
+    const auto PulseAlpha = [&](FLOAT Freq) { return static_cast<BYTE>(static_cast<INT>((sin(Time * Freq) + 1.0) * 128.0)); };
+    const auto WithAlpha = [](DWORD Rgb, BYTE Alpha) { return ArgbColor((Rgb & 0xffffff) | (static_cast<DWORD>(Alpha) << 24)); };
+    const auto DrawCenteredText = [&](const FString& Text, FLOAT Y, FColor Color)
+    {
+        Util->DrawString(static_cast<INT>(ScaleX * 400.f), static_cast<INT>(ScaleY * Y), *Text, Helmet->Orbit15Font, Color, TextScaleX, ScaleY, true);
+    };
+
+    static INT LastVisionMode = Pawn->CurrentUserVisionMode;
+    UBOOL bShowVisionText = 0;
+    if (Pawn->CurrentUserVisionMode != 0)
+    {
+        if (Pawn->CurrentUserVisionMode == LastVisionMode)
+        {
+            if (Helmet->ElapsedVisorModeSwitchTime <= Helmet->VisorModeTextTime)
+            {
+                Helmet->ElapsedVisorModeSwitchTime += DeltaTime;
+                if (Helmet->ElapsedVisorModeSwitchTime <= Helmet->VisorModeTextTime)
+                    bShowVisionText = !Owner->Pawn->bIncapacitated;
+            }
+        }
+        else
+        {
+            Helmet->ElapsedVisorModeSwitchTime = 0.f;
+            bShowVisionText = 1;
+        }
+    }
+    LastVisionMode = Pawn->CurrentUserVisionMode;
+    if (bShowVisionText)
+    {
+        const FLOAT Alpha = Helmet->ElapsedVisorModeSwitchTime < Helmet->PromptFadeInTime
+            ? Helmet->ElapsedVisorModeSwitchTime / Helmet->PromptFadeInTime * 220.f : 220.f;
+        const FColor Color = WithAlpha(0xa4c8d0, static_cast<BYTE>(static_cast<INT>(Alpha)));
+        if (LastVisionMode == 1)
+            DrawCenteredText(Helmet->TacticalVisionModeText, 503.0f, Color);
+        else if (LastVisionMode == 2)
+            DrawCenteredText(Helmet->LowLightVisionModeText, 503.0f, Color);
+    }
+
+    UBOOL bInitSequence = Helmet->bDoInitSequence;
+    if (HUD->GameTypeMaterial)
+        bInitSequence = 0;
+    UBOOL bInitRunning = 0;
+    if (Helmet->InitTime < Helmet->ShieldInitEnd || Helmet->InitTime < Helmet->HealthInitEnd || Helmet->InitTime < Helmet->SquadInitEnd)
+    {
+        Helmet->InitTime += DeltaTime;
+        bInitRunning = 1;
+    }
+
+    // health
+    FLOAT Health = Pawn->Health / Pawn->MaxHealth;
+    if (Health < 0.f)
+        Health = 0.f;
+    if (bInitSequence)
+    {
+        const FLOAT Init = Helmet->InitTime;
+        if (Init <= Helmet->HealthInitStart)
+            Health = 0.f;
+        else if (Init < Helmet->HealthInitEnd && !bShowVisionText)
+        {
+            Health = (Init - Helmet->HealthInitStart) / (Helmet->HealthInitEnd - Helmet->HealthInitStart) * Health;
+            DrawCenteredText(Helmet->HealthInitText, 503.0f, WithAlpha(0xa4c8d0, PulseAlpha(10.f)));
+        }
+    }
+    const INT Level = Pawn->CalcHealthLevel(Health);
+    if (Level < Helmet->LastHealthLevel)
+        Helmet->HealthFlashTime = Helmet->HealthFlashDuration;
+    if (Helmet->HealthFlashTime > 0.f)
+    {
+        Helmet->HealthFlashTime -= GUnknown462114;
+        if (Helmet->HealthFlashTime < 0.f)
+            Helmet->HealthFlashTime = 0.f;
+    }
+    DWORD HealthRgb = 0;
+    switch (Level)
+    {
+    case 0: HealthRgb = 0xffff5e48; break;
+    case 1: HealthRgb = 0xfff68b1f; break;
+    case 2: HealthRgb = 0xfffffa6e; break;
+    case 3: HealthRgb = 0xff48ff48; break;
+    }
+    FColor HealthColor = ArgbColor(HealthRgb);
+    if (Helmet->HealthFlashTime > 0.f)
+    {
+        const BYTE Flash = static_cast<BYTE>(static_cast<INT>(Helmet->HealthFlashTime / Helmet->HealthFlashDuration * -15.0f));
+        HealthColor = AddColors(HealthColor, FColor(Flash, Flash, Flash, 0));
+    }
+    if (Helmet->bBlinkHealth)
+    {
+        Helmet->ElapsedHealthBlinkTime += DeltaTime;
+        if (Helmet->ElapsedHealthBlinkTime <= Helmet->HealthBlinkTime)
+            HealthColor.A = SinAlpha(5.f);
+        else
+            Helmet->bBlinkHealth = 0;
+    }
+    if (Level == 1)
+    {
+        if (!bInitRunning && !Owner->Pawn->bIncapacitated)
+        {
+            HealthColor.A = SinAlpha(2.5f);
+            if (!bShowVisionText)
+                DrawCenteredText(Helmet->HealthCriticalText, bVisor ? 503.0f : 523.0f, HealthColor);
+        }
+    }
+    else if (Level == 0 && !bInitRunning)
+    {
+        HealthColor.A = SinAlpha(5.f);
+    }
+    if (bVisor)
+    {
+        const INT Flash = static_cast<INT>(Helmet->HealthFlashTime * 10.f);
+        Util->SetIconColor(ArgbColor(0x82ffffff));
+        const FLOAT OuterH = static_cast<FLOAT>(Flash + 0x50);
+        const FLOAT LeftW = static_cast<FLOAT>(Flash + 0x4b);
+        const FLOAT RightW = static_cast<FLOAT>(Flash - 0x4b);
+        Util->DrawIcon(Icons, 171.0f, 517.0f, LeftW, OuterH, 0.70703125f, 0.185546875f, 1.f, 0.34765625f);
+        Util->DrawIcon(Icons, 629.0f, 517.0f, RightW, OuterH, 0.70703125f, 0.185546875f, 1.f, 0.34765625f);
+        Util->SetIconColor(HealthColor);
+        const FLOAT InnerH = static_cast<FLOAT>(Flash + 0x38);
+        Util->DrawIcon(Icons, 171.0f, 458.0f, LeftW, InnerH, 0.70703125f, 0.0703125f, 1.f, 0.185546875f);
+        Util->DrawIcon(Icons, 629.0f, 458.0f, RightW, InnerH, 0.70703125f, 0.0703125f, 1.f, 0.185546875f);
+        FLOAT Empty = static_cast<FLOAT>(static_cast<INT>((1.f - Health) * 11.0f)) * 0.09090909361839294f * 55.0f;
+        if (Empty == 0.f && Health < 1.f)
+            Empty = 5.f;
+        const FLOAT FillY = static_cast<FLOAT>(static_cast<INT>(Empty + 460.0f));
+        const FLOAT FillV = (Empty + 181.0f) * 0.001953125f;
+        const FLOAT FillH = static_cast<FLOAT>(Flash + 0x36) - Empty;
+        Util->DrawIcon(Icons, 171.0f, FillY, static_cast<FLOAT>(Flash + 0x3b), FillH, 0.70703125f, FillV, 0.9375f, 0.4609375f);
+        Util->DrawIcon(Icons, 629.0f, FillY, static_cast<FLOAT>(Flash - 0x3b), FillH, 0.70703125f, FillV, 0.9375f, 0.4609375f);
+    }
+    else
+    {
+        const INT BarX = bSplit ? 0x49 : 0x35;
+        const INT BarY = bSplit ? 0x1b5 : 0x1e7;
+        Util->SetIconColor(WithAlpha(0xffffff, Helmet->bBlinkHealth ? SinAlpha(5.f) : 0xff));
+        Util->DrawIcon(MPIcons, static_cast<FLOAT>(BarX), static_cast<FLOAT>(BarY), 178.0f, 62.0f, 0.f, 0.328125f, 0.78515625f, 0.609375f);
+        FLOAT Empty = static_cast<FLOAT>(static_cast<INT>((1.f - Health) * 23.0f)) * 0.043478261679410934f * 165.0f;
+        if (Empty == 0.f && Health < 1.f)
+            Empty = 7.17391300201416f;
+        const FLOAT SplitU = (Empty * 0.6969696879386902f + 68.0f) * 0.00390625f;
+        const BYTE BackAlpha = Helmet->bBlinkHealth ? static_cast<BYTE>(static_cast<INT>((sin(Time * 5.f) + 1.0) * 100.0)) : 200;
+        Util->SetIconColor(WithAlpha(0x646464, BackAlpha));
+        if (Empty > 0.f)
+            Util->DrawIcon(Icons, static_cast<FLOAT>(BarX + 8), static_cast<FLOAT>(BarY + 0x24), Empty, 21.0f, 0.265625f, 0.9609375f, SplitU, 0.982421875f);
+        Util->SetIconColor(HealthColor);
+        if (Health > 0.f)
+            Util->DrawIcon(Icons, static_cast<FLOAT>(BarX + 8) + Empty, static_cast<FLOAT>(BarY + 0x24), 165.0f - Empty, 21.0f, SplitU, 0.9609375f, 0.7109375f,
+                0.982421875f);
+    }
+
+    // health charge sounds
+    if (Health < 1.f && Health > Helmet->LastHealth)
+    {
+        if (GEngine->Audio && !Helmet->PlayingHealthChargeSound)
+        {
+            HelmetPlaySound(HUD, HUD->HealthRecharging, 2);
+            Helmet->PlayingHealthChargeSound = 1;
+        }
+    }
+    else if (Health == 1.f || Health < Helmet->LastHealth)
+    {
+        if (GEngine->Audio && Helmet->PlayingHealthChargeSound)
+        {
+            HelmetStopSound(HUD, HUD->HealthRecharging, 0.5f);
+            Helmet->PlayingHealthChargeSound = 0;
+            HelmetPlaySound(HUD, HUD->HealthCharged, 0);
+        }
+    }
+    else if (GEngine->Audio && Helmet->PlayingHealthChargeSound)
+    {
+        HelmetStopSound(HUD, HUD->HealthRecharging, 0.f);
+        Helmet->PlayingHealthChargeSound = 0;
+    }
+    Helmet->LastHealth = Health;
+    Helmet->LastHealthLevel = Level;
+
+    // visor only: the compass strip
+    if (bVisor)
+    {
+        if (Pawn->HealthLevel < 3 || Helmet->HealthFlashTime > 0.f)
+        {
+            if (Pawn->HealthLevel < 2)
+            {
+                const FLOAT Sine = static_cast<FLOAT>(sin(GUnknown462110 * 2.5f));
+                HealthColor.A = static_cast<BYTE>(static_cast<INT>(Sine * Sine * 105.0 + 150.0));
+            }
+            else
+                HealthColor.A = 0xa5;
+            Util->SetIconColor(HealthColor);
+        }
+        else
+            Util->SetIconColor(ArgbColor(0x82ffffff));
+        Util->DrawIcon(Icons, 5.f, 22.0f, 112.0f, 432.0f, 0.f, 0.f, 0.5546875f, 0.86328125f);
+        Util->DrawIcon(Icons, 795.0f, 22.0f, -112.0f, 432.0f, 0.f, 0.f, 0.5546875f, 0.86328125f);
+        Util->DrawIcon(Icons, 106.0f, 22.0f, 86.0f, 19.0f, 0.55859375f, 0.f, 0.89453125f, 0.037109375f);
+        Util->DrawIcon(Icons, 694.0f, 22.0f, -86.0f, 19.0f, 0.55859375f, 0.f, 0.89453125f, 0.037109375f);
+
+        const AActor* Facing = (Pawn->IsA(APawn::StaticClass()) && Pawn->Controller) ? static_cast<AActor*>(Pawn->Controller) : Pawn;
+        const FLOAT Heading = static_cast<FLOAT>(Facing->Rotation.Yaw % 0xffff) * 9.999999747378752e-05f;
+        static FLOAT SmoothHeading = Heading;
+        if (Heading > SmoothHeading)
+        {
+            SmoothHeading += DeltaTime * 3.f;
+            if (SmoothHeading >= Heading)
+                SmoothHeading = Heading;
+        }
+        else if (Heading < SmoothHeading)
+        {
+            SmoothHeading -= DeltaTime * 3.f;
+            if (SmoothHeading <= Heading)
+                SmoothHeading = Heading;
+        }
+        Util->DrawIcon(Helmet->TexCompassGraphic, 194.0f, 25.0f, 414.0f, 11.0f, SmoothHeading, 0.f,
+            414.0f / static_cast<FLOAT>(Helmet->TexCompassGraphic->USize) + SmoothHeading, 1.f);
+    }
+
+    // shields
+    FLOAT Shield = Pawn->Shields / Pawn->MaxShields;
+    if (bInitSequence)
+    {
+        const FLOAT Init = Helmet->InitTime;
+        if (Init <= Helmet->ShieldInitStart)
+            Shield = 0.f;
+        else if (Init < Helmet->ShieldInitEnd && !bShowVisionText)
+        {
+            Shield = (Init - Helmet->ShieldInitStart) / (Helmet->ShieldInitEnd - Helmet->ShieldInitStart) * Shield;
+            DrawCenteredText(Helmet->ShieldInitText, 503.0f, WithAlpha(0xa4c8d0, PulseAlpha(10.f)));
+        }
+    }
+    if (Shield < Helmet->LastShield)
+        Helmet->ShieldFlashTime = Helmet->ShieldFlashDuration;
+    if (Helmet->ShieldFlashTime > 0.f)
+    {
+        Helmet->ShieldFlashTime -= GUnknown462114;
+        if (Helmet->ShieldFlashTime < 0.f)
+            Helmet->ShieldFlashTime = 0.f;
+    }
+    FColor ShieldColor = ArgbColor(0xffffffff);
+    if (Helmet->bBlinkShields)
+    {
+        Helmet->ElapsedShieldsBlinkTime += DeltaTime;
+        if (Helmet->ElapsedShieldsBlinkTime <= Helmet->ShieldsBlinkTime)
+            ShieldColor.A = SinAlpha(5.f);
+        else
+            Helmet->bBlinkShields = 0;
+    }
+    if (Helmet->ShieldFlashTime > 0.f && Shield <= Helmet->LastShield)
+    {
+        const BYTE Flash = static_cast<BYTE>(-1 - static_cast<INT>(Helmet->ShieldFlashTime / Helmet->ShieldFlashDuration * 155.f));
+        ShieldColor.B = Flash;
+        ShieldColor.G = Flash;
+    }
+    const FColor ShieldFill = ShieldColor;
+    if (!bVisor)
+    {
+        const INT BarX = bSplit ? 0x49 : 0x35;
+        const INT BarY = bSplit ? 0x1ba : 0x1ec;
+        const BYTE FrameAlpha = Helmet->bBlinkShields ? SinAlpha(5.f) : 0xff;
+        Util->SetIconColor(WithAlpha(0xffffff, FrameAlpha));
+        const FLOAT Left = static_cast<FLOAT>(static_cast<INT>(static_cast<FLOAT>(BarX) + 17.0f));
+        const FLOAT Filled = Shield * 154.0f;
+        const FLOAT Unfilled = 154.0f - Filled;
+        if (Unfilled > 0.f)
+            Util->SetIconColor(ShieldColor);
+        if (Filled > 0.f)
+        {
+            Util->SetIconColor(ShieldFill);
+            const FLOAT Y = static_cast<FLOAT>(static_cast<INT>(static_cast<FLOAT>(BarY + 4)));
+            const FLOAT X = Left + Unfilled;
+            Util->DrawIcon(Icons, X, Y, Filled, 21.0f, 0.6171875f, 0.13671875f, 0.6328125f, 0.171875f);
+            Util->DrawIcon(Icons, X - 8.f, Y, 8.f, 21.0f, 0.5859375f, 0.13671875f, 0.6171875f, 0.171875f);
+        }
+    }
+    else
+    {
+        const INT Flash = static_cast<INT>(Helmet->ShieldFlashTime * 6.f);
+        const FLOAT Filled = Shield * 163.0f;
+        const FLOAT Unfilled = 163.0f - Filled;
+        const INT Y = -Flash;
+        const FLOAT BarH = static_cast<FLOAT>(Flash * 2 + 0x12);
+        const FLOAT BarTop = static_cast<FLOAT>(Y + 0x1ca);
+        Util->SetIconColor(ShieldColor);
+        Util->DrawIcon(Icons, 0.f, BarTop, 163.0f, BarH, 0.64453125f, 0.298828125f, 0.66015625f, 0.33984375f);
+        Util->DrawIcon(Icons, 163.0f, BarTop, 13.0f, BarH, 0.640625f, 0.298828125f, 0.69921875f, 0.33984375f);
+        const FLOAT MiddleY = static_cast<FLOAT>(Y + 0x1dd);
+        Util->DrawIcon(Icons, 163.0f, MiddleY, 13.0f, 9.0f, 0.640625f, 0.34375f, 0.69921875f, 0.35546875f);
+        Util->SetIconColor(ShieldColor);
+        Util->DrawIcon(Icons, 800.0f, BarTop, -163.0f, BarH, 0.64453125f, 0.298828125f, 0.66015625f, 0.33984375f);
+        Util->DrawIcon(Icons, 637.0f, BarTop, -13.0f, BarH, 0.640625f, 0.298828125f, 0.69921875f, 0.33984375f);
+        Util->DrawIcon(Icons, 637.0f, MiddleY, -13.0f, 9.0f, 0.640625f, 0.34375f, 0.69921875f, 0.35546875f);
+        FColor Fill = ArgbColor(0xffffffff);
+        if (Helmet->bBlinkShields)
+            Fill.A = SinAlpha(5.f);
+        if (Filled > 0.f)
+        {
+            Util->SetIconColor(Fill);
+            const FLOAT FillH = static_cast<FLOAT>(Flash * 2 + 0x10);
+            const FLOAT A = Filled - 4.f;
+            Util->DrawIcon(Icons, Unfilled, BarTop, A, FillH, 0.64453125f, 0.359375f, 0.66015625f, 0.3984375f);
+            const FLOAT B = Unfilled - 18.0f;
+            Util->DrawIcon(Icons, B, BarTop, 18.0f, FillH, 0.5859375f, 0.359375f, 0.640625f, 0.3984375f);
+            Util->DrawIcon(Icons, 159.0f, BarTop, 13.0f, FillH, 0.640625f, 0.359375f, 0.69921875f, 0.3984375f);
+            const FLOAT MirrorA = 4.f - Filled;
+            const FLOAT MirrorX = 800.0f - Unfilled;
+            Util->DrawIcon(Icons, MirrorX, BarTop, MirrorA, FillH, 0.64453125f, 0.359375f, 0.66015625f, 0.3984375f);
+            const FLOAT MirrorB = MirrorX + 18.0f;
+            Util->DrawIcon(Icons, MirrorB, BarTop, -18.0f, FillH, 0.5859375f, 0.359375f, 0.640625f, 0.3984375f);
+            Util->DrawIcon(Icons, 641.0f, BarTop, -13.0f, FillH, 0.640625f, 0.359375f, 0.69921875f, 0.3984375f);
+            Util->SetIconColor(ShieldFill);
+            const FLOAT GlowH = static_cast<FLOAT>(Flash * 2 + 9);
+            const FLOAT GlowTop = static_cast<FLOAT>(Y + 0x1d1);
+            Util->DrawIcon(Icons, Unfilled + 2.f, GlowTop, A, GlowH, 0.64453125f, 0.373046875f, 0.66015625f, 0.3984375f);
+            Util->DrawIcon(Icons, B + 2.f, GlowTop, 18.0f, GlowH, 0.5859375f, 0.373046875f, 0.640625f, 0.3984375f);
+            Util->DrawIcon(Icons, 161.0f, GlowTop, 13.0f, GlowH, 0.640625f, 0.373046875f, 0.69921875f, 0.3984375f);
+            Util->DrawIcon(Icons, MirrorX - 2.f, GlowTop, MirrorA, GlowH, 0.64453125f, 0.373046875f, 0.66015625f, 0.3984375f);
+            Util->DrawIcon(Icons, MirrorB - 2.f, GlowTop, -18.0f, GlowH, 0.5859375f, 0.373046875f, 0.640625f, 0.3984375f);
+            Util->DrawIcon(Icons, 639.0f, GlowTop, -13.0f, GlowH, 0.640625f, 0.373046875f, 0.69921875f, 0.3984375f);
+        }
+    }
+
+    // shield charge sounds
+    if (Shield < 1.f && Shield > Helmet->LastShield)
+    {
+        if (GEngine->Audio && !Helmet->PlayingShieldChargeSound)
+        {
+            HelmetPlaySound(HUD, HUD->ShieldRecharging, 2);
+            Helmet->PlayingShieldChargeSound = 1;
+        }
+    }
+    else if (Shield == 1.f || Shield < Helmet->LastShield)
+    {
+        if (GEngine->Audio && Helmet->PlayingShieldChargeSound)
+        {
+            HelmetStopSound(HUD, HUD->ShieldRecharging, 0.5f);
+            Helmet->PlayingShieldChargeSound = 0;
+            HelmetPlaySound(HUD, HUD->ShieldCharged, 0);
+        }
+    }
+    else if (GEngine->Audio && Helmet->PlayingShieldChargeSound)
+    {
+        HelmetStopSound(HUD, HUD->ShieldRecharging, 0.f);
+        Helmet->PlayingShieldChargeSound = 0;
+    }
+    Helmet->LastShield = Shield;
+    if (bVisor)
+    {
+        Util->SetIconColor(ShieldColor);
+        Util->DrawIcon(Icons, 0.f, 14.0f, 381.0f, 10.f, 0.58203125f, 0.05078125f, 0.61328125f, 0.072265625f);
+        Util->DrawIcon(Icons, 381.0f, 14.0f, 9.0f, 10.f, 0.68359375f, 0.05078125f, 0.71484375f, 0.072265625f);
+        Util->DrawIcon(Icons, 800.0f, 14.0f, -381.0f, 10.f, 0.58203125f, 0.05078125f, 0.61328125f, 0.072265625f);
+        Util->DrawIcon(Icons, 419.0f, 14.0f, -9.0f, 10.f, 0.68359375f, 0.05078125f, 0.71484375f, 0.072265625f);
+    }
+
+    // squad members
+    const INT SquadBaseY = bVisor ? 0x194 : 0x1b2;
+    if (Pawn->Squad)
+    {
+        const INT MemberCount = Pawn->Squad->SquadMembers.Num();
+        if (bInitSequence && Helmet->InitTime > Helmet->SquadInitStart && MemberCount != 0 && Helmet->InitTime < Helmet->SquadInitEnd && !bShowVisionText)
+            DrawCenteredText(Helmet->SquadInitText, 503.0f, WithAlpha(0xa4c8d0, PulseAlpha(10.f)));
+
+        // true while this slot has not faded in yet
+        const auto SlotHidden = [&](INT Index)
+        {
+            return (Helmet->InitTime - Helmet->SquadInitStart) / Index < (Helmet->SquadInitEnd - Helmet->SquadInitStart) * 0.25f * (Index - 1);
+        };
+
+        for (INT Index = 1; Index < MemberCount; Index++)
+        {
+            APawn* Member = Owner->Pawn->Squad->SquadMembers[Index].Pawn;
+            INT Slot = Member ? Member->SquadHUDSlot : -1;
+            if (Slot < 1)
+                Slot = Index;
+            FLOAT Alpha = 240.0f;
+            if (Helmet->InitTime <= Helmet->SquadInitStart)
+            {
+                if (bInitSequence)
+                    continue;
+            }
+            else if (bInitSequence && Helmet->InitTime < Helmet->SquadInitEnd)
+            {
+                if (SlotHidden(Index))
+                    continue;
+                Alpha = static_cast<FLOAT>(sin(Time * 5.f) * 200.0 + 55.0);
+            }
+            if (Helmet->bBlinkSquad)
+            {
+                Helmet->ElapsedSquadBlinkTime += DeltaTime;
+                if (Helmet->ElapsedSquadBlinkTime <= Helmet->SquadBlinkTime)
+                    Alpha = static_cast<FLOAT>(sin(Time * 5.f) * 200.0 + 55.0);
+                else
+                    Helmet->bBlinkSquad = 0;
+            }
+            FLOAT V1 = 0.69140625f;
+            FLOAT V2 = 0.7734375f;
+            if (Owner->Target == Member || (Owner->TargetMarker && Member->SquadMarker == Owner->TargetMarker))
+            {
+                Util->SetIconColor(WithAlpha(0xffffff, static_cast<BYTE>(static_cast<INT>(sin(Time * 10.f) * 10.0 + 240.0))));
+                V1 = 0.78125f;
+                V2 = 0.861328125f;
+            }
+            else
+            {
+                Util->SetIconColor(WithAlpha(0xffffff, static_cast<BYTE>(static_cast<INT>(Alpha))));
+            }
+            Util->DrawIcon(Icons, static_cast<FLOAT>(Slot * 0x28 + 0x23), static_cast<FLOAT>(SquadBaseY + 10), 43.0f, 40.0f, 0.578125f, V1, 0.75f, V2);
+        }
+
+        for (INT Index = 1; Index < MemberCount; Index++)
+        {
+            APawn* Member = Owner->Pawn->Squad->SquadMembers[Index].Pawn;
+            INT Slot = Member ? Member->SquadHUDSlot : -1;
+            if (Slot < 1)
+                Slot = Index;
+            FLOAT Alpha = 200.f;
+            if (Helmet->InitTime > Helmet->SquadInitStart)
+            {
+                if (bInitSequence && Helmet->InitTime < Helmet->SquadInitEnd)
+                {
+                    if (SlotHidden(Index))
+                        continue;
+                    Alpha = static_cast<FLOAT>(sin(Time * 5.f) * 200.0 + 55.0);
+                }
+            }
+            else if (bInitSequence)
+            {
+                continue;
+            }
+            if (Helmet->bBlinkSquad)
+                Alpha = static_cast<FLOAT>(sin(Time * 5.f) * 200.0 + 55.0);
+            if (!Member)
+                continue;
+            const BYTE IconAlpha = static_cast<BYTE>(static_cast<INT>(Alpha));
+            switch (Member->HealthLevel)
+            {
+            case 0: Util->SetIconColor(WithAlpha(0xff492b, IconAlpha)); break;
+            case 1: Util->SetIconColor(WithAlpha(0xf68b1f, IconAlpha)); break;
+            case 2: Util->SetIconColor(WithAlpha(0xfffb2c, IconAlpha)); break;
+            case 3: Util->SetIconColor(WithAlpha(0x51d543, IconAlpha)); break;
+            }
+            const FMemberInfo& Info = Member->Squad->SquadMembers[Index];
+            const INT CellU = Info.HUDIconX * -0x1b;
+            const INT CellV = Info.HUDIconY * -0x1b;
+            const FLOAT U1 = static_cast<FLOAT>(CellU + 0xe5) * 0.00390625f;
+            const FLOAT V1 = static_cast<FLOAT>(CellV + 0x1e5) * 0.001953125f;
+            const FLOAT U2 = static_cast<FLOAT>(CellU + 0xfe) * 0.00390625f;
+            const FLOAT V2 = static_cast<FLOAT>(CellV + 0x1fe) * 0.001953125f;
+            if (Member->eventIsDeadOrIncapacitated())
+                Util->SetIconColor(WithAlpha(0xff492b, SinAlpha(5.f)));
+            if (Member->SquadMarker && Member->SquadMarker->bSetupPhase)
+                Util->IconColor.A = SinAlpha(5.f);
+            const INT SlotX = Slot * 0x28;
+            const FLOAT LabelX = static_cast<FLOAT>(SlotX - 0x28);
+            Util->DrawIcon(Icons, static_cast<FLOAT>(SlotX + 0x2f), static_cast<FLOAT>(SquadBaseY + 0x15), 20.f, 20.f, U1, V1, U2, V2);
+            const UBOOL bQuiet = (Member->EndTalkTime <= Time && Owner->Target != Member
+                    && (!Owner->TargetMarker || Member->SquadMarker != Owner->TargetMarker))
+                || GUnknown462114 <= 0.f;
+            const FColor TextColor = WithAlpha(bQuiet ? 0xdca4c8d0 : 0xffffffff, IconAlpha);
+            Util->SetIconColor(TextColor);
+            const FString Description = GetHudDescription(Member);
+            Util->DrawString(static_cast<INT>(static_cast<FLOAT>(SlotX + 0x29) * ScaleX), static_cast<INT>(static_cast<FLOAT>(SquadBaseY - 0x10) * ScaleY),
+                *Description, Helmet->Orbit15Font, TextColor, ScaleX, ScaleY, false);
+
+            UBOOL bRing = 0;
+            FLOAT Remaining = 0.f;
+            FLOAT Duration = 0.f;
+            ASquadMarker* Marker = Member->SquadMarker;
+            if (Marker && !Marker->bSetupPhase && Marker->Anchor && Marker->Anchor->IsA(AActivateItem::StaticClass()))
+            {
+                AActivateItem* Item = static_cast<AActivateItem*>(Marker->Anchor);
+                Remaining = Item->DurationRemaining;
+                Duration = Item->eventDefaultDuration();
+                bRing = Remaining != 0.f;
+            }
+            if (bRing)
+            {
+                DrawProgressRing(Helmet, Util, SlotX + 0x39, SquadBaseY + 0x1f, ArgbColor(0x5cc8f0ff), ArgbColor(0xffc8f0ff),
+                    (Duration - Remaining) / Duration, 0.30000001192092896f);
+            }
+            else
+            {
+                const AActor* Facing = (Pawn->IsA(APawn::StaticClass()) && Pawn->Controller) ? static_cast<AActor*>(Pawn->Controller) : Pawn;
+                const INT Turn = (Member->Location - Pawn->Location).Rotation().Yaw - Facing->Rotation.Yaw;
+                const FColor ArrowColor = Member->HealthLevel == 0 ? WithAlpha(0xffffff, SinAlpha(5.f)) : ArgbColor(0xaaffffff);
+                const FLOAT ArrowX = (GMath.SinTab(Turn) * 10.f + LabelX + 97.0f) * ScaleX;
+                const FLOAT ArrowY = (GMath.SinTab(Turn + 0x4000) * -10.0f + static_cast<FLOAT>(SquadBaseY + 0xd) + 8.f) * ScaleY;
+                Util->DrawRotatedTile(static_cast<FLOAT>(Turn + 0x1fff), ArrowX, ArrowY + 10.f, ScaleX * 9.0f + ArrowX, ScaleY * 9.0f + ArrowY + 10.f,
+                    189.0f, 447.0f, 197.0f, 456.0f, 0.f, Icons, ArrowColor);
+            }
+
+            if (Time < Member->EndTalkTime && GUnknown462114 > 0.f)
+            {
+                Util->SetIconColor(WithAlpha(0xffffff, PulseAlpha(30.f)));
+                const FLOAT MouthX = static_cast<FLOAT>(static_cast<INT>(LabelX) + 0x4e);
+                const FLOAT TopY = static_cast<FLOAT>(SquadBaseY + 1 + 10);
+                const FLOAT RightX = static_cast<FLOAT>(static_cast<INT>(MouthX) + 0x27);
+                Util->DrawIcon(Icons, MouthX, TopY, 8.f, 8.f, 0.69140625f, 0.873046875f, 0.72265625f, 0.888671875f);
+                Util->DrawIcon(Icons, RightX, TopY, -8.0f, 8.f, 0.69140625f, 0.873046875f, 0.72265625f, 0.888671875f);
+                const FLOAT BottomY = static_cast<FLOAT>(SquadBaseY + 1 + 0x33);
+                Util->DrawIcon(Icons, RightX, BottomY, -8.0f, -8.0f, 0.69140625f, 0.873046875f, 0.72265625f, 0.888671875f);
+                Util->DrawIcon(Icons, MouthX, BottomY, 8.f, -8.0f, 0.69140625f, 0.873046875f, 0.72265625f, 0.888671875f);
+            }
+        }
+
+        const BYTE Cue = Pawn->Squad->GetHUDStanceParams()->ActivateCue;
+        if (GEngine->Audio && Helmet->LastStance != Cue)
+        {
+            Helmet->LastStance = Cue;
+            Helmet->StanceGlowTime = 3.f;
+            if (Cue == 1)
+                HelmetPlaySound(HUD, HUD->ActivateStanceDefense, 0);
+            else if (Cue == 2)
+                HelmetPlaySound(HUD, HUD->ActivateStanceHold, 0);
+            else if (Cue == 5)
+                HelmetPlaySound(HUD, HUD->ActivateStanceOffense, 0);
+        }
+        Helmet->StanceGlowTime -= GUnknown462114;
+        if (Cue == 4 && Pawn->Squad->CommandedEnemy && Pawn->Squad->CommandedEnemy->IsA(APawn::StaticClass()))
+        {
+            APawn* Enemy = static_cast<APawn*>(Pawn->Squad->CommandedEnemy);
+            if (Enemy->IsA(ATurret::StaticClass()) && static_cast<ATurret*>(Enemy)->Gunner)
+                Enemy = static_cast<ATurret*>(Enemy)->Gunner;
+            FLOAT Fraction = (Enemy->Shields + Enemy->Health) / (Enemy->MaxShields + Enemy->MaxHealth);
+            if (Fraction >= 0.f)
+            {
+                if (Fraction > 1.f)
+                    Fraction = 1.f;
+                if (Fraction > 0.f)
+                {
+                    const FLOAT BarX = bVisor ? 65.f : 75.f;
+                    const FLOAT BarY = bVisor ? 335.0f : 370.f;
+                    Util->SetIconColor(ArgbColor(0xc0804040));
+                    Util->DrawIcon(Icons, BarX, BarY, 120.f, 8.f, 0.6953125f, 0.875f, 0.6953125f, 0.875f);
+                    Util->SetIconColor(ArgbColor(0xc0ff8080));
+                    Util->DrawIcon(Icons, BarX, BarY, Fraction * 120.f, 8.f, 0.6953125f, 0.875f, 0.6953125f, 0.875f);
+                }
+            }
+        }
+    }
+
+    // the grenade in hand
+    if (Pawn->CurrentGrenade)
+    {
+        if (Helmet->bBlinkGrenade)
+        {
+            Helmet->ElapsedGrenadeBlinkTime += DeltaTime;
+            if (Helmet->ElapsedGrenadeBlinkTime > Helmet->GrenadeBlinkTime)
+                Helmet->bBlinkGrenade = 0;
+        }
+        Util->SetIconColor(WithAlpha(0xffffff, Helmet->bBlinkGrenade ? SinAlpha(5.f) : 0xff));
+        if (!bVisor)
+        {
+            Util->DrawIcon(MPIcons, bSplit ? 727.0f : 747.0f, bSplit ? 446.0f : 496.0f, -72.0f, 65.0f, 0.f, 0.0078125f, 0.3125f, 0.2890625f);
+            Util->DrawIcon(MPIcons, bSplit ? 717.0f : 737.0f, bSplit ? 455.0f : 505.0f, -56.0f, 51.0f, 0.33984375f, 0.0390625f, 0.56640625f, 0.234375f);
+        }
+        else
+        {
+            Util->DrawIcon(Icons, 725.0f, static_cast<FLOAT>(SquadBaseY + 10), -43.0f, 40.0f, 0.578125f, 0.69140625f, 0.75f, 0.7734375f);
+        }
+
+        const FString GrenadeName(Pawn->CurrentGrenade->GetClass()->GetName());
+        FLOAT U1 = 0.f, V1 = 0.f, U2 = 0.f, V2 = 0.f;
+        USound* SwitchSound = nullptr;
+        UBOOL bNeedsAudio = 0;
+        if (GrenadeName == TEXT("ThermalDetonator") || GrenadeName == TEXT("ThermalDetonatorMP"))
+        {
+            U1 = 0.578125f; V1 = 0.630859375f; U2 = 0.67578125f; V2 = 0.6796875f;
+            SwitchSound = HUD->SwitchToThermalGrenade;
+            bNeedsAudio = 1;
+        }
+        else if (GrenadeName == TEXT("EMPGrenade") || GrenadeName == TEXT("EMPGrenadeMP"))
+        {
+            U1 = 0.578125f; V1 = 0.578125f; U2 = 0.67578125f; V2 = 0.626953125f;
+            SwitchSound = HUD->SwitchToEMPGrenade;
+            bNeedsAudio = 1;
+        }
+        else if (GrenadeName == TEXT("SonicDetonator") || GrenadeName == TEXT("SonicDetonatorMP"))
+        {
+            U1 = 0.578125f; V1 = 0.525390625f; U2 = 0.67578125f; V2 = 0.57421875f;
+            SwitchSound = HUD->SwitchToSonicGrenade;
+        }
+        else if (GrenadeName == TEXT("FlashBang") || GrenadeName == TEXT("FlashBangMP"))
+        {
+            U1 = 0.578125f; V1 = 0.47265625f; U2 = 0.67578125f; V2 = 0.521484375f;
+            SwitchSound = HUD->SwitchToFlashBang;
+        }
+        if (SwitchSound && !(Helmet->LastGrenade == TEXT("")) && !(Helmet->LastGrenade == *GrenadeName) && (!bNeedsAudio || GEngine->Audio))
+            HelmetPlaySound(HUD, SwitchSound, 0);
+        Helmet->LastGrenade = GrenadeName;
+
+        Util->SetIconColor(WithAlpha(0xffffff, Helmet->bBlinkGrenade ? SinAlpha(5.f) : 0xff));
+        if (!bVisor)
+            Util->DrawIcon(Icons, 691.0f, bSplit ? 459.0f : 509.0f, 40.0f, 40.0f, U1, V1, U2, V2);
+        else
+            Util->DrawIcon(Icons, 690.0f, static_cast<FLOAT>(SquadBaseY + 0x12), 26.0f, 26.0f, U1, V1, U2, V2);
+
+        const INT GrenadeCount = Pawn->CurrentGrenade->AmmoType ? Pawn->CurrentGrenade->AmmoType->AmmoAmount : 0;
+        const FString CountText = FString::Printf(TEXT("%i"), GrenadeCount);
+        FColor CountColor = ArgbColor(0xc0c8f0ff);
+        if (GrenadeCount == 0 && !Owner->bBriefing)
+            CountColor = WithAlpha(0xff8080, SinAlpha(5.f));
+        if (Helmet->bBlinkGrenade)
+            CountColor.A = SinAlpha(5.f);
+        if (bVisor)
+            Util->DrawString(static_cast<INT>(ScaleX * 703.0f), static_cast<INT>(static_cast<FLOAT>(SquadBaseY - 2) * ScaleY), *CountText, Helmet->Orbit15Font,
+                CountColor, ScaleX, ScaleY, true);
+        else
+            Util->DrawString(static_cast<INT>(ScaleX * (bSplit ? 694.0f : 714.0f)), static_cast<INT>(ScaleY * (bSplit ? 439.0f : 489.0f)), *CountText,
+                Helmet->Orbit15Font, CountColor, ScaleX * 1.47f, ScaleY * 1.47f, true);
+    }
+
+    // multiplayer game type icon
+    if (HUD->GameTypeMaterial)
+    {
+        FColor TeamColor = ArgbColor(0xffffffff);
+        if (Owner->GameReplicationInfo && Owner->GameReplicationInfo->bTeamGame && Owner->PlayerReplicationInfo && Owner->PlayerReplicationInfo->Team)
+            TeamColor = GetTeamColor(Owner->PlayerReplicationInfo->Team);
+        Util->SetIconColor(ArgbColor(0xffffffff));
+        Util->DrawIcon(MPIcons, bSplit ? 251.0f : 231.0f, bSplit ? 437.0f : 487.0f, 72.0f, 65.0f, 0.f, 0.0078125f, 0.3125f, 0.2890625f);
+        Util->SetIconColor(ArgbColor(0xffffffff));
+        Util->DrawIcon(MPIcons, bSplit ? 261.0f : 241.0f, bSplit ? 448.0f : 498.0f, 56.0f, 48.0f, 0.33984375f, 0.0390625f, 0.56640625f, 0.234375f);
+        Util->SetIconColor(TeamColor);
+        Util->DrawIcon(HUD->GameTypeMaterial, bSplit ? 265.0f : 245.0f, bSplit ? 449.0f : 499.0f, 44.0f, 44.0f, 0.f, 0.f, 1.f, 1.f);
+        Util->SetIconColor(TeamColor);
+        if (!bSplit)
+        {
+            Util->DrawIcon(MPIcons, 40.0f, 549.0f, 12.0f, -62.0f, 0.60546875f, 0.0390625f, 0.65625f, 0.25f);
+            Util->DrawIcon(MPIcons, 760.0f, 561.0f, -12.0f, -65.0f, 0.60546875f, 0.0390625f, 0.65625f, 0.25f);
+        }
+        else
+        {
+            Util->DrawIcon(MPIcons, 60.0f, 499.0f, 12.0f, -62.0f, 0.60546875f, 0.0390625f, 0.65625f, 0.25f);
+            Util->DrawIcon(MPIcons, 740.0f, 511.0f, -12.0f, -65.0f, 0.60546875f, 0.0390625f, 0.65625f, 0.25f);
+        }
+        Util->DrawIcon(MPIcons, bSplit ? 740.0f : 760.0f, bSplit ? 443.0f : 493.0f, -12.0f, -16.0f, 0.60546875f, 0.0390625f, 0.65625f, 0.14453125f);
+    }
+
+    // the pickup just taken, as an icon
+    if (HUD->LastPickup && Time - 2.f < HUD->LastPickupTime)
+    {
+        const FLOAT IconX = bVisor ? 130.0f : 70.0f;
+        const FLOAT IconY = bVisor ? 31.0f : 51.0f;
+        INT Fade = static_cast<INT>((Time - HUD->LastPickupTime) * 255.5f);
+        if (Fade > 0xff)
+            Fade = 0x1ff - Fade;
+        Util->SetIconColor(WithAlpha(0xffffff, static_cast<BYTE>(Fade)));
+        Util->DrawIcon(Icons, IconX, IconY, 43.0f, 40.0f, 0.578125f, 0.69140625f, 0.75f, 0.7734375f);
+        INT CellX = 0;
+        INT CellY = 0;
+        switch (HUD->LastPickup->PickupType)
+        {
+        case 0: CellY = 7; CellX = 1; break;
+        case 1: CellY = 6; CellX = 1; break;
+        case 2: CellY = 8; break;
+        case 3: CellY = 4; break;
+        }
+        Util->SetIconColor(WithAlpha(0xa4c8d0, static_cast<BYTE>(Fade)));
+        Util->DrawIcon(Icons, IconX + 10.f, IconY + 9.f, 22.0f, 22.0f, static_cast<FLOAT>(CellX * -0x1b + 0xe5) * 0.00390625f,
+            static_cast<FLOAT>(CellY * -0x1b + 0x1e5) * 0.001953125f, static_cast<FLOAT>(CellX * -0x1b + 0xfe) * 0.00390625f,
+            static_cast<FLOAT>(CellY * -0x1b + 0x1fe) * 0.001953125f);
+    }
+
+    // 0x000cbd13. the flashlight indicator.
+    if (Pawn->Flashlight && Pawn->Flashlight->bIsOn)
+    {
+        const FLOAT IconY = bVisor ? 31.0f : 51.0f;
+        const FLOAT IconX = bVisor ? 627.0f : 687.0f;
+        Util->SetIconColor(ArgbColor(0xffffffff));
+        Util->DrawIcon(Icons, IconX + 43.0f, IconY, -43.0f, 40.0f, 0.578125f, 0.69140625f, 0.75f, 0.7734375f);
+        Util->SetIconColor(ArgbColor(0xffa4c8d0));
+        Util->DrawIcon(Icons, IconX + 10.f, IconY + 9.f, 22.0f, 22.0f, 0.68359375f, 0.630859375f, 0.78125f, 0.6796875f);
+    }
+
+    // ammo for the weapon in hand
+    if (AWeapon* Weapon = Pawn->Weapon)
+    {
+        AAmmunition* Ammo = Weapon->AmmoType;
+        INT Total = Ammo ? Ammo->AmmoAmount : 0;
+        INT ClipCount = 0;
+        INT InClip = 0;
+        INT ClipSize = 0;
+        FLOAT Used = 0.f;
+        if (!Ammo || !Ammo->bIsRecharge)
+        {
+            InClip = Weapon->ReloadCount;
+            ClipSize = static_cast<AWeapon*>(Weapon->GetClass()->GetDefaultObject())->ReloadCount;
+            if (ClipSize == 0)
+            {
+                ClipCount = 1;
+                Used = 1.f;
+            }
+            else
+            {
+                if (Total > 0 && Weapon->WeaponIndex != 2)
+                    Total += 1 - InClip;
+                ClipCount = static_cast<INT>((0.5 * ClipSize + Total) / ClipSize);
+                Used = 1.f - static_cast<FLOAT>(InClip) / static_cast<FLOAT>(ClipSize);
+            }
+        }
+        else
+        {
+            InClip = static_cast<INT>(Ammo->Charge);
+            ClipSize = Ammo->MaxAmmo;
+            Used = 1.f - Ammo->Charge / static_cast<FLOAT>(Ammo->MaxAmmo);
+        }
+        if (Total > 0 && ClipSize > 1)
+            ClipCount++;
+
+        if (bZoomed || bSplit)
+        {
+            UBOOL bDraw = 1;
+            FString Text;
+            INT TextX = 0;
+            INT TextY = 0;
+            FColor TextColor = ArgbColor(0xc859bef8);
+            FLOAT TextScaleW = ScaleX;
+            FLOAT TextScaleH = ScaleY;
+            FLOAT CenterX = 0.f;
+            INT CharW = 0;
+            INT CharH = 0;
+            const auto MeasureChar = [&]()
+            {
+                Helmet->Orbit15Font->GetCharSize(Text.Len() ? (*Text)[0] : TCHAR(0), CharW, CharH);
+            };
+            if (bSplit)
+            {
+                if (Weapon->WeaponType == 0)
+                {
+                    bDraw = 0;
+                }
+                else
+                {
+                    CenterX = 583.0f;
+                    if (Ammo && Ammo->bIsRecharge)
+                    {
+                        CenterX = 643.0f;
+                        Text = FString::Printf(TEXT("%d"), InClip);
+                    }
+                    else
+                    {
+                        Text = FString::Printf(TEXT("%d / %d"), InClip, Ammo ? Ammo->AmmoAmount : 0);
+                    }
+                    MeasureChar();
+                    TextX = static_cast<INT>(static_cast<FLOAT>(CharW) * 1.4700000286102295f) * 2;
+                    TextY = static_cast<INT>(ScaleY * 362.0f - static_cast<FLOAT>(static_cast<INT>(static_cast<FLOAT>(CharH) * 1.4700000286102295f) / 2));
+                    TextScaleW = ScaleX * 1.4700000286102295f;
+                    TextScaleH = ScaleY * 1.4700000286102295f;
+                }
+            }
+            else if (!bBowcaster)
+            {
+                const FLOAT BarY = bVisor ? 415.0f : 512.0f;
+                const FLOAT BarLeft = bVisor ? 580.0f : 575.0f;
+                const FLOAT SheetW = static_cast<FLOAT>(ClipSize << 4);
+                const FLOAT Y1 = BarY * ScaleY;
+                const FLOAT Mid = (Used * 65.f + BarLeft) * ScaleX;
+                const FLOAT Y2 = (BarY + 40.f) * ScaleY;
+                const FLOAT SheetU = SheetW * Used;
+                Util->DrawTile(BarLeft * ScaleX, Y1, Mid, Y2, 0.f, 0.f, SheetU, 64.f, 0.f, Helmet->TexAmmo, ArgbColor(0xbe4e4e4e));
+                const FLOAT Right = BarLeft + 65.f;
+                Util->DrawTile(Mid, Y1, Right * ScaleX, Y2, SheetU, 0.f, SheetW, 64.f, 0.f, Helmet->TexAmmo, ArgbColor(0xe650a0e6));
+                Text = FString::Printf(TEXT("x%d"), ClipCount);
+                MeasureChar();
+                TextX = CharW * 2;
+                TextY = static_cast<INT>((BarY + 20.f) * ScaleY - static_cast<FLOAT>(CharH / 2));
+                CenterX = Right + 2.f + 15.f;
+            }
+            else
+            {
+                const INT Amount = Ammo ? Ammo->AmmoAmount : 0;
+                INT FullClips = Amount / ClipSize;
+                if (Amount % ClipSize != 0)
+                    FullClips++;
+                const FLOAT ClipY = Owner->bVisor ? 420.0f : 517.0f;
+                FLOAT ClipX = Owner->bVisor ? 641.0f : 636.0f;
+                const FLOAT Y1 = ClipY * ScaleY;
+                const FLOAT ClipW = ScaleX * 13.0f;
+                const FLOAT Y2 = (ClipY + 32.f) * ScaleY;
+                for (INT Index = 0; Index < 2; Index++)
+                {
+                    const FLOAT X1 = (static_cast<FLOAT>(Index) * 17.0f + ClipX) * ScaleX;
+                    Util->DrawTile(X1, Y1, X1 + ClipW, Y2, 0.f, 0.f, 13.0f, 32.f, 0.f, Helmet->TexBowcasterClip,
+                        ArgbColor(2 - FullClips <= Index ? 0xe650ffa0 : 0xe6287350));
+                }
+                ClipX -= 6.5f;
+                Text = FString::Printf(TEXT("%d"), Amount);
+                MeasureChar();
+                TextX = CharW * 2;
+                TextY = static_cast<INT>((ClipY + 16.f) * ScaleY - static_cast<FLOAT>(CharH / 2));
+                CenterX = ClipX - 15.f;
+                TextColor = ArgbColor(0xe650ffa0);
+            }
+            if (bDraw)
+                Util->DrawString(static_cast<INT>(CenterX * ScaleX - static_cast<FLOAT>(TextX / 2)), TextY, *Text, Helmet->Orbit15Font, TextColor, TextScaleW,
+                    TextScaleH, false);
+        }
+    }
+
+    DrawCheckpointSave(Helmet, Viewport, Owner, DeltaTime, ScaleX, ScaleY);
+
+    if (!bSniper || Owner->FovAngle >= 85.f || HUD->GameTypeMaterial)
+    {
+        DrawHelmetPrompts(Helmet, Viewport, Owner, ScaleX, ScaleY);
+        FLOAT Delay = Helmet->SquadCommandPromptDelay;
+        if (!HUD->bShowPromptText)
+            Delay *= 3.f;
+        const UBOOL bBlink = Helmet->bBlinkSquadCommandPrompt;
+        const UBOOL bWanted = bBlink || (Helmet->bShowSquadCommandPrompt && Owner->Pawn->Squad && Owner->Pawn->Squad->SquadMembers.Num() > 1);
+        UBOOL bVisible = 0;
+        if (bWanted)
+        {
+            if (bBlink)
+                bVisible = 1;
+            else
+            {
+                Helmet->ElapsedSquadCommandPromptTime += DeltaTime;
+                bVisible = Delay <= Helmet->ElapsedSquadCommandPromptTime;
+            }
+        }
+        if (bVisible)
+        {
+            FLOAT Alpha = 200.f;
+            if (!bBlink)
+            {
+                const FLOAT Shown = Helmet->ElapsedSquadCommandPromptTime - Delay;
+                if (Shown < Helmet->SquadCommandPromptFadeInTime)
+                    Alpha = Shown / Helmet->SquadCommandPromptFadeInTime * 200.f;
+            }
+            else
+            {
+                Helmet->ElapsedSquadCommandPromptBlinkTime += DeltaTime;
+                if (Helmet->ElapsedSquadCommandPromptBlinkTime <= Helmet->SquadCommandPromptBlinkTime)
+                    Alpha = static_cast<FLOAT>(sin(Time * 2.5f) * 200.0 + 55.0);
+                else
+                    Helmet->bBlinkSquadCommandPrompt = 0;
+            }
+            if (Helmet->SelectedSquadCommand >= 0)
+            {
+                Helmet->ElapsedSelectedSquadCommandTime += DeltaTime;
+                if (Helmet->ElapsedSelectedSquadCommandTime > Helmet->SelectedSquadCommandPulseTime)
+                {
+                    Helmet->SelectedSquadCommand = -1;
+                    Helmet->ElapsedSelectedSquadCommandTime = 0.f;
+                }
+            }
+
+            UTexture* DPad = Helmet->TexDPadBlue;
+            const BYTE PadAlpha = static_cast<BYTE>(static_cast<INT>(Alpha));
+            Util->SetIconColor(WithAlpha(0xffffff, PadAlpha));
+            const FLOAT PadX = static_cast<FLOAT>(DPad->USize << 1) + 65.f;
+            const FLOAT PadY = 300.f - static_cast<FLOAT>(DPad->VSize / 2);
+            Util->DrawRotatedIcon(0.f, DPad, PadX, PadY, 0.f, 0.f, 0.f, 0.f, 1.f, 1.f, 1.f, 1.f);
+
+            const FLOAT SavedClipX = static_cast<FLOAT>(static_cast<INT>(Canvas->ClipX));
+            const FLOAT SavedClipY = static_cast<FLOAT>(static_cast<INT>(Canvas->ClipY));
+            const FLOAT SavedOrgX = static_cast<FLOAT>(static_cast<INT>(Canvas->OrgX));
+            const FLOAT SavedOrgY = static_cast<FLOAT>(static_cast<INT>(Canvas->OrgY));
+            const FLOAT TextWidth = PadX - static_cast<FLOAT>(DPad->USize * 2) - 65.f;
+            const auto DrawCommand = [&](INT Command, const FString& Text)
+            {
+                FLOAT Value = Alpha;
+                if (Helmet->SelectedSquadCommand == Command)
+                    Value = sin(Time * 30.f) < 0.0 ? 255.f : 128.f;
+                Canvas->DrawColor = WithAlpha(0xa4c8d0, static_cast<BYTE>(static_cast<INT>(Value)));
+                Canvas->WrappedPrintf(Helmet->Orbit8Font, ScaleX, ScaleY, 1, TEXT("%s"), *Text);
+            };
+            const UBOOL bLong = bGerman || bFrench || bItalian || bSpanish;
+
+            const INT VSize0 = DPad->VSize;
+            const INT TopY = static_cast<INT>(300.f - static_cast<FLOAT>(VSize0) * 0.8f);
+            Canvas->OrgY = static_cast<FLOAT>(TopY) * ScaleY;
+            Canvas->ClipX = static_cast<FLOAT>(static_cast<INT>(TextWidth) + 0x50) * ScaleX;
+            Canvas->ClipY = static_cast<FLOAT>(VSize0 + TopY) * ScaleY;
+            Canvas->CurY = 0.f;
+            Canvas->CurX = 0.f;
+            Canvas->OrgX = ScaleX * 80.f;
+            if (bLong)
+                Canvas->OrgX = ScaleX * 80.f - 10.f;
+            DrawCommand(0, Helmet->SearchAndDestroy);
+
+            const INT Right = static_cast<INT>(PadX - static_cast<FLOAT>(DPad->USize / 4));
+            const INT FormY = static_cast<INT>((300.f - static_cast<FLOAT>(DPad->VSize) * 0.6666666865348816f) + 5.f);
+            const INT FormClip = Right + static_cast<INT>(TextWidth);
+            const FLOAT FormOrgX = static_cast<FLOAT>(Right) * ScaleX;
+            Canvas->OrgY = static_cast<FLOAT>(FormY) * ScaleY;
+            Canvas->ClipX = static_cast<FLOAT>(FormClip) * ScaleX;
+            Canvas->ClipY = static_cast<FLOAT>(DPad->VSize + FormY) * ScaleY;
+            Canvas->CurY = 0.f;
+            Canvas->CurX = 0.f;
+            Canvas->OrgX = FormOrgX;
+            if (bLong)
+            {
+                Canvas->OrgX = FormOrgX + ((bGerman || bFrench || bSpanish) ? 15.f : 30.f);
+                Canvas->ClipX = static_cast<FLOAT>(FormClip - 0x14) * ScaleX;
+            }
+            DrawCommand(1, Helmet->FormUp);
+
+            const INT SecureX = static_cast<INT>(PadX - static_cast<FLOAT>(DPad->USize));
+            const INT SecureY = static_cast<INT>(300.0 - static_cast<FLOAT>(DPad->VSize) * 1.25);
+            Canvas->ClipX = static_cast<FLOAT>(static_cast<INT>(TextWidth) + SecureX) * ScaleX;
+            Canvas->OrgX = static_cast<FLOAT>(SecureX) * ScaleX;
+            Canvas->ClipY = static_cast<FLOAT>(DPad->VSize + SecureY) * ScaleY;
+            Canvas->CurY = 0.f;
+            Canvas->CurX = 0.f;
+            Canvas->OrgY = static_cast<FLOAT>(SecureY) * ScaleY;
+            if (bLong)
+                Canvas->OrgY = static_cast<FLOAT>(SecureY) * ScaleY - 15.f;
+            DrawCommand(2, Helmet->SecurePosition);
+
+            Canvas->OrgX = static_cast<FLOAT>(SecureX) * ScaleX;
+            Canvas->OrgY = ScaleY * 310.f;
+            Canvas->ClipX = static_cast<FLOAT>(static_cast<INT>(TextWidth) + SecureX) * ScaleX;
+            Canvas->ClipY = static_cast<FLOAT>(DPad->VSize + 0x136) * ScaleY;
+            Canvas->CurY = 0.f;
+            Canvas->CurX = 0.f;
+            DrawCommand(3, Helmet->Cancel);
+
+            Canvas->ClipX = SavedClipX;
+            Canvas->ClipY = SavedClipY;
+            Canvas->OrgX = SavedOrgX;
+            Canvas->OrgY = SavedOrgY;
+        }
+    }
+    else
+    {
+        Helmet->bSubtitleTextLastFrame = DrawHelmetSubtitle(Helmet, Viewport, ScaleX, ScaleY, Helmet->bSubtitleTextLastFrame);
+    }
+
+    static UBOOL bLastTactical = 0;
+    if (Helmet->bInTacticalVisionMode)
+        DrawTacticalOverlay(Helmet, Viewport, Owner, DeltaTime, ScaleX, ScaleY, !bLastTactical);
+    bLastTactical = Helmet->bInTacticalVisionMode;
+
+    INT StaticAlpha = HUD->StaticAlpha;
+    static UBOOL bLastIncapacitated = 0;
+    const UBOOL bIncapacitated = Owner->Pawn->bIncapacitated;
+    if (bIncapacitated)
+    {
+        StaticAlpha = 0xb4;
+        DrawIncapacitatedScreen(Helmet, DeltaTime, Viewport, ScaleX, ScaleY, bLastIncapacitated);
+    }
+    bLastIncapacitated = bIncapacitated;
+    USound* WantedStatic = nullptr;
+    if (StaticAlpha > 0)
+    {
+        if (StaticAlpha > 0xfe)
+            StaticAlpha = 0xff;
+        if (Owner->Pawn->bIncapacitated)
+        {
+            WantedStatic = HUD->StaticIncapacitated;
+        }
+        else
+        {
+            WantedStatic = HUD->StaticScavenger;
+            if (WantedStatic == Helmet->StaticSound && GEngine->Audio)
+            {
+                UAudioSubsystem* Audio = GEngine->Audio;
+                FAbstractSource* Source = nullptr;
+                const INT SourceIndex = Audio->GetSourceIndex(HUD, WantedStatic);
+                if (SourceIndex >= 0)
+                {
+                    Source = Audio->GetSourceByIndex(SourceIndex);
+                }
+                else
+                {
+                    for (INT Index = 0; Index < Audio->QueuedSources.Num() && !Source; Index++)
+                    {
+                        if (Audio->QueuedSources[Index]->Matches(HUD, WantedStatic))
+                            Source = Audio->QueuedSources[Index];
+                    }
+                }
+                if (Source)
+                    Source->Fade.Set(static_cast<FLOAT>(StaticAlpha) * 0.003921568859368563f, 0.10000000149011612f, 0);
+            }
+        }
+    }
+    if (WantedStatic != Helmet->StaticSound)
+    {
+        if (Helmet->StaticSound)
+            HelmetStopSound(HUD, Helmet->StaticSound, 0.5f);
+        if (WantedStatic)
+            HelmetPlaySound(HUD, WantedStatic, 2);
+        Helmet->StaticSound = WantedStatic;
+    }
+
+    Util->Flush();
+    Util->bCurvedSurface = 0;
+    Viewport->RI->KickPushBuffer();
+}
+
+namespace
+{
+    // 0x000ce136. appends one named group's lines. the keys of a later group carry on from StartIndex.
+    void LoadSubtitleGroup(UHelmet* Helmet, const FString& Name, INT NumGroups, INT StartIndex, INT& NextEntry)
+    {
+        for (INT Group = 1; Group < NumGroups; Group++)
+        {
+            FSubtitleGroup& Info = Helmet->SubtitleGroupInfo[Group];
+            if (appStrnicmp(*Name, *Info.GroupName, Info.GroupName.Len()) != 0)
+                continue;
+            Helmet->SubtitleEntries.AddZeroed(Info.NumEntries);
+            const FString Section = Info.GroupName.Len() == 0 ? FString(TEXT("Subtitles_")) : FString::Printf(TEXT("Subtitles_%s"), *Info.GroupName);
+            for (INT Line = 0; Line < Info.NumEntries; Line++)
+            {
+                const INT KeyIndex = StartIndex + 1 + Line;
+                const FString Sound = Localize(*Section, *FString::Printf(TEXT("SubtitleSound[%i]"), KeyIndex), *Section, 0, 0);
+                const FString Text = Localize(*Section, *FString::Printf(TEXT("SubtitleText[%i]"), KeyIndex), *Section, 0, 0);
+                NextEntry++;
+                Helmet->SubtitleEntries[NextEntry].SoundID = Sound;
+                Helmet->SubtitleEntries[NextEntry].Text = Text;
+            }
+            GConfig->UnloadLocalizedFiles(*Section);
+            return;
+        }
+    }
+
+    // 0x000cf05f. the shared group, then the groups for this map.
+    void LoadSubtitles(UHelmet* Helmet, const FString& MapName)
+    {
+        // 0x000ce45f and 0x0022db5d
+        for (INT Index = 0; Index < Helmet->SubtitleGroupInfo.Num(); Index++)
+            Helmet->SubtitleGroupInfo[Index].GroupName = TEXT("");
+        Helmet->SubtitleGroupInfo.Empty();
+        for (INT Index = 0; Index < Helmet->SubtitleEntries.Num(); Index++)
+        {
+            Helmet->SubtitleEntries[Index].SoundID = TEXT("");
+            Helmet->SubtitleEntries[Index].Text = TEXT("");
+        }
+        Helmet->SubtitleEntries.Empty();
+
+        INT NumGroups = 0;
+        GConfig->GetInt(TEXT("Subtitles_Info"), TEXT("NumSubtitleGroups"), NumGroups, TEXT("Subtitles.ini"));
+        if (NumGroups <= 0)
+            return;
+        Helmet->SubtitleGroupInfo.AddZeroed(NumGroups);
+        for (INT Index = 0; Index < NumGroups; Index++)
+        {
+            INT Count = 0;
+            const FString Group = GConfig->GetStr(TEXT("Subtitles_Info"), *FString::Printf(TEXT("SubtitleGroup[%i]"), Index), TEXT("Subtitles.ini"));
+            GConfig->GetInt(TEXT("Subtitles_Info"), *FString::Printf(TEXT("SubtitleGroupCount[%i]"), Index), Count, TEXT("Subtitles.ini"));
+            Helmet->SubtitleGroupInfo[Index].GroupName = Group;
+            Helmet->SubtitleGroupInfo[Index].NumEntries = Count;
+        }
+        GConfig->UnloadFile(TEXT("Subtitles.ini"));
+
+        const FSubtitleGroup& Shared = Helmet->SubtitleGroupInfo[0];
+        Helmet->SubtitleEntries.AddZeroed(Shared.NumEntries);
+        const FString Section = Shared.GroupName.Len() == 0 ? FString(TEXT("Subtitles_")) : FString::Printf(TEXT("Subtitles_%s"), *Shared.GroupName);
+        for (INT Line = 0; Line < Shared.NumEntries; Line++)
+        {
+            Helmet->SubtitleEntries[Line].SoundID = Localize(*Section, *FString::Printf(TEXT("SubtitleSound[%i]"), Line), *Section, 0, 0);
+            Helmet->SubtitleEntries[Line].Text = Localize(*Section, *FString::Printf(TEXT("SubtitleText[%i]"), Line), *Section, 0, 0);
+        }
+        const INT SharedLast = Shared.NumEntries - 1;
+        INT NextEntry = SharedLast;
+        GConfig->UnloadLocalizedFiles(*Section);
+
+        const auto MapIs = [&](const FString& Map, const TCHAR* Key) { return appStrnicmp(*Map, Key, appStrlen(Key)) == 0; };
+        FString Map = MapName;
+        if (MapIs(Map, TEXT("YYY_35")))
+            Map = TEXT("YYY_03");
+        LoadSubtitleGroup(Helmet, Map, NumGroups, NextEntry, NextEntry);
+        if (MapIs(Map, TEXT("YYY_04B")))
+            LoadSubtitleGroup(Helmet, FString(TEXT("YYY_04Briefing")), NumGroups, SharedLast, NextEntry);
+        if (MapIs(Map, TEXT("YYY07Briefing")))
+            LoadSubtitleGroup(Helmet, FString(TEXT("YYY_06")), NumGroups, SharedLast, NextEntry);
+    }
+}
+
+void UHelmet::Destroy()
+{
+    Super::Destroy();
+    if (InteriorHealthLight)
+    {
+        InteriorHealthLight->Destroy();
+        InteriorHealthLight = nullptr;
+    }
+    if (InteriorShieldLight)
+    {
+        InteriorShieldLight->Destroy();
+        InteriorShieldLight = nullptr;
+    }
+    Splatters.Empty();
+}
+
+AActor* UHelmet::GetTargetedIconActor()
+{
+    for (INT Index = 0; Index < 20; Index++)
+    {
+        FCachedMarkerVisInfo& Info = mCachedMarkerVisInfo[Index];
+        if (!Info.mpActor || !Info.mbVisible)
+            continue;
+        const FLOAT HalfW = Info.mfScreenXSize * 0.5f;
+        const FLOAT HalfH = Info.mfScreenYSize * 0.5f;
+        if (Info.mfScreenX - HalfW <= 400.f && 400.f <= HalfW + Info.mfScreenX && Info.mfScreenY - HalfH <= 300.f && 300.f <= HalfH + Info.mfScreenY)
+        {
+            Info.mbTargeted = 1;
+            return Info.mpActor;
+        }
+        Info.mbTargeted = 0;
+    }
+    return nullptr;
+}
+
+// 0x000d02b4
+void UHelmet::execLoadSubtitles(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    if (GEngine && GEngine->IsA(UGameEngine::StaticClass()))
+        LoadSubtitles(this, FString(GetOutermostPackage()->GetName()));
+}
+
+// 0x000cdfd9
+void UHelmet::execPotentialSubtitledSoundPlayed(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STR(SoundID);
+    P_GET_FLOAT(Duration);
+    P_GET_INT(Priority);
+    P_FINISH;
+    if (SubtitleText == TEXT("") || SubtitlePriority <= Priority)
+    {
+        for (INT Index = 0; Index < SubtitleEntries.Num(); Index++)
+        {
+            if (appStricmp(*SoundID, *SubtitleEntries[Index].SoundID) == 0)
+            {
+                SubtitleText = SubtitleEntries[Index].Text;
+                SubtitleDisplayTime = Duration < 3.f ? 3.f : Duration;
+                SubtitlePriority = Priority;
+                break;
+            }
+        }
+    }
+}
+
+// 0x000cb9c5
+void UHelmet::execShowSquadCommandPrompt(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_UBOOL(bShow);
+    P_FINISH;
+    SetSquadCommandPrompt(this, bShow != 0);
+}
+
 // 0x000d660e. draws the helmet over the finished frame.
 static void DrawHelmetHUD(UHelmet* Helmet, UViewport* Viewport, FRenderInterface* RI)
 {
@@ -2873,7 +5048,7 @@ static void DrawHelmetHUD(UHelmet* Helmet, UViewport* Viewport, FRenderInterface
         HUD->SetLocation(HeadPos, 0);
         const AActor* Facing = (Pawn->IsA(APawn::StaticClass()) && Pawn->Controller) ? static_cast<AActor*>(Pawn->Controller) : Pawn;
         HUD->SetRotation(Facing->Rotation);
-        NOT_DECOMPILED(0x000d1672);
+        DrawHelmetStatus(Helmet, Viewport);
     }
     else
     {
@@ -4533,4 +6708,467 @@ UHardwareShader* UVisionModeSniper::GetVisionShader(UViewport* Viewport, UBitmap
     VisionShader->Textures[0] = Scene;
     VisionShader->Textures[1] = Blur;
     return VisionShader;
+}
+// 0x0016936e. the stat records, as a tree under Main.
+FEngineStats::FEngineStats()
+    : StatRender(TEXT("Render"), &FStatRecord::Main()),
+    StatStats(TEXT("Stats"), &FStatRecord::Ignore()),
+    StatRender_Node(TEXT("Node"), &StatRender),
+    StatRender_BSP(TEXT("BSP"), &StatRender),
+    StatRender_BSP_Sections(TEXT("Sections"), &StatRender_BSP),
+    StatRender_BSP_Nodes(TEXT("Nodes"), &StatRender_BSP),
+    StatRender_BSP_Triangles(TEXT("Triangles"), &StatRender_BSP),
+    StatRender_BSP_DynamicLighting(TEXT("DynamicLighting"), &StatRender_BSP),
+    StatRender_LightMap(TEXT("LightMap"), &StatRender),
+    StatRender_Projector(TEXT("Projector"), &StatRender),
+    StatRender_Projector_Render(TEXT("Render"), &StatRender_Projector),
+    StatRender_Projector_Attach(TEXT("Attach"), &StatRender_Projector),
+    StatRender_Projector_Projectors(TEXT("Projectors"), &StatRender_Projector),
+    StatRender_Projector_Triangles(TEXT("Triangles"), &StatRender_Projector),
+    StatRender_Stencil(TEXT("Stencil"), &StatRender),
+    StatRender_Stencil_Nodes(TEXT("Nodes"), &StatRender_Stencil),
+    StatRender_Stencil_Triangles(TEXT("Triangles"), &StatRender_Stencil),
+    StatRender_Visibility(TEXT("Visibility"), &StatRender),
+    StatRender_Visibility_Setup(TEXT("Setup"), &StatRender_Visibility),
+    StatRender_Visibility_Traverse(TEXT("Traverse"), &StatRender_Visibility),
+    StatRender_Visibility_MeshLight(TEXT("MeshLight"), &StatRender_Visibility),
+    StatRender_Visibility_MaskTests(TEXT("MaskTests"), &StatRender_Visibility),
+    StatRender_Visibility_MaskRejects(TEXT("MaskRejects"), &StatRender_Visibility),
+    StatRender_Visibility_BoxTests(TEXT("BoxTests"), &StatRender_Visibility),
+    StatRender_Visibility_BoxRejects(TEXT("BoxRejects"), &StatRender_Visibility),
+    StatRender_Visibility_ScratchBytes(TEXT("ScratchBytes"), &StatRender_Visibility),
+    StatRender_HWCull(TEXT("HWCull"), &StatRender),
+    StatRender_HWCull_Queries(TEXT("Queries"), &StatRender_HWCull),
+    StatRender_HWCull_Drawn(TEXT("Drawn"), &StatRender_HWCull),
+    StatRender_HWCull_Skipped(TEXT("Skipped"), &StatRender_HWCull),
+    StatRender_Terrain(TEXT("Terrain"), &StatRender),
+    StatRender_Terrain_Sectors(TEXT("Sectors"), &StatRender_Terrain),
+    StatRender_Terrain_Triangles(TEXT("Triangles"), &StatRender_Terrain),
+    StatRender_Terrain_DrawPrimitives(TEXT("DrawPrimitives"), &StatRender_Terrain),
+    StatRender_DecoLayer(TEXT("DecoLayer"), &StatRender),
+    StatRender_DecoLayer_Triangles(TEXT("Triangles"), &StatRender_DecoLayer),
+    StatRender_DecoLayer_Decorations(TEXT("Decorations"), &StatRender_DecoLayer),
+    StatRender_SkelMesh(TEXT("SkelMesh"), &StatRender),
+    StatRender_SkelMesh_Result(TEXT("Result"), &StatRender_SkelMesh),
+    StatRender_SkelMesh_LOD(TEXT("LOD"), &StatRender_SkelMesh),
+    StatRender_SkelMesh_Pose(TEXT("Pose"), &StatRender_SkelMesh),
+    StatRender_SkelMesh_Rigid(TEXT("Rigid"), &StatRender_SkelMesh),
+    StatRender_SkelMesh_Draw(TEXT("Draw"), &StatRender_SkelMesh),
+    StatRender_SkelMesh_Skin(TEXT("Skin"), &StatRender_SkelMesh),
+    StatRender_SkelMesh_BumpEnvMaps(TEXT("Bump Env Maps"), &StatRender_SkelMesh),
+    StatRender_SkelMesh_NumBumpEnvMaps(TEXT("Num Bump Env Maps"), &StatRender_SkelMesh),
+    StatRender_StaticMesh(TEXT("StaticMesh"), &StatRender),
+    StatRender_StaticMesh_Triangles(TEXT("Triangles"), &StatRender_StaticMesh),
+    StatRender_StaticMesh_Batches(TEXT("Batches"), &StatRender_StaticMesh),
+    StatRender_StaticMesh_BatchedSortedSections(TEXT("BatchedSortedSections"), &StatRender_StaticMesh),
+    StatRender_StaticMesh_BatchedSortedTriangles(TEXT("BatchedSortedTriangles"), &StatRender_StaticMesh),
+    StatRender_StaticMesh_BatchedSort(TEXT("BatchedSort"), &StatRender_StaticMesh),
+    StatRender_StaticMesh_BatchedUnsortedSections(TEXT("BatchedUnsortedSections"), &StatRender_StaticMesh),
+    StatRender_StaticMesh_BatchedUnsortedTriangles(TEXT("BatchedUnsortedTriangles"), &StatRender_StaticMesh),
+    StatRender_StaticMesh_BatchedRender(TEXT("BatchedRender"), &StatRender_StaticMesh),
+    StatRender_StaticMesh_UnbatchedSortedSections(TEXT("UnbatchedSortedSections"), &StatRender_StaticMesh),
+    StatRender_StaticMesh_UnbatchedSortedTriangles(TEXT("UnbatchedSortedTriangles"), &StatRender_StaticMesh),
+    StatRender_StaticMesh_UnbatchedSort(TEXT("UnbatchedSort"), &StatRender_StaticMesh),
+    StatRender_StaticMesh_UnbatchedUnsortedSections(TEXT("UnbatchedUnsortedSections"), &StatRender_StaticMesh),
+    StatRender_StaticMesh_UnbatchedUnsortedTriangles(TEXT("UnbatchedUnsortedTriangles"), &StatRender_StaticMesh),
+    StatRender_StaticMesh_UnbatchedRender(TEXT("UnbatchedRender"), &StatRender_StaticMesh),
+    StatRender_Particles(TEXT("Particles"), &StatRender),
+    StatRender_Particles_SpriteSetup(TEXT("SpriteSetup"), &StatRender_Particles),
+    StatRender_Particles_Render(TEXT("Render"), &StatRender_Particles),
+    StatRender_Particles_NumParticles(TEXT("Num Particles"), &StatRender_Particles),
+    StatRender_Particles_NumTicked(TEXT("Num Ticked"), &StatRender_Particles),
+    StatRender_Batch(TEXT("Batch"), &StatRender),
+    StatRender_Batch_Batches(TEXT("Batches"), &StatRender_Batch),
+    StatRender_Batch_Primitives(TEXT("Primitives"), &StatRender_Batch),
+    StatRender_PushBuffer(TEXT("PushBuffer"), &StatRender),
+    StatRender_PushBuffer_Runnable(TEXT("Runnable"), &StatRender_PushBuffer),
+    StatRender_PushBuffer_RunnableMem(TEXT("RunnableMem"), &StatRender_PushBuffer),
+    StatRender_PushBuffer_RunAsCopy(TEXT("RunAsCopy"), &StatRender_PushBuffer),
+    StatRender_PushBuffer_RunAsCopyMem(TEXT("RunAsCopyMem"), &StatRender_PushBuffer),
+    StatRender_MaterialsSetup(TEXT("Materials Setup"), &StatRender),
+    StatRender_MaterialsCached(TEXT("Materials Cached"), &StatRender),
+    StatRender_CameraEffects(TEXT("Camera Effects"), &StatRender),
+    StatRender_MISC(TEXT("MISC"), &StatRender),
+    StatPhysics(TEXT("Physics"), &FStatRecord::Main()),
+    StatPhysics_Move(TEXT("Move"), &StatPhysics),
+    StatPhysics_MLChecks(TEXT("MLChecks"), &StatPhysics),
+    StatPhysics_MPChecks(TEXT("MPChecks"), &StatPhysics),
+    StatPhysics_Collision(TEXT("Collision"), &StatPhysics),
+    StatPhysics_Collision_StaticMesh(TEXT("StaticMesh"), &StatPhysics_Collision),
+    StatPhysics_Collision_StaticmeshCacheHits(TEXT("StaticMesh Cache Hits"), &StatPhysics_Collision),
+    StatPhysics_Collision_StaticmeshCacheMisses(TEXT("StaticMesh Cache Misses"), &StatPhysics_Collision),
+    StatPhysics_Collision_StaticmeshCacheFlushes(TEXT("StaticMesh Cache Flushes"), &StatPhysics_Collision),
+    StatPhysics_Collision_BSP(TEXT("BSP"), &StatPhysics_Collision),
+    StatPhysics_Collision_Terrain(TEXT("Terrain"), &StatPhysics_Collision),
+    StatPhysics_Collision_Corona(TEXT("Corona"), &StatPhysics_Collision),
+    StatPhysics_Karma(TEXT("Karma"), &StatPhysics),
+    StatPhysics_Karma_Collision(TEXT("Collision"), &StatPhysics_Karma),
+    StatPhysics_Karma_Contactgen(TEXT("  ContactGen"), &StatPhysics_Karma),
+    StatPhysics_Karma_Trilistgen(TEXT("  TrilistGen"), &StatPhysics_Karma),
+    StatPhysics_Karma_RagdollTrilist(TEXT("RagdollTrilist"), &StatPhysics_Karma),
+    StatPhysics_Karma_Dynamics(TEXT("Dynamics"), &StatPhysics_Karma),
+    StatPhysics_Karma_physKarma(TEXT("physKarma"), &StatPhysics_Karma),
+    StatPhysics_Karma_PhyskarmaConstraint(TEXT("physKarma Constraint"), &StatPhysics_Karma),
+    StatPhysics_Karma_physKarmaRagdoll(TEXT("physKarmaRagdoll"), &StatPhysics_Karma),
+    StatPhysics_Karma_Temp(TEXT("Temp"), &StatPhysics_Karma),
+    StatPhysics_Fluid(TEXT("Fluid"), &StatPhysics),
+    StatPhysics_Fluid_Simulate(TEXT("Simulate"), &StatPhysics_Fluid),
+    StatPhysics_Fluid_VertexGen(TEXT("VertexGen"), &StatPhysics_Fluid),
+    StatPhysics_Fluid_Render(TEXT("Render"), &StatPhysics_Fluid),
+    StatGame(TEXT("Game"), &FStatRecord::Main()),
+    StatGame_Actor(TEXT("Actor"), &StatGame),
+    StatGame_Path(TEXT("Path"), &StatGame),
+    StatGame_See(TEXT("See"), &StatGame),
+    StatGame_Spawning(TEXT("Spawning"), &StatGame),
+    StatGame_Audio(TEXT("Audio"), &StatGame),
+    StatGame_CleanupDestroyed(TEXT("CleanupDestroyed"), &StatGame),
+    StatGame_Unused(TEXT("Unused"), &StatGame),
+    StatGame_Net(TEXT("Net"), &StatGame),
+    StatGame_Particle(TEXT("Particle"), &StatGame),
+    StatGame_Canvas(TEXT("Canvas"), &StatGame),
+    StatGame_RenderData(TEXT("RenderData"), &StatGame),
+    StatGame_HudPostrender(TEXT("HUD PostRender"), &StatGame),
+    StatGame_InteractionPre(TEXT("Interaction Pre"), &StatGame),
+    StatGame_InteractionPost(TEXT("Interaction Post"), &StatGame),
+    StatGame_ScriptDebug(TEXT("ScriptDebug"), &StatGame),
+    StatGame_Matinee(TEXT("Matinee"), &StatGame),
+    StatNet(TEXT("Net"), &FStatRecord::Main()),
+    StatNet_Ping(TEXT("Ping"), &StatNet),
+    StatNet_Channels(TEXT("Channels"), &StatNet),
+    StatNet_Unorderd(TEXT("Unorderd"), &StatNet),
+    StatNet_Unordered(TEXT("Unordered"), &StatNet),
+    StatNet_PacketLoss(TEXT("PacketLoss"), &StatNet),
+    StatNet_PacketLoss_13e0(TEXT("PacketLoss"), &StatNet),
+    StatNet_Packets(TEXT("Packets"), &StatNet),
+    StatNet_Packets_1430(TEXT("Packets"), &StatNet),
+    StatNet_Bunches(TEXT("Bunches"), &StatNet),
+    StatNet_Bunches_1480(TEXT("Bunches"), &StatNet),
+    StatNet_Bytes(TEXT("Bytes"), &StatNet),
+    StatNet_Bytes_14d0(TEXT("Bytes"), &StatNet),
+    StatNet_Speed(TEXT("Speed"), &StatNet),
+    StatNet_Reps(TEXT("Reps"), &StatNet),
+    StatNet_RPC(TEXT("RPC"), &StatNet),
+    StatNet_PV(TEXT("PV"), &StatNet)
+{
+}
+
+// 0x00169cbd. green at Good, through yellow at Ok, to red at Bad; Value above Ok runs on towards Bad.
+static FColor StatRangeColor(FLOAT Value, FLOAT Ok, FLOAT Good, FLOAT Bad)
+{
+    const FPlane Red(1.f, 0.2f, 0.2f, 1.f);
+    const FPlane Yellow(0.7f, 0.7f, 0.f, 1.f);
+    const FPlane Green(0.f, 1.f, 0.f, 1.f);
+    FPlane Result;
+    if (Ok < Value)
+    {
+        const FLOAT T = Min((Value - Ok) / (Bad - Ok), 1.f);
+        Result = FPlane((Red.X - Yellow.X) * T + Yellow.X, (Red.Y - Yellow.Y) * T + Yellow.Y, (Red.Z - Yellow.Z) * T + Yellow.Z, (Red.W - Yellow.W) * T + Yellow.W);
+    }
+    else
+    {
+        const FLOAT T = Max((Value - Good) / (Ok - Good), 0.f);
+        Result = FPlane(T * (Yellow.X - Green.X) + Green.X, T * (Yellow.Y - Green.Y) + Green.Y, T * (Yellow.Z - Green.Z) + Green.Z, (Yellow.W - Green.W) * T + Green.W);
+    }
+    return FColor(Result);
+}
+
+// 0x0016ab87. a stat and its children, those over the threshold staying lit for 100 frames.
+static void DrawStatTree(FStatRecord* Stat, INT Depth, DWORD Threshold, UViewport* Viewport)
+{
+    if (Threshold != 0 && Threshold <= Stat->Pad1)
+        Stat->DWORD20 = 100;
+    if (Stat->DWORD20 == 0 && !(Stat->Parent && static_cast<INT>(Stat->Parent->DWORD20) < 0) && !Stat->ChildrenShown)
+        return;
+    if (static_cast<INT>(Stat->DWORD20) > 0)
+        Stat->DWORD20--;
+    UCanvas* Canvas = Viewport->Canvas;
+    if (static_cast<FLOAT>(Viewport->SizeY) <= Canvas->CurY + 32.f)
+    {
+        Canvas->CurX += 240.f;
+        Canvas->CurY = 80.f;
+    }
+    FString Text;
+    for (INT Index = 0; Index < Depth; Index++)
+        Text += TEXT("-");
+    Text += Stat->ToString();
+    if (Text.Len() == Depth && !Stat->ChildrenShown)
+        return;
+    Canvas->DrawColor = ArgbColor(0xff00ffff);
+    Canvas->WrappedPrintf(Canvas->TinyFont, 0, TEXT("%s %s"), *Text, Stat->Tag);
+    for (FStatRecord* Child = Stat->Children; Child; Child = Child->NextChild)
+    {
+        if (Child->Tag[0] != 0)
+            DrawStatTree(Child, Depth + 1, Threshold, Viewport);
+    }
+}
+
+// 0x0016bdc4. the stat overlays.
+void FEngineStats::Render(UViewport* Viewport, UEngine* Engine)
+{
+    if (Viewport->Unknown88 > 0 || Viewport->Unknown8C > 0)
+        return;
+    UCanvas* Canvas = Viewport->Canvas;
+    const auto Ms = [](DWORD Cycles) { return static_cast<DOUBLE>(Cycles) * GSecondsPerCycle * 1000.0; };
+    const auto Wrap = [&]()
+    {
+        if (static_cast<FLOAT>(Canvas->Viewport->SizeY) <= Canvas->CurY + 32.f)
+        {
+            Canvas->CurX += 200.f;
+            Canvas->CurY = 20.f;
+        }
+    };
+    const auto Print = [&](UFont* Font, INT Center, const TCHAR* Text) { Canvas->WrappedPrintf(Font, Center, TEXT("%s"), Text); };
+    Canvas->CurY = 80.f;
+    UGameEngine* GameEngine = static_cast<UGameEngine*>(Engine);
+    INT Alarm = GameEngine->FPSAlarm;
+    if (Unknown2 || Alarm != 0)
+    {
+        const DWORD FrameCycles = FStatRecord::Main().Pad1;
+        const FLOAT Seconds = static_cast<FLOAT>(static_cast<DOUBLE>(FrameCycles) * GSecondsPerCycle);
+        const INT Fps = appRound(1.f / Seconds);
+        if (Unknown2 || Fps < Alarm)
+        {
+            if (Alarm < 1)
+                Alarm = 1;
+            Canvas->DrawColor = StatRangeColor(Seconds, 0.03333333507180214f, 0.02222222276031971f, 1.f / Alarm);
+            Canvas->CurX = 12.f;
+            Canvas->WrappedPrintf(Canvas->MedFont, 2, TEXT("%u FPS"), Fps);
+            Canvas->WrappedPrintf(Canvas->SmallFont, 2, TEXT("%s avg over %g s"), GStats.Unknown1 ? TEXT("Peak,") : TEXT(""), GStats.Unknown4);
+        }
+        static FStatRecord* FileStat = FStatRecord::Main().FindStat(TEXT("File"), true);
+        static FLOAT DiskFade = 0.f;
+        FLOAT Level = 1.f;
+        UBOOL bShowDisk = 1;
+        if (!FileStat || FileStat->DWORD0 == 0)
+        {
+            const FLOAT Step = Min(Seconds * 0.5f, DiskFade);
+            DiskFade -= Step;
+            Level = DiskFade;
+            bShowDisk = DiskFade > 0.f;
+        }
+        if (bShowDisk)
+        {
+            DiskFade = Level;
+            Canvas->DrawColor = FColor(FPlane(1.f, 0.2f, 0.2f, appSqrt(Level)));
+            Print(Canvas->MedFont, 2, TEXT("DISK LOAD"));
+        }
+    }
+
+    if (Unknown3)
+    {
+        Canvas->DrawColor = ArgbColor(0xff808080);
+        Canvas->CurX = 12.f;
+        ULevel* Level = GameEngine->GLevel;
+        DWORD Pawns = 0;
+        for (INT Index = 0; Index < Level->Actors.Num(); Index++)
+        {
+            AActor* Actor = Level->Actors[Index];
+            if (Actor && Actor->IsA(APawn::StaticClass()) && !Actor->bDeleteMe)
+            {
+                Canvas->WrappedPrintf(Canvas->SmallFont, 2, TEXT("%s"), Actor->GetName());
+                Pawns++;
+            }
+        }
+        Print(Canvas->MedFont, 2, TEXT(""));
+        Canvas->WrappedPrintf(Canvas->MedFont, 2, TEXT("%u Pawns"), Pawns);
+    }
+
+    APlayerController* Player = Viewport->Actor;
+    if (Player->ShowFlags & 0x10)
+    {
+        AActor* ViewActor = Player->Pawn ? static_cast<AActor*>(Player->Pawn) : Player;
+        Canvas->DrawColor = ArgbColor(0xff64ffff);
+        Canvas->CurX = 12.f;
+        Canvas->WrappedPrintf(Canvas->MedFont, 2, TEXT("%s"), Player->GetOutermostPackage()->GetName());
+        Canvas->WrappedPrintf(Canvas->MedFont, 2, TEXT("Loc: %.0f,%.0f,%.0f  Rot: %.0f,%.0f"), ViewActor->Location.X, ViewActor->Location.Y, ViewActor->Location.Z,
+            static_cast<FLOAT>(static_cast<SWORD>(Player->Rotation.Yaw)) * 0.0054931640625f,
+            static_cast<FLOAT>(static_cast<SWORD>(Player->Rotation.Pitch)) * 0.0054931640625f);
+    }
+
+    Canvas->CurX = 12.f;
+    Canvas->CurY = 32.f;
+    const auto Heading = [&](const TCHAR* Text)
+    {
+        Canvas->CurY += 4.f;
+        Canvas->DrawColor = ArgbColor(0xff00ffff);
+        Wrap();
+        Print(Canvas->TinyFont, 0, Text);
+        Canvas->DrawColor = ArgbColor(0xff00ff00);
+        Wrap();
+    };
+    const auto Line = [&](const FString& Text)
+    {
+        Print(Canvas->TinyFont, 0, *Text);
+        Wrap();
+    };
+    if (Unknown1)
+    {
+        Canvas->CurY = 36.f;
+        Canvas->DrawColor = ArgbColor(0xff00ffff);
+        Wrap();
+        Print(Canvas->TinyFont, 0, TEXT("   ===== MAIN ====="));
+        Canvas->DrawColor = ArgbColor(0xff00ff00);
+        Wrap();
+        Line(FStatRecord::Main().ToString());
+        Heading(TEXT("- Render -------"));
+        Line(FString::Printf(TEXT("%2.2f %s ms"), Ms(StatRender.Pad1), StatRender.Tag));
+        Line(FString::Printf(TEXT("%2.2f %s ms"), Ms(StatRender_Node.Pad1), StatRender_Node.Tag));
+        Line(FString::Printf(TEXT("%u %s"), StatRender_MaterialsSetup.Pad2, StatRender_MaterialsSetup.Tag));
+        Line(FString::Printf(TEXT("%u %s"), StatRender_MaterialsCached.Pad2, StatRender_MaterialsCached.Tag));
+        Heading(TEXT("HUD"));
+        Line(FString::Printf(TEXT("%2.2f %s ms"), Ms(StatGame_HudPostrender.Pad1), StatGame_HudPostrender.Tag));
+        Line(FString::Printf(TEXT("%2.2f %s ms"), Ms(StatGame_InteractionPre.Pad1), StatGame_InteractionPre.Tag));
+        Line(FString::Printf(TEXT("%2.2f %s ms"), Ms(StatGame_InteractionPost.Pad1), StatGame_InteractionPost.Tag));
+        Line(FString::Printf(TEXT("%2.2f %s ms"), Ms(StatRender_CameraEffects.Pad1), StatRender_CameraEffects.Tag));
+        Line(FString::Printf(TEXT("%2.2f %s ms"), Ms(StatStats.Pad1), StatStats.Tag));
+        Heading(TEXT("BSP"));
+        Line(FString::Printf(TEXT("%2.2f %s ms"), Ms(StatRender_BSP.Pad1), StatRender_BSP.Tag));
+        Heading(TEXT("Mesh"));
+        Line(FString::Printf(TEXT("%2.2f %s ms"), Ms(StatRender_SkelMesh.Pad1), StatRender_SkelMesh.Tag));
+        Line(FString::Printf(TEXT("%2.2f %s ms"), Ms(StatRender_SkelMesh_BumpEnvMaps.Pad1), StatRender_SkelMesh_BumpEnvMaps.Tag));
+        Line(FString::Printf(TEXT("%u %s"), StatRender_SkelMesh_NumBumpEnvMaps.Pad2, StatRender_SkelMesh_NumBumpEnvMaps.Tag));
+        Heading(TEXT("StaticMesh"));
+        Line(FString::Printf(TEXT("%2.2f %s ms"), Ms(StatRender_StaticMesh.Pad1), StatRender_StaticMesh.Tag));
+        Line(FString::Printf(TEXT("%2.2f %s ms"), Ms(StatRender_Visibility_MeshLight.Pad1), StatRender_Visibility_MeshLight.Tag));
+        Line(FString::Printf(TEXT("%u %s"), StatRender_StaticMesh_Triangles.Pad2, StatRender_StaticMesh_Triangles.Tag));
+        Heading(TEXT("Terrain"));
+        Line(FString::Printf(TEXT("%2.2f %s ms"), Ms(StatRender_Terrain.Pad1), StatRender_Terrain.Tag));
+        Heading(TEXT("DecoLayer"));
+        Line(FString::Printf(TEXT("%2.2f %s ms"), Ms(StatRender_DecoLayer.Pad1), StatRender_DecoLayer.Tag));
+        Line(FString::Printf(TEXT("%u %s"), StatRender_DecoLayer_Triangles.Pad2, StatRender_DecoLayer_Triangles.Tag));
+        Line(FString::Printf(TEXT("%u %s"), StatRender_DecoLayer_Decorations.Pad2, StatRender_DecoLayer_Decorations.Tag));
+        Heading(TEXT("Misc"));
+        Line(FString::Printf(TEXT("%2.2f %s ms"), Ms(StatRender_Visibility_Setup.Pad1), StatRender_Visibility_Setup.Tag));
+        Line(FString::Printf(TEXT("%2.2f %s ms"), Ms(StatRender_Visibility_Traverse.Pad1), StatRender_Visibility_Traverse.Tag));
+        Line(FString::Printf(TEXT("%2.2f %s ms"), Ms(StatRender_Stencil.Pad1), StatRender_Stencil.Tag));
+        Line(FString::Printf(TEXT("%2.2f %s ms"), Ms(StatGame_Audio.Pad1), StatGame_Audio.Tag));
+        Line(FString::Printf(TEXT("%2.2f %s ms"), Ms(StatRender_MISC.Pad1), StatRender_MISC.Tag));
+        Heading(TEXT("- Projector ----"));
+        Line(FString::Printf(TEXT("%2.2f %s ms"), Ms(StatRender_Projector_Render.Pad1), StatRender_Projector_Render.Tag));
+        Line(FString::Printf(TEXT("%2.2f %s ms"), Ms(StatRender_Projector_Attach.Pad1), StatRender_Projector_Attach.Tag));
+        Line(FString::Printf(TEXT("%u %s"), StatRender_Projector_Projectors.Pad2, StatRender_Projector_Projectors.Tag));
+        Line(FString::Printf(TEXT("%u %s"), StatRender_Projector_Triangles.Pad2, StatRender_Projector_Triangles.Tag));
+        Heading(TEXT("- Game ---------"));
+        Line(FString::Printf(TEXT("%2.2f %s ms"), Ms(StatGame_Actor.Pad1), StatGame_Actor.Tag));
+        Line(FString::Printf(TEXT("%2.2f %s ms"), Ms(StatGame_Path.Pad1), StatGame_Path.Tag));
+        Line(FString::Printf(TEXT("%2.2f %s ms"), Ms(StatGame_See.Pad1), StatGame_See.Tag));
+        Line(FString::Printf(TEXT("%2.2f %s ms"), Ms(StatGame_Audio.Pad1), StatGame_Audio.Tag));
+        Line(FString::Printf(TEXT("%2.2f %s ms"), Ms(StatGame_CleanupDestroyed.Pad1), StatGame_CleanupDestroyed.Tag));
+        Line(FString::Printf(TEXT("%2.2f %s ms"), Ms(StatGame_Particle.Pad1), StatGame_Particle.Tag));
+        Line(FString::Printf(TEXT("%2.2f %s ms"), Ms(StatGame_Canvas.Pad1), StatGame_Canvas.Tag));
+        Line(FString::Printf(TEXT("%2.2f %s ms"), Ms(StatPhysics.Pad1), StatPhysics.Tag));
+        Line(FString::Printf(TEXT("%2.2f %s ms"), Ms(StatGame_RenderData.Pad1), StatGame_RenderData.Tag));
+        Line(FString::Printf(TEXT("%2.2f %s ms"), Ms(StatPhysics_Move.Pad1), StatPhysics_Move.Tag));
+        Line(FString::Printf(TEXT("%u %s"), StatPhysics_Move.Pad2, StatPhysics_Move.Tag));
+        Heading(TEXT("- Particle -----"));
+        Line(FString::Printf(TEXT("%2.2f %s ms"), Ms(StatRender_Particles_SpriteSetup.Pad1), StatRender_Particles_SpriteSetup.Tag));
+        Line(FString::Printf(TEXT("%2.2f %s ms"), Ms(StatRender_Particles_Render.Pad1), StatRender_Particles_Render.Tag));
+        Heading(TEXT("- PushBuffer ---"));
+        Line(FString::Printf(TEXT("%u %s"), StatRender_PushBuffer_Runnable.Pad2, StatRender_PushBuffer_Runnable.Tag));
+        Line(FString::Printf(TEXT("%u %s"), StatRender_PushBuffer_RunnableMem.Pad2, StatRender_PushBuffer_RunnableMem.Tag));
+        Line(FString::Printf(TEXT("%u %s"), StatRender_PushBuffer_RunAsCopy.Pad2, StatRender_PushBuffer_RunAsCopy.Tag));
+        Line(FString::Printf(TEXT("%u %s"), StatRender_PushBuffer_RunAsCopyMem.Pad2, StatRender_PushBuffer_RunAsCopyMem.Tag));
+    }
+
+    DrawStatTree(&FStatRecord::Main(), 0, Unknown4 ? FStatRecord::Main().Pad1 >> 7 : 0, Viewport);
+    if (Unknown0)
+        NOT_DECOMPILED(0x0016a243);
+
+    if (Unknown5 && GameEngine->GLevel && GameEngine->GLevel->NetDriver)
+    {
+        UNetDriver* Driver = GameEngine->GLevel->NetDriver;
+        UNetConnection* Server = Driver->ServerConnection;
+        INT Sums[10] = {0};
+        INT Ping = 0;
+        INT Channels = 0;
+        INT Speed = 0;
+        const auto AddConnection = [&](UNetConnection* Conn, INT* Into)
+        {
+            Into[0] += static_cast<INT>(Conn->InOrderPerSec);
+            Into[1] += static_cast<INT>(Conn->OutOrderPerSec);
+            Into[2] += static_cast<INT>(Conn->InLossPct);
+            Into[3] += static_cast<INT>(Conn->OutLossPct);
+            Into[4] += static_cast<INT>(Conn->InPacketsPerSec);
+            Into[5] += static_cast<INT>(Conn->OutPacketsPerSec);
+            Into[6] += static_cast<INT>(Conn->InBunchesPerSec);
+            Into[7] += static_cast<INT>(Conn->OutBunchesPerSec);
+            Into[8] += static_cast<INT>(Conn->InRate);
+            Into[9] += static_cast<INT>(Conn->OutRate);
+        };
+        const auto CountChannels = [](UNetConnection* Conn)
+        {
+            INT Count = 0;
+            for (INT Index = 0; Index < 1023; Index++)
+                Count += Conn->Channels[Index] != nullptr;
+            return Count;
+        };
+        Canvas->DrawColor = ArgbColor(0xff00ffff);
+        Canvas->CurY += 4.f;
+        if (!Server)
+        {
+            const INT Count = Driver->ClientConnections.Num();
+            FLOAT PingSum = 0.f;
+            FLOAT ChannelSum = 0.f;
+            FLOAT SpeedSum = 0.f;
+            for (INT Index = 0; Index < Count; Index++)
+            {
+                UNetConnection* Conn = Driver->ClientConnections[Index];
+                PingSum += Conn->BestLag * 1000.f;
+                ChannelSum += static_cast<FLOAT>(CountChannels(Conn));
+                SpeedSum += static_cast<FLOAT>(Conn->CurrentNetSpeed);
+                AddConnection(Conn, Sums);
+            }
+            const FLOAT Inverse = 1.f / static_cast<FLOAT>(Count);
+            Ping = static_cast<INT>(Inverse * PingSum);
+            Channels = static_cast<INT>(Inverse * ChannelSum);
+            Speed = static_cast<INT>(Inverse * SpeedSum);
+            Wrap();
+            Print(Canvas->TinyFont, 0, *FString::Printf(TEXT("--- Network Stats / Server - %d connected ---"), Count));
+        }
+        else
+        {
+            Ping = static_cast<INT>(Server->BestLag * 1000.f);
+            Channels = CountChannels(Server);
+            AddConnection(Server, Sums);
+            Speed = Server->CurrentNetSpeed;
+            Wrap();
+            Print(Canvas->TinyFont, 0, TEXT("--- Network Stats / Client ---"));
+        }
+        Canvas->DrawColor = ArgbColor(0xff00ff00);
+        Wrap();
+        const auto NetLine = [&](INT Value, const TCHAR* Label)
+        {
+            Canvas->WrappedPrintf(Canvas->MedFont, 0, TEXT("%8u, %s"), Value, Label);
+            Wrap();
+        };
+        NetLine(Ping, TEXT("Ping           "));
+        NetLine(Channels, TEXT("Channels       "));
+        NetLine(Sums[0], TEXT("InUnordered    "));
+        NetLine(Sums[1], TEXT("OutUnordered   "));
+        NetLine(Sums[2], TEXT("InPacketLoss   "));
+        NetLine(Sums[3], TEXT("OutPacketLoss  "));
+        NetLine(Sums[4], TEXT("InPackets      "));
+        NetLine(Sums[5], TEXT("OutPackets     "));
+        NetLine(Sums[6], TEXT("InBunches      "));
+        NetLine(Sums[7], TEXT("OutBunches     "));
+        NetLine(Sums[8], TEXT("InBytes        "));
+        NetLine(Sums[9], TEXT("OutBytes       "));
+        NetLine(Speed, TEXT("Speed          "));
+    }
+
+    if (Unknown6)
+    {
+        static const FColor SafeColor = ArgbColor(0xffff0000);
+        static const FLOAT Right = static_cast<FLOAT>(Viewport->SizeX - 0x11);
+        static const FLOAT Bottom = static_cast<FLOAT>(Viewport->SizeY - 0x24);
+        if (FCanvasUtil* Util = Canvas->pCanvasUtil)
+        {
+            Util->DrawLine(17.f, 36.f, 17.f, Bottom, SafeColor);
+            Util->DrawLine(17.f, Bottom, Right, Bottom, SafeColor);
+            Util->DrawLine(Right, Bottom, Right, 36.f, SafeColor);
+            Util->DrawLine(Right, 36.f, 17.f, 36.f, SafeColor);
+        }
+    }
+    if (Viewport->Canvas->pCanvasUtil)
+        Viewport->Canvas->pCanvasUtil->Flush();
 }

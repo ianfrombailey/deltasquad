@@ -685,3 +685,593 @@ void UMovieTexture::execInitializeMovie(FFrame& Stack, RESULT_DECL)
     P_FINISH;
     InitializeMovie();
 }
+
+// the four colours of a DXT colour block, packed as the Xbox packs them
+static void DxtColorTable(DWORD Bits, DWORD* Out)
+{
+    const DWORD R0 = (Bits & 0xf800) << 5 | (Bits & 0xe000);
+    const DWORD G0 = (Bits & 0x7e0) << 5 | (Bits >> 1 & 0x300);
+    const DWORD B0 = (Bits & 0x1f) << 3 | (Bits >> 2 & 7);
+    const DWORD B1 = (Bits >> 5 & 0xe000 | Bits & 0x1f0000) >> 0xd;
+    const DWORD G1 = (Bits >> 6 & 0x180000 | Bits & 0x7e00000) >> 0xb;
+    const DWORD R1 = (Bits & 0xf80000ff | Bits >> 5 & 0x7000000) >> 8;
+    Out[0] = B0 | G0 | R0 * 8;
+    Out[1] = B1 | G1 | R1;
+    Out[2] = (G1 * 0xb + G0 * 0x15 & 0x1fe000 | B1 * 0xb + B0 * 0x15 & 0x1fe0 | R1 * 0xb + R0 * 0xa8 & 0x1fe00000) >> 5;
+    Out[3] = (G1 * 0x15 + G0 * 0xb & 0x1fe000 | B1 * 0x15 + B0 * 0xb & 0x1fe0 | R1 * 0x15 + R0 * 0x58 & 0x1fe00000) >> 5;
+}
+
+// 0x0005ccd8. colour index 3 is transparent black when the endpoints are in order; other blocks are opaque.
+static void DecodeDXT1(DWORD* Dest, const DWORD* Src, INT Width, INT Height)
+{
+    const INT BlockW = Width < 4 ? Width : 4;
+    const INT BlockH = Height < 4 ? Height : 4;
+    const DWORD* End = Dest + Width * Height;
+    DWORD* Row = Dest;
+    for (INT Y = 0; Y < Max(Height / 4, 1); Y++)
+    {
+        for (INT X = 0; X < Max(Width / 4, 1); X++)
+        {
+            const DWORD Colors = Src[0];
+            DWORD Indices = Src[1];
+            Src += 2;
+            DWORD Table[4];
+            DxtColorTable(Colors, Table);
+            DWORD* Line = Row;
+            for (INT V = 0; V < BlockH; V++, Line += Width)
+            {
+                DWORD* Pixel = Line;
+                for (INT U = 0; U < BlockW; U++)
+                {
+                    if (Pixel >= End)
+                        return;
+                    const DWORD Index = Indices & 3;
+                    Indices >>= 2;
+                    *Pixel++ = (Index != 3 || Table[1] < Table[0]) ? (Table[Index] | 0xff000000) : Table[3];
+                }
+            }
+            Row += 4;
+        }
+        Row += Width * 3;
+    }
+}
+
+// 0x0005cf05. four bit alpha per pixel.
+static void DecodeDXT3(DWORD* Dest, const DWORD* Src, INT Width, INT Height)
+{
+    const INT BlockW = Width < 4 ? Width : 4;
+    const INT BlockH = Height < 4 ? Height : 4;
+    const DWORD* End = Dest + Width * Height;
+    DWORD* Row = Dest;
+    for (INT Y = 0; Y < Max(Height / 4, 1); Y++)
+    {
+        for (INT X = 0; X < Max(Width / 4, 1); X++)
+        {
+            DWORD AlphaLow = Src[0];
+            DWORD AlphaHigh = Src[1];
+            DWORD Indices = Src[3];
+            DWORD Table[4];
+            DxtColorTable(Src[2], Table);
+            Src += 4;
+            DWORD* Line = Row;
+            for (INT V = 0; V < BlockH; V++, Line += Width)
+            {
+                DWORD* Pixel = Line;
+                for (INT U = 0; U < BlockW; U++)
+                {
+                    if (Pixel >= End)
+                        return;
+                    DWORD Alpha;
+                    if (V < 2)
+                    {
+                        Alpha = AlphaLow;
+                        AlphaLow >>= 4;
+                    }
+                    else
+                    {
+                        Alpha = AlphaHigh;
+                        AlphaHigh >>= 4;
+                    }
+                    *Pixel++ = (Alpha & 0xf | Alpha << 4) << 0x18 | Table[Indices & 3];
+                    Indices >>= 2;
+                }
+            }
+            Row += BlockW;
+        }
+        Row += Width * 3;
+    }
+}
+
+// 0x0005d146. interpolated alpha.
+static void DecodeDXT5(DWORD* Dest, const DWORD* Src, INT Width, INT Height)
+{
+    const INT BlockW = Width < 4 ? Width : 4;
+    const INT BlockH = Height < 4 ? Height : 4;
+    const DWORD* End = Dest + Width * Height;
+    DWORD* Row = Dest;
+    for (INT Y = 0; Y < Max(Height / 4, 1); Y++)
+    {
+        for (INT X = 0; X < Max(Width / 4, 1); X++)
+        {
+            const DWORD Word0 = Src[0];
+            const DWORD Word1 = Src[1];
+            DWORD Indices = Src[3];
+            DWORD Colors[4];
+            DxtColorTable(Src[2], Colors);
+            Src += 4;
+            const DWORD A0 = Word0 & 0xff;
+            const DWORD A1 = Word0 >> 8 & 0xff;
+            DWORD Alphas[8];
+            Alphas[0] = Word0 << 0x18;
+            Alphas[1] = (Word0 >> 8) << 0x18;
+            if (A1 < A0)
+            {
+                Alphas[2] = (A1 + A0 * 6) / 7 << 0x18;
+                Alphas[3] = (A0 * 5 + A1 * 2) / 7 << 0x18;
+                Alphas[4] = (A1 * 3 + A0 * 4) / 7 << 0x18;
+                Alphas[5] = (A0 * 3 + A1 * 4) / 7 << 0x18;
+                Alphas[6] = (A1 * 5 + A0 * 2) / 7 << 0x18;
+                Alphas[7] = (A0 + A1 * 6) / 7 << 0x18;
+            }
+            else
+            {
+                Alphas[2] = (A1 + A0 * 4) / 5 << 0x18;
+                Alphas[3] = (A0 * 3 + A1 * 2) / 5 << 0x18;
+                Alphas[4] = (A1 * 3 + A0 * 2) / 5 << 0x18;
+                Alphas[5] = (A0 + A1 * 4) / 5 << 0x18;
+                Alphas[6] = 0;
+                Alphas[7] = 0xff000000;
+            }
+            DWORD AlphaBits = Word0 >> 0x10;
+            DWORD* Line = Row;
+            for (INT V = 0; V < BlockH; V++, Line += Width)
+            {
+                if (V == 1)
+                    AlphaBits = Word0 >> 0x1c | Word1 << 4;
+                else if (V == 2)
+                    AlphaBits = Word1 >> 8;
+                DWORD* Pixel = Line;
+                for (INT U = 0; U < BlockW; U++)
+                {
+                    if (Pixel >= End)
+                        return;
+                    *Pixel++ = Alphas[AlphaBits & 7] | Colors[Indices & 3];
+                    AlphaBits >>= 3;
+                    Indices >>= 2;
+                }
+            }
+            Row += BlockW;
+        }
+        Row += Width * 3;
+    }
+}
+
+// 0x0005df66
+static UBOOL ConvertDXT1(const DWORD* Src, INT Width, INT Height, UBOOL bKeepCompressed, DWORD** Out)
+{
+    if (bKeepCompressed)
+    {
+        GLog->Logf(TEXT("DXT CONVERT: DXT1 texture - converting to 4444"));
+        return 0;
+    }
+    *Out = static_cast<DWORD*>(appMalloc(Width * Height * 4));
+    DecodeDXT1(*Out, Src, Width, Height);
+    return 0;
+}
+
+// the colour halves of opaque DXT3 or DXT5 blocks, rewritten as DXT1 blocks
+static void CopyColorBlocks(const DWORD* Src, INT Blocks, DWORD** Out)
+{
+    DWORD* Dest = static_cast<DWORD*>(appMalloc(Blocks * 8));
+    *Out = Dest;
+    const DWORD* Block = Src + 2;
+    for (; Blocks > 0; Blocks--, Block += 4, Dest += 2)
+    {
+        DWORD Colors = Block[0];
+        if (static_cast<_WORD>(Colors) < static_cast<_WORD>(Colors >> 16))
+        {
+            Dest[0] = Colors >> 16 | Colors << 16;
+            Dest[1] = Block[1] ^ 0x55555555;
+        }
+        else
+        {
+            Dest[0] = Colors;
+            Dest[1] = Block[1];
+        }
+    }
+}
+
+// 0x0005dfb4
+static UBOOL ConvertDXT3(const DWORD* Src, INT Width, INT Height, UBOOL bKeepCompressed, UBOOL bNoReduce, DWORD** Out)
+{
+    const INT Blocks = Max(Width / 4, 1) * Max(Height / 4, 1);
+    DWORD Alpha = 0xffffffff;
+    const DWORD* Block = Src;
+    for (INT Left = Blocks; Left != 0 && Alpha == 0xffffffff; Left--, Block += 4)
+        Alpha = Block[0] & Block[1];
+    if (Alpha == 0xffffffff && !bNoReduce)
+    {
+        CopyColorBlocks(Src, Blocks, Out);
+        return 1;
+    }
+    if (!bKeepCompressed)
+    {
+        *Out = static_cast<DWORD*>(appMalloc(Width * Height * 4));
+        DecodeDXT3(*Out, Src, Width, Height);
+    }
+    return 0;
+}
+
+// 0x0005e096
+static UBOOL ConvertDXT5(const DWORD* Src, INT Width, INT Height, UBOOL bKeepCompressed, UBOOL bNoReduce, DWORD** Out)
+{
+    const INT Blocks = Max(Width / 4, 1) * Max(Height / 4, 1);
+    SWORD Endpoints = -1;
+    const DWORD* Block = Src;
+    for (INT Left = Blocks; Left != 0 && Endpoints == -1; Left--, Block += 4)
+        Endpoints = *reinterpret_cast<const SWORD*>(Block);
+    if (Endpoints == -1 && !bNoReduce)
+    {
+        CopyColorBlocks(Src, Blocks, Out);
+        return 1;
+    }
+    if (!bKeepCompressed)
+    {
+        *Out = static_cast<DWORD*>(appMalloc(Width * Height * 4));
+        DecodeDXT5(*Out, Src, Width, Height);
+    }
+    return 0;
+}
+
+// 0x0005ed3a. the format the result is in: 3 is DXT1, 5 is rgba.
+BYTE UTexture::ConvertDXT(INT MipIndex, UBOOL bNoReduce, UBOOL bKeepCompressed, DWORD** Out)
+{
+    FMipmap& Mip = Mips[MipIndex];
+    if (Mip.DataArray.Num() == 0)
+        Mip.DataArray.Load();
+    const DWORD* Src = reinterpret_cast<const DWORD*>(&Mip.DataArray[0]);
+    UBOOL bReduced = 0;
+    if (Format == 3)
+        bReduced = ConvertDXT1(Src, Mip.USize, Mip.VSize, bKeepCompressed, Out);
+    else if (Format == 7)
+        bReduced = ConvertDXT3(Src, Mip.USize, Mip.VSize, bKeepCompressed, bNoReduce, Out);
+    else if (Format == 8)
+        bReduced = ConvertDXT5(Src, Mip.USize, Mip.VSize, bKeepCompressed, bNoReduce, Out);
+    else
+        GError->Logf(TEXT("Invalid texture format passed to ConvertDXT"));
+    Mip.DataArray.Unload();
+    return bReduced ? 3 : 5;
+}
+
+// 0x0005e180. the renderer's view of a texture's mips.
+class FStaticTexture : public FTexture
+{
+public:
+    explicit FStaticTexture(UTexture* InTexture) : Texture(InTexture) { CacheId = MakeCacheId(RRT_Texture); }
+
+    // 0x0005e1d8
+    ~FStaticTexture() override
+    {
+        if (GEngine && GEngine->GRenDev)
+            GEngine->GRenDev->FlushResource(CacheId);
+    }
+
+    // 0x0005c4b9
+    INT GetRevision() override
+    {
+        if (Texture->bRealtimeChanged)
+        {
+            Revision++;
+            Texture->bRealtimeChanged = 0;
+        }
+        return Revision;
+    }
+
+    // 0x0005c4d0
+    INT GetWidth() override { return Texture->USize; }
+    // 0x0005c4d7
+    INT GetHeight() override { return Texture->VSize; }
+    // 0x0005d462
+    INT GetFirstMip() override { return Texture->DefaultLOD(); }
+    // 0x0005d46a
+    INT GetNumMips() override { return Texture->Mips.Num(); }
+    // 0x0005c4de
+    BYTE GetFormat() override { return Texture->Format; }
+    // 0x0005c4e6
+    BYTE GetUClamp() override { return Texture->UClampMode; }
+    // 0x0005c4ee
+    BYTE GetVClamp() override { return Texture->VClampMode; }
+
+    // 0x0005d47a
+    void* GetRawTextureData(INT MipIndex) override
+    {
+        if (Texture->bHasComp)
+            return nullptr;
+        FMipmap& Mip = Texture->Mips[MipIndex];
+        if (!Texture->bParametric)
+            Mip.DataArray.Load();
+        if (Mip.DataArray.Num() == 0)
+            GLog->Logf(TEXT("WARNING: Texture [%s] cannot be loaded."), Texture->GetPathName());
+        return Mip.DataArray.Num() ? &Mip.DataArray[0] : nullptr;
+    }
+
+    // 0x0005ee34
+    void UnloadRawTextureData(INT MipIndex) override
+    {
+        if (!Texture->bHasComp && !Texture->bParametric)
+        {
+            Texture->Mips[MipIndex].DataArray.Unload();
+            Texture->Mips[MipIndex].DataArray.Empty();
+        }
+    }
+
+    // 0x0005c4f6
+    UTexture* GetUTexture() override { return Texture; }
+
+    UBOOL GetTextureData(INT MipIndex, void* Dest, INT DestStride, BYTE DestFormat, UBOOL bColorCodeMips, UBOOL bUnload) override;
+
+private:
+    UTexture* Texture;
+};
+
+// bytes in one row of Width texels
+static INT FormatPitch(BYTE Format, INT Width)
+{
+    switch (Format)
+    {
+    case 0: case 7: case 8: case 9: return Width;
+    case 1: case 5: case 0xd: case 0xf: return Width << 2;
+    case 2: case 10: case 0xc: case 0xe: return Width * 2;
+    case 3: return Width / 2;
+    case 4: return Width * 3;
+    default: return 0;
+    }
+}
+
+// 0x0005c674
+static DWORD Pack565(const BYTE* Color)
+{
+    return (Color[0] >> 3) + ((Color[2] & 0xfffffff8) * 0x20 + (Color[1] & 0xfffffffc)) * 8;
+}
+
+// 0x0005d4ee. bColorCodeMips fills each mip with one flat colour so the mips in use can be seen.
+UBOOL FStaticTexture::GetTextureData(INT MipIndex, void* DestData, INT DestStride, BYTE DestFormat, UBOOL bColorCodeMips, UBOOL bUnload)
+{
+    if (Texture->bHasComp)
+        return 1;
+    const BYTE SrcFormat = Texture->Format;
+    FMipmap& Mip = Texture->Mips[MipIndex];
+    if (!Texture->bParametric)
+        Mip.DataArray.Load();
+    if (Mip.DataArray.Num() == 0)
+        return 0;
+    BYTE* Src = &Mip.DataArray[0];
+    BYTE* Dest = static_cast<BYTE*>(DestData);
+    const INT BlockWidth = Mip.USize < 4 ? 4 : Mip.USize;
+    const INT BlockRows = (Mip.VSize < 4 ? 4 : Mip.VSize) / 4;
+    if (bColorCodeMips)
+    {
+        static const BYTE MipColors[12][4] = {
+            {0, 0, 0xff, 0x80}, {0xff, 0, 0, 0x80}, {0, 0xff, 0, 0x80}, {0xff, 0, 0xff, 0x80},
+            {0, 0xff, 0xff, 0x80}, {0xff, 0xff, 0, 0x80}, {0, 0, 0, 0x80}, {0xff, 0xff, 0xff, 0x80},
+            {0xc0, 0x80, 0x40, 0x80}, {0x40, 0xc0, 0x80, 0x80}, {0x80, 0x40, 0xc0, 0x80}, {0x80, 0x80, 0x80, 0x80}};
+        const INT ColorIndex = MipIndex < 0 ? 0 : (MipIndex > 10 ? 11 : MipIndex);
+        const BYTE* Color = MipColors[ColorIndex];
+        if (DestFormat == 3)
+        {
+            const DWORD Packed = Pack565(Color) & 0xffff;
+            for (INT Row = 0; Row < BlockRows; Row++, Dest += DestStride)
+            {
+                DWORD* Out = reinterpret_cast<DWORD*>(Dest);
+                for (INT Block = 0; Block < BlockWidth / 4; Block++)
+                {
+                    *Out++ = Packed;
+                    *Out++ = 0;
+                }
+            }
+        }
+        else if (DestFormat == 7 || DestFormat == 8)
+        {
+            const DWORD Packed = Pack565(Color) & 0xffff;
+            const DWORD Alpha0 = DestFormat == 7 ? 0x77777777 : 0xffffffff;
+            const DWORD Alpha1 = DestFormat == 7 ? 0x77777777 : 0x8081ffff;
+            for (INT Row = 0; Row < BlockRows; Row++, Dest += DestStride)
+            {
+                DWORD* Out = reinterpret_cast<DWORD*>(Dest);
+                for (INT Block = 0; Block < BlockWidth / 4; Block++)
+                {
+                    *Out++ = Alpha0;
+                    *Out++ = Alpha1;
+                    *Out++ = Packed;
+                    *Out++ = 0;
+                }
+            }
+        }
+        else if (DestFormat == 5)
+        {
+            const DWORD Packed = *reinterpret_cast<const DWORD*>(Color);
+            DWORD* Out = reinterpret_cast<DWORD*>(Dest);
+            for (INT Count = Mip.VSize * DestStride / 4; Count > 0; Count--)
+                *Out++ = Packed;
+        }
+    }
+    else if (DestFormat == 3 || DestFormat == 7 || DestFormat == 8)
+    {
+        const INT Pitch = FormatPitch(SrcFormat, BlockWidth);
+        if (Pitch * 4 != DestStride)
+        {
+            for (INT Row = 0; Row < BlockRows; Row++, Dest += DestStride, Src += Pitch * 4)
+                memcpy(Dest, Src, Pitch * 4);
+        }
+        else
+        {
+            memcpy(Dest, Src, Pitch * 4 * BlockRows);
+        }
+    }
+    else if (SrcFormat != DestFormat)
+    {
+        if (SrcFormat == 0 && DestFormat == 5)
+        {
+            static DWORD Expanded[256];
+            memcpy(Expanded, &Texture->Palette->Colors[0], Texture->Palette->Colors.Num() * 4);
+            if (Texture->bMasked)
+                Expanded[0] = 0;
+            for (INT Y = 0; Y < Mip.VSize; Y++, Dest += DestStride & ~3, Src += Mip.USize)
+            {
+                DWORD* Out = reinterpret_cast<DWORD*>(Dest);
+                for (INT X = 0; X < Mip.USize; X++)
+                    Out[X] = Expanded[Src[X]];
+            }
+        }
+        else if (SrcFormat == 10 && DestFormat == 5)
+        {
+            DWORD* Out = reinterpret_cast<DWORD*>(Dest);
+            const BYTE* In = Src;
+            for (INT Y = 0; Y < Mip.VSize; Y++)
+            {
+                for (INT X = 0; X < Mip.USize; X++, In += 2)
+                    *Out++ = 0xff000000 | In[1] * 0x10101;
+                Out = reinterpret_cast<DWORD*>(reinterpret_cast<BYTE*>(Out) + (DestStride - Mip.USize * 4 & ~3));
+            }
+        }
+    }
+    else
+    {
+        const INT Pitch = FormatPitch(SrcFormat, Mip.USize);
+        if (Pitch != DestStride)
+        {
+            for (INT Row = 0; Row < Mip.VSize; Row++, Dest += DestStride, Src += Pitch)
+                memcpy(Dest, Src, Pitch);
+        }
+        else
+        {
+            memcpy(Dest, Src, Mip.VSize * Pitch);
+        }
+    }
+    if (bUnload && Texture->bNoRawData)
+        UnloadRawTextureData(MipIndex);
+    return 1;
+}
+
+UTexture::UTexture()
+{
+    bHasComp = 0;
+    bNoRawData = 1;
+    RenderInterface = new FStaticTexture(this);
+    if (!(GUglyHackFlags & 8))
+    {
+        MipZero = FColor(0x40, 0x80, 0x40, 0);
+        Format = 0;
+        Palette = nullptr;
+        UBits = 0;
+        VBits = 0;
+        USize = 0;
+        VSize = 0;
+        MaxColor = FColor(0xff, 0xff, 0xff, 0xff);
+    }
+    InternalTime[0] = 0;
+    InternalTime[1] = 0;
+    Specular = 1.f;
+}
+
+void UTexture::Destroy()
+{
+    delete RenderInterface;
+    RenderInterface = nullptr;
+    Super::Destroy();
+}
+
+void UTexture::PostEditChange()
+{
+    Super::PostEditChange();
+    bRealtimeChanged = 1;
+}
+
+void UTexture::LoadMips()
+{
+    for (INT Index = DefaultLOD(); Index < Mips.Num(); Index++)
+        Mips[Index].DataArray.Load();
+}
+
+FBaseTexture* UTexture::GetRenderInterface()
+{
+    return RenderInterface;
+}
+
+// 0x0005e20b. the renderer's view of a cubemap, sized from its first face.
+class FStaticCubemap : public FCubemap
+{
+public:
+    explicit FStaticCubemap(UCubemap* InCubemap) : Cubemap(InCubemap)
+    {
+        CacheId = static_cast<QWORD>(InCubemap ? InCubemap->GetIndex() : 0) * 0x100 + RRT_Texture;
+    }
+
+    // 0x0005c4fa. a changed face also counts as a change to the cubemap.
+    INT GetRevision() override
+    {
+        if (Cubemap->bRealtimeChanged)
+        {
+            Revision++;
+            Cubemap->bRealtimeChanged = 0;
+            Cubemap->USize = Cubemap->Faces[0]->USize;
+            Cubemap->VSize = Cubemap->Faces[0]->VSize;
+        }
+        for (INT Index = 0; Index < 6; Index++)
+        {
+            UTexture* Face = Cubemap->Faces[Index];
+            if (Face && Face->bRealtimeChanged)
+            {
+                Revision++;
+                Face->bRealtimeChanged = 0;
+            }
+        }
+        return Revision;
+    }
+
+    // 0x0005e258
+    INT GetWidth() override { return Cubemap->Faces[0] ? Cubemap->Faces[0]->RenderInterface->GetWidth() : 4; }
+    // 0x0005e291
+    INT GetHeight() override { return Cubemap->Faces[0] ? Cubemap->Faces[0]->RenderInterface->GetHeight() : 4; }
+    // 0x0005e303
+    INT GetFirstMip() override { return Cubemap->Faces[0] ? Cubemap->Faces[0]->RenderInterface->GetFirstMip() : 0; }
+    // 0x0005e2ca
+    INT GetNumMips() override { return Cubemap->Faces[0] ? Cubemap->Faces[0]->RenderInterface->GetNumMips() : 1; }
+    // 0x0005e33b
+    BYTE GetFormat() override { return Cubemap->Faces[0] ? Cubemap->Faces[0]->RenderInterface->GetFormat() : 5; }
+    // 0x0005e374
+    BYTE GetUClamp() override { return Cubemap->Faces[0] ? Cubemap->Faces[0]->RenderInterface->GetUClamp() : 0; }
+    // 0x0005e3ac
+    BYTE GetVClamp() override { return Cubemap->Faces[0] ? Cubemap->Faces[0]->RenderInterface->GetVClamp() : 0; }
+
+    // 0x0005dad0
+    FBaseTexture* GetFace(INT Face) override
+    {
+        UTexture* Texture = Cubemap->Faces[Face];
+        if (!Texture)
+            return nullptr;
+        DOUBLE Time;
+        memcpy(&Time, Cubemap->__LastUpdateTime, sizeof(Time));
+        return Texture->Get(Time, nullptr)->GetRenderInterface();
+    }
+
+private:
+    UCubemap* Cubemap;
+};
+
+UCubemap::UCubemap()
+{
+    CubemapRenderInterface = new FStaticCubemap(this);
+}
+
+void UCubemap::Destroy()
+{
+    delete CubemapRenderInterface;
+    CubemapRenderInterface = nullptr;
+    Super::Destroy();
+}
+
+FBaseTexture* UCubemap::GetRenderInterface()
+{
+    return CubemapRenderInterface;
+}

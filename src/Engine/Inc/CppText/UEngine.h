@@ -15,6 +15,8 @@
     virtual UBOOL InputEvent(UViewport* Viewport, INT iKey, INT State, FLOAT Delta);
     // 0x0005ec28. does nothing.
     virtual void Tick(FLOAT DeltaSeconds) {}
+    // slot 0xa4
+    virtual void Draw(UViewport* Viewport, UBOOL Blit = 1, BYTE* HitData = nullptr, INT* HitSize = nullptr) {}
     // 0x00011074. does nothing.
     // 0x00074cc8. no limit.
     virtual FLOAT GetMaxTickRate() { return 0.f; }

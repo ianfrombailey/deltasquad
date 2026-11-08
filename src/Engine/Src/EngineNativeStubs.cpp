@@ -8,21 +8,3 @@ void UGameEngine::execGetLocalizedKeyName(FFrame& Stack, RESULT_DECL)
 {
     NOT_DECOMPILED(none);
 }
-
-// 0x000d02b4
-void UHelmet::execLoadSubtitles(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000d02b4);
-}
-
-// 0x000cdfd9
-void UHelmet::execPotentialSubtitledSoundPlayed(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000cdfd9);
-}
-
-// 0x000cb9c5
-void UHelmet::execShowSquadCommandPrompt(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000cb9c5);
-}

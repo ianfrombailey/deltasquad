@@ -2,6 +2,7 @@
 
 #include "EngineClasses.h"
 #include "UnEngineGlobals.h"
+#include "UnRender.h"
 #include "UnProfile.h"
 
 void KInitGameKarma();
@@ -361,6 +362,16 @@ static void SpawnViewportActors(UClient* Client, ULevel* Level, const FURL& URL)
 }
 
 // 0x00122c5b
+// closes the control channel of a driver's server connection and sends what is queued
+static void CloseServerConnection(UNetDriver* Driver)
+{
+    if (Driver && Driver->ServerConnection && Driver->ServerConnection->Channels[0])
+    {
+        Driver->ServerConnection->Channels[0]->Close();
+        Driver->ServerConnection->FlushNet();
+    }
+}
+
 INT UGameEngine::Browse(const FURL& InURL, const TMap<FString, FString>* TravelInfo, FString& Error)
 {
     Error = TEXT("");
@@ -432,7 +443,35 @@ INT UGameEngine::Browse(const FURL& InURL, const TMap<FString, FString>* TravelI
         return Result;
     }
     if (URL.IsInternal() && GIsClient)
-        NOT_DECOMPILED(0x00123095);
+    {
+        if (GPendingLevel)
+            CancelPending();
+        if (UNetDriver::GetNetworkState() == 2)
+        {
+            APlayerController* Player = Client->Viewports[0]->Actor;
+            FString Gamertag = Player->Gamertag;
+            if (Gamertag.Len())
+            {
+                for (TCHAR* Char = const_cast<TCHAR*>(*Gamertag); *Char; Char++)
+                {
+                    if (*Char == ' ')
+                        *Char = '_';
+                }
+            }
+            URL.AddOption(*FString::Printf(TEXT("XGAMERTAG=%s"), *Gamertag));
+            URL.AddOption(*FString::Printf(TEXT("XUID=%s"), *Player->xuid));
+            URL.AddOption(*FString::Printf(TEXT("SKILL=%d"), Player->Skill));
+            GLog->Logf(TEXT("Adding gamertag/xuid to browse URL: %s/%s"), *Gamertag, *Player->xuid);
+        }
+        GPendingLevel = new (UObject::GetTransientPackage()) UNetPendingLevel(this, URL);
+        if (!GPendingLevel->NetDriver)
+        {
+            SetProgress(TEXT("Networking Failed"), *GPendingLevel->Error, 6.f);
+            delete GPendingLevel;
+            GPendingLevel = nullptr;
+        }
+        return 0;
+    }
     if (URL.IsInternal())
     {
         Error = LocalizeError(TEXT("ServerOpen"), TEXT("Engine"));
@@ -729,9 +768,41 @@ void UGameEngine::Tick(FLOAT DeltaSeconds)
 
     if (!bTravelled)
     {
-        // needs UNetPendingLevel
         if (GPendingLevel)
-            NOT_DECOMPILED(0x001266cb);
+        {
+            GPendingLevel->Tick(DeltaSeconds);
+            if (!(GPendingLevel->Error == TEXT("")))
+            {
+                SetProgress(LocalizeError(TEXT("ConnectionFailed"), TEXT("Engine")), *GPendingLevel->Error, 4.f);
+                GLog->Logf(NAME_DevNet, LocalizeError(TEXT("Pending"), TEXT("Engine")), *GPendingLevel->URL.String(), *GPendingLevel->Error);
+                delete GPendingLevel;
+                GPendingLevel = nullptr;
+            }
+            else if (GPendingLevel->Success && !GPendingLevel->FilesNeeded && !GPendingLevel->SentJoin)
+            {
+                FString Error;
+                LoadMap(GPendingLevel->URL, GPendingLevel, nullptr, Error, 1);
+                if (Error == TEXT(""))
+                {
+                    if (!GPendingLevel->LonePlayer)
+                    {
+                        GLevel->GetLevelInfo()->LevelAction = 3;
+                        GEntry->GetLevelInfo()->LevelAction = 3;
+                        if (Client)
+                            Client->Tick();
+                        GPendingLevel->SendJoin();
+                        GPendingLevel->NetDriver = nullptr;
+                        GPendingLevel->DemoRecDriver = nullptr;
+                    }
+                }
+                else
+                {
+                    SetProgress(LocalizeError(TEXT("ConnectionFailed"), TEXT("Engine")), *Error, 4.f);
+                }
+                delete GPendingLevel;
+                GPendingLevel = nullptr;
+            }
+        }
         if (Client)
             Client->Tick();
     }
@@ -887,9 +958,9 @@ UBOOL UGameEngine::Exec(const TCHAR* Cmd, FOutputDevice& Ar)
             }
             // closes the control channels of both server connections
             if (GLevel && GLevel->NetDriver && GLevel->NetDriver->ServerConnection)
-                NOT_DECOMPILED(0x001238be);
+                CloseServerConnection(GLevel->NetDriver);
             if (GPendingLevel)
-                NOT_DECOMPILED(0x00123906);
+                CloseServerConnection(GPendingLevel->NetDriver);
             Client->Exec(TEXT("XLIVE DISCONNECT"), *GLog);
             SetClientTravel(Client->Viewports[0], *URL, 0, TRAVEL_Absolute);
         }
@@ -908,9 +979,9 @@ UBOOL UGameEngine::Exec(const TCHAR* Cmd, FOutputDevice& Ar)
     {
         // closes the control channels of the level's and the pending level's server connections first
         if (GLevel && GLevel->NetDriver && GLevel->NetDriver->ServerConnection)
-            NOT_DECOMPILED(0x00124077);
+            CloseServerConnection(GLevel->NetDriver);
         if (GPendingLevel)
-            NOT_DECOMPILED(0x001240b8);
+            CloseServerConnection(GPendingLevel->NetDriver);
         Ar.Log(TEXT("Closing by request"));
         appRequestExit(0);
     }
@@ -939,7 +1010,14 @@ UBOOL UGameEngine::Exec(const TCHAR* Cmd, FOutputDevice& Ar)
         {
             InCancel = 1;
             if (GPendingLevel)
-                NOT_DECOMPILED(0x00123c5a);
+            {
+                if (GPendingLevel->TrySkipFile())
+                {
+                    InCancel = 0;
+                    return 1;
+                }
+                SetProgress(LocalizeProgress(TEXT("CancelledConnect"), TEXT("Engine")), TEXT(""), 2.f);
+            }
             else
                 SetProgress(TEXT(""), TEXT(""), 0.f);
             CancelPending();
@@ -1017,9 +1095,17 @@ UBOOL UGameEngine::Exec(const TCHAR* Cmd, FOutputDevice& Ar)
 
 void UGameEngine::CancelPending()
 {
-    // closes the pending level's server connection and deletes it
     if (GPendingLevel)
-        NOT_DECOMPILED(0x0011d7c8);
+    {
+        UNetDriver* Driver = GPendingLevel->NetDriver;
+        if (Driver && Driver->ServerConnection && Driver->ServerConnection->Channels[0])
+        {
+            Driver->ServerConnection->Channels[0]->Close();
+            Driver->ServerConnection->FlushNet();
+        }
+        delete GPendingLevel;
+        GPendingLevel = nullptr;
+    }
 }
 
 // 0x0011eb07
@@ -1038,7 +1124,10 @@ FLOAT UGameEngine::GetMaxTickRate()
         return static_cast<FLOAT>(Clamp(LanPlay ? NetDriver->LanServerMaxTickRate : NetDriver->NetServerMaxTickRate, 10, 120));
     // a client capping its frame rate: the connection's speed over MoveRepSize, at most 90
     if (NetDriver && NetDriver->ServerConnection && GLevel->GetLevelInfo()->bCapFramerate)
-        NOT_DECOMPILED(0x0011ebe6);
+    {
+        const FLOAT Rate = static_cast<FLOAT>(NetDriver->ServerConnection->CurrentNetSpeed) / GLevel->GetLevelInfo()->MoveRepSize;
+        return Rate < 90.f ? Rate : 90.f;
+    }
     return 0.f;
 }
 
@@ -1146,8 +1235,7 @@ void UGameEngine::ShowLoadingMenu(const FURL& URL, UPendingLevel* Pending)
     FString GameType;
     if (Pending)
     {
-        // the server's game type, from the pending level
-        NOT_DECOMPILED(0x00124857);
+        GameType = Pending->GameType;
     }
     else
     {
@@ -1293,11 +1381,22 @@ ULevel* UGameEngine::LoadMap(const FURL& URL, UPendingLevel* Pending, const TMap
 
     const UBOOL bEntry = URL.Map == TEXT("Entry.ctm") && GEntry;
     GIsLoadingLevel = 1;
-    if (Pending)
-        NOT_DECOMPILED(0x001243be);
+    UPackageMap* PendingMap = Pending ? Pending->GetDriver()->ServerConnection->PackageMap : nullptr;
 
     // check every file the level needs exists before unloading the current one
     UObject::BeginLoad(TEXT("level verify"));
+    if (Pending && PendingMap->List.Num())
+    {
+        INT First = 0;
+        if (GSys->bLinearSave)
+        {
+            ULinkerLoad* Linker = GetPackageLinker(PendingMap->List[0].Parent, nullptr, 0x9a, nullptr, nullptr);
+            if (Linker && !(Linker->Summary.PackageFlags & 0x20))
+                First = 1;
+        }
+        for (INT Index = First; Index < PendingMap->List.Num(); Index++)
+            PendingMap->List[Index].GetLinker(0x10);
+    }
     UObject::StaticLoadObject(ULevel::StaticClass(), nullptr, TEXT("MyLevel"), *URL.Map, LOAD_Unknown2 | LOAD_Throw | LOAD_Verify, nullptr);
     UObject::EndLoad();
     if (Unknown && Client && Client->Viewports.Num() && !bEntry)
@@ -1341,7 +1440,11 @@ ULevel* UGameEngine::LoadMap(const FURL& URL, UPendingLevel* Pending, const TMap
             UObject::SavePackage(GLevel->GetOuter(), GLevel, 0, *LinearPath, GWarn, GLevel->GetLinker(), 0x20, 0);
             UObject::LoadPackage(GLevel->GetOuter(), nullptr, 0);
             if (Pending)
-                NOT_DECOMPILED(0x00124d9e);
+            {
+                UObject::BeginLoad(TEXT(""));
+                PendingMap->List[0].GetLinker(0x10);
+                UObject::EndLoad();
+            }
             GLevel->GetLevelInfo()->LevelAction = 0;
         }
     }
@@ -1358,7 +1461,15 @@ ULevel* UGameEngine::LoadMap(const FURL& URL, UPendingLevel* Pending, const TMap
     else
         Info->HubStackLevel = URL.HasOption(TEXT("peer")) ? SavedHubStackLevel : 0;
     if (Pending)
-        NOT_DECOMPILED(0x00124ad2);
+    {
+        GLevel->NetDriver = Pending->NetDriver;
+        if (GLevel->NetDriver)
+            GLevel->NetDriver->Notify = GLevel;
+        GLevel->DemoRecDriver = Pending->DemoRecDriver;
+        if (GLevel->DemoRecDriver)
+            GLevel->DemoRecDriver->Notify = GLevel;
+        GLevel->GetLevelInfo()->NetMode = 3;
+    }
     if (!URL.GetOption(TEXT("load"), nullptr))
         GLevel->URL = URL;
     Info->EngineVersion = FString::Printf(TEXT("%i"), ENGINE_VERSION);
@@ -1850,4 +1961,326 @@ void UGameEngine::PlayMovie(const TCHAR* Name, UBOOL bLoop, UBOOL bInterruptable
     // a looping movie can always be skipped
     bMovieInterruptable = (bLoop && !bInterruptable) ? 1 : bInterruptable;
     Client->StartMovie(FString(Name), bLoop);
+}
+
+namespace
+{
+    // the meshes' render data is loaded ahead of the first frame that needs them; their materials go on the material list
+    void PrecacheStaticMeshes(UViewport* Viewport)
+    {
+        ALevelInfo* Level = Viewport->Actor->Level;
+        for (INT MeshIndex = 0; MeshIndex < Level->PrecacheStaticMeshes.Num(); MeshIndex++)
+        {
+            UStaticMesh* Mesh = Level->PrecacheStaticMeshes[MeshIndex];
+            if (!Mesh || Mesh->VertexStream.Vertices.Num() == 0)
+                continue;
+            FVertexStream* Streams[9] = {&Mesh->VertexStream};
+            INT NumStreams = 1;
+            if (Mesh->UseVertexColor)
+            {
+                if (Mesh->ColorStream.Colors.Num() != 0)
+                    Streams[NumStreams++] = &Mesh->ColorStream;
+            }
+            else if (Mesh->AlphaStream.Colors.Num() != 0)
+            {
+                Streams[NumStreams++] = &Mesh->AlphaStream;
+            }
+            for (INT Index = 0; Index < Mesh->UVStreams.Num(); Index++)
+                Streams[NumStreams++] = &Mesh->UVStreams[Index];
+            if (Mesh->TangentStream.Tangents.Num() != 0)
+                Streams[NumStreams++] = &Mesh->TangentStream;
+            Viewport->RI->SetVertexStreams(VS_FixedFunction, Streams, NumStreams);
+            Viewport->RI->SetIndexBuffer(&Mesh->IndexBuffer, 0);
+            for (INT Index = 0; Index < Mesh->Materials.Num(); Index++)
+                Level->PrecacheMaterials.AddItem(Mesh->Materials[Index].Material);
+        }
+        Level->PrecacheStaticMeshes.Empty();
+    }
+
+    void PrecacheMaterials(UViewport* Viewport)
+    {
+        ALevelInfo* Level = Viewport->Actor->Level;
+        for (INT Index = 0; Index < Level->PrecacheMaterials.Num(); Index++)
+            Viewport->RI->SetMaterial(Level->PrecacheMaterials[Index], nullptr, nullptr, nullptr);
+        Level->PrecacheMaterials.Empty();
+    }
+
+    // the matrix the visibility of a frozen view is taken from, built from the projection of the map view
+    void BuildFixedVisibility(UViewport* Viewport, const FVector& Location, const FRotator& Rotation)
+    {
+        APlayerController* Actor = Viewport->Actor;
+        FMatrix World = FTranslationMatrix(-Location);
+        const INT RendMap = Actor->RendMap;
+        if (RendMap != 0xd && RendMap != 0xe && RendMap != 0xf && RendMap != 0x22)
+            World = World * FInverseRotationMatrix(Rotation);
+        FMatrix Projection(FPlane(0.f, 0.f, 0.f, 0.f), FPlane(0.f, 0.f, 0.f, 0.f), FPlane(0.f, 0.f, 0.f, 0.f), FPlane(0.f, 0.f, 0.f, 1.f));
+        const FLOAT X = Viewport->ScaleX;
+        const FLOAT Y = Viewport->ScaleY;
+        if (RendMap == 0xd)
+        {
+            Projection.M[0][0] = X;
+            Projection.M[1][1] = -Y;
+            Projection.M[2][2] = -1.f;
+            Projection.M[3][2] = -Location.Z;
+        }
+        else if (RendMap == 0xe)
+        {
+            Projection.M[0][0] = X;
+            Projection.M[2][1] = Y;
+            Projection.M[1][2] = -1.f;
+            Projection.M[3][2] = -Location.Y;
+        }
+        else
+        {
+            Projection.M[1][0] = X;
+            Projection.M[2][1] = Y;
+            Projection.M[0][2] = 1.f;
+            if (RendMap == 0xf)
+                Projection.M[3][2] = Location.X;
+        }
+        Actor->RenderWorldToCamera = World * Projection;
+    }
+}
+
+// 0x0011f6ab. one frame for a viewport.
+void UGameEngine::Draw(UViewport* Viewport, UBOOL Blit, BYTE* HitData, INT* HitSize)
+{
+    static INT FramesDrawn = 0;
+    if (!GIsRunning || Viewport->Unknown18C || !Viewport->Actor)
+        return;
+
+    if (Client->IsMoviePlaying())
+    {
+        if (Audio && Viewport->Actor)
+        {
+            APlayerController* Player = Viewport->Actor;
+            FRotator Rotation = Player->Rotation;
+            FPlayerSceneNode Node(Viewport, &Viewport->RenderTarget, Player, Player->Location, Rotation, Player->FovAngle);
+            Audio->Update(&Node);
+        }
+        if (!Client->UpdateMovie())
+            return;
+        Viewport->Present();
+        if (!Viewport->RI)
+        {
+            Viewport->Lock();
+            Viewport->Unlock();
+        }
+        Viewport->RI->Clear(1, FColor(0, 0, 0, 0xff), 1, 1.f, 1, 0);
+        return;
+    }
+
+    UConsole* Console = Cast<UConsole>(Viewport->Console);
+    AActor* CameraActor = Viewport->Actor;
+    FVector CameraLocation = Viewport->Actor->Location;
+    FRotator CameraRotation = Viewport->Actor->Rotation;
+    {
+        struct { AActor* ViewActor; FVector Location; FRotator Rotation; } Parms = { CameraActor, CameraLocation, CameraRotation };
+        Viewport->Actor->ProcessEvent(Viewport->Actor->FindFunctionChecked(FName(TEXT("PlayerCalcView"), FNAME_Intrinsic)), &Parms);
+        CameraActor = Parms.ViewActor;
+        CameraLocation = Parms.Location;
+        CameraRotation = Parms.Rotation;
+    }
+    if (!CameraActor)
+    {
+        GLog->Logf(TEXT("Warning: NULL CameraActor returned from PlayerCalcView for %s"), Viewport->Actor->GetPathName());
+        CameraActor = Viewport->Actor;
+    }
+    if (GCubemapManager)
+        GCubemapManager->SetView(CameraLocation, CameraRotation);
+    if (Viewport->Actor->XLevel != GLevel && GLevel->GetLevelInfo()->NetMode != 3)
+        return;
+
+    PaintProgress();
+    BYTE& LevelAction = Viewport->Actor->Level->LevelAction;
+    const BYTE SavedLevelAction = LevelAction;
+    if (Viewport->RenDev->PrecacheOnFlip)
+        LevelAction = 4;
+    if (FramePresentPending && !Viewport->RenDev->PrecacheOnFlip)
+    {
+        Viewport->Present();
+        FramePresentPending = 0;
+    }
+
+    UBOOL bPrecached = 0;
+    if (!Viewport->RenDev->PrecacheOnFlip)
+    {
+        if (Viewport->Lock(HitData, HitSize))
+        {
+            if (Viewport->Actor->UseFixedVisibility)
+            {
+                BuildFixedVisibility(Viewport, CameraLocation, CameraRotation);
+                CameraLocation = Viewport->Actor->FixedLocation;
+                CameraRotation = Viewport->Actor->FixedRotation;
+                Viewport->RI->Clear(1, FColor(0, 0, 0, 0xff), 1, 1.f, 1, 0);
+            }
+            FPlayerSceneNode Node(Viewport, &Viewport->RenderTarget, CameraActor, CameraLocation, CameraRotation, Viewport->Actor->FovAngle);
+            Viewport->Unknown184 = reinterpret_cast<PTRINT>(&Node);
+            const UBOOL bDepthComplexity = Viewport->Actor && Viewport->Actor->RendMap == 8;
+            Viewport->RI->Clear(0, FColor(0, 0, 0, 0xff), 1, 1.f, 1, bDepthComplexity ? ~0xf : ~0);
+            if (Audio)
+                Audio->Update(&Node);
+            Node.Render(Viewport->RI);
+            if (Viewport->Canvas->pCanvasUtil)
+                Viewport->Canvas->pCanvasUtil->Flush();
+            Viewport->Unknown18C = 1;
+            PrecacheStaticMeshes(Viewport);
+            PrecacheMaterials(Viewport);
+            Viewport->Unknown18C = 0;
+            Viewport->Unknown184 = 0;
+            Viewport->Unlock();
+            FramePresentPending = Blit != 0;
+            if (bAutoSaveStats && FramesDrawn == 2)
+            {
+                GStats.Clear();
+                GStats.Unknown0 = 1;
+                GStats.Unknown2 = 1;
+            }
+            FramesDrawn++;
+        }
+    }
+    else
+    {
+        GLog->Logf(TEXT("Precaching: %s"), Viewport->Actor->GetPathName());
+        Viewport->RenDev->PrecacheOnFlip = 0;
+        FLoadTimer Timer;
+        Viewport->Actor->Level->ProcessEvent(Viewport->Actor->Level->FindFunctionChecked(FName(TEXT("FillPrecacheMaterialsArray"), FNAME_Intrinsic)), nullptr);
+        Viewport->Actor->Level->ProcessEvent(Viewport->Actor->Level->FindFunctionChecked(FName(TEXT("FillPrecacheStaticMeshesArray"), FNAME_Intrinsic)), nullptr);
+        Viewport->Unknown18C = 1;
+        const auto Pass = [&](INT Mode, UBOOL bMeshes, UBOOL bMaterials)
+        {
+            if (!Viewport->Lock(HitData, HitSize))
+                return;
+            FPlayerSceneNode Node(Viewport, &Viewport->RenderTarget, CameraActor, CameraLocation, CameraRotation, Viewport->Actor->FovAngle);
+            Viewport->Unknown184 = reinterpret_cast<PTRINT>(&Node);
+            Viewport->RI->SetPrecacheMode(Mode);
+            Node.Render(Viewport->RI);
+            if (bMeshes)
+                PrecacheStaticMeshes(Viewport);
+            if (bMaterials)
+                PrecacheMaterials(Viewport);
+            Viewport->Unknown184 = 0;
+            Viewport->Unlock();
+        };
+        Pass(0, 1, 0);
+        GLog->Logf(TEXT("Geometry precache time: %s"), *Timer.Lap());
+        Pass(1, 0, 1);
+        GLog->Logf(TEXT("Texture precache time: %s"), *Timer.Lap());
+        const FFileStats FileStats = GFileManager->GetFileStats(1);
+        if (FileStats.Reads != 0)
+            GLog->Logf(TEXT("%s precache load stats: %s"), GLevel->GetOuter()->GetName(), *FileStats.Describe());
+        Viewport->Unknown18C = 0;
+        FramePresentPending = 0;
+        Viewport->Actor->XLevel->UnknownE0 = 1;
+        bPrecached = 1;
+        FramesDrawn = 1;
+    }
+
+    // the menu is drawn at the display's own size, and the frame stats on top of it
+    UBOOL bLocked = 0;
+    const UBOOL bDrawMenu = bUseXInterface && Console && Console->CurMenu && Console->CurMenu->bFullscreenOnly;
+    if (bDrawMenu)
+    {
+        const INT SavedUnknown88 = Viewport->Unknown88;
+        const INT SavedUnknown8C = Viewport->Unknown8C;
+        Viewport->Unknown88 = 0;
+        Viewport->Unknown8C = 0;
+        Viewport->SizeX = Client->WindowedViewportX;
+        Viewport->SizeY = Client->WindowedViewportY;
+        Viewport->Canvas->Update();
+        bLocked = Viewport->Lock(HitData, HitSize);
+        if (bLocked)
+        {
+            Console->CurMenu->eventDrawMenu(Viewport->Canvas, 1);
+            Viewport->Canvas->Flush();
+            Viewport->Unknown184 = 0;
+        }
+        Viewport->Unknown88 = SavedUnknown88;
+        Viewport->Unknown8C = SavedUnknown8C;
+        Viewport->Canvas->Update();
+    }
+    if (!bLocked)
+        bLocked = Viewport->Lock(HitData, HitSize);
+    if (bLocked)
+    {
+        GEngineStats.Render(Viewport, this);
+        if (GStatGraph)
+            NOT_DECOMPILED(0x00199616);
+        Viewport->Unlock();
+    }
+
+    LevelAction = SavedLevelAction;
+    Viewport->RenDev->Present(Viewport);
+    if (GLevel && GLevel != GEntry)
+        UObject::ResetLoaders(nullptr, 0, 0);
+    if (bAutoSaveStats && bPrecached)
+    {
+        const FString Label(TEXT("Precached"));
+        const FString MapName(GLevel->GetOutermostPackage()->GetName());
+        // GEngineStats.SaveMem(MapName, Label)
+        NOT_DECOMPILED(0x0016bd9d);
+    }
+}
+
+// 0x0011dfd1. the connecting and precaching text on a loading frame.
+void UGameEngine::PaintProgress()
+{
+    if (!GPendingLevel || !Client || Client->Viewports.Num() == 0)
+        return;
+    APlayerController* Player = Client->Viewports[0]->Actor;
+    if (Player->Level->TimeSeconds <= Player->ProgressTimeOut)
+        return;
+    FString Status;
+    FString Detail;
+    if (!GPendingLevel->DemoRecDriver)
+    {
+        Status = LocalizeProgress(TEXT("ConnectingText"), TEXT("Engine"));
+        Detail = FString::Printf(LocalizeProgress(TEXT("ConnectingURL"), TEXT("Engine")), *GPendingLevel->URL.Host, *GPendingLevel->URL.Map);
+    }
+    else
+    {
+        Detail = GPendingLevel->URL.Map;
+    }
+    SetProgress(*Status, *Detail, 60.f);
+}
+
+UBOOL UPlayer::Exec(const TCHAR* Cmd, FOutputDevice& Ar)
+{
+    if (!Actor)
+        return 0;
+    if (ParseCommand(&Cmd, TEXT("AIMHELP")))
+    {
+        Actor->AimingHelp = static_cast<BYTE>(Clamp(appAtoi(Cmd), 0, 0xff));
+        Ar.Logf(TEXT("Actor->AimingHelp  = %f"), (255.0 - Actor->AimingHelp) * 0.00392);
+        return 1;
+    }
+    ULevel* XLevel = Actor->XLevel;
+    if (XLevel->Exec(Cmd, Ar))
+        return 1;
+    if (Actor->Level && Actor->Level->Game && Actor->Level->Game->ScriptConsoleExec(Cmd, Ar, Actor->Pawn))
+        return 1;
+    if (Actor->myHUD && Actor->myHUD->ScriptConsoleExec(Cmd, Ar, Actor->Pawn))
+        return 1;
+    if (Actor->CheatManager && Actor->CheatManager->ScriptConsoleExec(Cmd, Ar, Actor->Pawn))
+        return 1;
+    if (Actor->ScriptConsoleExec(Cmd, Ar, Actor->Pawn))
+        return 1;
+    if (Actor->PlayerInput && Actor->PlayerInput->ScriptConsoleExec(Cmd, Ar, Actor->Pawn))
+        return 1;
+    APawn* Pawn = Actor->Pawn;
+    if (Pawn)
+    {
+        if (Pawn->ScriptConsoleExec(Cmd, Ar, Pawn))
+            return 1;
+        if (Pawn->Weapon && Pawn->Weapon->ScriptConsoleExec(Cmd, Ar, Pawn))
+            return 1;
+        if (Pawn->PlayerReplicationInfo && Pawn->PlayerReplicationInfo->ScriptConsoleExec(Cmd, Ar, Pawn))
+            return 1;
+        if (ParseCommand(&Cmd, TEXT("LISTANIMS")))
+        {
+            NOT_DECOMPILED(0x000a912f);
+            return 1;
+        }
+    }
+    return XLevel->Engine->Exec(Cmd, Ar);
 }

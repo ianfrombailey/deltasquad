@@ -300,6 +300,11 @@
             ProcessEvent(FindFunctionChecked(FName(NAME_Detach)), &Parms);
         }
     }
+    // 0x001056c5. no probe check on the xbox.
+    void eventPostNetworkReceive()
+    {
+        ProcessEvent(FindFunctionChecked(FName(TEXT("PostNetworkReceive"), FNAME_Add)), nullptr);
+    }
     // 0x0010b4b5
     void eventBump(AActor* Other)
     {
@@ -368,6 +373,18 @@
     }
     DECLARE_FUNCTION(execPollFinishAnim)
     // 0x0010c9c0
+    // 0x00109164, slot 0xc0. saves the fields replication may change.
+    virtual void PreNetReceive();
+    // 0x0010e340, slot 0xc4. applies the replicated fields, slot 0xc8 moves the actor.
+    virtual void PostNetReceive();
+    // 0x0010929e, slot 0xc8.
+    virtual void PostNetReceiveLocation();
+    // 0x00105896, slot 0x7c. Retire is the channel's FPropertyRetirement array.
+    virtual INT* GetOptimizedRepList(BYTE* Recent, void* Retire, INT* Ptr, UPackageMap* Map, UActorChannel* Channel);
+    // slot 0xd4, no class overrides it
+    virtual void PostNetSend() {}
+    // slot 0x124, no class overrides it
+    virtual UBOOL Unknown124(FLOAT LastUpdate) { return 0; }
     virtual void SetBase(AActor* NewBase, const FVector& NewFloor, UBOOL bNotifyActor);
     // 0x00110e8e. bases the actor on what is below it.
     void FindBase();
