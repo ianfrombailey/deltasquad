@@ -1060,3 +1060,16 @@ void UGameEngine::UpdateProgress()
     if (Client)
         NOT_DECOMPILED(0x0011e2f0);
 }
+
+FString UGameEngine::GetLocalizedKeyName(BYTE Key)
+{
+    return FString(Client->Viewports[0]->GetLocalizedKeyName(Key));
+}
+
+void UGameEngine::SetClientTravel(UPlayer* Viewport, const TCHAR* NextURL, UBOOL bItems, BYTE TravelType)
+{
+    UViewport* TravelViewport = CastChecked<UViewport>(Viewport);
+    TravelViewport->TravelURL = NextURL;
+    TravelViewport->TravelType = TravelType;
+    TravelViewport->bTravelItems = bItems;
+}

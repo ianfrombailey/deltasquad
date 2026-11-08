@@ -118,7 +118,17 @@
     // 0x0011943e. CT's name.
     void physSpider(FLOAT DeltaTime, INT Iterations);
     // 0x00118f43. CT's name.
-    void startSwimming(FVector OldLocation, FVector OldVelocity, FLOAT TimeTick, FLOAT RemainingTime, INT Iterations);
+    void startSwimming(const FVector& OldLocation, const FVector& OldVelocity, FLOAT TimeTick, FLOAT RemainingTime, INT Iterations);
+    // 0x00115fe8. CT's name. moves by Delta; on leaving the water it moves back to the surface and returns the
+    // fraction of the move that was out of the water.
+    FLOAT Swim(const FVector& Delta, FCheckResult& Hit);
+    // 0x0011309a. CT's name. the first water surface on the line from OutOfWater back to InWater.
+    FVector findWaterLine(const FVector& InWater, const FVector& OutOfWater);
+    // 0x0011659b. CT's name. looks 35 units down and to each side for something to cling to and bases on it; falls
+    // and returns false when there is nothing.
+    UBOOL findNewFloor(const FVector& OldLocation, FLOAT DeltaTime, FLOAT RemainingTime, INT Iterations);
+    // 0x001121c7. CT's name. a spider meeting a wall either climbs onto it or slides along it, staying on its floor.
+    void SpiderstepUp(const FVector& DesiredDir, const FVector& Delta, FCheckResult& Hit);
     // 0x00113708
     void eventModifyVelocity(FLOAT DeltaTime, FVector OldVelocity)
     {
@@ -153,6 +163,8 @@
     UBOOL ReachedDestination(const FVector& Dir, AActor* GoalActor);
     // 0x000eb7e1. CT's name.
     void SetAnchor(ANavigationPoint* NewAnchor);
+    // 0x000ed7ea. CT's name. also resets animation channels 1 and 2 and makes NavPt the anchor.
+    void SnapToNavPt(ANavigationPoint* NavPt) override;
     // 0x000f06ee. CT's name. steers towards Dest; true when the move is over.
     virtual UBOOL moveToward(const FVector& Dest, AActor* GoalActor);
     // 0x000f651f. CT's name. adds the links from End back to Start to Path; the length of the path, negative for none.
@@ -163,9 +175,9 @@
     FVector LOSTestLocation() const override { return FVector(Location.X, Location.Y, Location.Z + BaseEyeHeight); }
     // 0x000ebde0. CT's name. the player replication info's team when it has one, else TeamIndex.
     void SetTeamIndex(INT NewTeam);
-    // 0x000edb00. CT's name. shrinks to the crouch size unless that would leave it inside something.
     // 0x000eb84b (name invented). the reach flags this pawn can follow; 256 (R_FORCED) is always on.
     INT calcMoveFlags() const;
+    // 0x000edb00. CT's name. shrinks to the crouch size unless that would leave it inside something.
     void Crouch(UBOOL bClientSimulation);
     // 0x000edd17 (name invented). stands back up unless that would leave it inside something.
     void UnCrouch(UBOOL bClientSimulation);
@@ -186,4 +198,11 @@
         static FName NAME_StartCrouch(TEXT("StartCrouch"), FNAME_Intrinsic);
         struct { FLOAT HeightAdjust; } Parms{HeightAdjust};
         ProcessEvent(FindFunctionChecked(NAME_StartCrouch), &Parms);
+    }
+    // 0x00045388
+    void eventDoMeleeAttack(FName AttackBone, FVector BoneOffset)
+    {
+        static FName NAME_DoMeleeAttack(TEXT("DoMeleeAttack"), FNAME_Intrinsic);
+        struct { FName AttackBone; FVector BoneOffset; } Parms{AttackBone, BoneOffset};
+        ProcessEvent(FindFunctionChecked(NAME_DoMeleeAttack), &Parms);
     }

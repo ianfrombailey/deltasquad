@@ -38,6 +38,10 @@
     UBOOL LineCheck(FCheckResult& Result, AActor* Owner, const FVector& End, const FVector& Start, const FVector& Extent, DWORD ExtraNodeFlags, DWORD TraceFlags) override;
     // 0x0017b8d8. the leaf and zone holding the location; Zone when the zone has no actor.
     FPointRegion PointRegion(AZoneInfo* Zone, const FVector& Location) const;
+    // 0x000ab8a2. frees the unused space of the model's arrays.
+    void ShrinkModel();
+    // 0x0017af88. CT's name. whether the line from Start to End stays in open space; with no nodes, RootOutside.
+    UBOOL FastLineCheck(const FVector& End, const FVector& Start);
     // 0x000955c3. half the collision box.
     FVector GetEncroachExtent(AActor* Owner) override { return GetCollisionBoundingBox(Owner).GetExtent(); }
     // 0x00076cc4. the collision box's centre.

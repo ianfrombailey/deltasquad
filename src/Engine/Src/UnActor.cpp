@@ -1,6 +1,7 @@
 #include "EngineClasses.h"
 #include "UnEngineGlobals.h"
 #include "Karma.h"
+#include "FConfigCacheIni.h"
 
 void KSetActorListed(AActor* Actor, UBOOL bListed);
 void KCloseActorPairs(AActor* Actor);
@@ -684,9 +685,24 @@ UBOOL ATurret::ShouldTrace(AActor* SourceActor, DWORD TraceFlags)
     return APawn::ShouldTrace(SourceActor, TraceFlags);
 }
 
+// 0x0012cf50. touches every volume it is inside when both collide with actors, and takes the physics volume of
+// highest priority.
 void AActor::SetVolumes()
 {
-    NOT_DECOMPILED(0x0012cf50);
+    for (INT i = 0; i < XLevel->Actors.Num(); i++)
+    {
+        AVolume* Volume = Cast<AVolume>(XLevel->Actors[i]);
+        if (!Volume || !Volume->Encompasses(Location))
+            continue;
+        if (bCollideActors && Volume->bCollideActors)
+        {
+            Volume->Touching.AddItem(this);
+            Touching.AddItem(Volume);
+        }
+        APhysicsVolume* PhysicsVolume = Cast<APhysicsVolume>(Volume);
+        if (PhysicsVolume && CurrentPhysicsVolume->Priority < PhysicsVolume->Priority)
+            CurrentPhysicsVolume = PhysicsVolume;
+    }
 }
 
 void AActor::Unknown14C()
@@ -2375,9 +2391,32 @@ void APawn::processLanded(const FVector& HitNormal, AActor* HitActor, FLOAT Rema
     }
 }
 
-void APawn::startSwimming(FVector OldLocation, FVector OldVelocity, FLOAT TimeTick, FLOAT RemainingTime, INT Iterations)
+// 0x00118f43
+void APawn::startSwimming(const FVector& OldLocation, const FVector& OldVelocity, FLOAT TimeTick, FLOAT RemainingTime, INT Iterations)
 {
-    NOT_DECOMPILED(0x00118f43);
+    if (!bJustTeleported && !bBounce)
+    {
+        if (TimeTick > 0.f)
+            Velocity = (Location - OldLocation) / TimeTick;
+        // faithful: physWalking and physSpider pass Velocity itself as OldVelocity, which leaves it as it is
+        Velocity = Velocity * 2.f - OldVelocity;
+        const FLOAT Terminal = CurrentPhysicsVolume->TerminalVelocity;
+        if (Velocity.SizeSquared() > Terminal * Terminal)
+            Velocity = Velocity.SafeNormal() * Terminal;
+    }
+    // back to the surface, adding the time that was spent above it
+    const FVector WaterLine = findWaterLine(Location, OldLocation);
+    if (WaterLine != Location)
+    {
+        RemainingTime += (WaterLine - Location).Size() / (Location - OldLocation).Size() * TimeTick;
+        FCheckResult Hit(1.f);
+        XLevel->MoveActor(this, WaterLine - Location, Rotation, Hit);
+    }
+    // a slow entry sinks a little
+    if (Velocity.Z > -160.f && Velocity.Z < 0.f)
+        Velocity.Z = -80.f - Velocity.Size2D() * 0.7f;
+    if (RemainingTime > 0.01f && Iterations < 8)
+        physSwimming(RemainingTime, Iterations);
 }
 
 // air control steers within limits: a slow fall may speed up to 10 units, a fast one keeps its 2D speed
@@ -2974,9 +3013,53 @@ void APawn::stepUp(const FVector& GravDir, const FVector& DesiredDir, const FVec
     XLevel->MoveActor(this, Down, Rotation, Hit);
 }
 
+// 0x001118cf. a slope is climbed along its surface and a wall by moving up a step height first. what still blocks
+// is a wall to slide along, and the actor steps back down at the end.
 void AActor::stepUp(const FVector& GravDir, const FVector& DesiredDir, const FVector& Delta, FCheckResult& Hit)
 {
-    NOT_DECOMPILED(0x001118cf);
+    const FVector Down = GravDir * 35.f;
+    FVector Move = Delta;
+    if (Abs(Hit.Normal.Z) >= 0.08f)
+    {
+        XLevel->MoveActor(this, FVector(Delta.X, Delta.Y, Delta.Size() * Hit.Normal.Z + Delta.Z), Rotation, Hit);
+    }
+    else
+    {
+        XLevel->MoveActor(this, Down * -1.f, Rotation, Hit);
+        XLevel->MoveActor(this, Delta, Rotation, Hit);
+    }
+
+    if (Hit.Time < 1.f)
+    {
+        if (Abs(Hit.Normal.Z) < 0.08f && Delta.SizeSquared() * Hit.Time > 144.f)
+        {
+            // another step
+            XLevel->MoveActor(this, Down, Rotation, Hit);
+            stepUp(GravDir, DesiredDir, Delta * (1.f - Hit.Time), Hit);
+            return;
+        }
+        processHitWall(Hit.Normal, Hit.Actor, Hit.TypeOfMaterial);
+        // PHYS_Falling
+        if (Physics == 2)
+            return;
+        Hit.Normal.Z = 0.f;
+        Hit.Normal = Hit.Normal.SafeNormal();
+        const FVector OldHitNormal = Hit.Normal;
+        Move = (Delta - Hit.Normal * (Delta | Hit.Normal)) * (1.f - Hit.Time);
+        if ((Move | Delta) >= 0.f)
+        {
+            XLevel->MoveActor(this, Move, Rotation, Hit);
+            if (Hit.Time < 1.f)
+            {
+                processHitWall(Hit.Normal, Hit.Actor, Hit.TypeOfMaterial);
+                if (Physics == 2)
+                    return;
+                TwoWallAdjust(DesiredDir, Move, Hit.Normal, OldHitNormal, Hit.Time);
+                XLevel->MoveActor(this, Move, Rotation, Hit);
+            }
+        }
+    }
+    XLevel->MoveActor(this, Down, Rotation, Hit);
 }
 
 // with no acceleration a braking pawn slows by an eighth of gravity times friction; otherwise friction turns the velocity
@@ -3160,9 +3243,165 @@ UBOOL AController::WantsLedgeCheck()
     return !Pawn->bCanFly;
 }
 
+// 0x0011309a
+FVector APawn::findWaterLine(const FVector& InWater, const FVector& OutOfWater)
+{
+    FMemMark Mark(GMem);
+    for (FCheckResult* Link = XLevel->MultiLineCheck(GMem, InWater, OutOfWater, FVector(0.f, 0.f, 0.f), Level, 0x8e, this);
+         Link; Link = Link->Next)
+    {
+        AActor* Test = Link->Actor;
+        UBOOL bOwned = 0;
+        for (AActor* A = this; A; A = A->Owner)
+        {
+            if (A == Test)
+            {
+                bOwned = 1;
+                break;
+            }
+        }
+        if (bOwned)
+            continue;
+        // faithful: these two returns leave the mark unpopped
+        if (Test->bWorldGeometry)
+            return OutOfWater;
+        APhysicsVolume* Volume = Cast<APhysicsVolume>(Test);
+        if (Volume && Volume->bWaterVolume)
+        {
+            FVector Dir = InWater - OutOfWater;
+            if (Dir.SizeSquared() != 0.f)
+                Dir = Dir * appInvSqrt(Dir.SizeSquared());
+            return Volume == CurrentPhysicsVolume ? Link->Location + Dir * 0.1f : Link->Location - Dir * 0.1f;
+        }
+    }
+    Mark.Pop();
+    return OutOfWater;
+}
+
+// 0x00115fe8
+FLOAT APawn::Swim(const FVector& Delta, FCheckResult& Hit)
+{
+    const FVector Start = Location;
+    FLOAT AirFraction = 0.f;
+    XLevel->MoveActor(this, Delta, Rotation, Hit);
+    if (!CurrentPhysicsVolume->bWaterVolume)
+    {
+        const FVector WaterLine = findWaterLine(Start, Location);
+        if (WaterLine != Location)
+        {
+            AirFraction = (WaterLine - Location).Size() / Delta.Size();
+            // a surface ahead of the move counts nothing as out of the water
+            if (((Location - Start) | (WaterLine - Location)) > 0.f)
+                AirFraction = 0.f;
+            XLevel->MoveActor(this, WaterLine - Location, Rotation, Hit);
+        }
+    }
+    return AirFraction;
+}
+
+// 0x00118446
 void APawn::physSwimming(FLOAT DeltaTime, INT Iterations)
 {
-    NOT_DECOMPILED(0x00118446);
+    FLOAT NetBuoyancy = 0.f;
+    FLOAT NetFluidFriction = 0.f;
+    GetNetBuoyancy(NetBuoyancy, NetFluidFriction);
+    if (Velocity.Z > 100.f && Buoyancy != 0.f)
+        Velocity.Z *= NetBuoyancy / Buoyancy;
+    bJustTeleported = 0;
+    Iterations++;
+    const FVector OldLoc = Location;
+    FLOAT OldLocZ = Location.Z;
+
+    const FVector AccelDir = Acceleration.IsZero() ? Acceleration : Acceleration.SafeNormal();
+    calcVelocity(AccelDir, DeltaTime, WaterSpeed, CurrentPhysicsVolume->FluidFriction * 0.5f, 1, 0, 1);
+    // AI ignores slow zone velocity
+    const FVector ZoneVel = IsHumanControlled() || CurrentPhysicsVolume->ZoneVelocity.SizeSquared() > 90000.f
+        ? CurrentPhysicsVolume->ZoneVelocity * 25.f * DeltaTime : FVector(0.f, 0.f, 0.f);
+    const FVector Adjusted = (Velocity + ZoneVel) * DeltaTime;
+    FCheckResult Hit(1.f);
+    FLOAT RemainingTime = Swim(Adjusted, Hit) * DeltaTime;
+    if (Hit.Time >= 1.f)
+    {
+        Floor = FVector(0.f, 0.f, 1.f);
+    }
+    else
+    {
+        Floor = Hit.Normal;
+        const FVector GravDir(0.f, 0.f, CurrentPhysicsVolume->Gravity.Z > 0.f ? 1.f : -1.f);
+        const FVector DesiredDir = Adjusted.SafeNormal();
+        const FVector VelDir = Velocity.SafeNormal();
+        const FLOAT UpDown = VelDir | GravDir;
+        if (Abs(Hit.Normal.Z) < 0.2f && UpDown < 0.5f && UpDown > -0.2f)
+        {
+            const FLOAT StepZ = Location.Z;
+            stepUp(GravDir, DesiredDir, Adjusted * (1.f - Hit.Time), Hit);
+            OldLocZ = OldLocZ - StepZ + Location.Z;
+        }
+        else
+        {
+            processHitWall(Hit.Normal, Hit.Actor, Hit.TypeOfMaterial);
+            FVector Delta = (Adjusted - Hit.Normal * (Adjusted | Hit.Normal)) * (1.f - Hit.Time);
+            const FVector OldHitNormal = Hit.Normal;
+            if ((Delta | Adjusted) >= 0.f)
+            {
+                // faithful: the scale reads the Hit.Time this second move wrote
+                RemainingTime = (1.f - Hit.Time) * Swim(Delta, Hit) * RemainingTime;
+                if (Hit.Time < 1.f)
+                {
+                    processHitWall(Hit.Normal, Hit.Actor, Hit.TypeOfMaterial);
+                    TwoWallAdjust(DesiredDir, Delta, Hit.Normal, OldHitNormal, Hit.Time);
+                    RemainingTime = (1.f - Hit.Time) * Swim(Delta, Hit) * RemainingTime;
+                }
+            }
+        }
+    }
+
+    if (!bJustTeleported && RemainingTime < DeltaTime)
+    {
+        // out of the water the vertical speed keeps its value from before this move
+        const UBOOL bLeftWater = !CurrentPhysicsVolume->bWaterVolume;
+        const FLOAT KeepVelZ = Velocity.Z;
+        if (!bNoVelocityUpdate)
+            Velocity = FVector(Location.X - OldLoc.X, Location.Y - OldLoc.Y, Location.Z - OldLocZ) * (1.f / (DeltaTime - RemainingTime));
+        bNoVelocityUpdate = 0;
+        if (bLeftWater)
+            Velocity.Z = KeepVelZ;
+    }
+
+    if (!CurrentPhysicsVolume->bWaterVolume)
+    {
+        if (Physics == 3)
+            setPhysics(2, nullptr, FVector(0.f, 0.f, 1.f));
+        // a slow rise out of the water becomes a hop up onto the bank
+        if (Velocity.Z < 160.f && Velocity.Z > 0.f)
+            Velocity.Z = Velocity.Size2D() * 0.4f + 40.f;
+    }
+    if (Physics != 3)
+        startNewPhysics(RemainingTime, Iterations);
+}
+
+// 0x00108692
+void AActor::SnapToNavPt(ANavigationPoint* NavPt)
+{
+    const FVector Dest(NavPt->Location.X, NavPt->Location.Y, CollisionHeight - NavPt->CollisionHeight + NavPt->Location.Z);
+    XLevel->FarMoveActor(this, Dest, 0, 1, 1);
+    SetRotation(NavPt->Rotation);
+    Velocity = FVector(0.f, 0.f, 0.f);
+    Acceleration = FVector(0.f, 0.f, 0.f);
+}
+
+// 0x000ed7ea
+void APawn::SnapToNavPt(ANavigationPoint* NavPt)
+{
+    AActor::SnapToNavPt(NavPt);
+    eventChangeAnimation();
+    for (INT Channel = 1; Channel <= 2; Channel++)
+    {
+        FPlayAnim Anim;
+        Anim.Channel = Channel;
+        PlayAnim(Anim);
+    }
+    SetAnchor(NavPt);
 }
 
 // 0x00115895
@@ -3230,9 +3469,190 @@ void APawn::physFlying(FLOAT DeltaTime, INT Iterations)
         UpdateSphyll();
 }
 
+// 0x0011659b
+UBOOL APawn::findNewFloor(const FVector& OldLocation, FLOAT DeltaTime, FLOAT RemainingTime, INT Iterations)
+{
+    const FVector Extent(CollisionRadius, CollisionRadius, CollisionHeight);
+    static const FVector Offsets[6] = {
+        FVector(0.f, 0.f, -35.f), FVector(0.f, -35.f, 0.f), FVector(0.f, 35.f, 0.f),
+        FVector(-35.f, 0.f, 0.f), FVector(35.f, 0.f, 0.f), FVector(0.f, 0.f, 35.f),
+    };
+    FCheckResult Hit(1.f);
+    for (INT i = 0; i < 6; i++)
+    {
+        XLevel->SingleLineCheck(Hit, nullptr, Location + Offsets[i], Location, 0x86, Extent);
+        if (Hit.Time < 1.f)
+        {
+            SetBase(Hit.Actor, Hit.Normal, 1);
+            return 1;
+        }
+    }
+    eventFalling();
+    // PHYS_Spider
+    if (Physics == 9)
+        setPhysics(2, nullptr, FVector(0.f, 0.f, 1.f));
+    if (Physics == 2)
+    {
+        const FLOAT OldVelZ = Velocity.Z;
+        if (!bJustTeleported && RemainingTime < DeltaTime)
+            Velocity = (Location - OldLocation) / (DeltaTime - RemainingTime);
+        Velocity.Z = OldVelZ;
+        if (RemainingTime > 0.005f)
+            physFalling(RemainingTime, Iterations);
+    }
+    return 0;
+}
+
+// 0x001121c7
+void APawn::SpiderstepUp(const FVector& DesiredDir, const FVector& Delta, FCheckResult& Hit)
+{
+    FVector Down = Floor * -1.f * 35.f;
+    FVector Move = Delta;
+    if ((Hit.Normal | Floor) >= 0.1)
+    {
+        // close enough to the floor: take it as the new floor and climb along it
+        Floor = Hit.Normal;
+        Down = Floor * -1.f * 35.f;
+        const FVector Step(Delta.X, Delta.Y, Hit.Normal.Z * Delta.Size() + Delta.Z);
+        XLevel->MoveActor(this, Step, Rotation, Hit);
+    }
+    else
+    {
+        XLevel->MoveActor(this, Down * -1.f, Rotation, Hit);
+        XLevel->MoveActor(this, Move, Rotation, Hit);
+    }
+    if (Hit.Time < 1.f)
+    {
+        if ((Hit.Normal | Floor) < 0.1 && Move.SizeSquared() * Hit.Time > 144.f)
+        {
+            XLevel->MoveActor(this, Down, Rotation, Hit);
+            SpiderstepUp(DesiredDir, Move * (1.f - Hit.Time), Hit);
+            return;
+        }
+        // climb onto the wall: turn the move from the old floor's plane into the wall's
+        const FVector OldFloor = Floor;
+        Floor = Hit.Normal;
+        Down = Floor * -1.f * 35.f;
+        Hit.Normal.Z = 0.f;
+        if (!Hit.Normal.IsZero())
+            Hit.Normal = Hit.Normal * appInvSqrt(Hit.Normal.SizeSquared());
+        const FVector OldHitNormal = Hit.Normal;
+        FVector Axis = Floor ^ OldFloor;
+        if (!Axis.IsZero())
+            Axis = Axis * appInvSqrt(Axis.SizeSquared());
+        FVector Side = Axis ^ OldFloor;
+        if (!Side.IsZero())
+            Side = Side * appInvSqrt(Side.SizeSquared());
+        const FVector Turned = (Axis ^ Floor) * (Side | Move) + Axis * (Axis | Move) + Floor * (OldFloor | Move);
+        const UBOOL bForward = (Move | Turned) >= 0.f;
+        Move = Turned;
+        if (bForward)
+        {
+            XLevel->MoveActor(this, Move, Rotation, Hit);
+            if (Hit.Time < 1.f)
+            {
+                processHitWall(Hit.Normal, Hit.Actor, Hit.TypeOfMaterial);
+                if (Physics == 2)
+                    return;
+                TwoWallAdjust(DesiredDir, Move, Hit.Normal, OldHitNormal, Hit.Time);
+                XLevel->MoveActor(this, Move, Rotation, Hit);
+            }
+        }
+    }
+    XLevel->MoveActor(this, Down, Rotation, Hit);
+}
+
+// 0x0011943e
 void APawn::physSpider(FLOAT DeltaTime, INT Iterations)
 {
-    NOT_DECOMPILED(0x0011943e);
+    if (!Controller)
+        return;
+    if (Abs(Floor.X) < 0.0001f && Abs(Floor.Y) < 0.0001f && Abs(Floor.Z) < 0.0001f &&
+        !findNewFloor(Location, DeltaTime, DeltaTime, Iterations))
+        return;
+
+    if (Acceleration.IsZero())
+    {
+        const FVector OldVel = Velocity;
+        Velocity = Velocity - Velocity * 2.f * DeltaTime * CurrentPhysicsVolume->GroundFriction;
+        // friction never reverses the move
+        if ((Velocity | OldVel) < 0.f)
+            Velocity = Acceleration;
+    }
+    else
+    {
+        const FVector AccelDir = Acceleration * appInvSqrt(Acceleration.SizeSquared());
+        const FLOAT VelSize = Velocity.Size();
+        if (Acceleration.SizeSquared() > AccelRate * AccelRate)
+            Acceleration = AccelDir * AccelRate;
+        Velocity = Velocity - (Velocity - AccelDir * VelSize) * DeltaTime * CurrentPhysicsVolume->GroundFriction;
+    }
+    Velocity = Velocity + Acceleration * DeltaTime;
+    // stay in the floor's plane
+    Velocity = Velocity - Floor * (Velocity | Floor);
+    Iterations++;
+    if (Velocity.SizeSquared() > GroundSpeed * GroundSpeed)
+        Velocity = Velocity.SafeNormal() * GroundSpeed;
+    bJustTeleported = 0;
+
+    const FVector DesiredMove = Velocity;
+    const FVector OldLocation = Location;
+    FCheckResult Hit(1.f);
+    FLOAT RemainingTime = DeltaTime;
+    while (RemainingTime > 0.f && Iterations < 8)
+    {
+        Iterations++;
+        // AI takes big steps only while each one stays within the collision radius (at most 35)
+        FLOAT TimeTick = RemainingTime;
+        if (RemainingTime > 0.05f &&
+            (IsHumanControlled() || DesiredMove.SizeSquared() * RemainingTime * RemainingTime > Min(CollisionRadius * CollisionRadius, 1225.f)))
+            TimeTick = Min(0.05f, RemainingTime * 0.5f);
+        RemainingTime -= TimeTick;
+        const FVector Delta = DesiredMove * TimeTick;
+        if (Abs(Delta.X) < 0.0001f && Abs(Delta.Y) < 0.0001f && Abs(Delta.Z) < 0.0001f)
+        {
+            // not moving: done if still standing on the base
+            const FVector Feet = Location - Floor * CollisionHeight;
+            RemainingTime = 0.f;
+            XLevel->SingleLineCheck(Hit, this, Feet - Floor * 20.f, Feet, 0x86, FVector(0.f, 0.f, 0.f));
+            if (Hit.Actor == Base && Hit.Time * 20.f <= 4.6f && Hit.Time * 20.f >= 4.1f)
+                break;
+        }
+        else
+        {
+            XLevel->MoveActor(this, Delta, Rotation, Hit);
+            if (Hit.Time < 1.f)
+            {
+                FVector DesiredDir = Delta;
+                if (DesiredDir.SizeSquared() != 0.f)
+                    DesiredDir = DesiredDir * appInvSqrt(DesiredDir.SizeSquared());
+                SpiderstepUp(DesiredDir, Delta * (1.f - Hit.Time), Hit);
+            }
+            if (Physics == 3)
+            {
+                startSwimming(OldLocation, Velocity, TimeTick, RemainingTime, Iterations);
+                return;
+            }
+        }
+
+        // keep hold of the floor
+        XLevel->SingleLineCheck(Hit, this, Location - Floor * 37.f, Location, 0xdf, FVector(CollisionRadius, CollisionRadius, CollisionHeight));
+        if (Hit.Time == 1.f)
+        {
+            XLevel->MoveActor(this, Floor * -8.f, Rotation, Hit);
+            if (!findNewFloor(Location, DeltaTime, DeltaTime, Iterations))
+                return;
+        }
+        else
+        {
+            Floor = Hit.Normal;
+            XLevel->MoveActor(this, Floor * -1.f * 37.f, Rotation, Hit);
+            if (Hit.Actor != Base)
+                SetBase(Hit.Actor, Hit.Normal, 1);
+        }
+    }
+    if (!bJustTeleported)
+        Velocity = (Location - OldLocation) / DeltaTime;
 }
 
 APlayerController* AActor::GetTopPlayerController()
@@ -3311,7 +3731,7 @@ void AActor::execIsSoundActive(FFrame& Stack, RESULT_DECL)
     P_FINISH;
     UBOOL bActive = 0;
     if (Sound && GAudioSubsystem)
-        NOT_DECOMPILED(0x00072be0);
+        bActive = GAudioSubsystem->IsSoundActive(this, Sound);
     *static_cast<UBOOL*>(Result) = bActive;
 }
 
@@ -3543,6 +3963,15 @@ void AActor::execSetOwner(FFrame& Stack, RESULT_DECL)
     SetOwner(NewOwner);
 }
 
+// 0x000f8319
+void ASquadMarker::DebugOutputSelf(FOutputDevice& Ar)
+{
+    Ar.Logf(TEXT("Marker details:\n"));
+    UObject::DebugOutputSelf(Ar);
+    Ar.Logf(TEXT("Valid: %d, Active: %d, Setup: %d, Complete: %d\n"), bValidSetup, bMarkerActive, bSetupPhase, bComplete);
+    Ar.Logf(TEXT("Stage: %d, Goals: %d"), MarkerStage, MarkerGoals);
+}
+
 UBOOL ASquadMarker::IsSetUpProperly()
 {
     if (!Anchor)
@@ -3600,7 +4029,7 @@ void APawn::StopTalking()
 {
     // the audio subsystem stops the pawn's speech
     if (GAudioSubsystem)
-        NOT_DECOMPILED(0x00070ab5);
+        GAudioSubsystem->StopVoices(this);
 }
 
 // 0x0002c1e9
@@ -3726,8 +4155,7 @@ void APlayerController::execConsoleCommand(FFrame& Stack, RESULT_DECL)
     *static_cast<FString*>(Result) = TEXT("");
     FStringOutputDevice StrOut;
     if (Player)
-        // the player's FExec at +0x2c; UPlayer isn't an FExec in the port yet
-        NOT_DECOMPILED(0x00103028);
+        Player->Exec(*Command, StrOut);
     else
         XLevel->Engine->Exec(*Command, StrOut);
     *static_cast<FString*>(Result) = *StrOut;
@@ -4949,4 +5377,726 @@ void APawn::UnCrouch(UBOOL bClientSimulation)
         }
     }
     SetCollisionSize(CrouchRadius, CrouchHeight);
+}
+
+// ---------------------------------------------------------------------------------------------- natives
+
+// 0x001047c1. the Num'th entry with a file name in cache.ini's [Cache] section, read into a cache of its own.
+void AActor::execGetCacheEntry(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_INT(Num);
+    P_GET_STRUCT_REF(FString, Guid);
+    P_GET_STRUCT_REF(FString, Filename);
+    P_FINISH;
+    *Guid = TEXT("");
+    *Filename = TEXT("");
+    FConfigCacheIni CacheIni;
+    TCHAR IniName[256];
+    appSprintf(IniName, TEXT("%s\\cache.ini"), *GSys->CachePath);
+    if (FConfigSection* Sec = CacheIni.GetSectionPrivate(TEXT("Cache"), 0, 1, IniName))
+    {
+        INT Found = 0;
+        for (INT i = 0; i < Sec->Num(); i++)
+        {
+            const TCHAR* Value = *Sec->ValueAt(i);
+            if (!*Value)
+                continue;
+            if (Found == Num)
+            {
+                *Guid = *Sec->KeyAt(i);
+                *Filename = Value;
+                *(UBOOL*)Result = 1;
+                return;
+            }
+            Found++;
+        }
+    }
+    *(UBOOL*)Result = 0;
+}
+
+// 0x001049b3. moves a cached download into the folder of the search path for its extension, under NewFilename
+// or the name cache.ini gives it, and clears its cache.ini entry.
+void AActor::execMoveCacheEntry(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STR(Guid);
+    P_GET_STR(NewFilename);
+    P_FINISH;
+    *(UBOOL*)Result = 0;
+    FConfigCacheIni CacheIni;
+    TCHAR IniName[256];
+    appSprintf(IniName, TEXT("%s\\cache.ini"), *GSys->CachePath);
+    TCHAR CachedName[256];
+    if (!CacheIni.GetString(TEXT("Cache"), *Guid, CachedName, ARRAY_COUNT(CachedName), IniName))
+        return;
+    if (!*NewFilename)
+        NewFilename = CachedName;
+    // keep only the last part of the path
+    INT i;
+    while ((i = NewFilename.InStr(TEXT("/"))) != -1)
+        NewFilename = NewFilename.Mid(i + 1);
+    while ((i = NewFilename.InStr(TEXT("\\"))) != -1)
+        NewFilename = NewFilename.Mid(i + 1);
+    while ((i = NewFilename.InStr(TEXT(":"))) != -1)
+        NewFilename = NewFilename.Mid(i + 1);
+
+    FString Ext = NewFilename;
+    i = Ext.InStr(TEXT("."));
+    if (i == -1)
+    {
+        GLog->Logf(TEXT("MoveCacheEntry: No extension: %s"), *NewFilename);
+        return;
+    }
+    do
+    {
+        Ext = Ext.Mid(i + 1);
+        i = Ext.InStr(TEXT("."));
+    } while (i != -1);
+    Ext = FString(TEXT(".")) + Ext;
+
+    for (INT Path = 0; Path < GSys->Paths.Num(); Path++)
+    {
+        if (GSys->Paths[Path].Right(Ext.Len()) != Ext)
+            continue;
+        // the search path's folder, up to its last separator
+        const FString& Search = GSys->Paths[Path];
+        const TCHAR* Start = *Search;
+        const TCHAR* End = Start + Search.Len() - 1;
+        while (End >= Start && *End != '/' && *End != '\\' && *End != ':')
+            End--;
+        const FString Dir = Search.Left(static_cast<INT>(End + 1 - Start));
+        const FString Src = GSys->CachePath + TEXT("\\") + Guid + GSys->CacheExt;
+        const FString Dest = Dir + NewFilename;
+        GLog->Logf(TEXT("MoveCacheEntry: %s -> %s"), *Src, *Dest);
+        if (GFileManager->Move(*Dest, *Src, 1, 0, 0))
+        {
+            CacheIni.SetString(TEXT("Cache"), *Guid, TEXT(""), IniName);
+            *(UBOOL*)Result = 1;
+        }
+        return;
+    }
+}
+
+// 0x000fed20
+void APlayerController::execGetCharacterLODLevel(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    *(INT*)Result = GEngine->Client->DropLODBy;
+}
+
+// 0x000fed56
+void APlayerController::execSetCharacterLODLevel(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_INT(Level);
+    P_FINISH;
+    GEngine->Client->DropLODBy = Level;
+}
+
+// 0x000fedac
+void APlayerController::execGetShadowsEnabled(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    *(UBOOL*)Result = GEngine->Client->Shadows;
+}
+
+// 0x000feddf
+void APlayerController::execEnableShadows(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_UBOOL(bEnable);
+    P_FINISH;
+    GEngine->Client->Shadows = bEnable;
+}
+
+// 0x000fee32
+void APlayerController::execGetBumpmappingQuality(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    *(INT*)Result = GEngine->Client->BumpmappingQuality;
+}
+
+// 0x000fee66
+void APlayerController::execSetBumpmappingQuality(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_INT(Value);
+    P_FINISH;
+    GEngine->Client->BumpmappingQuality = static_cast<BYTE>(Value);
+}
+
+// 0x000feeb9
+void APlayerController::execGetBlurEnabled(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    *(UBOOL*)Result = GEngine->Client->BlurEnabled;
+}
+
+// 0x000feeec
+void APlayerController::execEnableBlur(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_UBOOL(bEnable);
+    P_FINISH;
+    GEngine->Client->BlurEnabled = bEnable;
+}
+
+// 0x000fef3f
+void APlayerController::execGetBloomQuality(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    *(INT*)Result = GEngine->Client->BloomQuality;
+}
+
+// 0x000fef73
+void APlayerController::execSetBloomQuality(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_INT(Quality);
+    P_FINISH;
+    GEngine->Client->BloomQuality = static_cast<BYTE>(Quality);
+}
+
+// 0x000fefc6
+void APlayerController::execGetProjectorsEnabled(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    *(UBOOL*)Result = GEngine->Client->Projectors;
+}
+
+// 0x000feff9
+void APlayerController::execEnableProjectors(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_UBOOL(bEnable);
+    P_FINISH;
+    GEngine->Client->Projectors = bEnable;
+}
+
+// 0x000ff146
+void APlayerController::execGetFSAALevel(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    *(INT*)Result = GEngine->Client->FSAA;
+}
+
+// 0x000ff17c
+void APlayerController::execSetFSAALevel(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_INT(Level);
+    P_FINISH;
+    GEngine->Client->FSAA = Level;
+}
+
+// 0x000fdee4
+void APlayerController::execGetNormalizedGamma(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    // gamma runs from 0.5 to 2.5
+    *(FLOAT*)Result = (GEngine->Client->Gamma - 0.5f) * 0.5f;
+}
+
+// 0x000fe65f
+void APlayerController::execGetWindowedViewport(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_INT_REF(XSize);
+    P_GET_INT_REF(YSize);
+    P_FINISH;
+    *XSize = GEngine->Client->WindowedViewportX;
+    *YSize = GEngine->Client->WindowedViewportY;
+}
+
+// 0x000fe73b
+void APlayerController::execSetWindowedViewport(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_INT(XSize);
+    P_GET_INT(YSize);
+    P_FINISH;
+    GEngine->Client->WindowedViewportX = XSize;
+    GEngine->Client->WindowedViewportY = YSize;
+}
+
+// 0x000fe7bf
+void APlayerController::execGetFullscreenViewport(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_INT_REF(XSize);
+    P_GET_INT_REF(YSize);
+    P_FINISH;
+    *XSize = GEngine->Client->FullscreenViewportX;
+    *YSize = GEngine->Client->FullscreenViewportY;
+}
+
+// 0x000fe89b
+void APlayerController::execSetFullscreenViewport(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_INT(XSize);
+    P_GET_INT(YSize);
+    P_FINISH;
+    GEngine->Client->FullscreenViewportX = XSize;
+    GEngine->Client->FullscreenViewportY = YSize;
+}
+
+// 0x000fe91f
+void APlayerController::execGetTextureDetail(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_INT_REF(Interface);
+    P_GET_INT_REF(Terrain);
+    P_GET_INT_REF(WeaponSkin);
+    P_GET_INT_REF(PlayerSkin);
+    P_GET_INT_REF(World);
+    P_GET_INT_REF(RenderMap);
+    P_GET_INT_REF(LightMap);
+    P_FINISH;
+    *Interface = GEngine->Client->TextureLODSet[5];
+    *Terrain = GEngine->Client->TextureLODSet[4];
+    *WeaponSkin = GEngine->Client->TextureLODSet[3];
+    *PlayerSkin = GEngine->Client->TextureLODSet[2];
+    *World = GEngine->Client->TextureLODSet[1];
+    *RenderMap = GEngine->Client->TextureLODSet[6];
+    *LightMap = GEngine->Client->TextureLODSet[7];
+}
+
+// 0x000febb8
+void APlayerController::execSetTextureDetail(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_INT(Interface);
+    P_GET_INT(Terrain);
+    P_GET_INT(WeaponSkin);
+    P_GET_INT(PlayerSkin);
+    P_GET_INT(World);
+    P_GET_INT(RenderMap);
+    P_GET_INT(LightMap);
+    P_FINISH;
+    GEngine->Client->TextureLODSet[5] = Interface;
+    GEngine->Client->TextureLODSet[4] = Terrain;
+    GEngine->Client->TextureLODSet[3] = WeaponSkin;
+    GEngine->Client->TextureLODSet[2] = PlayerSkin;
+    GEngine->Client->TextureLODSet[1] = World;
+    GEngine->Client->TextureLODSet[6] = RenderMap;
+    GEngine->Client->TextureLODSet[7] = LightMap;
+}
+
+// 0x00102c74
+void APlayerController::execGetLanguage(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    *(FString*)Result = UObject::GetLanguage();
+}
+
+// 0x00076705
+void AProjector::execGetProjTexture(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    *(UMaterial**)Result = GetProjTexture();
+}
+
+// 0x000ea1e1
+void AGameInfo::execParseKillMessage(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STR(KillerName);
+    P_GET_STR(VictimName);
+    P_GET_STR(KillMessage);
+    P_FINISH;
+    // %k is the killer and %o the victim. faithful: a message with neither comes back empty.
+    FString Message = KillMessage;
+    FString Out;
+    INT i = Message.InStr(TEXT("%k"));
+    if (i != -1)
+    {
+        Out = Message.Left(i);
+        Out += KillerName;
+        Out += Message.Right(Message.Len() - i - 2);
+        Message = Out;
+    }
+    i = Message.InStr(TEXT("%o"));
+    if (i != -1)
+    {
+        Out = Message.Left(i);
+        Out += VictimName;
+        Out += Message.Right(Message.Len() - i - 2);
+    }
+    *(FString*)Result = Out;
+}
+
+// 0x000df414
+void ALevelInfo::execDetailChange(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_BYTE(NewDetailMode);
+    P_FINISH;
+    XLevel->DetailChange(NewDetailMode);
+}
+
+// 0x000e450a
+void AZoneInfo::execZoneActors(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(UClass, BaseClass);
+    P_GET_OBJECT_REF(AActor, OutActor);
+    P_FINISH;
+
+    if (!BaseClass)
+        BaseClass = AActor::StaticClass();
+    INT iActor = 0;
+    PRE_ITERATOR;
+    for (;;)
+    {
+        *OutActor = nullptr;
+        while (iActor < XLevel->Actors.Num() && !*OutActor)
+        {
+            AActor* TestActor = XLevel->Actors[iActor++];
+            // faithful: actors in the level's own zone count as in every zone
+            if (TestActor && !TestActor->bDeleteMe && TestActor->IsA(BaseClass) &&
+                (TestActor->Region.Zone == TestActor->Level || TestActor->Region.Zone == this))
+                *OutActor = TestActor;
+        }
+        if (!*OutActor)
+            break;
+        POST_ITERATOR;
+    }
+    END_ITERATOR;
+}
+
+namespace
+{
+    // a point or direction moved into the frame of Coords
+    FVector PointInto(const FVector& Point, const FCoords& Coords)
+    {
+        const FVector P = Point - Coords.Origin;
+        return FVector(P | Coords.XAxis, P | Coords.YAxis, P | Coords.ZAxis);
+    }
+    FVector VectorInto(const FVector& V, const FCoords& Coords)
+    {
+        return FVector(V | Coords.XAxis, V | Coords.YAxis, V | Coords.ZAxis);
+    }
+}
+
+// 0x000e13ae
+void AWarpZoneInfo::execWarp(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STRUCT_REF(FVector, Loc);
+    P_GET_STRUCT_REF(FVector, Vel);
+    P_GET_STRUCT_REF(FRotator, R);
+    P_FINISH;
+    const FCoords Coords = WarpCoords.Transpose();
+    *Loc = PointInto(*Loc, Coords);
+    *Vel = VectorInto(*Vel, Coords);
+    *R = (GMath.UnitCoords / *R * Coords).OrthoRotation();
+}
+
+// 0x000e23a2
+void AWarpZoneInfo::execUnWarp(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STRUCT_REF(FVector, Loc);
+    P_GET_STRUCT_REF(FVector, Vel);
+    P_GET_STRUCT_REF(FRotator, R);
+    P_FINISH;
+    *Loc = PointInto(*Loc, WarpCoords);
+    *Vel = VectorInto(*Vel, WarpCoords);
+    *R = (GMath.UnitCoords / *R * WarpCoords).OrthoRotation();
+}
+
+// 0x0007195d
+void UPawnAudioTable::execGetSound(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_BYTE(Event);
+    P_FINISH;
+    // no bounds check
+    *(USound**)Result = Table.GetData()[Event];
+}
+
+// 0x000ed678
+void APawn::execPlayJumpSoundOnCurrentMaterial(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    // footstep type 8 is the jump
+    PlayFootstepSound(LastTouchedMaterialType, 8, nullptr);
+}
+
+// 0x000f4276
+void AActor::ClearMarker()
+{
+    // no null test
+    for (INT i = 0; i < NavPts.Num(); i++)
+        NavPts[i]->bRemoveMeOnRebuild = 1;
+    if (NavPtLocs.Num() > 0)
+        NavPts.Empty();
+}
+
+// 0x000e5154
+FVector AActor::GetMarkerSpotLocation(INT Index) const
+{
+    return Location + NavPtLocs.GetData()[Index].Offset.RotateAngleAxis(Rotation.Yaw, FVector(0.f, 0.f, 1.f));
+}
+
+// 0x000e8939
+void ASquadMarker::execGetMarkerSpotLocation(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_INT(Index);
+    P_FINISH;
+    *(FVector*)Result = GetMarkerSpotLocation(Index);
+}
+
+// 0x000e4b7d. the launch velocity along R at the class's Speed, plus 0.4 of P's speed along R and TossZ upwards.
+void AProjectile::execGetTossVelocity(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(APawn, P);
+    P_GET_STRUCT(FRotator, R);
+    P_FINISH;
+    const FVector Dir = R.Vector();
+    // the xbox leaves this unset when there is no pawn
+    FVector PawnVel(0.f, 0.f, 0.f);
+    if (P)
+        PawnVel = P->Velocity;
+    const AProjectile* Default = static_cast<AProjectile*>(GetClass()->GetDefaultObject());
+    FVector Toss = Dir * ((Dir | PawnVel) * 0.4f + Default->Speed);
+    Toss.Z += Default->TossZ;
+    *(FVector*)Result = Toss;
+}
+
+// 0x000fc82a. the xbox has no stats ids: a player's is empty and anyone else gets two tabs.
+void AGameStats::execGetStatsIdentifier(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(AController, C);
+    P_FINISH;
+    if (APlayerController* PC = Cast<APlayerController>(C))
+    {
+        if (PC->Player && (PC->Player->IsA(UNetConnection::StaticClass()) || PC->Player->IsA(UViewport::StaticClass())))
+            return;
+    }
+    *(FString*)Result = TEXT("\t\t");
+}
+
+// 0x001031d0
+void APlayerController::execGetCurrentMapName(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STRUCT_REF(FString, Name);
+    P_FINISH;
+    *Name = Cast<UGameEngine>(GEngine)->GLevel->URL.Map;
+}
+
+// 0x000ea78b. the value of Option in the url last travelled to.
+void APlayerController::execGetUrlOption(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STR(Option);
+    P_FINISH;
+    UGameEngine* GameEngine = CastChecked<UGameEngine>(XLevel->Engine);
+    *(FString*)Result = FString(GameEngine->LastURL.GetOption(*(Option + TEXT("=")), TEXT("")));
+}
+
+// 0x001036d4. the value of Option in the user ini's default player url.
+void APlayerController::execGetDefaultURL(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STR(Option);
+    P_FINISH;
+    FURL URL(nullptr);
+    URL.LoadURLConfig(TEXT("DefaultPlayer"), TEXT("User"));
+    *(FString*)Result = FString(URL.GetOption(*(Option + TEXT("=")), TEXT("")));
+}
+
+// 0x00103515. sets an option in the url last travelled to, and in the user ini when bSaveDefault.
+void APlayerController::execUpdateURL(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STR(NewOption);
+    P_GET_STR(NewValue);
+    P_GET_UBOOL(bSaveDefault);
+    P_FINISH;
+    UGameEngine* GameEngine = CastChecked<UGameEngine>(XLevel->Engine);
+    GameEngine->LastURL.AddOption(*(NewOption + TEXT("=") + NewValue));
+    if (bSaveDefault)
+        GameEngine->LastURL.SaveURLConfig(TEXT("DefaultPlayer"), *NewOption, TEXT("User"));
+}
+
+// 0x000f0364, the same code as APawn's
+void APlayerController::execGetConfigValue(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STR(Section);
+    P_GET_STR(Key);
+    P_GET_STRUCT_REF(FString, Value);
+    P_GET_STR(File);
+    P_FINISH;
+    *static_cast<UBOOL*>(Result) = GConfig->GetString(*Section, *Key, *Value, File.Len() ? *File : nullptr);
+}
+
+void AEmitter::Kill()
+{
+    for (INT i = 0; i < Emitters.Num(); i++)
+    {
+        UParticleEmitter* Emitter = Emitters[i];
+        if (!Emitter)
+            continue;
+        Emitter->RespawnDeadParticles = 0;
+        Emitter->AutoDestroy = 0;
+        Emitter->AutoReset = 0;
+        Emitter->InitialParticlesPerSecond = 0.f;
+        Emitter->ParticlesPerSecond = 0.f;
+        Emitter->KillPending = 1;
+    }
+    AutoDestroy = 1;
+    AutoReset = 0;
+}
+
+// 0x000fcc33
+void AEmitter::execKill(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    Kill();
+}
+
+// ---------------------------------------------------------------------------------------------- menu classes
+// the game engine's configured menu class names
+
+static UGameEngine* LevelGameEngine(AActor* Actor)
+{
+    return Cast<UGameEngine>(Actor->XLevel->Engine);
+}
+
+// 0x00102ca5
+void APlayerController::execGetInitialMenuClass(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    *(FString*)Result = LevelGameEngine(this)->InitialMenuClass;
+}
+
+// 0x00102d0f. standalone games use the single player pause menu.
+void APlayerController::execGetPauseMenuClass(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    UGameEngine* GameEngine = LevelGameEngine(this);
+    if (XLevel->GetLevelInfo()->NetMode == 0)
+        *(FString*)Result = GameEngine->PauseMenuClass;
+    else
+        *(FString*)Result = GameEngine->MultiplayerPauseMenuClass;
+}
+
+// 0x00102da8
+void APlayerController::execGetMultiplayerPauseMenuClass(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    *(FString*)Result = LevelGameEngine(this)->MultiplayerPauseMenuClass;
+}
+
+// 0x00102ee6
+void APlayerController::execGetControllerLayoutMenuClass(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    *(FString*)Result = LevelGameEngine(this)->ControllerLayoutMenuClass;
+}
+
+// 0x00102f50
+void APlayerController::execGetLoadingMenuClass(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    *(FString*)Result = LevelGameEngine(this)->LoadingMenuClass;
+}
+
+// 0x00102e12
+void APlayerController::execGetTeamMenuClass(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    *(FString*)Result = LevelGameEngine(this)->TeamMenuClass;
+}
+
+// 0x00102e7c
+void APlayerController::execGetProfileMenuClass(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    *(FString*)Result = LevelGameEngine(this)->ProfileMenuClass;
+}
+
+// 0x000e5350
+void APlayerController::execClientTravel(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STR(URL);
+    P_GET_BYTE(TravelType);
+    P_GET_UBOOL(bItems);
+    P_FINISH;
+    if (Player)
+    {
+        eventPreClientTravel();
+        XLevel->Engine->SetClientTravel(Player, *URL, bItems, TravelType);
+    }
+}
+
+// 0x000ff3c9
+void APlayerController::execNoHUDArms(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_UBOOL(bNoArms);
+    P_FINISH;
+    if (UViewport* Viewport = Cast<UViewport>(Player))
+        Viewport->NoHUDArms = bNoArms;
+}
+
+// 0x000ff43e
+void APlayerController::execPassOnTacticalIntensity(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    UViewport* Viewport = Cast<UViewport>(Player);
+    if (Viewport && Viewport->GetOuter())
+        ((UClient*)Viewport->GetOuter())->TacticalModeIntensity = TacticalModeIntensity;
+}
+
+void UParticleEmitter::SetStartLocationRange(FLOAT XMax, FLOAT XMin, FLOAT YMax, FLOAT YMin, FLOAT ZMax, FLOAT ZMin)
+{
+    StartLocationRange.X.Max = XMax;
+    StartLocationRange.X.Min = XMin;
+    StartLocationRange.Y.Max = YMax;
+    StartLocationRange.Y.Min = YMin;
+    StartLocationRange.Z.Max = ZMax;
+    StartLocationRange.Z.Min = ZMin;
+}
+
+// 0x000c56ff
+void UParticleEmitter::execSetStartLocationRange(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_FLOAT(XMax);
+    P_GET_FLOAT(XMin);
+    P_GET_FLOAT(YMax);
+    P_GET_FLOAT(YMin);
+    P_GET_FLOAT(ZMax);
+    P_GET_FLOAT(ZMin);
+    P_FINISH;
+    SetStartLocationRange(XMax, XMin, YMax, YMin, ZMax, ZMin);
+}
+
+// 0x000ca738
+void UInteraction::execInitialize(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    InitExecution();
+    eventInitialized();
+}
+
+// 0x000c9ab1. runs a command through the first viewport.
+UBOOL UInteractionMaster::ConsoleCommand(const TCHAR* Cmd, FOutputDevice& Ar)
+{
+    if (Client && Client->Viewports.Num())
+        return Client->Viewports[0]->Exec(Cmd, Ar);
+    return 0;
+}
+
+// 0x000cabea
+void UInteraction::execConsoleCommand(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STR(S);
+    P_FINISH;
+    if (!Master)
+    {
+        GLog->Logf(TEXT("Attempt to execute a console command through an Interaction that is without a master"));
+        return;
+    }
+    // the output goes to the owning viewport, or the master's first one
+    UPlayer* Player = ViewportOwner ? ViewportOwner : Master->Client->Viewports[0];
+    *(UBOOL*)Result = Master->ConsoleCommand(*S, *Player);
+}
+
+// 0x000c9de2. the first viewport travels on its next tick, without items.
+void UInteractionMaster::execTravel(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STR(URL);
+    P_FINISH;
+    if (Client && Client->Viewports.Num())
+    {
+        Client->Viewports[0]->TravelURL = URL;
+        Client->Viewports[0]->TravelType = 0;
+        Client->Viewports[0]->bTravelItems = 0;
+    }
+}
+
+// 0x000ea153
+void AGameInfo::execGetNetworkNumber(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    *(FString*)Result = XLevel->NetDriver ? XLevel->NetDriver->LowLevelGetNetworkNumber() : FString(TEXT(""));
 }

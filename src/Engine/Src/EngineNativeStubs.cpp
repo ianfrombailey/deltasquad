@@ -3,24 +3,6 @@
 
 #include "EngineClasses.h"
 
-// 0x000e0299
-void AActor::execStopAllMusic(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e0299);
-}
-
-// 0x000e05d8
-void AActor::execPauseSound(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e05d8);
-}
-
-// 0x000e055c
-void AActor::execIsSoundPaused(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e055c);
-}
-
 // 0x000e8680
 void AActor::execPlayFeedbackEffect(FFrame& Stack, RESULT_DECL)
 {
@@ -39,30 +21,6 @@ void AActor::execForceFeedbackSupported(FFrame& Stack, RESULT_DECL)
     NOT_DECOMPILED(0x000e9c66);
 }
 
-// 0x001047c1
-void AActor::execGetCacheEntry(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x001047c1);
-}
-
-// 0x001049b3
-void AActor::execMoveCacheEntry(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x001049b3);
-}
-
-// 0x000ca738
-void UInteraction::execInitialize(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000ca738);
-}
-
-// 0x000cabea
-void UInteraction::execConsoleCommand(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000cabea);
-}
-
 // 0x000ca76c
 void UInteraction::execWorldToScreen(FFrame& Stack, RESULT_DECL)
 {
@@ -73,18 +31,6 @@ void UInteraction::execWorldToScreen(FFrame& Stack, RESULT_DECL)
 void UInteraction::execScreenToWorld(FFrame& Stack, RESULT_DECL)
 {
     NOT_DECOMPILED(0x000ca943);
-}
-
-// 0x000c56ff
-void UParticleEmitter::execSetStartLocationRange(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000c56ff);
-}
-
-// 0x000fde91
-void APlayerController::execSetNetSpeed(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000fde91);
 }
 
 // 0x000e9d09
@@ -105,30 +51,6 @@ void APlayerController::execResetKeyboard(FFrame& Stack, RESULT_DECL)
     NOT_DECOMPILED(0x000ff2a4);
 }
 
-// 0x000e5350
-void APlayerController::execClientTravel(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e5350);
-}
-
-// 0x00103515
-void APlayerController::execUpdateURL(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x00103515);
-}
-
-// 0x000ea78b
-void APlayerController::execGetUrlOption(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000ea78b);
-}
-
-// 0x001036d4
-void APlayerController::execGetDefaultURL(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x001036d4);
-}
-
 // 0x000e8680
 void APlayerController::execCopyToClipboard(FFrame& Stack, RESULT_DECL)
 {
@@ -139,48 +61,6 @@ void APlayerController::execCopyToClipboard(FFrame& Stack, RESULT_DECL)
 void APlayerController::execPasteFromClipboard(FFrame& Stack, RESULT_DECL)
 {
     NOT_DECOMPILED(0x000e9e06);
-}
-
-// 0x00102ca5
-void APlayerController::execGetInitialMenuClass(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x00102ca5);
-}
-
-// 0x00102d0f
-void APlayerController::execGetPauseMenuClass(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x00102d0f);
-}
-
-// 0x00102da8
-void APlayerController::execGetMultiplayerPauseMenuClass(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x00102da8);
-}
-
-// 0x00102ee6
-void APlayerController::execGetControllerLayoutMenuClass(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x00102ee6);
-}
-
-// 0x00102f50
-void APlayerController::execGetLoadingMenuClass(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x00102f50);
-}
-
-// 0x00102e12
-void APlayerController::execGetTeamMenuClass(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x00102e12);
-}
-
-// 0x00102e7c
-void APlayerController::execGetProfileMenuClass(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x00102e7c);
 }
 
 // 0x001012ef
@@ -199,18 +79,6 @@ void APlayerController::execUseControllerConfig(FFrame& Stack, RESULT_DECL)
 void APlayerController::execGetCurrentDateTimeString(FFrame& Stack, RESULT_DECL)
 {
     NOT_DECOMPILED(0x00103088);
-}
-
-// 0x001031d0
-void APlayerController::execGetCurrentMapName(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x001031d0);
-}
-
-// 0x00102c74
-void APlayerController::execGetLanguage(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x00102c74);
 }
 
 // 0x001014c9
@@ -243,12 +111,6 @@ void APlayerController::execGetXboxLiveDiscBlocksRequired(FFrame& Stack, RESULT_
     NOT_DECOMPILED(0x000ff25e);
 }
 
-// 0x000fdee4
-void APlayerController::execGetNormalizedGamma(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000fdee4);
-}
-
 // 0x000fdf2e
 void APlayerController::execSetNormalizedGamma(FFrame& Stack, RESULT_DECL)
 {
@@ -259,228 +121,6 @@ void APlayerController::execSetNormalizedGamma(FFrame& Stack, RESULT_DECL)
 void APlayerController::execIsFullscreen(FFrame& Stack, RESULT_DECL)
 {
     NOT_DECOMPILED(0x000fdfac);
-}
-
-// 0x000fdfe9
-void APlayerController::execGetVoiceVolume(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000fdfe9);
-}
-
-// 0x000fe03a
-void APlayerController::execSetVoiceVolume(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000fe03a);
-}
-
-// 0x000fe0a2
-void APlayerController::execGetSoundVolume(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000fe0a2);
-}
-
-// 0x000fe0f3
-void APlayerController::execSetSoundVolume(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000fe0f3);
-}
-
-// 0x000fe15b
-void APlayerController::execGetMusicVolume(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000fe15b);
-}
-
-// 0x000fe1ac
-void APlayerController::execSetMusicVolume(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000fe1ac);
-}
-
-// 0x000fe214
-void APlayerController::execGetUseLowQualitySound(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000fe214);
-}
-
-// 0x000fe25b
-void APlayerController::execSetUseLowQualitySound(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000fe25b);
-}
-
-// 0x000fe2c0
-void APlayerController::execGet3DSoundSupported(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000fe2c0);
-}
-
-// 0x000fe304
-void APlayerController::execGetUse3DSound(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000fe304);
-}
-
-// 0x000fe34b
-void APlayerController::execSetUse3DSound(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000fe34b);
-}
-
-// 0x000fe3b0
-void APlayerController::execGetUseEAX(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000fe3b0);
-}
-
-// 0x000fe3f7
-void APlayerController::execSetUseEAX(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000fe3f7);
-}
-
-// 0x000fe46c
-void APlayerController::execGetMaxSupportedEAXVersion(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000fe46c);
-}
-
-// 0x000fe4b0
-void APlayerController::execGetMaxCapsSupportedEAXVersion(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000fe4b0);
-}
-
-// 0x000fe4f4
-void APlayerController::execSetUseEAXVersion(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000fe4f4);
-}
-
-// 0x000fe561
-void APlayerController::execGetUseEAXVersion(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000fe561);
-}
-
-// 0x000fe5aa
-void APlayerController::execGetNumAudioChannels(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000fe5aa);
-}
-
-// 0x000fe5ee
-void APlayerController::execSetNumAudioChannels(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000fe5ee);
-}
-
-// 0x000fe65f
-void APlayerController::execGetWindowedViewport(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000fe65f);
-}
-
-// 0x000fe73b
-void APlayerController::execSetWindowedViewport(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000fe73b);
-}
-
-// 0x000fe7bf
-void APlayerController::execGetFullscreenViewport(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000fe7bf);
-}
-
-// 0x000fe89b
-void APlayerController::execSetFullscreenViewport(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000fe89b);
-}
-
-// 0x000fe91f
-void APlayerController::execGetTextureDetail(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000fe91f);
-}
-
-// 0x000febb8
-void APlayerController::execSetTextureDetail(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000febb8);
-}
-
-// 0x000fed20
-void APlayerController::execGetCharacterLODLevel(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000fed20);
-}
-
-// 0x000fed56
-void APlayerController::execSetCharacterLODLevel(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000fed56);
-}
-
-// 0x000fedac
-void APlayerController::execGetShadowsEnabled(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000fedac);
-}
-
-// 0x000feddf
-void APlayerController::execEnableShadows(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000feddf);
-}
-
-// 0x000fee32
-void APlayerController::execGetBumpmappingQuality(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000fee32);
-}
-
-// 0x000fee66
-void APlayerController::execSetBumpmappingQuality(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000fee66);
-}
-
-// 0x000feeb9
-void APlayerController::execGetBlurEnabled(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000feeb9);
-}
-
-// 0x000feeec
-void APlayerController::execEnableBlur(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000feeec);
-}
-
-// 0x000fef3f
-void APlayerController::execGetBloomQuality(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000fef3f);
-}
-
-// 0x000fef73
-void APlayerController::execSetBloomQuality(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000fef73);
-}
-
-// 0x000fefc6
-void APlayerController::execGetProjectorsEnabled(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000fefc6);
-}
-
-// 0x000feff9
-void APlayerController::execEnableProjectors(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000feff9);
 }
 
 // 0x000ff04c
@@ -501,24 +141,6 @@ void APlayerController::execSupportsFSAALevel(FFrame& Stack, RESULT_DECL)
     NOT_DECOMPILED(0x000ff0e1);
 }
 
-// 0x000ff146
-void APlayerController::execGetFSAALevel(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000ff146);
-}
-
-// 0x000ff17c
-void APlayerController::execSetFSAALevel(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000ff17c);
-}
-
-// 0x000f0364
-void APlayerController::execGetConfigValue(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000f0364);
-}
-
 // 0x00103aef
 void APlayerController::execGetNextLevel(FFrame& Stack, RESULT_DECL)
 {
@@ -535,18 +157,6 @@ void APlayerController::execPlayMovie(FFrame& Stack, RESULT_DECL)
 void APlayerController::execIsMoviePlaying(FFrame& Stack, RESULT_DECL)
 {
     NOT_DECOMPILED(0x000ff2fc);
-}
-
-// 0x000ff3c9
-void APlayerController::execNoHUDArms(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000ff3c9);
-}
-
-// 0x000ff43e
-void APlayerController::execPassOnTacticalIntensity(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000ff43e);
 }
 
 // 0x000e5db4
@@ -583,12 +193,6 @@ void APlayerController::execSaveClientConfig(FFrame& Stack, RESULT_DECL)
 void APlayerController::execSaveRenderDeviceConfig(FFrame& Stack, RESULT_DECL)
 {
     NOT_DECOMPILED(0x000e0cd8);
-}
-
-// 0x000e0d10
-void APlayerController::execSaveAudioConfig(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e0d10);
 }
 
 // 0x000ffc65
@@ -861,24 +465,6 @@ void UConsole::execDestroyLoadingMenu(FFrame& Stack, RESULT_DECL)
     NOT_DECOMPILED(0x000ca56b);
 }
 
-// 0x000ca45e
-void UConsole::execIsMenuBackgroundMusicPlaying(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000ca45e);
-}
-
-// 0x000ca4b9
-void UConsole::execStartMenuBackgroundMusic(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000ca4b9);
-}
-
-// 0x000ca512
-void UConsole::execStopMenuBackgroundMusic(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000ca512);
-}
-
 // 0x00240c94
 void UConsole::execPauseLevelMusic(FFrame& Stack, RESULT_DECL)
 {
@@ -897,12 +483,6 @@ void UConsole::execCleanupMenus(FFrame& Stack, RESULT_DECL)
     NOT_DECOMPILED(0x000ca5cf);
 }
 
-// 0x000fcc33
-void AEmitter::execKill(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000fcc33);
-}
-
 // 0x000a2839
 void AFluidSurfaceInfo::execPling(FFrame& Stack, RESULT_DECL)
 {
@@ -913,24 +493,6 @@ void AFluidSurfaceInfo::execPling(FFrame& Stack, RESULT_DECL)
 void UGameEngine::execGetLocalizedKeyName(FFrame& Stack, RESULT_DECL)
 {
     NOT_DECOMPILED(none);
-}
-
-// 0x000ea153
-void AGameInfo::execGetNetworkNumber(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000ea153);
-}
-
-// 0x000ea1e1
-void AGameInfo::execParseKillMessage(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000ea1e1);
-}
-
-// 0x000fc82a
-void AGameStats::execGetStatsIdentifier(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000fc82a);
 }
 
 // 0x000e4a37
@@ -967,24 +529,6 @@ void UHelmet::execPotentialSubtitledSoundPlayed(FFrame& Stack, RESULT_DECL)
 void UHelmet::execShowSquadCommandPrompt(FFrame& Stack, RESULT_DECL)
 {
     NOT_DECOMPILED(0x000cb9c5);
-}
-
-// 0x000c9de2
-void UInteractionMaster::execTravel(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000c9de2);
-}
-
-// 0x000e450a
-void AZoneInfo::execZoneActors(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e450a);
-}
-
-// 0x000df414
-void ALevelInfo::execDetailChange(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000df414);
 }
 
 // 0x000c84de
@@ -1041,24 +585,6 @@ void UMovieTexture::execInitializeMovie(FFrame& Stack, RESULT_DECL)
     NOT_DECOMPILED(0x000c8419);
 }
 
-// 0x000ed678
-void APawn::execPlayJumpSoundOnCurrentMaterial(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000ed678);
-}
-
-// 0x0007195d
-void UPawnAudioTable::execGetSound(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x0007195d);
-}
-
-// 0x000e4b7d
-void AProjectile::execGetTossVelocity(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e4b7d);
-}
-
 // 0x0007a931
 void AProjector::execAttachActor(FFrame& Stack, RESULT_DECL)
 {
@@ -1069,12 +595,6 @@ void AProjector::execAttachActor(FFrame& Stack, RESULT_DECL)
 void AProjector::execDetachActor(FFrame& Stack, RESULT_DECL)
 {
     NOT_DECOMPILED(0x0007a062);
-}
-
-// 0x00076705
-void AProjector::execGetProjTexture(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x00076705);
 }
 
 // 0x000c8f40
@@ -1117,28 +637,4 @@ void ASecurity::execNativePerform(FFrame& Stack, RESULT_DECL)
 void AShadowProjector::execUpdateShadow(FFrame& Stack, RESULT_DECL)
 {
     NOT_DECOMPILED(0x0002c264);
-}
-
-// 0x000e8939
-void ASquadMarker::execGetMarkerSpotLocation(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e8939);
-}
-
-// 0x000e13ae
-void AWarpZoneInfo::execWarp(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e13ae);
-}
-
-// 0x000e23a2
-void AWarpZoneInfo::execUnWarp(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e23a2);
-}
-
-// 0x000e5c47
-void AWeapon::execPlayOwnedSoundOnQueue(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000e5c47);
 }

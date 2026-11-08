@@ -1,6 +1,40 @@
     void Serialize(FArchive& Ar) override;
     // 0x000704e9. a duration not known yet is asked of the audio subsystem.
     virtual FLOAT GetDuration();
+    // 0x00070520. the audio subsystem lets go of it first.
+    void Destroy() override;
+    // slot 0x78. CT's name. shared code on the xbox.
+    virtual UBOOL IsValid() { return 1; }
+    // 0x0007053e, slot 0x7c. CT's name.
+    virtual TLazyArray<BYTE>& GetData() { return Data; }
+    // 0x00070542, slot 0x80. CT's name.
+    virtual FName GetFileType() { return FileType; }
+    // slot 0x84. CT's name. shared code on the xbox.
+    virtual void SetFileType(FName InFileType) { FileType = InFileType; }
+    // slot 0x8c. CT's name. shared code on the xbox.
+    virtual INT GetOriginalSize() { return OriginalSize; }
+    // 0x00070552, slot 0x90. CT's name.
+    virtual INT GetHandle() { return Handle; }
+    // 0x00070556, slot 0x94. CT's name.
+    virtual void SetHandle(INT InHandle) { Handle = InHandle; }
+    // 0x00074cba, slot 0x98. CT's name.
+    virtual INT GetXBBankHandle() { return XBBankHandle; }
+    // 0x00074cbe, slot 0x9c. CT's name.
+    virtual void SetXBBankHandle(INT InHandle) { XBBankHandle = InHandle; }
+    // 0x00070512, slot 0xa8. CT's name.
+    virtual void SetDuration(FLOAT InDuration) { Duration = InDuration; }
+    // 0x000704de, slot 0xac. CT's name.
+    virtual void Load() { GetData().Load(); }
+    // slot 0xcc. CT's name. shared code on the xbox.
+    virtual BYTE GetFadeInType() { return 0; }
+    // slot 0xd0. CT's name. shared code on the xbox.
+    virtual BYTE GetFadeOutType() { return 0; }
+    // 0x00070f6f. name invented. the params' xbox radius when set, else their radius.
+    FLOAT GetRadius();
+    // slot 0xd4. CT's name. shared code on the xbox.
+    virtual USound* GetRenderedSound() { return this; }
+    // 0x00071ce4, slot 0xa4. CT's name. the sound's params, else the default ones.
+    virtual UAudioParams* GetParams();
     // 0x00070cad, slot 0x88. CT's name.
     virtual const TCHAR* GetFilename() { return nullptr; }
     // 0x00074cc8, slot 0xb0. CT's name.

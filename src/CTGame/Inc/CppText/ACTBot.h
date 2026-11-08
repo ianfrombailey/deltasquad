@@ -33,6 +33,12 @@
     // 0x0020f76d. CT's name. the bot switches to the state, made when bCreateIfNotFound, and keeps it for TimeLength
     // seconds.
     void ForceState(UClass* StateClass, UBOOL bCreateIfNotFound, FLOAT TimeLength);
+    // 0x0020697e. CT's name. the bot decides freely again on its next tick.
+    void UnForceState()
+    {
+        StateWasForced = 0;
+        NextDecisionTime = 0.f;
+    }
     // 0x0020fa56. CT's name. kept for later unless it is handled at once.
     void ReceiveStimulus(UStimulus* Stimulus) override;
     // 0x002076e4. CT's name. the instigator's stimuli other than its death become ST_Invalid.

@@ -12,3 +12,5 @@
     // 0x00074cc8. no limit.
     virtual FLOAT GetMaxTickRate() { return 0.f; }
     virtual void SetProgress(const TCHAR* Str1, const TCHAR* Str2, FLOAT Seconds) {}
+    // 0x000afd8c (empty), slot 0xbc. the game engine stores it on the viewport.
+    virtual void SetClientTravel(UPlayer* Viewport, const TCHAR* NextURL, UBOOL bItems, BYTE TravelType) {}

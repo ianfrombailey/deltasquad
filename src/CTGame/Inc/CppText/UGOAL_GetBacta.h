@@ -13,3 +13,5 @@
     void OnActivate() override;
     // 0x0021321e. fails once someone else uses the dispenser or holds its nav point.
     BYTE PreUpdate(FLOAT DeltaTime) override;
+    // 0x002133a7. stage 0 starts the dispenser animation at its nav point, 1 loops it and starts the setup, 2 stops it.
+    BYTE UpdateSelf(FLOAT DeltaTime) override;

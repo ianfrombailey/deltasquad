@@ -394,8 +394,82 @@ INT ULevel::ServerTickClients(FLOAT DeltaSeconds)
     NOT_DECOMPILED(0x00131109);
     return 0;
 }
-void ULevel::ReconcileActors() { NOT_DECOMPILED(0x000a6b89); }
-void ULevel::RememberActors() { NOT_DECOMPILED(0x000a5f39); }
+// 0x000a6b89. after a level swap: viewports get back the camera named after them, or a new view actor, and
+// cameras get their saved view settings back. cameras no viewport claimed are destroyed.
+void ULevel::ReconcileActors()
+{
+    GRenderUnknown.Reset();
+    for (INT i = 0; i < Actors.Num(); i++)
+    {
+        AActor* Actor = Actors[i];
+        if (Actor && Actor->IsAPlayerController() && static_cast<APlayerController*>(Actor)->Player)
+            static_cast<APlayerController*>(Actor)->Player = nullptr;
+    }
+    UClient* Client = Engine->Client;
+    for (INT v = 0; v < Client->Viewports.Num(); v++)
+    {
+        UViewport* Viewport = Client->Viewports[v];
+        if (Viewport->Actor)
+            continue;
+        for (INT i = 0; i < Actors.Num(); i++)
+        {
+            ACamera* Camera = Cast<ACamera>(Actors[i]);
+            if (!Camera || appStricmp(*Camera->Tag, Viewport->GetName()))
+                continue;
+            GLog->Logf(NAME_Log, TEXT("Matched Viewport %s"), Viewport->GetName());
+            Viewport->Actor = Camera;
+            Camera->Player = Viewport;
+            break;
+        }
+    }
+    for (INT v = 0; v < Client->Viewports.Num(); v++)
+    {
+        UViewport* Viewport = Client->Viewports[v];
+        if (!Viewport->Actor)
+            SpawnViewActor(Viewport);
+    }
+    for (INT i = 0; i < Actors.Num(); i++)
+    {
+        ACamera* Camera = Cast<ACamera>(Actors[i]);
+        if (!Camera)
+            continue;
+        UViewport* Viewport = Cast<UViewport>(Camera->Player);
+        if (!Viewport)
+        {
+            DestroyActor(Camera);
+            continue;
+        }
+        Camera->ClearFlags(RF_Transactional);
+        APlayerController* Actor = Viewport->Actor;
+        Actor->OrthoZoom = Viewport->SavedOrthoZoom;
+        Actor->FovAngle = Viewport->SavedFovAngle;
+        Actor->ShowFlags = Viewport->SavedShowFlags;
+        Actor->RendMap = Viewport->SavedRendMap;
+        Actor->Misc1 = Viewport->SavedMisc1;
+        Actor->Misc2 = Viewport->SavedMisc2;
+    }
+}
+// 0x000a5f39. each viewport looking at this level keeps its controller's view settings and lets go of it.
+void ULevel::RememberActors()
+{
+    UClient* Client = Engine->Client;
+    if (!Client)
+        return;
+    for (INT i = 0; i < Client->Viewports.Num(); i++)
+    {
+        UViewport* Viewport = Client->Viewports[i];
+        APlayerController* Actor = Viewport->Actor;
+        if (Actor->XLevel != this)
+            continue;
+        Viewport->SavedOrthoZoom = Actor->OrthoZoom;
+        Viewport->SavedFovAngle = Actor->FovAngle;
+        Viewport->SavedShowFlags = Actor->ShowFlags;
+        Viewport->SavedRendMap = Actor->RendMap;
+        Viewport->SavedMisc1 = Actor->Misc1;
+        Viewport->SavedMisc2 = Actor->Misc2;
+        Viewport->Actor = nullptr;
+    }
+}
 UBOOL ULevel::Exec(const TCHAR* Cmd, FOutputDevice& Ar)
 {
     const TCHAR* Str = Cmd;
@@ -425,7 +499,11 @@ UBOOL ULevel::Exec(const TCHAR* Cmd, FOutputDevice& Ar)
     }
     return 1;
 }
-void ULevel::ShrinkLevel() { NOT_DECOMPILED(0x000ab8a2); }
+// 0x000a5c16
+void ULevel::ShrinkLevel()
+{
+    Model->ShrinkModel();
+}
 void ULevel::CompactActors()
 {
     // packs the live dynamic actors down over the empty slots; one marked deleted but still listed is dropped
@@ -942,7 +1020,7 @@ UBOOL ULevel::DestroyActor(AActor* Actor, UBOOL bNetForce)
     Actor->bDeleteMe = 1;
     // stops the actor's sounds
     if (Engine->Audio)
-        NOT_DECOMPILED(0x00074ed7);
+        Engine->Audio->NoteDestroy(Actor);
     Actor->ConditionalDestroy();
 
     // CleanupDestroyed deletes it later
@@ -1108,13 +1186,183 @@ AActor* ULevel::SpawnActor(UClass* Class, FName InName, const FVector& Location,
     return Actor;
 }
 
-ABrush* ULevel::SpawnBrush() { NOT_DECOMPILED(0x00128849); return nullptr; }
+// 0x00128849
+ABrush* ULevel::SpawnBrush()
+{
+    return static_cast<ABrush*>(SpawnActor(ABrush::StaticClass()));
+}
 void ULevel::SpawnViewActor(UViewport* Viewport) { NOT_DECOMPILED(0x00128898); }
 
+// an actor carried over from the last level, its travel properties still as text lines
+struct FTravelActor
+{
+    AActor* Actor;
+    FString Name;
+    TArray<FString> Lines;
+
+    // 0x0012d06a
+    FTravelActor(AActor* InActor, const TCHAR* InName) : Actor(InActor), Name(InName) {}
+};
+
+// the characters of a travel property name: letters, the latin-1 letters, digits and _
+static UBOOL IsTravelNameChar(TCHAR C)
+{
+    SBYTE c = (SBYTE)C;
+    return (c > '@' && c < '[') || (c > -0x41 && c < -0x30) || (c > -0x30 && c < -0x29) || (c > -0x29 && c < -0x22)
+        || c == -0x76 || c == -0x72 || c == -2 || (c > '`' && c < '{') || (c > -0x21 && c < -0x10) || (c > -0x10 && c < -9)
+        || (c > -9 && c < -2) || c == -0x66 || c == -0x62 || c == -0x22 || (c > '/' && c < ':') || c == '_';
+}
+
+// 0x0012dbbf. logs the player in through the game, possesses the new controller and brings its travelling
+// inventory over from TravelInfo.
 APlayerController* ULevel::SpawnPlayActor(UPlayer* Player, BYTE RemoteRole, const FURL& URL, FString& Error)
 {
-    NOT_DECOMPILED(0x0012dbbf);
-    return nullptr;
+    Error = TEXT("");
+    UPackageMap* PackageMap = NULL;
+    if (UNetConnection* Connection = Cast<UNetConnection>(Player))
+        PackageMap = Connection->PackageMap;
+    TCHAR Options[1024] = {};
+    for (INT i = 0; i < URL.Op.Num(); i++)
+    {
+        appStrcat(Options, TEXT("?"));
+        appStrcat(Options, *URL.Op[i]);
+    }
+    INT SavedActorCount = Actors.Num();
+    APlayerController* Actor = GetLevelInfo()->Game->eventLogin(FString(*URL.Portal), FString(Options), Error);
+    if (!Actor)
+    {
+        GLog->Logf(NAME_Warning, TEXT("Login failed: %s"), *Error);
+        return NULL;
+    }
+    // on xbox live the connection's challenge response names the player
+    if (UNetDriver::GetNetworkState() == 2)
+    {
+        Actor->Gamertag = URL.GetOption(TEXT("XGAMERTAG="), TEXT(""));
+        if (!Actor->Gamertag.Len())
+            GLog->Logf(TEXT("No Gamertag/XUID specified in CHALLENGE response."));
+        else
+        {
+            for (TCHAR* C = (TCHAR*)*Actor->Gamertag; *C; C++)
+                if (*C == '_')
+                    *C = ' ';
+            Actor->xuid = URL.GetOption(TEXT("XUID="), TEXT(""));
+            Actor->Skill = appAtoi(URL.GetOption(TEXT("SKILL="), TEXT("")));
+            FStringOutputDevice Out;
+            // asks the client "XLIVE IS_GUEST <xuid>" through its Exec (UClient vtable slot 0x94), which the port
+            // does not have
+            NOT_DECOMPILED(0x0012dbbf);
+            Actor->bIsGuest = Out == TEXT("TRUE");
+            GLog->Logf(TEXT("Extracted gamertag/xuid[g] from CHALLENGE response: %s/%s[%d]"), *Actor->Gamertag, *Actor->xuid, Actor->bIsGuest);
+        }
+    }
+    // travelling inventory is only taken by a controller spawned just now, outside .cts maps
+    UBOOL bAcceptTravel = SavedActorCount != Actors.Num();
+    FString MapCaps = URL.Map.Caps();
+    if (MapCaps.InStr(TEXT(".CTS"), 1) >= 0)
+        bAcceptTravel = 0;
+    if (!Actor->bShouldTravelInv)
+        bAcceptTravel = 0;
+    Actor->SetPlayer(Player);
+    Actor->Role = 4; // ROLE_Authority
+    Actor->RemoteRole = RemoteRole;
+    Actor->ShowFlags = 0x334cc80c;
+    Actor->RendMap = 5;
+    GetLevelInfo()->Game->eventPostLogin(Actor);
+    if (!Actor->Pawn)
+        return Actor;
+    Actor->eventTravelPreAccept();
+    Actor->Pawn->eventTravelPreAccept();
+    const TCHAR* TravelStr = NULL;
+    if (bAcceptTravel)
+    {
+        const TCHAR* Name = URL.GetOption(TEXT("NAME="), *FURL::DefaultName);
+        if (Name)
+        {
+            if (FString* Found = TravelInfo.Find(FString(Name)))
+                TravelStr = **Found;
+        }
+        // standalone, the first traveller's will do
+        if (!TravelStr && GetLevelInfo()->NetMode == 0 && TravelInfo.Num() > 0)
+            TravelStr = *TravelInfo.ValueAt(0);
+    }
+    TArray<FTravelActor> Travellers;
+    TCHAR ClassName[256], ActorName[256], Line[256];
+    while (TravelStr && Parse(TravelStr, TEXT("CLASS="), ClassName, 256) && Parse(TravelStr, TEXT("NAME="), ActorName, 256))
+    {
+        FTravelActor* Traveller = NULL;
+        UClass* Class = StaticLoadClass(AActor::StaticClass(), NULL, ClassName, NULL, 0x22, PackageMap);
+        if (Class)
+        {
+            AActor* Travelling = Actor->Pawn;
+            if (!Class->IsChildOf(APawn::StaticClass()))
+                Travelling = SpawnActor(Class, NAME_None, Actor->Pawn->Location, Actor->Pawn->Rotation, NULL, 1, 0, Actor->Pawn, NULL);
+            if (Travelling)
+                Traveller = new (&Travellers[Travellers.Add(1)]) FTravelActor(Travelling, ActorName);
+        }
+        // the lines after the header, up to }, are its properties
+        ParseLine(&TravelStr, Line, 256, 1);
+        ParseLine(&TravelStr, Line, 256, 1);
+        while (ParseLine(&TravelStr, Line, 256, 1) && appStrcmp(Line, TEXT("}")))
+            if (Traveller)
+                new (&Traveller->Lines[Traveller->Lines.Add(1)]) FString(Line);
+    }
+    INT NumTravellers = Travellers.Num();
+    for (INT t = 0; t < NumTravellers; t++)
+    {
+        FTravelActor& Traveller = Travellers[t];
+        for (INT l = 0; l < Traveller.Lines.Num(); l++)
+        {
+            const TCHAR* Str = *Traveller.Lines[l];
+            while (*Str == ' ')
+                Str++;
+            TCHAR VarName[256];
+            TCHAR* Out = VarName;
+            while (IsTravelNameChar(*Str))
+                *Out++ = *Str++;
+            *Out = 0;
+            INT Index = 0;
+            if (*Str == '[')
+            {
+                const TCHAR* Digits = Str + 1;
+                Index = appAtoi(Digits);
+                while (*Digits > '/' && *Digits < ':')
+                    Digits++;
+                Str = Digits + 1;
+                if (*Digits != ']')
+                    continue;
+            }
+            if (*Str != '=')
+                continue;
+            for (TFieldIterator<UProperty> It(Traveller.Actor->GetClass()); It; ++It)
+            {
+                if (!(It->PropertyFlags & CPF_Travel) || appStricmp(It->GetName(), VarName) || Index >= It->ArrayDim)
+                    continue;
+                BYTE* Data = (BYTE*)Traveller.Actor + It->Offset + Index * It->GetElementSize();
+                UObjectProperty* ObjectProp = Cast<UObjectProperty>(*It);
+                if (ObjectProp && ObjectProp->PropertyClass->IsChildOf(AActor::StaticClass()))
+                {
+                    // an actor reference names another traveller
+                    for (INT k = 0; k < NumTravellers; k++)
+                    {
+                        if (Travellers[k].Name == Str + 1)
+                        {
+                            *(AActor**)Data = Travellers[k].Actor;
+                            break;
+                        }
+                    }
+                }
+                else
+                    It->ImportText(Str + 1, Data, 0);
+            }
+        }
+    }
+    for (INT t = 0; t < NumTravellers; t++)
+        Travellers[t].Actor->eventTravelPreAccept();
+    GetLevelInfo()->Game->eventAcceptInventory(Actor->Pawn);
+    for (INT t = 0; t < NumTravellers; t++)
+        Travellers[t].Actor->eventTravelPostAccept();
+    Actor->eventTravelPostAccept();
+    return Actor;
 }
 
 // a spot near Location where a box of Extent fits: as it is, then through CheckSlice, then pushed away from the sides
@@ -1561,10 +1809,21 @@ UBOOL ULevel::IsPaused()
 void ULevel::WelcomePlayer(UNetConnection* Connection, TCHAR* Optional) { NOT_DECOMPILED(0x000a6eea); }
 void ULevel::BuildRenderData() { NOT_DECOMPILED(0x000a8815); }
 
+// 0x000a5fc9. movers always count as heard; otherwise the source's SoundOcclusion picks the test: 0 and 2 the bsp,
+// 3 a trace that also hits static meshes, anything else no test.
 UBOOL ULevel::IsAudibleAt(const FVector& SourceLocation, const FVector& ListenerLocation, AActor* Source)
 {
-    NOT_DECOMPILED(0x000a5fc9);
-    return 0;
+    BYTE Occlusion = 0;
+    if (Source)
+        Occlusion = Source->IsA(AMover::StaticClass()) ? 1 : Source->SoundOcclusion;
+    if (Occlusion == 0 || Occlusion == 2)
+        return Model->FastLineCheck(SourceLocation, ListenerLocation);
+    if (Occlusion == 3)
+    {
+        FCheckResult Hit(1.f);
+        return SingleLineCheck(Hit, Source, SourceLocation, ListenerLocation, 0x286, FVector(0.f, 0.f, 0.f));
+    }
+    return 1;
 }
 
 FLOAT ULevel::CalculateRadiusMultiplier(INT Unknown1, INT Unknown2) { NOT_DECOMPILED(0x0027ab5a); return 0.f; }
@@ -1573,7 +1832,17 @@ EAcceptConnection ULevel::NotifyAcceptingConnection() { NOT_DECOMPILED(0x000a6de
 void ULevel::NotifyAcceptedConnection(UNetConnection* Connection) { NOT_DECOMPILED(0x000a6e7e); }
 UBOOL ULevel::NotifyAcceptingChannel(UChannel* Channel) { NOT_DECOMPILED(0x000a5c53); return 0; }
 void ULevel::NotifyReceivedText(UNetConnection* Connection, const TCHAR* Text) { NOT_DECOMPILED(0x000a7d4b); }
-UBOOL ULevel::NotifySendingFile(UNetConnection* Connection, FGuid GUID) { NOT_DECOMPILED(0x000a5d1b); return 0; }
+// 0x000a5d1b. only a server sends files.
+UBOOL ULevel::NotifySendingFile(UNetConnection* Connection, FGuid GUID)
+{
+    if (!NetDriver->ServerConnection)
+    {
+        GLog->Logf(NAME_DevNet, TEXT("Client requested file: Allowed"));
+        return 1;
+    }
+    GLog->Logf(NAME_DevNet, TEXT("Server requested file: Refused"));
+    return 0;
+}
 
 void ULevel::NotifyReceivedFile(UNetConnection* Connection, INT PackageIndex, const TCHAR* Error, UBOOL Skipped)
 {

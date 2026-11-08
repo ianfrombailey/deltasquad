@@ -1,3 +1,5 @@
+#include <cmath>
+
 #include "EngineClasses.h"
 
 // ---------------------------------------------------------------------------------------------- bsp
@@ -1065,4 +1067,59 @@ void UPolys::Serialize(FArchive& Ar)
         Polys.Set(Num);
     for (INT i = 0; i < Polys.Num(); i++)
         Ar << Polys[i];
+}
+
+namespace
+{
+    // 0x004ab470. the nodes of the model FastLineCheck is walking.
+    FBspNode* GFastLineNodes;
+
+    // 0x0017ae2e. walks the side of Start; where the line crosses a plane, the far part is checked first in the
+    // child on End's side. a sign bit set counts as behind, so -0 is behind.
+    BYTE FastLineCheckNode(INT iNode, const FVector& End, const FVector& Start, BYTE Outside)
+    {
+        FVector Point = End;
+        while (iNode != INDEX_NONE)
+        {
+            const FBspNode& Node = GFastLineNodes[iNode];
+            const FLOAT DistStart = (Node.Plane | Start) - Node.Plane.W;
+            const BYTE bNotCsg = Node.NodeFlags & 1;
+            const INT StartFront = !std::signbit(DistStart);
+            const FLOAT DistPoint = (Node.Plane | Point) - Node.Plane.W;
+            const INT PointFront = !std::signbit(DistPoint);
+            if (StartFront != PointFront)
+            {
+                const FVector Middle = Start + (Point - Start) * (DistStart / (DistStart - DistPoint));
+                if (!FastLineCheckNode(Node.iChild[PointFront], Middle, Point, ((PointFront ^ Outside) & bNotCsg) ^ PointFront))
+                    return 0;
+                Point = Middle;
+            }
+            Outside = ((StartFront ^ Outside) & bNotCsg) ^ StartFront;
+            iNode = Node.iChild[StartFront];
+        }
+        return Outside;
+    }
+}
+
+// 0x0017af88
+UBOOL UModel::FastLineCheck(const FVector& End, const FVector& Start)
+{
+    GFastLineNodes = static_cast<FBspNode*>(Nodes.GetData());
+    if (!Nodes.Num())
+        return RootOutside;
+    return FastLineCheckNode(0, End, Start, static_cast<BYTE>(RootOutside));
+}
+
+// 0x000ab8a2
+void UModel::ShrinkModel()
+{
+    Vectors.Shrink();
+    Points.Shrink();
+    Verts.Shrink();
+    Nodes.Shrink();
+    Surfs.Shrink();
+    if (Polys)
+        Polys->Polys.Shrink();
+    Unknown94.Shrink();
+    LeafHulls.Shrink();
 }

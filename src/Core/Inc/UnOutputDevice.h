@@ -39,6 +39,8 @@ public:
     // xbox slot 0x1c. narrows the part of the loading bar that the following updates fill; a negative Start
     // continues from the current end. its real name is not known.
     virtual void SetProgressRange(FLOAT Start, FLOAT End) {}
+    // xbox slot 0x30, CT's name. adds a line to the editor's map check list; Type 0 is an error.
+    virtual void MapCheck_Add(INT Type, void* Actor, const TCHAR* Message) {}
 };
 
 // collects everything written to it in a string. ctor 0x000af74e, Serialize 0x000af96e

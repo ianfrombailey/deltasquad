@@ -497,3 +497,41 @@ const TCHAR* appSpc(INT Num)
     }
     return Spaces;
 }
+
+UBOOL ParseLine(const TCHAR** Stream, TCHAR* Result, INT MaxLen, UBOOL Exact)
+{
+    UBOOL bGotStream = 0;
+    UBOOL bQuoted = 0;
+    UBOOL bIgnore = 0;
+    *Result = 0;
+    while (**Stream && **Stream != '\n' && **Stream != '\r' && --MaxLen > 0)
+    {
+        if (!bQuoted && !Exact)
+        {
+            if ((*Stream)[0] == '/' && (*Stream)[1] == '/')
+                bIgnore = 1;
+            if (**Stream == '|')
+                break;
+        }
+        bGotStream = 1;
+        bQuoted ^= **Stream == '"';
+        if (bIgnore)
+            (*Stream)++;
+        else
+            *Result++ = *(*Stream)++;
+    }
+    if (Exact)
+    {
+        if (**Stream == '\r')
+            (*Stream)++;
+        if (**Stream == '\n')
+            (*Stream)++;
+    }
+    else
+    {
+        while (**Stream == '\n' || **Stream == '\r' || **Stream == '|')
+            (*Stream)++;
+    }
+    *Result = 0;
+    return **Stream != 0 || bGotStream;
+}

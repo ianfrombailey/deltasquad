@@ -1,5 +1,8 @@
 #include "EngineClasses.h"
 #include "UnEngineGlobals.h"
+#include "UnAudio.h"
+#include "UnIMuse.h"
+#include <cmath>
 
 // 0x00074d57
 void USound::Serialize(FArchive& Ar)
@@ -72,7 +75,7 @@ void AActor::execStopSound(FFrame& Stack, RESULT_DECL)
     P_GET_FLOAT(FadeOut);
     P_FINISH;
     if (XLevel->Engine->Audio && Actor && Sound)
-        NOT_DECOMPILED(0x00072d32);
+        XLevel->Engine->Audio->StopSound(Actor, Sound, FadeOut);
 }
 
 // 0x000e094f
@@ -81,4 +84,1704 @@ void AActor::execGetSoundDuration(FFrame& Stack, RESULT_DECL)
     P_GET_OBJECT(USound, Sound);
     P_FINISH;
     *static_cast<FLOAT*>(Result) = Sound ? Sound->GetDuration() : 0.f;
+}
+
+INT FAbstractSource::CurrentUniqueID = 0;
+
+// ---------------------------------------------------------------------------------------------- fades
+
+// 0x00070cf9. the sine curve's inverse.
+static FLOAT FadeInverseSine(FLOAT X)
+{
+    if (X >= 1.f)
+        return 1.f;
+    if (!(0.f < X))
+        return 0.f;
+    return (FLOAT)(asin(X) * 0.63661975f);
+}
+
+// 0x00070d32
+static FLOAT FadeSine(FLOAT X)
+{
+    if (X >= 1.f)
+        return 1.f;
+    if (!(0.f < X))
+        return 0.f;
+    return (FLOAT)sin(X * 1.5707964f);
+}
+
+// 0x00070d68. from 0 to 1 over 100 decibels.
+static FLOAT FadeDecibel(FLOAT X)
+{
+    if (X >= 1.f)
+        return 1.f;
+    if (!(0.f < X))
+        return 0.f;
+    return (FLOAT)pow(10.0, (X * 100.f - 100.f) * 0.05f);
+}
+
+// 0x00070db3
+static FLOAT FadeDecibelMirrored(FLOAT X)
+{
+    if (X >= 1.f)
+        return 1.f;
+    if (!(0.f < X))
+        return 0.f;
+    return (X + X) - FadeDecibel(X);
+}
+
+void FSoundFade::Set(FLOAT InTargetValue, FLOAT Time, BYTE InCurve)
+{
+    TargetValue = InTargetValue;
+    Curve = InCurve;
+    if (Time == 0.f)
+    {
+        TargetPosition = -1.f;
+        Value = InTargetValue;
+        Position = -1.f;
+        LastPosition = -1.f;
+        Rate = 0.f;
+        return;
+    }
+    // the xbox maps sine fades back through the inverse but decibel fades through the curve itself
+    switch (InCurve)
+    {
+    case 1:
+        TargetPosition = FadeInverseSine(InTargetValue);
+        Position = FadeInverseSine(Value);
+        break;
+    case 2:
+        TargetPosition = FadeDecibel(InTargetValue);
+        Position = FadeDecibel(Value);
+        break;
+    case 3:
+        TargetPosition = FadeDecibelMirrored(InTargetValue);
+        Position = FadeDecibelMirrored(Value);
+        break;
+    default:
+        TargetPosition = InTargetValue;
+        Position = Value;
+    }
+    LastPosition = -1.f;
+    Rate = (TargetPosition - Position) / Time;
+}
+
+UBOOL FSoundFade::Update(FLOAT DeltaTime)
+{
+    if (Value == TargetValue)
+        return 0;
+    Position += Rate * DeltaTime;
+    UBOOL bShort = Rate <= 0.f ? TargetPosition < Position : Position < TargetPosition;
+    if (!bShort && Position != TargetPosition)
+        Position = TargetPosition;
+    return 1;
+}
+
+FLOAT FSoundFade::GetValue()
+{
+    if (Position == LastPosition)
+        return Value;
+    switch (Curve)
+    {
+    case 1:
+        Value = FadeSine(Position);
+        break;
+    case 2:
+        Value = FadeDecibel(Position);
+        break;
+    case 3:
+        Value = FadeDecibelMirrored(Position);
+        break;
+    default:
+        Value = Position;
+    }
+    LastPosition = Position;
+    UBOOL bShort = Rate <= 0.f ? TargetValue < Value : Value < TargetValue;
+    if (!bShort && Value != TargetValue)
+        Value = TargetValue;
+    return Value;
+}
+
+// ---------------------------------------------------------------------------------------------- sources
+
+FAbstractSource::FAbstractSource(UAudioSubsystem* InAudio)
+{
+    Fade.Rate = 0.f;
+    Fade.Value = 0.f;
+    Fade.TargetPosition = 0.f;
+    Fade.Position = 0.f;
+    Fade.TargetValue = 0.f;
+    Fade.LastPosition = 0.f;
+    Fade.Curve = 0;
+    Clear();
+    Id = ++CurrentUniqueID;
+    Audio = InAudio;
+}
+
+void FAbstractSource::Clear()
+{
+    Priority = 0.f;
+    bInUse = 0;
+    Sound = NULL;
+    OriginalSound = NULL;
+    Actor = NULL;
+    bPaused = 0;
+    Unknown34 = 0;
+    SlotFlags = 0;
+    Flags = 0;
+    VolumeMultiplier = 1.f;
+}
+
+FLOAT FAbstractSource::GetFadeMultiplier(FLOAT DeltaTime)
+{
+    FLOAT Result = 1.f;
+    if (FadeState && DeltaTime < 1.f)
+    {
+        FadeElapsed += DeltaTime;
+        Fade.Update(DeltaTime);
+        Result = Fade.GetValue();
+        if (FadeTime <= FadeElapsed)
+        {
+            FLOAT Target = FadeState == 1 ? 1.f : 0.f;
+            Fade.Set(Target, 0.f, 0);
+            FadeState = 0;
+            if (Target == 0.f)
+                return 0.f;
+        }
+    }
+    return Result;
+}
+
+// ---------------------------------------------------------------------------------------------- subsystem
+
+FAbstractSource* UAudioSubsystem::GetNewQueuedSource()
+{
+    FAbstractSource* Source = new FAbstractSource(this);
+    QueuedSources.AddItem(Source);
+    return QueuedSources[QueuedSources.Num() - 1];
+}
+
+void UAudioSubsystem::EmptyQueuedSources()
+{
+    for (INT i = 0; i < QueuedSources.Num(); i++)
+        delete QueuedSources[i];
+    QueuedSources.Empty();
+}
+
+FLOAT UAudioSubsystem::GetMasterVolumeMultiplier(INT Type)
+{
+    if (Type == 0)
+        return MusicVolume;
+    if (Type == 1)
+        return VoiceVolume;
+    return SoundVolume;
+}
+
+INT UAudioSubsystem::NumDuckingVoicesPlaying = 0;
+
+// 0x00071059. another viewport of the same client by index, else the given one.
+static UViewport* ViewportForIndex(UViewport* Viewport, INT Index)
+{
+    UClient* Client = (UClient*)Viewport->GetOuter();
+    if (Index >= 0 && Index < Client->Viewports.Num())
+        return Client->Viewports[Index];
+    return Viewport;
+}
+
+FLOAT FAbstractSource::GetDuckMultiplier()
+{
+    UAudioParams* Params = Sound->GetParams();
+    ULevel* Level = Audio->Viewport->Actor->GetViewTarget()->XLevel;
+    if (!Level->IsPaused() && (SlotFlags & 0xe) != 10 && Id != Audio->PreAmbientSourceId)
+    {
+        if (Params->Category == 0)
+            return Audio->Ducks[0].Current;
+        if (Params->Category != 1)
+            return Audio->Ducks[2].Current;
+        if (!bDisableVoiceCues)
+            return Audio->Ducks[1].Current;
+    }
+    return 1.f;
+}
+
+void FAbstractSource::UpdateRadii(FLOAT DeltaTime)
+{
+    UViewport* Viewport = ViewportForIndex(Audio->Viewport, ViewportIndex);
+    ULevel* Level = Viewport->Actor->GetViewTarget()->XLevel;
+    FVector ListenerLocation = Audio->GetListener(ViewportIndex)->Location;
+    FLOAT NewRadius = BaseRadius;
+    if (!(Flags & 0x100) && !Level->IsAudibleAt(Location, ListenerLocation, Actor))
+    {
+        // heard through other zones: smaller, and smaller again for the smoothing
+        FPointRegion Region = Level->Model->PointRegion(Viewport->Actor->Level, Location);
+        FLOAT Multiplier = Level->CalculateRadiusMultiplier(Region.ZoneNumber, Audio->GetListener(ViewportIndex)->Region.ZoneNumber);
+        Radius = Multiplier * NewRadius;
+        Audio->NumOccludedSounds++;
+        NewRadius = Multiplier * NewRadius * 0.35f;
+    }
+    else
+        Radius = NewRadius;
+    if (RadiusChangeTime > 0.0 || GUnknown462110 - RadiusChangeTime < 1.0)
+        SmoothedRadius = (FLOAT)((GUnknown462110 - RadiusChangeTime) * (NewRadius - SmoothedRadius) + SmoothedRadius);
+    else
+        SmoothedRadius = NewRadius;
+    if (TargetRadius != NewRadius)
+    {
+        TargetRadius = NewRadius;
+        RadiusChangeTime = GUnknown462110;
+    }
+}
+
+void UAudioSubsystem::UpdateDuckVolume(FLOAT DeltaTime)
+{
+    UBOOL bNowDucking = NumDuckingVoicesPlaying > 0;
+    if ((UBOOL)bDucking != bNowDucking)
+    {
+        bDucking = (BYTE)bNowDucking;
+        if (bNowDucking)
+        {
+            DuckTimeLeft = DuckAttackTime;
+            Ducks[0].Target = DuckLevels[0];
+            Ducks[1].Target = DuckLevels[1];
+            DuckDirection = 1.f;
+            Ducks[2].Target = DuckLevels[2];
+        }
+        else
+        {
+            DuckDirection = -1.f;
+            DuckTimeLeft = DuckReleaseTime;
+            Ducks[0].Target = 1.f;
+            Ducks[1].Target = 1.f;
+            Ducks[2].Target = 1.f;
+        }
+        for (INT i = 0; i < 3; i++)
+            Ducks[i].Start = Ducks[i].Current;
+    }
+    DuckTimeLeft -= DeltaTime;
+    if (DuckTimeLeft < 0.f)
+        DuckTimeLeft = 0.f;
+    if (DuckDirection != 0.f)
+    {
+        // the xbox takes the release time whenever the direction is at most 1, dipping included
+        FLOAT Alpha = DuckDirection <= 1.f ? 1.f - DuckTimeLeft / DuckReleaseTime : DuckTimeLeft / DuckAttackTime;
+        for (INT i = 0; i < 3; i++)
+            Ducks[i].Current = (Ducks[i].Target - Ducks[i].Start) * Alpha + Ducks[i].Start;
+    }
+    if (DuckTimeLeft < 1e-4f && DuckDirection != 0.f)
+        DuckDirection = 0.f;
+}
+
+UAudioParams* USound::GetParams()
+{
+    if (Params)
+        return Params;
+    return Cast<UAudioParams>(UAudioParams::StaticClass()->GetDefaultObject());
+}
+
+UBOOL FAbstractSource::UpdateBase(FLOAT DeltaTime)
+{
+    if (!bInUse || IsPaused())
+        return 0;
+    if (Actor && !UObject::IsValid(Actor))
+    {
+        GLog->Logf(TEXT("WARNING: Sound %s is attached to a Destroyed Actor!"), Sound->GetName());
+        Actor = NULL;
+    }
+    if (!ViewportForIndex(Audio->Viewport, ViewportIndex))
+        return 0;
+    FListener* Listener = Audio->GetListener(ViewportIndex);
+    if (!SlotFlags || IsPaused())
+        return 1;
+    if (!(Flags & 4))
+        Audio->NumActiveSounds++;
+    if (!(Flags & 0x100))
+    {
+        if (Actor)
+        {
+            Location = Actor->Location;
+            Velocity = Actor->Velocity - Listener->Velocity;
+        }
+    }
+    else
+    {
+        // a sound without a place sits on the listener
+        Velocity = FVector(0.f, 0.f, 0.f);
+        Location = Velocity;
+    }
+    UpdateVolume(DeltaTime);
+    UpdateRadii(DeltaTime);
+    if ((SlotFlags & 0xe) != 6)
+        UpdatePriority();
+    return 1;
+}
+
+void FAbstractSource::UpdateVolume(FLOAT DeltaTime)
+{
+    Volume = BaseVolume;
+    FLOAT Duck = GetDuckMultiplier();
+    INT WasFading = FadeState;
+    Volume = Duck * Volume;
+    FLOAT FadeMultiplier = GetFadeMultiplier(DeltaTime);
+    if (WasFading)
+        VolumeMultiplier = FadeMultiplier;
+    if (!(Flags & 0x4000) && VolumeMultiplier <= 1e-4f && FadeState != 1 && !IsQueued())
+    {
+        Stop();
+        return;
+    }
+    Volume = VolumeMultiplier * Volume;
+}
+
+void FAbstractSource::UpdatePriority()
+{
+    DWORD Type = (SlotFlags >> 1) & 7;
+    if (Type == 3)
+        return;
+    FLOAT Attenuation = 1.f;
+    if (Radius != 0.f && !(Flags & 0x100))
+    {
+        FListener* Listener = Audio->GetListener(ViewportIndex);
+        FLOAT Distance = (Listener->Location - Location).Size();
+        Attenuation = 1.f - Distance / (Radius * 100.f);
+    }
+    Attenuation = Clamp(Attenuation, 0.01f, 1.f);
+    FLOAT Loudness;
+    if (BaseVolume < 0.f)
+        Loudness = 0.f;
+    else
+    {
+        FLOAT V = BaseVolume < 1.f ? BaseVolume : 1.f;
+        Loudness = V == 0.f ? 0.f : V * 0.15f + 0.85f;
+    }
+    INT TypeBonus = Type == 7 ? 3 : Type == 5 ? 2 : 0;
+    Priority = (FLOAT)((Flags >> 8) & 1) + (FLOAT)((Flags >> 2) & 1) + Loudness * Attenuation + (FLOAT)(Type == 0) + (FLOAT)TypeBonus;
+}
+
+void USound::Destroy()
+{
+    if (GAudioSubsystem)
+        GAudioSubsystem->UnregisterSound(this);
+    Super::Destroy();
+}
+
+void UI3DL2Listener::PostEditChange()
+{
+    Super::PostEditChange();
+    Updated = 1;
+}
+
+void USoundMultiple::PostEditChange()
+{
+    Super::PostEditChange();
+    if (!Params)
+        return;
+    for (INT i = 0; i < Sounds.Num(); i++)
+    {
+        USound* Member = Sounds[i];
+        if (Member && Member->Params != Params)
+        {
+            Member->Params = Params;
+            Member->PostEditChange();
+        }
+    }
+}
+
+void USoundBanter::PostLoad()
+{
+    Super::PostLoad();
+    UByteProperty* CueProp = Cast<UByteProperty>(FindField<UProperty>(GetClass(), TEXT("Cue")));
+    if (!CueProp)
+        return;
+    UEnum* Enum = CueProp->Enum;
+    INT Index = -1;
+    if (Enum->Names.FindItem(EnumName, Index))
+        Cue = (BYTE)Index;
+    else if (Cue < Enum->Names.Num())
+        EnumName = Enum->Names[Cue];
+}
+
+void USoundBanter::PostEditChange()
+{
+    Super::PostEditChange();
+    UByteProperty* CueProp = Cast<UByteProperty>(FindField<UProperty>(GetClass(), TEXT("Cue")));
+    if (CueProp)
+        EnumName = CueProp->Enum->Names[Cue];
+}
+
+void UAudioSubsystem::StopAllMusic(FLOAT FadeTime)
+{
+    IMuseStopMusic();
+}
+
+void UAudioSubsystem::PauseMusic()
+{
+    IMusePause();
+}
+
+void UAudioSubsystem::ResumeMusic()
+{
+    IMuseResume();
+}
+
+UBOOL UAudioSubsystem::TryForceBattleZone()
+{
+    return IMuseStartBattleInZone();
+}
+
+void UAudioSubsystem::TryForceBattleVictory()
+{
+    IMuseEndBattleToRoom();
+}
+
+void UAudioSubsystem::PauseSound(AActor* Actor, USound* Sound, UBOOL bPause)
+{
+    for (INT i = 0; i < GetSourceCount(); i++)
+    {
+        FAbstractSource* Source = GetSourceByIndex(i);
+        if (Source->SlotFlags && ((!Actor && !Sound) || Source->Matches(Actor, Sound)))
+            Source->Pause(bPause);
+    }
+}
+
+UBOOL UAudioSubsystem::FindSource()
+{
+    FAbstractSource* Transient = GetTransientSource();
+    FLOAT Lowest = Transient->Priority;
+    FAbstractSource* Found = NULL;
+    INT Count = GetSourceCount();
+    if (Count <= 0)
+        return 0;
+    for (INT i = 0; i < GetSourceCount(); i++)
+    {
+        FAbstractSource* Source = GetSourceByIndex(i);
+        // a free voice, or one of the same kind unless that kind is exclusive
+        if (!Source->bInUse)
+        {
+            Found = Source;
+            break;
+        }
+        if (((Source->SlotFlags ^ Transient->SlotFlags) & ~1u) == 0)
+        {
+            if (Source->SlotFlags & 1)
+                return 0;
+            Found = Source;
+            break;
+        }
+        if (Source->Priority < Lowest)
+        {
+            Lowest = Source->Priority;
+            Found = Source;
+        }
+    }
+    if (!Found)
+        return 0;
+    Found->Stop();
+    SetTransientSource(Found);
+    return 1;
+}
+
+INT UAudioSubsystem::GetSourceIndex(AActor* Actor, USound* Sound)
+{
+    if (!Actor)
+    {
+        UAudioParams* Params = Sound->GetParams();
+        UBOOL bNonPositional = Params->NonPositionalXBoxOverride ? !Params->NonPositional : Params->NonPositional;
+        if (!bNonPositional || !Sound->Streaming)
+            return -1;
+        Actor = Viewport->Actor;
+        if (!Actor)
+            return -1;
+    }
+    if (Sound)
+        for (INT i = 0; i < GetSourceCount(); i++)
+            if (GetSourceByIndex(i)->Matches(Actor, Sound))
+                return i;
+    return -1;
+}
+
+void UAudioSubsystem::PauseAllSounds(UBOOL bPause, DWORD ExceptFlags)
+{
+    if (!bPause)
+        IMuseResume();
+    else
+        IMusePause();
+    for (INT i = 0; i < GetSourceCount(); i++)
+    {
+        FAbstractSource* Source = GetSourceByIndex(i);
+        if (!(Source->Flags & ExceptFlags) || !bPause)
+        {
+            Source->Pause(bPause);
+            // streamed sounds come back over three seconds
+            if (!bPause && Source->Sound && Source->Sound->Streaming && Source->FadeState != 2)
+            {
+                Source->FadeElapsed = 0.f;
+                Source->FadeTime = 3.f;
+                Source->FadeState = 1;
+                Source->Fade.Set(0.f, 0.f, 0);
+                Source->Fade.Set(1.f, Source->FadeTime, 0);
+            }
+        }
+    }
+    for (INT i = 0; i < QueuedSources.Num(); i++)
+    {
+        FAbstractSource* Source = QueuedSources[i];
+        if (!(Source->Flags & ExceptFlags) || !bPause)
+            Source->Pause(bPause);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------- listeners
+
+FListener::FListener()
+    : Coords(GMath.UnitCoords), Uncoords(GMath.UnitCoords)
+{
+    LastUpdateTime = 0.0;
+    Audio = NULL;
+    ViewportIndex = 0;
+    DeltaTime = 0.0;
+    Location = FVector(0.f, 0.f, 0.f);
+    Velocity = FVector(0.f, 0.f, 0.f);
+    Region.iLeaf = -1;
+    Region.Zone = NULL;
+    Region.ZoneNumber = 0;
+    Unknownd0[0] = Unknownd0[1] = Unknownd0[2] = 0;
+}
+
+void FListener::Init(UAudioSubsystem* InAudio, INT InViewportIndex)
+{
+    Audio = InAudio;
+    ViewportIndex = InViewportIndex;
+    LastUpdateTime = GUnknown462110;
+    DeltaTime = 0.0;
+    Location = FVector(0.f, 0.f, 0.f);
+    Velocity = FVector(0.f, 0.f, 0.f);
+    Coords = GMath.UnitCoords;
+    Uncoords = GMath.UnitCoords;
+    Region.Zone = NULL;
+    Region.iLeaf = -1;
+    Region.ZoneNumber = 0;
+    EnvironmentClass = NULL;
+    EnvironmentZone = NULL;
+    PawnEnvironmentClass = NULL;
+    EnvironmentPawn = NULL;
+    Unknownd0[0] = Unknownd0[1] = Unknownd0[2] = 0;
+}
+
+void FListener::Update(FSceneNode* Frame)
+{
+    // reads the frame's view origin, coords and uncoords (FSceneNode +0x194, +0x14, +0x54), works out the velocity
+    // since the last update, and the zone's and the viewer's audio environment. the port has no FSceneNode yet.
+    NOT_DECOMPILED(0x00071f95);
+}
+
+AActor* UAudioSubsystem::FindActorByTag(FName Tag, AActor* Start)
+{
+    if (Start->HiddenTag == Tag)
+        return Start;
+    ULevel* Level = Start->XLevel;
+    for (INT i = Level->iFirstDynamicActor; i < Level->Actors.Num(); i++)
+    {
+        AActor* Actor = Level->Actors[i];
+        if (Actor && Actor->HiddenTag == Tag)
+            return Actor;
+    }
+    return NULL;
+}
+
+void FAbstractSource::Init(INT Unused, AActor* InActor, USound* InSound, USound* InOriginalSound, DWORD InFlags, DWORD InSlotFlags,
+    INT InViewportIndex, const FVector* InLocation, FLOAT InBaseVolume, FLOAT InVolume, FLOAT InPitch,
+    FLOAT InFadeTime, FLOAT InRadius, FLOAT InPriority)
+{
+    if (!ViewportForIndex(Audio->Viewport, ViewportIndex))
+        return;
+    OriginalSound = InOriginalSound;
+    Actor = InActor;
+    Sound = InSound;
+    Flags = InFlags;
+    SlotFlags = InSlotFlags;
+    Priority = (InSlotFlags & 0xe) == 6 ? InPriority : -1.f;
+    Unknown34 = 0;
+    ViewportIndex = InViewportIndex;
+    bDisableVoiceCues = InSound->GetParams()->bDisableVoiceCues & 1;
+    Location = (InFlags & 0x100) ? FVector(0.f, 0.f, 0.f) : *InLocation;
+    FadeTime = InFadeTime;
+    FadeState = 0.f < InFadeTime;
+    FadeElapsed = 0.f;
+    Fade.Set(0.f, 0.f, 0);
+    Fade.Set(1.f, FadeTime, InSound->GetFadeInType());
+    Pitch = InPitch;
+    BaseVolume = InBaseVolume;
+    Volume = InVolume;
+    // a radius beyond the subsystem's limit for the type is cut back; type 3 is cut to type 0's limit
+    switch ((SlotFlags >> 1) & 7)
+    {
+    case 0:
+        if (1.f < Audio->MaxRadius[0] && Audio->MaxRadius[0] < InRadius)
+            InRadius = Audio->MaxRadius[0];
+        break;
+    case 3:
+        if (1.f < Audio->MaxRadius[1] && Audio->MaxRadius[1] < InRadius)
+            InRadius = Audio->MaxRadius[0];
+        break;
+    case 5:
+        if (1.f < Audio->MaxRadius[2] && Audio->MaxRadius[2] < InRadius)
+            InRadius = Audio->MaxRadius[2];
+        break;
+    }
+    if (InRadius == 0.f)
+        InRadius = 10.f;
+    BaseRadius = InRadius;
+    Radius = InRadius;
+    SmoothedRadius = InRadius < 1.f ? 1.f : InRadius;
+    RadiusChangeTime = -1.0;
+    TargetRadius = InRadius;
+    VolumeMultiplier = 1.f;
+    StartTime = 0.0;
+    bInUse = 1;
+}
+
+INT UAudioSubsystem::LastFreeSlot = 0;
+
+// whether the params' flag holds after its xbox override flips it
+static UBOOL XBoxFlag(UBOOL bFlag, UBOOL bOverride)
+{
+    return bOverride ? !bFlag : bFlag;
+}
+
+INT UAudioSubsystem::PlayUSound(AActor* Actor, USound* Sound, const FVector& Location, DWORD Flags, FLOAT FadeTime, INT InViewportIndex, FLOAT Priority)
+{
+    if (!Viewport || !Sound)
+        return 0;
+    if (Viewport->Actor->XLevel->IsDedicatedServer())
+        return 0;
+    if (bDisablePlaySound)
+        return 0;
+    INT Index = InViewportIndex < 0 ? 0 : InViewportIndex > 3 ? 4 : InViewportIndex;
+    UViewport* ListenerViewport = ViewportForIndex(Viewport, Index);
+    if (!ListenerViewport->Actor)
+        return 0;
+    // a multisound picks the sound to play, possibly through more multisounds
+    USound* Rendered = Sound;
+    while (USoundMultiple* Multiple = Cast<USoundMultiple>(Rendered))
+    {
+        BYTE Campaign = Actor ? Actor->Level->Campaign : 0;
+        Rendered = Multiple->SelectSound(Campaign, Flags);
+        if (!Rendered)
+            return 0;
+    }
+    // in a net game a mover's sound beyond its radius is not played
+    if (Actor && Actor->bIsMover)
+    {
+        AActor* ViewTarget = ListenerViewport->Actor->GetViewTarget();
+        ALevelInfo* Info = ViewTarget->XLevel ? (ALevelInfo*)ViewTarget->XLevel->Actors[0] : NULL;
+        if (Info && Info->NetMode)
+        {
+            FLOAT Reach = Rendered->GetParams()->Radius * 100.f;
+            if (Reach * Reach < (Location - GetListener(Index)->Location).SizeSquared())
+                return 0;
+        }
+    }
+    FAbstractSource* Existing = NULL;
+    for (INT i = 0; i < QueuedSources.Num(); i++)
+    {
+        if (QueuedSources[i]->Matches(Actor, Rendered))
+        {
+            Existing = QueuedSources[i];
+            break;
+        }
+    }
+    // split screen: the same sound plays once, for the nearer player, unless it belongs to this player
+    if (((UClient*)Viewport->GetOuter())->Viewports.Num() > 1 && Existing)
+    {
+        UBOOL bOwn = 0;
+        for (AActor* A = Actor; A && !bOwn; A = A->Owner)
+            bOwn = A == ListenerViewport->Actor;
+        for (AActor* A = Actor; A && !bOwn; A = A->Owner)
+            bOwn = A == ListenerViewport->Actor->Pawn;
+        if (!bOwn)
+        {
+            if (Existing->ViewportIndex == Index)
+                return 0;
+            FListener* Listener = GetListener(Index);
+            if ((Actor->Location - Listener->Location).SizeSquared() < (Existing->Actor->Location - Listener->Location).SizeSquared())
+                Existing->Stop();
+        }
+    }
+    if (!Rendered->GetHandle())
+        RegisterSound(Rendered);
+    UAudioParams* Params = Rendered->GetParams();
+    if (XBoxFlag(Params->NonPositional, Params->NonPositionalXBoxOverride))
+        Index = 0;
+    if (!Actor && (Flags & 8) && Rendered->Streaming && XBoxFlag(Params->NonPositional, Params->NonPositionalXBoxOverride))
+        Actor = Viewport->Actor;
+    FLOAT MaxVolume = Params->MaxVolumeXBox > 0.f ? Params->MaxVolumeXBox : Params->MaxVolume;
+    FLOAT MinVolume = Params->MinVolumeXBox > 0.f ? Params->MinVolumeXBox : Params->MinVolume;
+    FLOAT BaseVolume = (MaxVolume - MinVolume) * appFrand() + MinVolume;
+    if (BaseVolume < 0.f)
+        return 0;
+    if (BaseVolume >= 1.f)
+        BaseVolume = 1.f;
+    if (!(1e-4f < BaseVolume))
+        return 0;
+    FLOAT Volume = BaseVolume >= 1.f ? 1.f : BaseVolume;
+    if (!(1e-4f < Volume))
+        return 0;
+    FLOAT MaxPitch = Params->MaxPitchXBox > 0.f ? Params->MaxPitchXBox : Params->MaxPitch;
+    FLOAT MinPitch = Params->MinPitchXBox > 0.f ? Params->MinPitchXBox : Params->MinPitch;
+    FLOAT Pitch = (MaxPitch - MinPitch) * appFrand() + MinPitch;
+    if (Pitch < 0.5f)
+        Pitch = 0.5f;
+    else if (2.f <= Pitch)
+        Pitch = 2.f;
+    if (FadeTime == -1.f)
+        FadeTime = Rendered->GetFadeInTime();
+    DWORD NewFlags = Flags;
+    if (XBoxFlag(Params->NonPositional, Params->NonPositionalXBoxOverride))
+        NewFlags = Flags | 0x100;
+    if (Rendered->Streaming)
+        NewFlags |= 4;
+    if (!Rendered->Looping)
+        NewFlags &= ~2u;
+    if (XBoxFlag(Params->bDisable3DOcclusion, Params->bDisable3DOcclusionXBox))
+        NewFlags |= 0x800;
+    if (XBoxFlag(Params->bDisable3DFalloff, Params->bDisable3DFalloffXBox))
+        NewFlags |= 0x1000;
+    DWORD Slot = 0;
+    if (Params->Category == 0)
+    {
+        NewFlags |= 0x10;
+        Slot = 0xe;
+    }
+    else if (Params->Category == 1)
+    {
+        NewFlags |= 0x20;
+        Slot = 10;
+    }
+    else
+        NewFlags |= 0x40;
+    if (NewFlags & 8)
+        NewFlags &= ~0x70u;
+    if (Actor)
+    {
+        if (Sound == Actor->AmbientSound)
+        {
+            Slot |= 6;
+            NewFlags |= 0x80;
+        }
+        Slot |= Actor->GetIndex() << 4;
+        if (!(NewFlags & 0x2000))
+            Slot |= 1;
+    }
+    DWORD Type = ((INT)Slot >> 1) & 7;
+    if (Type == 0 || Type == 7)
+        Slot = --LastFreeSlot * 16;
+    FAbstractSource* Source = GetNewQueuedSource();
+    if (!Source)
+        return 0;
+    FLOAT Radius = Params->RadiusXBox <= 0.f ? Params->Radius : Params->RadiusXBox;
+    Source->Init(0, Actor, Rendered, Sound, NewFlags, Slot, Index, &Location, BaseVolume, Volume, Pitch, FadeTime, Radius, Priority);
+    return Source->Id;
+}
+
+// the source with the id among the voices, then the queue
+static FAbstractSource* FindSourceWithId(UAudioSubsystem* Audio, INT Id)
+{
+    for (INT i = 0; i < Audio->GetSourceCount(); i++)
+        if (Audio->GetSourceByIndex(i)->Id == Id)
+            return Audio->GetSourceByIndex(i);
+    for (INT i = 0; i < Audio->QueuedSources.Num(); i++)
+        if (Audio->QueuedSources[i]->Id == Id)
+            return Audio->QueuedSources[i];
+    return NULL;
+}
+
+void UAudioSubsystem::StopAllSounds(DWORD ExceptFlags)
+{
+    if (!(ExceptFlags & 0x10))
+        IMuseStopMusic();
+    DWORD KeepVoice = ExceptFlags & 0x80;
+    FAbstractSource* Voice = NULL;
+    if (KeepVoice && PreAmbientSourceId)
+        Voice = FindSourceWithId(this, PreAmbientSourceId);
+    for (INT i = 0; i < GetSourceCount(); i++)
+    {
+        FAbstractSource* Source = GetSourceByIndex(i);
+        if (!(Source->Flags & ExceptFlags) && (!KeepVoice || Source != Voice) && Source->Sound)
+        {
+            Source->Stop();
+            Source->bDisableVoiceCues = 0;
+        }
+    }
+    for (INT i = 0; i < QueuedSources.Num(); i++)
+    {
+        FAbstractSource* Source = QueuedSources[i];
+        if (!(Source->Flags & ExceptFlags) && (!KeepVoice || Source != Voice) && Source->Sound)
+            Source->Stop();
+    }
+}
+
+FLOAT UAudioSubsystem::SoundPriority(const FVector& SourceLocation, const FVector& ListenerLocation, FLOAT Volume, FLOAT Radius, DWORD Flags, DWORD SlotFlags)
+{
+    FLOAT Attenuation = 1.f;
+    if (Radius != 0.f && !(Flags & 0x100))
+        Attenuation = 1.f - (SourceLocation - ListenerLocation).SizeSquared() / (100.f * Radius * 100.f * Radius);
+    Attenuation = Clamp(Attenuation, 0.01f, 1.f);
+    Volume = Clamp(Volume, 0.f, 1.f);
+    DWORD Type = (SlotFlags >> 1) & 7;
+    FLOAT Loudness = Volume == 0.f ? 0.f : Volume * 0.15f + 0.85f;
+    INT TypeBonus = Type == 7 ? 3 : Type == 5 ? 2 : 0;
+    return Loudness * Attenuation + (FLOAT)((Flags >> 8) & 1) + (FLOAT)((Flags >> 2) & 1) + (FLOAT)(Type == 0) + (FLOAT)TypeBonus;
+}
+
+void UAudioSubsystem::CheckHearSound(AActor* Actor, USound* Sound)
+{
+    if (!Viewport || !Sound || !Actor)
+        return;
+    UAudioParams* Params = Sound->GetParams();
+    APlayerController* Player = Viewport->Actor;
+    if (!XBoxFlag(Params->NonPositional, Params->NonPositionalXBoxOverride) && Player)
+    {
+        UBOOL bOwn = 0;
+        for (AActor* A = Actor; A && !bOwn; A = A->Owner)
+            bOwn = A == Player;
+        for (AActor* A = Actor; A && !bOwn; A = A->Owner)
+            bOwn = A == Player->Pawn;
+        if (!bOwn)
+        {
+            Player->CheckHearSound(Actor, Sound, 0);
+            return;
+        }
+    }
+    PlayUSound(Actor, Sound, Actor->Location, 0, -1.f, 0, 0.f);
+}
+
+void UAudioSubsystem::ClearAudioEnvironment()
+{
+    if (PreAmbientSourceId)
+    {
+        if (FAbstractSource* Voice = FindSourceWithId(this, PreAmbientSourceId))
+            Voice->Stop();
+    }
+    GIMusePlayerPawn = NULL;
+    IMuseSetRoom(NULL, 0);
+    IMuseSetOverlaySound(NULL);
+    PawnEnvironment = NULL;
+    Environment = NULL;
+    PreAmbientSourceId = 0;
+    NextRandomOneShotTime = 0.f;
+}
+
+// the source playing Sound for Actor: by its voice, else in the queue
+static FAbstractSource* FindPlayingSource(UAudioSubsystem* Audio, AActor* Actor, USound* Sound)
+{
+    INT Index = Audio->GetSourceIndex(Actor, Sound);
+    if (Index >= 0)
+        return Audio->GetSourceByIndex(Index);
+    for (INT i = 0; i < Audio->QueuedSources.Num(); i++)
+        if (Audio->QueuedSources[i]->Matches(Actor, Sound))
+            return Audio->QueuedSources[i];
+    return NULL;
+}
+
+UBOOL UAudioSubsystem::IsSoundActive(AActor* Actor, USound* Sound)
+{
+    FAbstractSource* Source = FindPlayingSource(this, Actor, Sound);
+    if (Source)
+        return !Source->IsFinished();
+    for (INT i = 0; i < QueuedSources.Num(); i++)
+        if (QueuedSources[i]->Matches(Actor, Sound))
+            return 1;
+    return 0;
+}
+
+UBOOL UAudioSubsystem::IsSoundPaused(AActor* Actor, USound* Sound)
+{
+    FAbstractSource* Source = FindPlayingSource(this, Actor, Sound);
+    if (Source)
+        return Source->IsPaused();
+    for (INT i = 0; i < QueuedSources.Num(); i++)
+        if (QueuedSources[i]->Sound == Sound && QueuedSources[i]->Actor == Actor)
+            return 1;
+    return 0;
+}
+
+UBOOL UAudioSubsystem::StopSound(AActor* Actor, USound* Sound, FLOAT FadeOutTime)
+{
+    UBOOL bStopped = 0;
+    if (!Actor && !Sound)
+    {
+        IMuseStopMusic();
+        for (INT i = 0; i < GetSourceCount(); i++)
+        {
+            FAbstractSource* Source = GetSourceByIndex(i);
+            Source->Stop();
+            Source->bDisableVoiceCues = 0;
+        }
+        return 1;
+    }
+    for (INT i = 0; i < GetSourceCount(); i++)
+    {
+        FAbstractSource* Source = GetSourceByIndex(i);
+        if (!Source->Matches(Actor, Sound))
+            continue;
+        FLOAT Time = FadeOutTime;
+        UBOOL bFade;
+        if (Time == -1.f)
+        {
+            bFade = Sound != NULL;
+            if (bFade)
+                Time = Sound->GetFadeOutTime();
+        }
+        else
+            bFade = 1;
+        if (bFade && Time > 0.f)
+        {
+            Source->FadeElapsed = 0.f;
+            Source->FadeTime = Time;
+            Source->FadeState = 2;
+            USoundStreamed* Streamed = Cast<USoundStreamed>(Sound);
+            Source->Fade.Set(0.f, Time, Streamed ? Streamed->GetFadeOutType() : 0);
+        }
+        else
+        {
+            Source->bDisableVoiceCues = 0;
+            Source->Stop();
+        }
+        bStopped = 1;
+    }
+    for (INT i = 0; i < QueuedSources.Num(); i++)
+    {
+        if (QueuedSources[i]->Matches(Actor, Sound))
+        {
+            QueuedSources[i]->Stop();
+            bStopped = 1;
+        }
+    }
+    return bStopped;
+}
+
+void UAudioSubsystem::PlayEnvironmentalAudio(FListener& Listener)
+{
+    AActor* Hearer = (AActor*)Listener.EnvironmentZone;
+    if (!Hearer || !Environment || !(NextRandomOneShotTime < GUnknown462110) || !Environment->RandomOneShot)
+        return;
+    if (IsSoundActive(Hearer, Environment->RandomOneShot))
+        return;
+    FLOAT Min = Environment->ROSintervalMin;
+    FLOAT Max = Environment->ROSintervalMax;
+    NextRandomOneShotTime = (FLOAT)((Max - Min) * appFrand() + GUnknown462110 + Min);
+    if (0.f < Environment->ROSradiusMax)
+    {
+        FLOAT Angle = appFrand() * 6.2831855f;
+        FLOAT Distance = (Environment->ROSradiusMax - Environment->ROSradiusMin) * appFrand() + Environment->ROSradiusMin;
+        FVector Location(cos(Angle) * Distance + ListenerLocation.X, sin(Angle) * Distance + ListenerLocation.Y, ListenerLocation.Z);
+        PlayUSound(Hearer, Environment->RandomOneShot, Location, 0, -1.f, 0, 0.f);
+    }
+    else
+        PlayUSound(Hearer, Environment->RandomOneShot, Hearer->Location, 0x100, -1.f, 0, 0.f);
+}
+
+void UAudioSubsystem::UpdateAudioEnvData(FListener& Listener)
+{
+    AActor* Zone = (AActor*)Listener.EnvironmentZone;
+    UAudioEnvironment* ZoneEnvironment = Listener.EnvironmentClass
+        ? Cast<UAudioEnvironment>(Listener.EnvironmentClass->GetDefaultObject()) : NULL;
+    if (Environment != ZoneEnvironment)
+    {
+        if (PreAmbientSourceId)
+        {
+            FAbstractSource* PreAmbient = FindSourceWithId(this, PreAmbientSourceId);
+            if (PreAmbient && (!ZoneEnvironment || PreAmbient->Sound != ZoneEnvironment->PreAmbient))
+            {
+                StopSound(PreAmbient->Actor, PreAmbient->Sound, 2.f);
+                PreAmbientSourceId = 0;
+            }
+        }
+        if (!ZoneEnvironment)
+            PreAmbientSourceId = 0;
+        else if (ZoneEnvironment->PreAmbient && !PreAmbientSourceId)
+            PreAmbientSourceId = PlayUSound(Zone, ZoneEnvironment->PreAmbient, Zone->Location, 0x102, 2.f, 0, 0.f);
+        Environment = ZoneEnvironment;
+    }
+    UAudioEnvironment* NewPawnEnvironment = Listener.PawnEnvironmentClass
+        ? Cast<UAudioEnvironment>(Listener.PawnEnvironmentClass->GetDefaultObject()) : NULL;
+    if (NewPawnEnvironment != PawnEnvironment)
+    {
+        if (NewPawnEnvironment && !NewPawnEnvironment->bMusicUsedUp)
+        {
+            UBOOL bMusic = NewPawnEnvironment->iMuseState || NewPawnEnvironment->iMuseOverlays;
+            if (bMusic)
+            {
+                if (NewPawnEnvironment->bDoMusicOnceOnly)
+                    NewPawnEnvironment->bMusicUsedUp = 1;
+                IMuseSetOverlayParams(NewPawnEnvironment->iMuseOverlays, NewPawnEnvironment->OverlayMinSpacing,
+                    NewPawnEnvironment->OverlayMaxSpacing, NewPawnEnvironment->OverlayStartupDelay);
+                IMuseSetRoom(NewPawnEnvironment->iMuseState, 0);
+            }
+        }
+        PawnEnvironment = NewPawnEnvironment;
+    }
+}
+
+void UAudioSubsystem::StopVoices(AActor* Actor)
+{
+    for (INT i = 0; i < GetSourceCount(); i++)
+    {
+        FAbstractSource* Source = GetSourceByIndex(i);
+        if (Source->Actor == Actor && Source->Sound->GetParams()->Category == 1)
+        {
+            Source->bDisableVoiceCues = 0;
+            Source->Stop();
+        }
+    }
+}
+
+void UAudioSubsystem::UpdateVoiceCueStatus()
+{
+    bVoiceCuesDisabled = bVoiceCuesDisabledManually;
+    for (INT i = 0; i < GetSourceCount(); i++)
+    {
+        FAbstractSource* Source = GetSourceByIndex(i);
+        if (Source->IsPlaying())
+            bVoiceCuesDisabled |= (Source->IsPlaying() && Source->bDisableVoiceCues) ? 1 : 0;
+    }
+}
+
+void UAudioSubsystem::DisableVoiceCuesManually(UBOOL bDisable)
+{
+    if (bVoiceCuesDisabledManually == bDisable)
+        return;
+    bVoiceCuesDisabledManually = bDisable;
+    if (!bDisable)
+        UpdateVoiceCueStatus();
+    else
+        bVoiceCuesDisabled = 1;
+}
+
+void UAudioSubsystem::SetViewport(UViewport* InViewport)
+{
+    if (Viewport == InViewport)
+        return;
+    Viewport = InViewport;
+    EmptyQueuedSources();
+    ClearAudioEnvironment();
+    SetEnvironmentEffect(NULL, NULL);
+    StopSound(NULL, NULL, -1.f);
+    for (INT i = 0; i < Listeners.Num(); i++)
+        GetListener(i)->Init(this, i);
+    AmbientActors.Empty();
+    if (InViewport && InViewport->Actor && InViewport->Actor->GetViewTarget())
+    {
+        ULevel* Level = InViewport->Actor->GetViewTarget()->XLevel;
+        if (Level)
+            for (INT i = 0; i < Level->iFirstDynamicActor; i++)
+                if (Level->Actors[i] && Level->Actors[i]->AmbientSound)
+                    AmbientActors.AddItem(Level->Actors[i]);
+    }
+    UClient* Client = Viewport ? (UClient*)Viewport->GetOuter() : NULL;
+    if (!Client)
+    {
+        IMuseStop();
+        return;
+    }
+    if (UGameEngine* GameEngine = Cast<UGameEngine>(Client->Engine))
+        IMuseStartLevel((ALevelInfo*)GameEngine->GLevel->Actors[0]);
+}
+
+void UAudioSubsystem::Start(UViewport* InViewport)
+{
+    SetViewport(InViewport);
+    StartTime = GUnknown462110;
+    bStarted = 1;
+    Unknownf8 = 0;
+    PawnEnvironment = NULL;
+    Environment = NULL;
+    PreAmbientSourceId = 0;
+    NextRandomOneShotTime = 0.f;
+}
+
+UBOOL UAudioSubsystem::Stop()
+{
+    SetViewport(NULL);
+    EmptyQueuedSources();
+    bStarted = 0;
+    bVoiceCuesDisabledManually = 0;
+    PawnEnvironment = NULL;
+    Environment = NULL;
+    PreAmbientSourceId = 0;
+    NextRandomOneShotTime = 0.f;
+    AmbientActors = TArray<AActor*>();
+    return 1;
+}
+
+UBOOL UAudioSubsystem::Init()
+{
+    PawnEnvironment = NULL;
+    Environment = NULL;
+    PreAmbientSourceId = 0;
+    Unknownf4 = 0;
+    bStarted = 0;
+    CurrentEffect = NULL;
+    // the xbox also sets the top flag bit of the queue's count word; the port's arrays have no flag bits
+    return 1;
+}
+
+FLOAT USound::GetRadius()
+{
+    UAudioParams* SoundParams = GetParams();
+    return SoundParams->RadiusXBox <= 0.f ? SoundParams->Radius : SoundParams->RadiusXBox;
+}
+
+FLOAT AActor::GetAmbientVolume(FLOAT Scale)
+{
+    UAudioParams* Params = AmbientSound->GetParams();
+    FLOAT Volume = Params->MaxVolumeXBox <= 0.f ? Params->MaxVolume : Params->MaxVolumeXBox;
+    return Volume * Scale;
+}
+
+void UAudioSubsystem::UpdateAmbientList(TArray<FAmbient>& Ambients, AActor* Actor, ULevel* Level, const FVector& InListenerLocation, INT ViewportIndex)
+{
+    DWORD Slot = Actor->GetIndex() * 16 + 6;
+    INT i = 0;
+    for (; i < GetSourceCount(); i++)
+        if (GetSourceByIndex(i)->SlotFlags == Slot)
+            break;
+    UViewport* ListenerViewport = ((UClient*)Viewport->GetOuter())->Viewports[ViewportIndex];
+    if (i != GetSourceCount())
+        return;
+    FAmbient* Ambient = NULL;
+    for (AActor* A = Actor; A; A = A->Owner)
+    {
+        if (A == ListenerViewport->Actor->ViewTarget)
+        {
+            Ambient = &Ambients[Ambients.AddZeroed(1)];
+            Ambient->Actor = Actor;
+            FLOAT Radius = Actor->AmbientSound->GetRadius();
+            FLOAT Volume = Actor->GetAmbientVolume(1.f);
+            Ambient->Priority = SoundPriority(InListenerLocation, Actor->Location, Volume, Radius, 0x102, Slot);
+            Ambient->Flags = 0x102;
+            break;
+        }
+    }
+    if (!Ambient)
+    {
+        FLOAT Multiplier = 1.f;
+        if (!Level->IsAudibleAt(Actor->Location, InListenerLocation, Actor))
+        {
+            FPointRegion Region = Level->Model->PointRegion(Actor->Level, Actor->Location);
+            Multiplier = Level->CalculateRadiusMultiplier(Region.ZoneNumber, GetListener(ViewportIndex)->Region.ZoneNumber);
+        }
+        FLOAT Reach = Actor->AmbientSound->GetParams()->Radius * 100.f * Multiplier;
+        if (Reach * Reach < (Actor->Location - InListenerLocation).SizeSquared())
+            return;
+        Ambient = &Ambients[Ambients.AddZeroed(1)];
+        Ambient->Actor = Actor;
+        FLOAT Volume = Actor->GetAmbientVolume(1.f);
+        Ambient->Priority = SoundPriority(InListenerLocation, Actor->Location, Volume, Reach, 2, Slot);
+        Ambient->Flags = 2;
+    }
+    Ambient->SlotFlags = Slot;
+    Ambient->ViewportIndex = ViewportIndex;
+}
+
+void UAudioSubsystem::NoteDestroy(AActor* Actor)
+{
+    if (Actor->Inventory)
+        NoteDestroy(Actor->Inventory);
+    for (INT i = 0; i < GetSourceCount(); i++)
+    {
+        FAbstractSource* Source = GetSourceByIndex(i);
+        if (Source->Actor != Actor)
+            continue;
+        if ((Source->SlotFlags & 0xe) == 6 || Source->Sound->Looping)
+            Source->Stop();
+        else
+            Source->Actor = NULL;
+    }
+    for (INT i = 0; i < QueuedSources.Num(); i++)
+        if (QueuedSources[i]->Actor == Actor)
+            QueuedSources[i]->Actor = NULL;
+    APawn* Pawn = Cast<APawn>(Actor);
+    if (Pawn && Pawn->Level && Pawn->Level->MusicState)
+        Pawn->Level->MusicState->mBattleBaddies.RemoveItem(Pawn);
+}
+
+UBOOL UAudioSubsystem::Exec(const TCHAR* Cmd, FOutputDevice& Ar)
+{
+    const TCHAR* Str = Cmd;
+    if (ParseCommand(&Str, TEXT("PAUSESOUNDS")))
+    {
+        PauseAllSounds(1, 0);
+        return 1;
+    }
+    if (ParseCommand(&Str, TEXT("UNPAUSESOUNDS")))
+    {
+        PauseAllSounds(0, 0);
+        return 1;
+    }
+    if (ParseCommand(&Cmd, TEXT("STOPSOUNDS")))
+    {
+        for (INT i = 0; i < GetSourceCount(); i++)
+        {
+            FAbstractSource* Source = GetSourceByIndex(i);
+            if ((Source->SlotFlags & 0xe) == 0xe)
+                Source->Stop();
+        }
+        return 1;
+    }
+    // each SHOW command toggles one debug display
+    static const struct { const TCHAR* Command; DWORD Flag; } Toggles[] =
+    {
+        { TEXT("SHOWASTAT"), 0x100 }, { TEXT("SHOWENV"), 0x20 }, { TEXT("SHOWSFX"), 0x40 }, { TEXT("SHOWCHANNELS"), 0x200 },
+        { TEXT("SHOWQMEM"), 0x80 }, { TEXT("SHOWSOUNDS"), 0x1 }, { TEXT("SHOWDUCK"), 0x2 }, { TEXT("SHOWVOICE"), 0x4 },
+        { TEXT("SHOWAMBIENT"), 0x8 }, { TEXT("SHOWSTREAMED"), 0x10 },
+    };
+    for (INT i = 0; i < ARRAY_COUNT(Toggles); i++)
+    {
+        if (ParseCommand(&Cmd, Toggles[i].Command))
+        {
+            DebugFlags ^= Toggles[i].Flag;
+            return 1;
+        }
+    }
+    if (ParseCommand(&Cmd, TEXT("CHECKSOUNDPLAYING")))
+    {
+        for (INT i = 0; i < GetSourceCount(); i++)
+        {
+            FAbstractSource* Source = GetSourceByIndex(i);
+            if (Source->Sound && !appStrcmp(Source->Sound->GetName(), Cmd))
+            {
+                Ar.Logf(TEXT("1"));
+                return 1;
+            }
+        }
+        Ar.Logf(TEXT("0"));
+        return 1;
+    }
+    return 0;
+}
+
+// 0x00070b26. the more important first.
+static INT CompareAmbients(const FAmbient& A, const FAmbient& B)
+{
+    return B.Priority - A.Priority < 0.f ? -1 : 1;
+}
+
+// how far the source's ambient sound reaches from where it is heard, occlusion included
+static FLOAT AmbientReach(UAudioSubsystem* Audio, ULevel* Level, FAbstractSource* Source, const FVector& ListenerLocation)
+{
+    AActor* Actor = Source->Actor;
+    FLOAT Multiplier = 1.f;
+    if (!Level->IsAudibleAt(Actor->Location, ListenerLocation, Actor))
+    {
+        FPointRegion Region = Level->Model->PointRegion(Actor->Level, Actor->Location);
+        Multiplier = Level->CalculateRadiusMultiplier(Region.ZoneNumber, Audio->GetListener(Source->ViewportIndex)->Region.ZoneNumber);
+    }
+    return Source->Sound->GetParams()->Radius * 100.f * Multiplier;
+}
+
+void UAudioSubsystem::UpdateAmbients(UBOOL bFindNew)
+{
+    ULevel* Level = Viewport->Actor->GetViewTarget()->XLevel;
+    UClient* Client = (UClient*)Viewport->GetOuter();
+    if (bFindNew)
+    {
+        TArray<FAmbient> Ambients;
+        // each actor is heard by the nearest player; the list is built for the first viewport
+        auto Consider = [&](AActor* Actor)
+        {
+            if (!Actor || !Actor->AmbientSound)
+                return;
+            INT Nearest = 0;
+            FLOAT NearestDistSq = (Actor->Location - GetListener(0)->Location).SizeSquared();
+            for (INT v = 1; v < Client->Viewports.Num(); v++)
+            {
+                FLOAT DistSq = (Actor->Location - GetListener(v)->Location).SizeSquared();
+                if (DistSq < NearestDistSq)
+                {
+                    Nearest = v;
+                    NearestDistSq = DistSq;
+                }
+            }
+            UpdateAmbientList(Ambients, Actor, Level, GetListener(Nearest)->Location, 0);
+        };
+        for (INT i = Level->iFirstDynamicActor; i < Level->Actors.Num(); i++)
+            Consider(Level->Actors[i]);
+        for (INT i = 0; i < AmbientActors.Num(); i++)
+            Consider(AmbientActors[i]);
+        if (Ambients.Num())
+        {
+            // 0x00071b1f
+            Sort(&Ambients[0], Ambients.Num(), CompareAmbients);
+            for (INT i = 0; i < Ambients.Num(); i++)
+            {
+                FAmbient& Ambient = Ambients[i];
+                if (!IsSoundActive(Ambient.Actor, Ambient.Actor->AmbientSound)
+                    && !PlayUSound(Ambient.Actor, Ambient.Actor->AmbientSound, Ambient.Actor->Location, Ambient.Flags, 0.4f,
+                        Ambient.ViewportIndex, Ambient.Priority))
+                    break;
+            }
+        }
+    }
+    for (INT i = 0; i < GetSourceCount(); i++)
+    {
+        FAbstractSource* Source = GetSourceByIndex(i);
+        if (!Source->bInUse || (Source->SlotFlags & 0xe) != 6 || !Source->Actor)
+            continue;
+        FVector ListenerAt = GetListener(Source->ViewportIndex)->Location;
+        FLOAT Reach = Source->Actor->AmbientSound ? AmbientReach(this, Level, Source, ListenerAt) : 0.f;
+        if (!Source->Actor->AmbientSound)
+            Source->Stop();
+        else if ((Reach + 10.f) * (Reach + 10.f) < (Source->Actor->Location - ListenerAt).SizeSquared() && Source->FadeState != 2)
+            StopSound(Source->Actor, Source->Actor->AmbientSound, 0.3f);
+    }
+    for (INT i = 0; i < QueuedSources.Num(); i++)
+    {
+        FAbstractSource* Source = QueuedSources[i];
+        if (!Source->bInUse || (Source->SlotFlags & 0xe) != 6 || !Source->Actor)
+            continue;
+        FVector ListenerAt = GetListener(Source->ViewportIndex)->Location;
+        FLOAT Reach = Source->Actor->AmbientSound ? AmbientReach(this, Level, Source, ListenerAt) : 0.f;
+        // the queue compares against the reach squared plus ten
+        if (!Source->Actor->AmbientSound || Reach * Reach + 10.f < (Source->Actor->Location - ListenerAt).SizeSquared())
+            Source->Stop();
+    }
+}
+
+void UAudioSubsystem::DebugOutputSelf(FOutputDevice& Ar)
+{
+    Ar.Logf(TEXT("Sources: %d\n"), GetSourceCount());
+    Ar.Logf(TEXT("Voice cues disabled manually: %d\n"), bVoiceCuesDisabledManually);
+    Ar.Logf(TEXT("Voice cues disabled: %d\n"), bVoiceCuesDisabled);
+    Ar.Logf(TEXT("NumDuckingVoicesPlaying: %d\n"), NumDuckingVoicesPlaying);
+    for (INT i = 0; i < GetSourceCount(); i++)
+    {
+        FAbstractSource* Source = GetSourceByIndex(i);
+        if (!Source->Sound)
+            continue;
+        const TCHAR* ActorName = Source->Actor ? Source->Actor->GetName() : TEXT("");
+        Ar.Logf(Source->Sound->Streaming ? TEXT("$ %s %s %.2f\n") : TEXT("%s %s %.2f\n "), Source->Sound->GetName(), ActorName, (DOUBLE)Source->Volume);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------- settings natives
+// each asks the engine's audio subsystem; without one they answer 0
+
+// 0x000fdfe9
+void APlayerController::execGetVoiceVolume(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    *(FLOAT*)Result = GEngine->Audio ? GEngine->Audio->GetVoiceVolume() : 0.f;
+}
+
+// 0x000fe03a
+void APlayerController::execSetVoiceVolume(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_FLOAT(Volume);
+    P_FINISH;
+    if (GEngine->Audio)
+        GEngine->Audio->SetVoiceVolume(Volume);
+}
+
+// 0x000fe0a2
+void APlayerController::execGetSoundVolume(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    *(FLOAT*)Result = GEngine->Audio ? GEngine->Audio->GetSoundVolume() : 0.f;
+}
+
+// 0x000fe0f3
+void APlayerController::execSetSoundVolume(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_FLOAT(Volume);
+    P_FINISH;
+    if (GEngine->Audio)
+        GEngine->Audio->SetSoundVolume(Volume);
+}
+
+// 0x000fe15b
+void APlayerController::execGetMusicVolume(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    *(FLOAT*)Result = GEngine->Audio ? GEngine->Audio->GetMusicVolume() : 0.f;
+}
+
+// 0x000fe1ac
+void APlayerController::execSetMusicVolume(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_FLOAT(Volume);
+    P_FINISH;
+    if (GEngine->Audio)
+        GEngine->Audio->SetMusicVolume(Volume);
+}
+
+// 0x000fe214
+void APlayerController::execGetUseLowQualitySound(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    *(DWORD*)Result = GEngine->Audio ? (BYTE)GEngine->Audio->GetUseLowQualitySound() : 0;
+}
+
+// 0x000fe25b
+void APlayerController::execSetUseLowQualitySound(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_UBOOL(bLowQuality);
+    P_FINISH;
+    if (GEngine->Audio)
+        GEngine->Audio->SetUseLowQualitySound(bLowQuality != 0);
+}
+
+// 0x000fe2c0
+void APlayerController::execGet3DSoundSupported(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    *(DWORD*)Result = GEngine->Audio ? GEngine->Audio->GetCapsHasDirectSound3D() : 0;
+}
+
+// 0x000fe304
+void APlayerController::execGetUse3DSound(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    *(DWORD*)Result = GEngine->Audio ? (BYTE)GEngine->Audio->GetUse3DSound() : 0;
+}
+
+// 0x000fe34b
+void APlayerController::execSetUse3DSound(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_UBOOL(bUse);
+    P_FINISH;
+    if (GEngine->Audio)
+        GEngine->Audio->SetUse3DSound(bUse != 0);
+}
+
+// 0x000fe3b0
+void APlayerController::execGetUseEAX(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    *(DWORD*)Result = GEngine->Audio ? (BYTE)GEngine->Audio->GetUseEAX() : 0;
+}
+
+// 0x000fe3f7. whether there was a subsystem to set.
+void APlayerController::execSetUseEAX(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_UBOOL(bUse);
+    P_FINISH;
+    if (!GEngine->Audio)
+    {
+        *(DWORD*)Result = 0;
+        return;
+    }
+    GEngine->Audio->SetUseEAX(bUse != 0);
+    *(DWORD*)Result = 1;
+}
+
+// 0x000fe46c
+void APlayerController::execGetMaxSupportedEAXVersion(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    *(INT*)Result = GEngine->Audio ? GEngine->Audio->GetMaxSupportedEAXVersion() : 0;
+}
+
+// 0x000fe4b0
+void APlayerController::execGetMaxCapsSupportedEAXVersion(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    *(INT*)Result = GEngine->Audio ? GEngine->Audio->GetCapsMaxEAXVersion() : 0;
+}
+
+// 0x000fe4f4
+void APlayerController::execSetUseEAXVersion(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_INT(Version);
+    P_FINISH;
+    *(INT*)Result = GEngine->Audio ? GEngine->Audio->SetUseEAXVersion(Version) : 0;
+}
+
+// 0x000fe561
+void APlayerController::execGetUseEAXVersion(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    *(INT*)Result = GEngine->Audio ? GEngine->Audio->GetUseEAXVersion() : 0;
+}
+
+// 0x000fe5aa
+void APlayerController::execGetNumAudioChannels(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    *(INT*)Result = GEngine->Audio ? GEngine->Audio->GetNumChannels() : 0;
+}
+
+// 0x000fe5ee. whether there was a subsystem to set.
+void APlayerController::execSetNumAudioChannels(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_INT(Channels);
+    P_FINISH;
+    if (!GEngine->Audio)
+    {
+        *(DWORD*)Result = 0;
+        return;
+    }
+    GEngine->Audio->SetNumChannels(Channels);
+    *(DWORD*)Result = 1;
+}
+
+// 0x000e0299
+void AActor::execStopAllMusic(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_FLOAT(FadeOutTime);
+    P_FINISH;
+    if (XLevel->Engine->Audio)
+        XLevel->Engine->Audio->StopAllMusic(FadeOutTime);
+}
+
+// 0x000e05d8
+void AActor::execPauseSound(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(USound, Sound);
+    P_GET_UBOOL(bPause);
+    P_FINISH;
+    if (Sound && GAudioSubsystem->IsSoundActive(this, Sound))
+        GAudioSubsystem->PauseSound(this, Sound, bPause);
+}
+
+// 0x000e055c
+void AActor::execIsSoundPaused(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(USound, Sound);
+    P_FINISH;
+    *(DWORD*)Result = Sound && GAudioSubsystem->IsSoundActive(this, Sound) && GAudioSubsystem->IsSoundPaused(this, Sound);
+}
+
+// 0x000e0d10
+void APlayerController::execSaveAudioConfig(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    if (GEngine->Audio)
+        GEngine->Audio->SaveConfig(0x4000, NULL, NULL);
+}
+
+void APlayerController::SetNetSpeed(INT NewSpeed)
+{
+    UNetDriver* Driver = XLevel->NetDriver;
+    if (!Player || NewSpeed <= 1800 || !Driver || !Driver->ServerConnection)
+        return;
+    if (Driver->MaxClientRate <= NewSpeed)
+        NewSpeed = Driver->MaxClientRate;
+    if (NewSpeed < Player->CurrentNetSpeed)
+        GEngine->Audio->SetVoiceNetRate(GEngine->Audio->GetVoiceNetRate() * NewSpeed / Player->CurrentNetSpeed);
+    Driver->ServerConnection->CurrentNetSpeed = NewSpeed;
+    Player->CurrentNetSpeed = NewSpeed;
+}
+
+void APlayerController::SetPlayer(UPlayer* InPlayer)
+{
+    if (InPlayer->Actor)
+        InPlayer->Actor->Player = NULL;
+    Player = InPlayer;
+    InPlayer->Actor = this;
+    SetNetSpeed(ClientCap);
+    if (Cast<UViewport>(InPlayer))
+        eventInitInputSystem();
+    BYTE NetMode = Level->NetMode;
+    if ((NetMode == 3 || NetMode == 2) && XLevel->Engine->Audio && !XLevel->IsDedicatedServer())
+    {
+        ALevelInfo* Info = (ALevelInfo*)XLevel->Actors[0];
+        if (!Info->IsSplitScreen() && !Info->IsSystemLink())
+            XLevel->Engine->Audio->EnterVoiceChat();
+    }
+}
+
+// 0x000fde91
+void APlayerController::execSetNetSpeed(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_INT(NewSpeed);
+    P_FINISH;
+    SetNetSpeed(NewSpeed);
+}
+
+// ---------------------------------------------------------------------------------------------- console music
+
+// the audio subsystem of the console's viewport's level, if any
+static UAudioSubsystem* ConsoleAudio(UConsole* Console)
+{
+    APlayerController* Player = Console->ViewportOwner->Actor;
+    if (!Player || !Player->XLevel || !Player->XLevel->Engine)
+        return NULL;
+    return Player->XLevel->Engine->Audio;
+}
+
+UBOOL UConsole::IsMenuBackgroundMusicPlaying(USound* Sound)
+{
+    UAudioSubsystem* Audio = ConsoleAudio(this);
+    return Audio ? Audio->IsSoundActive(NULL, Sound) : 0;
+}
+
+void UConsole::StartMenuBackgroundMusic(USound* Sound)
+{
+    if (UAudioSubsystem* Audio = ConsoleAudio(this))
+        Audio->PlayUSound(NULL, Sound, FVector(0.f, 0.f, 0.f), 0x10a, 0.f, 0, 0.f);
+}
+
+void UConsole::StopMenuBackgroundMusic(USound* Sound)
+{
+    if (UAudioSubsystem* Audio = ConsoleAudio(this))
+        Audio->StopSound(NULL, Sound, 0.f);
+}
+
+// 0x000ca45e
+void UConsole::execIsMenuBackgroundMusicPlaying(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(USound, Sound);
+    P_FINISH;
+    *(DWORD*)Result = (BYTE)IsMenuBackgroundMusicPlaying(Sound);
+}
+
+// 0x000ca4b9
+void UConsole::execStartMenuBackgroundMusic(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(USound, Sound);
+    P_FINISH;
+    if (Sound)
+        StartMenuBackgroundMusic(Sound);
+}
+
+// 0x000ca512
+void UConsole::execStopMenuBackgroundMusic(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(USound, Sound);
+    P_FINISH;
+    if (Sound)
+        StopMenuBackgroundMusic(Sound);
+}
+
+// 0x000e5c47. keeps the last five sounds; starting one stops the oldest still going.
+void AWeapon::execPlayOwnedSoundOnQueue(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(USound, Sound);
+    P_FINISH;
+    if (!Sound)
+        return;
+    PlayOwnedSound(Sound, Sound->Looping ? 2 : 0);
+    UAudioSubsystem* Audio = GEngine->Audio;
+    if (Audio)
+    {
+        USound* Rendered = Sound->GetRenderedSound();
+        FAbstractSource* Queued = NULL;
+        for (INT i = 0; i < Audio->QueuedSources.Num(); i++)
+        {
+            if (Audio->QueuedSources[i]->Matches(this, Rendered))
+            {
+                Queued = Audio->QueuedSources[i];
+                break;
+            }
+        }
+        soundQ[CurrIndex] = Queued ? Queued->Id : 0;
+    }
+    CurrIndex = (CurrIndex + 1) % 5;
+    INT Oldest = soundQ[(CurrIndex + 1) % 5];
+    if (Oldest && GEngine->Audio)
+    {
+        if (FAbstractSource* Source = FindSourceWithId(GEngine->Audio, Oldest))
+            Source->Stop();
+    }
 }

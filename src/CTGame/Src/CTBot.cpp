@@ -1579,14 +1579,14 @@ AActor* ACTBot::FindLocalActorOfInterest()
     AActor* Best = nullptr;
     for (AActor* A = Level->SquadInterestList; A; A = A->NextSquadInterestActor)
     {
-        if (!(Level->TimeSeconds - A->LastTimeLookedAt >= 15.f))
+        if (15.f > Level->TimeSeconds - A->LastTimeLookedAt)
             continue;
         FVector Dir = A->Location - Pawn->Location;
         const FLOAT DistSq = Dir.SizeSquared();
-        if (!(DistSq <= 1048576.f))
+        if (DistSq > 1048576.f)
             continue;
         Dir = Dir * (1.f / appSqrt(DistSq));
-        if ((Dir | Forward) >= 0.5f && (!Best || (Best->bSquadExamined && !A->bSquadExamined)))
+        if (!(0.5f > (Dir | Forward)) && (!Best || (Best->bSquadExamined && !A->bSquadExamined)))
             Best = A;
     }
     if (Best)

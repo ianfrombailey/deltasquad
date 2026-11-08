@@ -146,3 +146,9 @@
         ProcessEvent(FindFunctionChecked(FName(NAME_NotifyBump)), &Parms);
         return Parms.ReturnValue;
     }
+    // 0x0004235b
+    void eventThrowScav()
+    {
+        static FName NAME_ThrowScav(TEXT("ThrowScav"), FNAME_Intrinsic);
+        ProcessEvent(FindFunctionChecked(NAME_ThrowScav), NULL);
+    }

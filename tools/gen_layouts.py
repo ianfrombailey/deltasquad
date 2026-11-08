@@ -157,7 +157,15 @@ CPP_MEMBER_TYPES = {('Texture', 'Mips'): 'TArrayNoInit<FMipmap>', ('Sound', 'Dat
                     ('KarmaParams', 'KTriList'): 'KarmaTriListData*',
                     ('KConstraint', 'KConstraintData'): 'MdtConstraint*',
                     ('StateAbstractAttack', 'CurMoveMode'): 'FMoveMode*',
-                    ('FileLog', 'LogAr'): 'FArchive*'}
+                    ('FileLog', 'LogAr'): 'FArchive*',
+                    ('MenuBase', 'WidgetInFocus'): 'FMenuActiveWidget*', ('MenuBase', 'StructInFocus'): 'UStructProperty*',
+                    ('MenuBase', 'WidgetInAutoFocus'): 'FMenuActiveWidget*',
+                    ('MenuBase', 'StructInAutoFocus'): 'UStructProperty*',
+                    ('MenuBase', 'DefaultFocusWidget'): 'FMenuActiveWidget*',
+                    ('MenuBase', 'DefaultFocusStruct'): 'UStructProperty*',
+                    ('MenuBase', 'ClickWidget'): 'FMenuActiveWidget*',
+                    ('MenuScrollBar', 'PageUpArea'): 'FMenuActiveWidget*', ('MenuScrollBar', 'PageDownArea'): 'FMenuActiveWidget*',
+                    ('MenuVirtualKeyboard', 'pEditBox'): 'FMenuEditBox*'}
 
 # hand-written headers with the C++ types those members use, by package
 CPP_TYPE_HEADERS = {'Engine': ['UnTex.h', 'UnFont.h', 'UnStaticMesh.h', 'UnSkeletalMesh.h', 'UnModel.h', 'UnKarma.h', 'UnURL.h',
@@ -165,7 +173,10 @@ CPP_TYPE_HEADERS = {'Engine': ['UnTex.h', 'UnFont.h', 'UnStaticMesh.h', 'UnSkele
                     'CTGame': ['CTMoveMode.h'], 'IpDrv': ['UnSocket.h']}
 
 # C++ interfaces a native class also derives from, by C++ class name
-CPP_EXTRA_BASES = {'ULevelBase': 'FNetworkNotify'}
+CPP_EXTRA_BASES = {'ULevelBase': 'FNetworkNotify', 'UPlayer': 'FOutputDevice, public FExec'}
+
+# script placeholders for an extra base's vtable pointer: no C++ member, the offset is where the base sits
+CPP_BASE_MEMBERS = {('Player', 'vfOut'): 'FOutputDevice', ('Player', 'vfExec'): 'FExec'}
 
 # generated headers of the packages a package's classes build on
 PACKAGE_DEPENDENCIES = {'Gameplay': ['Engine'], 'CTGame': ['Gameplay'], 'CTMarkers': ['CTGame'], 'IpDrv': ['Engine'], 'XGame': ['Engine'],
@@ -243,6 +254,8 @@ class Generator:
         prev = None
         prev_align = 4
         for p in s['properties']:
+            if (s['name'], p['name']) in CPP_BASE_MEMBERS:
+                continue
             t = self.cpp_type(p)
             if t == 'BITFIELD':
                 if prev is None or (prev != 'BITFIELD' and prev_align < 4):
@@ -263,7 +276,11 @@ class Generator:
     def offset_entries(self, cpp, s):
         entries = []
         for p in s['properties']:
-            if p['type'] == 'UBoolProperty':
+            if (s['name'], p['name']) in CPP_BASE_MEMBERS:
+                base = CPP_BASE_MEMBERS[(s['name'], p['name'])]
+                value = (f'static_cast<INT>(reinterpret_cast<BYTE*>(static_cast<{base}*>(reinterpret_cast<{cpp}*>(0x1000))) - '
+                         f'reinterpret_cast<BYTE*>(0x1000))')
+            elif p['type'] == 'UBoolProperty':
                 value = f'NativeBitfieldOffset<{cpp}>([]({cpp}& X) {{ X.{p["name"]} = 1; }})'
             else:
                 member = CPP_MEMBER_NAMES.get((cpp, p['name']), p['name'])
@@ -398,7 +415,8 @@ class Generator:
             row = self.natives[(s['package'].lower(), s['name'])]
             sup = self.class_cpp(s['super'])
             within = self.class_cpp(row['within'])
-            out.append(f'class {cpp} : public {sup}')
+            extra = f', public {CPP_EXTRA_BASES[cpp]}' if cpp in CPP_EXTRA_BASES else ''
+            out.append(f'class {cpp} : public {sup}{extra}')
             out.append('{')
             out.append(f'    DECLARE_CLASS({cpp}, {sup}, {row["class_flags"]}, {within})')
             out.append('public:')

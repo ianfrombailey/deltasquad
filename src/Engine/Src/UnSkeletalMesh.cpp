@@ -2047,19 +2047,71 @@ void FMeshAnimSeq::UpdateOldNotifies(UObject* Outer)
 
 // ---------------------------------------------------------------------------------------------- anim notifies
 
+// 0x0004452d. the loop start as a fraction of the playing animation's frames.
 void UAnimNotify_AnimLoopEnd::Notify(UMeshInstance* Instance, AActor* Owner)
 {
-    NOT_DECOMPILED(0x0004452d);
+    FLOAT Start = 0.f;
+    if (!Owner)
+        return;
+    if (Instance)
+    {
+        FPlayAnim Anim = Instance->GetActiveAnim(NAME_None);
+        if (Anim.Sequence != NAME_None)
+        {
+            if (const FMeshAnimSeq* Seq = Instance->Mesh->GetAnimNamed(Anim.Sequence, 1))
+                Start = LoopStart / (FLOAT)Seq->NumFrames;
+        }
+    }
+    Owner->eventAnimLoopEnd(Start);
 }
 
+// spawns the projectile at the owner moved by the offset, plus the bone's place and turn when there is a bone
 void UAnimNotify_CreateProjectile::Notify(UMeshInstance* Instance, AActor* Owner)
 {
-    NOT_DECOMPILED(0x0004938c);
+    if (!ProjectileClass)
+        return;
+    FVector Location = Owner->Location;
+    FRotator Rotation = Owner->Rotation;
+    USkeletalMeshInstance* SkelInstance = Cast<USkeletalMeshInstance>(Instance);
+    if (Bone == NAME_None || !SkelInstance)
+    {
+        Location = Location + OffsetLocation;
+        Rotation = Rotation + OffsetRotation;
+    }
+    else
+    {
+        FMatrix BoneCoords = SkelInstance->GetBoneCoords(SkelInstance->MatchRefBone(Bone), 1);
+        Location = Location + OffsetLocation + FVector(BoneCoords.M[3][0], BoneCoords.M[3][1], BoneCoords.M[3][2]);
+        Rotation = Rotation + (OffsetRotation + BoneCoords.Rotator());
+    }
+    AActor* Projectile = Owner->XLevel->SpawnActor(ProjectileClass, NAME_None, Location, Rotation, NULL, 0, 0, Owner, NULL);
+    if (Projectile)
+    {
+        Projectile->DrawScale3D = DrawScale3D;
+        Projectile->LifeSpan = LifeSpan;
+    }
 }
 
+// 0x00046bdf. the owner's effects with the tag go; emitters can be left to die out.
 void UAnimNotify_DestroyEffect::Notify(UMeshInstance* Instance, AActor* Owner)
 {
-    NOT_DECOMPILED(0x00046bdf);
+    if (DestroyTag == NAME_None)
+        return;
+    for (INT i = Owner->XLevel->Actors.Num() - 1; i >= 0; i--)
+    {
+        AActor* Actor = Owner->XLevel->Actors[i];
+        if (!Actor || Actor->Owner != Owner || Actor->Tag != DestroyTag)
+            continue;
+        if (bExpireParticles)
+        {
+            if (AEmitter* Emitter = Cast<AEmitter>(Actor))
+            {
+                Emitter->Kill();
+                continue;
+            }
+        }
+        Owner->XLevel->DestroyActor(Actor, 0);
+    }
 }
 
 // spawns EffectClass at the bone, or at the owner without one, and can attach it
@@ -2141,9 +2193,15 @@ void UAnimNotify_GoRagdoll::Notify(UMeshInstance* Instance, AActor* Owner)
     Pawn->eventGoRagDoll(ImpulseDamageType, HitLocation);
 }
 
+// 0x00044600. only a player's weapon holsters its attachment.
 void UAnimNotify_HolsterAttachment::Notify(UMeshInstance* Instance, AActor* Owner)
 {
-    NOT_DECOMPILED(0x00044600);
+    AWeapon* Weapon = Cast<AWeapon>(Owner);
+    if (!Weapon)
+        return;
+    APawn* Holder = Cast<APawn>(Weapon->Owner);
+    if (Holder && Cast<APlayerController>(Holder->Controller))
+        Weapon->eventHolsterAttachment();
 }
 
 // only a player's weapon loads its attachment
@@ -2157,24 +2215,87 @@ void UAnimNotify_LoadAttachment::Notify(UMeshInstance* Instance, AActor* Owner)
         Weapon->eventLoadAttachment();
 }
 
+// 0x0005059d. adds the subaction to the running scene from the current time on.
 void UAnimNotify_MatSubAction::Notify(UMeshInstance* Instance, AActor* Owner)
 {
-    NOT_DECOMPILED(0x0005059d);
+    if (!SubAction)
+        return;
+    for (INT i = 0; i < Owner->XLevel->Actors.Num(); i++)
+    {
+        AActor* Actor = Owner->XLevel->Actors[i];
+        if (!Actor || Actor->bDeleteMe)
+            continue;
+        ASceneManager* Scene = Cast<ASceneManager>(Actor);
+        if (!Scene || !Scene->bIsRunning)
+            continue;
+        Scene->SubActions.AddItem(SubAction);
+        SubAction->PctStarting = Scene->CurrentTime / Scene->TotalSceneTime;
+        SubAction->PctEnding = (SubAction->Duration + Scene->CurrentTime) / Scene->TotalSceneTime;
+        SubAction->PctDuration = SubAction->PctEnding - SubAction->PctStarting;
+        SubAction->Status = 1;
+        GLog->Logf(NAME_Log, TEXT("AnimNotify_MatSubAction %s: attached subaction %s to scene %s"), GetName(), SubAction->GetName(), Scene->GetName());
+        return;
+    }
+    GLog->Logf(NAME_Log, TEXT("AnimNotify_MatSubAction %s: unable to find current SceneManager"), GetName());
 }
 
+// 0x00046d0f
 void UAnimNotify_MeleeHit::Notify(UMeshInstance* Instance, AActor* Owner)
 {
-    NOT_DECOMPILED(0x00046d0f);
+    if (APawn* Pawn = Cast<APawn>(Owner))
+        Pawn->eventDoMeleeAttack(BoneName, Offset);
+    else if (AWeapon* Weapon = Cast<AWeapon>(Owner))
+        Weapon->eventDoMeleeAttack();
 }
 
+// 0x00049a9b. a weapon releases its own; a bot's pawn spawns its grenade at the bone and throws it at its enemy,
+// or along the release direction without one.
 void UAnimNotify_ReleaseGrenade::Notify(UMeshInstance* Instance, AActor* Owner)
 {
-    NOT_DECOMPILED(0x00049a9b);
+    if (!Owner)
+        return;
+    if (AWeapon* Weapon = Cast<AWeapon>(Owner))
+    {
+        Weapon->eventReleaseGrenade();
+        return;
+    }
+    APawn* Pawn = Cast<APawn>(Owner);
+    if (!Pawn)
+        return;
+    AAIController* Bot = Cast<AAIController>(Pawn->Controller);
+    if (!Bot || !Pawn->CurrentGrenade || !Pawn->Mesh || !Pawn->MeshInstance)
+        return;
+    FMatrix BoneCoords = static_cast<USkeletalMeshInstance*>(Pawn->MeshInstance)->GetBoneCoords(Bone, 0);
+    FVector Start(BoneCoords.M[3][0], BoneCoords.M[3][1], BoneCoords.M[3][2]);
+    UClass* GrenadeClass = Pawn->ReturnGrenadeClass ? Pawn->ReturnGrenadeClass : Pawn->CurrentGrenade->AmmoType->ProjectileClass;
+    AActor* Grenade = Pawn->XLevel->SpawnActor(GrenadeClass, NAME_None, Start, FRotator(0, 0, 0), NULL, 0, 0, NULL, Pawn);
+    if (!Grenade)
+        return;
+    if (!Bot->Enemy)
+    {
+        FVector Throw = ReleaseDirection.SafeNormal() * ReleaseSpeed;
+        Grenade->Velocity = FRotationTranslationMatrix(Pawn->Rotation, FVector(0.f, 0.f, 0.f)).TransformNormal(Throw);
+    }
+    else
+        Grenade->Velocity = Pawn->CalcTrajectoryVelocity(Start, Bot->Enemy->Location, 1200.f, UseFlatTrajectory);
 }
 
+// 0x000495d0. calls NotifyName on the owner, through its delegate property when the function is a delegate.
 void UAnimNotify_Script::Notify(UMeshInstance* Instance, AActor* Owner)
 {
-    NOT_DECOMPILED(0x000495d0);
+    if (NotifyName == NAME_None)
+        return;
+    UFunction* Function = Owner->FindFunction(NotifyName);
+    if (!Function)
+        return;
+    if (!(Function->FunctionFlags & FUNC_Delegate))
+    {
+        Owner->ProcessEvent(Function, nullptr);
+        return;
+    }
+    // faithful: no test that the property exists
+    UDelegateProperty* Delegate = FindField<UDelegateProperty>(Owner->GetClass(), *FString::Printf(TEXT("__%s__Delegate"), *NotifyName));
+    Owner->ProcessDelegate(NotifyName, reinterpret_cast<FScriptDelegate*>(reinterpret_cast<BYTE*>(Owner) + Delegate->Offset), nullptr);
 }
 
 void UAnimNotify_Scripted::Notify(UMeshInstance* Instance, AActor* Owner)
@@ -2186,27 +2307,49 @@ void UAnimNotify_Scripted::Notify(UMeshInstance* Instance, AActor* Owner)
 void UAnimNotify_Sound::Notify(UMeshInstance* Instance, AActor* Owner)
 {
     if (Sound && Owner && Owner->XLevel->Engine->Audio)
-        NOT_DECOMPILED(0x00072a93);
+        Owner->XLevel->Engine->Audio->CheckHearSound(Owner, Sound);
 }
 
+// 0x00046c8a. the pawn's sound for the cue, played where it stands.
 void UAnimNotify_SoundCue::Notify(UMeshInstance* Instance, AActor* Owner)
 {
-    NOT_DECOMPILED(0x00046c8a);
+    APawn* Pawn = Cast<APawn>(Owner);
+    if (!Pawn)
+        return;
+    USound* Sound = Pawn->GetSoundFromCue(Cue, MinInterval, 1);
+    if (Sound && Owner && Owner->XLevel->Engine->Audio)
+        Owner->XLevel->Engine->Audio->PlayUSound(Owner, Sound, Owner->Location, 0, -1.f, 0, 0.f);
 }
 
+// 0x00044499. a pawn's controller throws and the pawn goes to idle state 2; a weapon's holder's controller throws.
 void UAnimNotify_ThrowScav::Notify(UMeshInstance* Instance, AActor* Owner)
 {
-    NOT_DECOMPILED(0x00044499);
+    if (APawn* Pawn = Cast<APawn>(Owner))
+    {
+        Pawn->Controller->eventThrowScav();
+        Pawn->CurrentIdleState = 2;
+    }
+    else if (Cast<AWeapon>(Owner) && Owner->Owner)
+        ((APawn*)Owner->Owner)->Controller->eventThrowScav();
 }
 
+// 0x000444f1
 void UAnimNotify_ToggleFlashlight::Notify(UMeshInstance* Instance, AActor* Owner)
 {
-    NOT_DECOMPILED(0x000444f1);
+    APawn* Pawn = Cast<APawn>(Owner);
+    if (!Pawn || !Pawn->Flashlight)
+        return;
+    if (TurnLightOn)
+        Pawn->Flashlight->eventTurnOn();
+    else
+        Pawn->Flashlight->eventTurnOff();
 }
 
+// 0x00044660
 void UAnimNotify_TurretFire::Notify(UMeshInstance* Instance, AActor* Owner)
 {
-    NOT_DECOMPILED(0x00044660);
+    if (AWeapon* Weapon = Cast<AWeapon>(Owner))
+        Weapon->eventTurretFire();
 }
 
 void KPlaceRagdollBodies(USkeletalMeshInstance* Inst);

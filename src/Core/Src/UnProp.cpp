@@ -3,6 +3,7 @@
 #include <cstring>
 
 #include "Core.h"
+#include "UnMath.h"
 
 TCHAR GTrue[64]  = TEXT("True");
 TCHAR GFalse[64] = TEXT("False");
@@ -1475,7 +1476,82 @@ const TCHAR* UDelegateProperty::ImportText(const TCHAR* Buffer, BYTE* Data, INT 
 // everything below is waiting to be decompiled
 
 UBOOL UByteProperty::NetSerializeItem(FArchive& Ar, UPackageMap* Map, void* Data) const { NOT_DECOMPILED(0x000b4126); return 0; }
-UBOOL UStructProperty::NetSerializeItem(FArchive& Ar, UPackageMap* Map, void* Data) const { NOT_DECOMPILED(0x000b52dc); return 0; }
+// a vector as whole numbers in just enough bits, with the bit count first
+static void NetSerializeVector(FArchive& Ar, FVector& V)
+{
+    INT X = appRound(V.X), Y = appRound(V.Y), Z = appRound(V.Z);
+    INT Largest = Max(Max(Abs(X), Abs(Y)), Abs(Z));
+    DWORD Bits = appCeilLogTwo(1 + Largest);
+    Bits = Bits < 1 ? 1 : Bits >= 20 ? 20 : Bits;
+    Bits--;
+    Ar.SerializeInt(Bits, 20);
+    INT Bias = 1 << (Bits + 1);
+    DWORD MaxValue = 1 << (Bits + 2);
+    DWORD DX = X + Bias, DY = Y + Bias, DZ = Z + Bias;
+    Ar.SerializeInt(DX, MaxValue);
+    Ar.SerializeInt(DY, MaxValue);
+    Ar.SerializeInt(DZ, MaxValue);
+    if (Ar.IsLoading())
+        V = FVector((FLOAT)((INT)DX - Bias), (FLOAT)((INT)DY - Bias), (FLOAT)((INT)DZ - Bias));
+}
+
+// 0x000b52dc. vectors, rotators, planes and compressed positions are packed; other structs go field by field.
+UBOOL UStructProperty::NetSerializeItem(FArchive& Ar, UPackageMap* Map, void* Data) const
+{
+    const FName StructName = Struct->GetFName();
+    if (StructName == FName(NAME_Vector))
+    {
+        NetSerializeVector(Ar, *(FVector*)Data);
+    }
+    else if (StructName == FName(NAME_Rotator))
+    {
+        // each part as its high byte, sent only when not zero
+        FRotator& R = *(FRotator*)Data;
+        BYTE Parts[3] = { (BYTE)(R.Pitch >> 8), (BYTE)(R.Yaw >> 8), (BYTE)(R.Roll >> 8) };
+        for (INT i = 0; i < 3; i++)
+        {
+            BYTE bSent = Parts[i] != 0;
+            Ar.SerializeBits(&bSent, 1);
+            if (bSent)
+                Ar.Serialize(&Parts[i], 1);
+            else
+                Parts[i] = 0;
+        }
+        if (Ar.IsLoading())
+            R = FRotator(Parts[0] << 8, Parts[1] << 8, Parts[2] << 8);
+    }
+    else if (StructName == FName(NAME_Plane))
+    {
+        FPlane& P = *(FPlane*)Data;
+        SWORD X = (SWORD)appRound(P.X), Y = (SWORD)appRound(P.Y), Z = (SWORD)appRound(P.Z), W = (SWORD)appRound(P.W);
+        Ar.Serialize(&X, 2);
+        Ar.Serialize(&Y, 2);
+        Ar.Serialize(&Z, 2);
+        Ar.Serialize(&W, 2);
+        if (Ar.IsLoading())
+            P = FPlane(X, Y, Z, W);
+    }
+    else if (StructName == FName(NAME_CompressedPosition))
+    {
+        // the location, the pitch and yaw as bytes, then the velocity
+        FCompressedPosition& C = *(FCompressedPosition*)Data;
+        NetSerializeVector(Ar, C.Location);
+        BYTE Pitch = (BYTE)(C.Rotation.Pitch >> 8), Yaw = (BYTE)(C.Rotation.Yaw >> 8);
+        Ar.Serialize(&Pitch, 1);
+        Ar.Serialize(&Yaw, 1);
+        if (Ar.IsLoading())
+            C.Rotation = FRotator(Pitch << 8, Yaw << 8, 0);
+        NetSerializeVector(Ar, C.Velocity);
+    }
+    else
+    {
+        for (TFieldIterator<UProperty> It(Struct); It; ++It)
+            if (Map->ObjectToIndex(*It) != INDEX_NONE)
+                for (INT i = 0; i < It->ArrayDim; i++)
+                    It->NetSerializeItem(Ar, Map, (BYTE*)Data + It->Offset + i * It->GetElementSize());
+    }
+    return 1;
+}
 
 // 0x00099676
 UBOOL UProperty::ShouldSerializeValue(FArchive& Ar) const

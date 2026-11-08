@@ -182,6 +182,15 @@ namespace
             return static_cast<SQWORD>(Stats.f_bavail) * static_cast<SQWORD>(Stats.f_frsize);
         }
 
+        UBOOL Move(const TCHAR* Dest, const TCHAR* Src, UBOOL Replace, UBOOL EvenIfReadOnly, UBOOL Attributes) override
+        {
+            const std::string HostDest = ToHostPath(Dest);
+            struct stat Info;
+            if (!Replace && stat(HostDest.c_str(), &Info) == 0)
+                return 0;
+            return rename(ToHostPath(Src).c_str(), HostDest.c_str()) == 0;
+        }
+
         UBOOL MakeDirectory(const TCHAR* Path, UBOOL Tree) override
         {
             std::string HostPath = ToHostPath(Path);

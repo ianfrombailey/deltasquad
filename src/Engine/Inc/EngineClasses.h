@@ -1458,6 +1458,8 @@ public:
     DECLARE_FUNCTION(execConsoleCommand)
     DECLARE_FUNCTION(execWorldToScreen)
     DECLARE_FUNCTION(execScreenToWorld)
+
+#include "CppText/UInteraction.h"
 };
 
 class UAbstractUIXInteraction : public UInteraction
@@ -2871,6 +2873,8 @@ public:
     DECLARE_FUNCTION(execPauseLevelMusic)
     DECLARE_FUNCTION(execResumeLevelMusic)
     DECLARE_FUNCTION(execCleanupMenus)
+
+#include "CppText/UConsole.h"
 };
 
 class UConstantMaterial : public URenderedMaterial
@@ -3143,6 +3147,8 @@ public:
     BITFIELD DeleteParticleEmitters : 1;
 
     DECLARE_FUNCTION(execKill)
+
+#include "CppText/AEmitter.h"
 };
 
 class UEngine : public USubsystem
@@ -3275,6 +3281,8 @@ public:
     AProjector* Projector;
     AEmitter* BeamEmitter;
     UMaterial* ProjectorTexture;
+
+#include "CppText/AFlashlight.h"
 };
 
 class AFluidSurfaceInfo : public AInfo
@@ -4110,6 +4118,8 @@ public:
     BITFIELD bDecayHFLimit : 1;
     INT Environment;
     INT Updated;
+
+#include "CppText/UI3DL2Listener.h"
 };
 
 class UIMuseStateInfo : public UObject
@@ -4153,6 +4163,8 @@ public:
     BITFIELD bRequireRawJoystick : 1;
 
     DECLARE_FUNCTION(execTravel)
+
+#include "CppText/UInteractionMaster.h"
 };
 
 class AInternetInfo : public AInfo
@@ -5202,12 +5214,10 @@ public:
     UStaticMesh* CeilingMesh;
 };
 
-class UPlayer : public UObject
+class UPlayer : public UObject, public FOutputDevice, public FExec
 {
     DECLARE_CLASS(UPlayer, UObject, 0xd, UObject)
 public:
-    INT vfOut;  // C++ only
-    INT vfExec;  // C++ only
     APlayerController* Actor;
     UConsole* Console;
     BITFIELD bWindowsMouseAvailable : 1;
@@ -5612,6 +5622,8 @@ class AScout : public APawn
     DECLARE_CLASS(AScout, APawn, 0x4, UObject)
 public:
     FLOAT MaxLandingVelocity;
+
+#include "CppText/AScout.h"
 };
 
 class UScriptedTexture : public UBitmapMaterial
@@ -5771,6 +5783,8 @@ public:
     TArrayNoInit<FBanterLine> Lines;
     FLOAT Likelihood;
     BITFIELD Used : 1;
+
+#include "CppText/USoundBanter.h"
 };
 
 class USoundMultiple : public USound
@@ -6729,6 +6743,8 @@ class UAnimation : public UObject
 class UAudioSubsystem : public USubsystem
 {
     DECLARE_CLASS(UAudioSubsystem, USubsystem, 0x5, UObject)
+public:
+#include "CppText/UAudioSubsystem.h"
 };
 
 // 592 bytes on the xbox
@@ -6795,6 +6811,8 @@ class UDemoPlayPendingLevel : public UPendingLevel
 class UNetConnection : public UPlayer
 {
     DECLARE_CLASS(UNetConnection, UPlayer, 0xd, UObject)
+public:
+#include "CppText/UNetConnection.h"
 };
 
 // 16044 bytes on the xbox
@@ -7107,4 +7125,6 @@ class UVertexStreamVECTOR : public UVertexStreamBase
 class UViewport : public UPlayer
 {
     DECLARE_CLASS(UViewport, UPlayer, 0x9, UClient)
+public:
+#include "CppText/UViewport.h"
 };

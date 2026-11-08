@@ -37,3 +37,19 @@
         struct { FLOAT DeltaTime; } Parms{DeltaTime};
         ProcessEvent(FindFunctionChecked(NAME_ViewFlash), &Parms);
     }
+    // 0x000fde0f. CT's name. capped by the server; a slower connection scales the voice chat rate down.
+    void SetNetSpeed(INT NewSpeed);
+    // 0x0010b06c. CT's name. takes the player from its old controller; a client joins voice chat.
+    void SetPlayer(UPlayer* InPlayer);
+    // 0x001056fc
+    void eventInitInputSystem()
+    {
+        static FName NAME_InitInputSystem(TEXT("InitInputSystem"), FNAME_Intrinsic);
+        ProcessEvent(FindFunctionChecked(NAME_InitInputSystem), NULL);
+    }
+    // 0x000def8a
+    void eventPreClientTravel()
+    {
+        static FName NAME_PreClientTravel(TEXT("PreClientTravel"), FNAME_Intrinsic);
+        ProcessEvent(FindFunctionChecked(NAME_PreClientTravel), NULL);
+    }

@@ -934,6 +934,82 @@ void ACTSquadNative::CompleteObjective(INT Index)
     }
 }
 
+// 0x00203d9a
+void ACTSquadNative::DebugOutputSelf(FOutputDevice& Ar)
+{
+    UObject::DebugOutputSelf(Ar);
+    Ar.Logf(TEXT("Num Assignments: %d\n"), Assignments.Num());
+    Ar.Logf(TEXT("Num Objectives: %d\n"), Objectives.Num());
+    if (bInBattle)
+        Ar.Logf(TEXT("In Battle: %d   Time since battle begun: %.1f\n"), 1, (DOUBLE)(Level->TimeSeconds - WhenBattleBegun));
+    else
+        Ar.Logf(TEXT("In Battle: %d   Time since battle ended: %.1f\n"), 0, (DOUBLE)(Level->TimeSeconds - WhenBattleEnded));
+    Ar.Logf(TEXT("Enemies can see us: %d\n"), (INT)bEnemySeesSquad);
+    Ar.Logf(TEXT("We see enemies: %d\n"), (INT)bSquadSeesEnemy);
+    Ar.Logf(TEXT("Enemies present: %d\n"), (INT)bEnemiesPresent);
+    Ar.Logf(TEXT("Latest goto point: %s\n"), LatestGotoPoint ? LatestGotoPoint->GetName() : TEXT("None"));
+    if (CurrentObjective >= Objectives.Num())
+    {
+        Ar.Logf(TEXT("All Objectives Completed\n"));
+    }
+    else
+    {
+        Ar.Logf(TEXT("CurrentObjective: %d\n"), CurrentObjective);
+        const FSquadObjective& Objective = Objectives[CurrentObjective];
+        switch (Objective.ObjectiveType)
+        {
+        case 0:
+            Ar.Logf(TEXT("GotoNode: %s  Tag: %s\n"), Objective.Actor ? Objective.Actor->GetName() : TEXT("None!"), *Objective.Tag);
+            break;
+        case 1:
+            Ar.Logf(TEXT("WaitForEvent: %s\n"), *Objective.Tag);
+            break;
+        case 2:
+            Ar.Logf(TEXT("GotoUnlessEvent: Node: %s Event: %s\n"), Objective.Actor ? Objective.Actor->GetName() : TEXT("None!"), *Objective.Tag);
+            break;
+        }
+    }
+    if (NextWaitFor != CurrentObjective && NextWaitFor < Objectives.Num())
+        Ar.Logf(TEXT("NextWaitEvent: %d, %s\n"), NextWaitFor, *Objectives[NextWaitFor].Tag);
+    // faithful: the next goto's actor is not tested for null.
+    if (NextGoto != CurrentObjective && NextGoto < Objectives.Num())
+        Ar.Logf(TEXT("NextGoto: %d, %s\n"), NextGoto, Objectives[NextGoto].Actor->GetName());
+    if (NextRequiredGoto != CurrentObjective && NextRequiredGoto < Objectives.Num() && Objectives[NextRequiredGoto].Actor)
+        Ar.Logf(TEXT("NextRequiredGoto: %d, %s\n"), NextRequiredGoto, Objectives[NextRequiredGoto].Actor->GetName());
+}
+
+// 0x0020408b
+void ACTSquadNative::PostBeginPlay()
+{
+    ASquad::PostBeginPlay();
+    LastCommandedStance = DefaultStanceClass();
+    FindObjectivePoints();
+    SetupNextTrigger();
+    SetupNextGoto();
+    // the xbox also sets a flag bit in VoiceLines' max and reserves room for 10 lines; the port's TArray has neither.
+}
+
+// 0x00203c2a
+void ACTSquadNative::FindObjectivePoints()
+{
+    for (INT i = 0; i < Objectives.Num(); i++)
+    {
+        FSquadObjective& Objective = Objectives[i];
+        if (Objective.ObjectiveType != 0 || Objective.Actor)
+            continue;
+        ANavigationPoint* Found = nullptr;
+        for (INT j = 0; j < XLevel->Actors.Num() && !Found; j++)
+        {
+            AActor* Actor = XLevel->Actors[j];
+            if (Actor && Actor->IsA(ANavigationPoint::StaticClass()) && Actor->Tag == Objective.Tag)
+                Found = static_cast<ANavigationPoint*>(Actor);
+        }
+        if (!Found)
+            GLog->Logf(TEXT("LD ERROR! Squad Goto objective with invalid objective tag: %s. Please fix objectives list in %s\n"), *Objective.Tag, GetName());
+        Objective.Actor = Found;
+    }
+}
+
 void ACTSquadNative::SetupNextGoto()
 {
     const INT Count = Objectives.Num();
@@ -1029,6 +1105,20 @@ void ACTSquadNative::RemoveAssignment(INT Index, UBOOL bRemoveGoal)
 void ACTSquadNative::RemoveAssignmentsByOwner(UObject* Owner, APawn* Member)
 {
     for (INT i; (i = FindAssignmentIndexByOwner(Owner, Member, 0)) >= 0;)
+        RemoveAssignment(i, 1);
+}
+
+INT ACTSquadNative::FindAssignmentIndexByMember(const APawn* Member, INT Start) const
+{
+    for (INT i = Start; i < Assignments.Num(); i++)
+        if (Assignments[i].Member == Member)
+            return i;
+    return -1;
+}
+
+void ACTSquadNative::RemoveAssignmentsByMember(APawn* Member)
+{
+    for (INT i; (i = FindAssignmentIndexByMember(Member, 0)) >= 0;)
         RemoveAssignment(i, 1);
 }
 
@@ -1267,6 +1357,42 @@ void AActivateTrap::execDecrementRadiusTrapReferences(FFrame& Stack, RESULT_DECL
 {
     P_FINISH;
     DecrementRadiusTrapReferences();
+}
+
+INT AActivateTrap::AddMyMarker(AActor* Scout)
+{
+    const INT Result = Super::AddMyMarker(Scout);
+    for (INT i = 0; i < NavPts.Num(); i++)
+    {
+        if (NavPts[i])
+            NavPts[i]->bBlocked = 1;
+    }
+    return Result;
+}
+
+void AActivateTrap::PostNavListBuild()
+{
+    bSetTrapReferences = 0;
+    IncrementRadiusTrapReferences();
+}
+
+INT AKnockoverProp::AddMyMarker(AActor* Scout)
+{
+    const INT Result = Super::AddMyMarker(Scout);
+    if (NavPts.Num())
+    {
+        ACoverPoint* Cover = Cast<ACoverPoint>(NavPts[0]);
+        if (Cover)
+        {
+            Cover->CoverProvider = this;
+            Cover->bOverrideHeight = 1;
+            Cover->bOverrideCorner = 1;
+            Cover->CanCornerLeft = 0;
+            Cover->CanCornerRight = 0;
+            Cover->CoverHeight = 128.f;
+        }
+    }
+    return Result;
 }
 
 // ---------------------------------------------------------------------------------------------- squad orders

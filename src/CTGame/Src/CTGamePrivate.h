@@ -3,6 +3,7 @@
 #pragma once
 
 #include "CTGameClasses.h"
+#include "UnEngineGlobals.h"
 #include "UnPath.h"
 
 namespace CTGame
@@ -22,14 +23,8 @@ namespace CTGame
     // ASquad 0x002081ad (name invented).
     inline void SetCombatRole(ASquad* Squad, const APawn* Member, BYTE Role)
     {
-        for (INT i = 0; i < Squad->SquadMembers.Num(); i++)
-        {
-            if (Squad->SquadMembers[i].Pawn == Member)
-            {
-                Squad->SquadMembers[i].CombatRole = Role;
-                return;
-            }
-        }
+        // faithful: no test for a pawn outside the squad (index -1)
+        Squad->SquadMembers[Squad->GetMemberIndex(Member)].CombatRole = Role;
     }
 
     // ASquad 0x000f879f (name invented): no member within 768 units of Point.
@@ -235,10 +230,7 @@ namespace CTGame
     // whether a sound still plays on the actor, 0x00072be0 (audio).
     inline UBOOL IsSoundPlaying(AActor* Actor, USound* Sound)
     {
-        (void)Actor;
-        (void)Sound;
-        NOT_DECOMPILED(0x00072be0);
-        return 0;
+        return GAudioSubsystem->IsSoundActive(Actor, Sound);
     }
 
     // AActor::Trigger event 0x00147a9d.
@@ -247,6 +239,34 @@ namespace CTGame
         static FName NAME_Trigger(TEXT("Trigger"), FNAME_Intrinsic);
         struct { AActor* Other; APawn* EventInstigator; } Parms{Other, EventInstigator};
         Actor->ProcessEvent(Actor->FindFunctionChecked(NAME_Trigger), &Parms);
+    }
+
+    // AActor::UnTrigger event, a CTMarkers copy at 0x00229315.
+    inline void UnTrigger(AActor* Actor, AActor* Other, APawn* EventInstigator)
+    {
+        static FName NAME_UnTrigger(TEXT("UnTrigger"), FNAME_Intrinsic);
+        struct { AActor* Other; APawn* EventInstigator; } Parms{Other, EventInstigator};
+        Actor->ProcessEvent(Actor->FindFunctionChecked(NAME_UnTrigger), &Parms);
+    }
+
+    // APawn::SetShields event, a CTGame copy at 0x002229ce.
+    inline void SetShields(APawn* P, FLOAT NewShields)
+    {
+        static FName NAME_SetShields(TEXT("SetShields"), FNAME_Intrinsic);
+        struct { FLOAT NewShields; } Parms{NewShields};
+        P->ProcessEvent(P->FindFunctionChecked(NAME_SetShields), &Parms);
+    }
+
+    // AFlashlight::TurnOn 0x000423b1 and TurnOff 0x00042409 script events.
+    inline void FlashlightTurnOn(AActor* Flashlight)
+    {
+        static FName NAME_TurnOn(TEXT("TurnOn"), FNAME_Intrinsic);
+        Flashlight->ProcessEvent(Flashlight->FindFunctionChecked(NAME_TurnOn), nullptr);
+    }
+    inline void FlashlightTurnOff(AActor* Flashlight)
+    {
+        static FName NAME_TurnOff(TEXT("TurnOff"), FNAME_Intrinsic);
+        Flashlight->ProcessEvent(Flashlight->FindFunctionChecked(NAME_TurnOff), nullptr);
     }
 
     // AActor::UsedBy event, a CTGame copy at 0x00215f41.

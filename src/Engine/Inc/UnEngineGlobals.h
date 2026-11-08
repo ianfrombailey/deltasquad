@@ -187,6 +187,8 @@ extern FMemCache           GCache;
 extern UEngine*            GEngine;
 // 0x0046211c
 extern UCubemapManager*    GCubemapManager;
+// 0x00462110. name invented. the level time at the last level tick.
+extern FLOAT               GUnknown462110;
 // 0x00461950. name invented. set by the xbox audio subsystem; null on the server.
 extern UAudioSubsystem*    GAudioSubsystem;
 // 0x004ab448, 0x004ab44c, 0x004ab450. names invented. the iMUSE music glue's state: whether the music was

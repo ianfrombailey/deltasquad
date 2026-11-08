@@ -22,6 +22,10 @@
     virtual void CancelPending();
     // 0x0011e2f0. redraws the loading screen.
     virtual void UpdateProgress();
+    // 0x0011f55e. the travel happens on the viewport's next tick.
+    void SetClientTravel(UPlayer* Viewport, const TCHAR* NextURL, UBOOL bItems, BYTE TravelType) override;
+    // 0x0011e2c7. the first viewport's name for the key.
+    FString GetLocalizedKeyName(BYTE Key);
     // 0x001032a3
     INT eventGetLevelProgressIdx(const FString& Level)
     {

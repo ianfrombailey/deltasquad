@@ -5414,8 +5414,8 @@ namespace
     // Player: 96 bytes on the xbox
     const FNativePropertyOffset UPlayerOffsets[] =
     {
-        { TEXT("vfOut"), static_cast<INT>(offsetof(UPlayer, vfOut)) },
-        { TEXT("vfExec"), static_cast<INT>(offsetof(UPlayer, vfExec)) },
+        { TEXT("vfOut"), static_cast<INT>(reinterpret_cast<BYTE*>(static_cast<FOutputDevice*>(reinterpret_cast<UPlayer*>(0x1000))) - reinterpret_cast<BYTE*>(0x1000)) },
+        { TEXT("vfExec"), static_cast<INT>(reinterpret_cast<BYTE*>(static_cast<FExec*>(reinterpret_cast<UPlayer*>(0x1000))) - reinterpret_cast<BYTE*>(0x1000)) },
         { TEXT("Actor"), static_cast<INT>(offsetof(UPlayer, Actor)) },
         { TEXT("Console"), static_cast<INT>(offsetof(UPlayer, Console)) },
         { TEXT("bWindowsMouseAvailable"), NativeBitfieldOffset<UPlayer>([](UPlayer& X) { X.bWindowsMouseAvailable = 1; }) },
