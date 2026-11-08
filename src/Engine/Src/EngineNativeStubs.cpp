@@ -3,36 +3,6 @@
 
 #include "EngineClasses.h"
 
-// 0x000ca76c
-void UInteraction::execWorldToScreen(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000ca76c);
-}
-
-// 0x000ca943
-void UInteraction::execScreenToWorld(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000ca943);
-}
-
-// 0x000dcada
-void UCanvas::execDrawActor(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000dcada);
-}
-
-// 0x000db457
-void UCanvas::execDrawPortal(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000db457);
-}
-
-// 0x000a2839
-void AFluidSurfaceInfo::execPling(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000a2839);
-}
-
 // not in the xbox native table
 void UGameEngine::execGetLocalizedKeyName(FFrame& Stack, RESULT_DECL)
 {
@@ -55,22 +25,4 @@ void UHelmet::execPotentialSubtitledSoundPlayed(FFrame& Stack, RESULT_DECL)
 void UHelmet::execShowSquadCommandPrompt(FFrame& Stack, RESULT_DECL)
 {
     NOT_DECOMPILED(0x000cb9c5);
-}
-
-// 0x000c8419
-void UMovieTexture::execInitializeMovie(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000c8419);
-}
-
-// 0x000c974b
-void UScriptedTexture::execDrawPortal(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x000c974b);
-}
-
-// 0x0002c264
-void AShadowProjector::execUpdateShadow(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x0002c264);
 }

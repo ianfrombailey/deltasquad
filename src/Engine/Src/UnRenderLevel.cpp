@@ -4745,8 +4745,10 @@ namespace
         if (ViewportHasDynamicLights(Viewport) && !(Section.PolyFlags & 0x400000)
             && Section.iLightMapTexture != INDEX_NONE && Section.iLightMapTexture < Model->LightMapTextures.Num())
         {
-            // FLightMapTexture and FStaticLightMapTexture have no texture interface yet, so bsp draws without
-            // light maps. the xbox passes the texture, or its static copy when the device (+0x50) has one current.
+            FLightMapTexture& Texture = Model->LightMapTextures[Section.iLightMapTexture];
+            LightMap = &Texture;
+            if (Viewport->RenDev->Unknown50 && Texture.StaticTexture.Revision == Texture.Revision)
+                LightMap = &Texture.StaticTexture;
         }
 
         FVertexStream* Stream = &Section.VertexStream;
@@ -7216,4 +7218,915 @@ UHardwareShader* UVisionModeSniper::GetActorShader(UViewport* Viewport, AActor* 
     Shader->PSConstants[1].Value = FPlane(Color.X, Color.Y, Color.Z, 1.f);
     TargetTime += GUnknown462114;
     return Shader;
+}
+
+// 0x001421bf
+void FActorSceneNode::Render(FRenderInterface* RI)
+{
+    FMemMark Mark(GMem);
+    RI->PushState(0x8000000e);
+    APlayerController* Player = Viewport->Actor;
+    RI->SetTransform(TT_WorldToCamera, Player->UseFixedVisibility ? Player->RenderWorldToCamera : WorldToCamera);
+    RI->SetTransform(TT_CameraToScreen, CameraToScreen);
+
+    FActorRenderData* Data = GetRenderData(RenderActor);
+    RI->SetCullMode(static_cast<ECullMode>(Determinant * Data->Determinant < 0.f ? 1 : 0));
+
+    TMemLink<FDynamicLight*>* Lighting = nullptr;
+    TMemLink<FProjectorRenderInfo*>* ActorProjectors = nullptr;
+    if (!RI->IsShadowInterface())
+    {
+        if (ViewportHasDynamicLights(Viewport))
+        {
+            FDynamicLight* Lights[128];
+            INT NumLights = 0;
+            const UBOOL bEnvFilter = static_cast<UClient*>(Viewport->GetOuter())->LightEnvFlag;
+            for (INT i = 0; i < RenderActor->Leaves.Num(); i++)
+            {
+                const INT iList = Model->UnknownA4[RenderActor->Leaves[i]].Unknown4;
+                if (iList == INDEX_NONE || NumLights >= 256)
+                    continue;
+                for (UObject** Entry = &Model->UnknownAC[iList]; *Entry; Entry++)
+                {
+                    AActor* LightActor = static_cast<AActor*>(*Entry);
+                    FDynamicLight* Light = GetLightData(LightActor);
+                    if (bEnvFilter && !(RenderActor->Mesh ? LightActor->bLightDynamicEnv : LightActor->bLightStaticEnv))
+                        continue;
+                    if (RenderActor->DrawType == 8 && RenderActor->bStatic && !RenderActor->bLightChanged && !Light->Dynamic && !Light->Changed)
+                        continue;
+                    if (Light->Actor->bSpecialLit != RenderActor->bSpecialLit)
+                        continue;
+                    if (LightActor->LightEffect != 0x13)
+                    {
+                        const FLOAT Reach = Light->Radius + Data->BoundingSphere.W;
+                        if ((Light->Position - Data->BoundingSphere).SizeSquared() > Reach * Reach)
+                            continue;
+                    }
+                    INT Found = 0;
+                    while (Found < NumLights && Lights[Found] != Light)
+                        Found++;
+                    if (Found < NumLights)
+                        continue;
+                    Lights[NumLights++] = Light;
+                    if (NumLights >= 128)
+                        break;
+                }
+            }
+            if (ExtraLights)
+            {
+                for (INT i = 0; i < ExtraLights->Num() && NumLights < 128; i++)
+                    if (AActor* LightActor = (*ExtraLights)[i])
+                        Lights[NumLights++] = GetLightData(LightActor);
+            }
+            Lighting = BuildActorLighting(this, Data, Data->BoundingSphere, Lights, NumLights);
+        }
+
+        if (RenderActor->bAcceptsProjectors)
+        {
+            for (INT i = 0; i < Level->Unknown1108.Num(); i++)
+            {
+                FProjectorRenderInfo* Info = static_cast<FProjectorRenderInfo*>(Level->Unknown1108[i]);
+                UClient* Client = UTexture::__Client;
+                const UBOOL bClientRefuses = !Client->Decals || !Client->Projectors || !Client->Engine->GRenDev->Unknown4C;
+                const DOUBLE LevelTime = GUnknown462110;
+                if ((Info->Expires != 0.0 && bClientRefuses)
+                    || (Info->Expires != 0.0 && (static_cast<FLOAT>(Info->Expires) <= GUnknown462110
+                        || (Info->Unknown8 != 0.0 && GUnknown462110 - static_cast<FLOAT>(Info->Unknown8) > 1.f))))
+                {
+                    if (--Info->ReferenceCount == 0)
+                        delete Info;
+                    Level->Unknown1108[i] = Level->Unknown1108.Last();
+                    Level->Unknown1108.Remove(Level->Unknown1108.Num() - 1);
+                    i--;
+                    continue;
+                }
+                Info->Unknown8 = LevelTime;
+                AProjector* Projector = Info->Projector;
+                if (!Projector || !FilterProjector(Projector) || !(Projector->bProjectActor || !RenderActor->Mesh)
+                    || !(Projector->bProjectStaticMesh || !RenderActor->StaticMesh) || Projector->IsActorExcluded(RenderActor))
+                    continue;
+
+                const FVector Center = Data->BoundingBox.GetCenter();
+                const FVector Extent = (Data->BoundingBox.Max - Data->BoundingBox.Min) * 0.5f;
+                UBOOL bOutside = 0;
+                for (INT Plane = 0; Plane < 6 && !bOutside; Plane++)
+                {
+                    const FPlane& P = Info->FrustumPlanes[Plane];
+                    const FLOAT Push = Abs(P.Z * Extent.Z) + Abs(P.Y * Extent.Y) + Abs(P.X * Extent.X);
+                    bOutside = PlaneDot(P, Center) < 0.f - Push;
+                }
+                if (!bOutside)
+                {
+                    auto* Link = reinterpret_cast<TMemLink<FProjectorRenderInfo*>*>(GMem.PushBytes(sizeof(TMemLink<FProjectorRenderInfo*>), 16));
+                    Link->Value = Info;
+                    Link->Next = ActorProjectors;
+                    ActorProjectors = Link;
+                }
+            }
+        }
+    }
+
+    RenderActorToScene(Data, this, Lighting, ActorProjectors, RI);
+    RI->PopState(0);
+    Mark.Pop();
+}
+
+// ---------------------------------------------------------------------------------------------- attaching projectors
+
+namespace
+{
+    UBOOL ProjectorInfoExpired(const FProjectorRenderInfo* Info, FLOAT Time)
+    {
+        UClient* Client = UTexture::__Client;
+        const UBOOL bClientRefuses = !Client->Decals || !Client->Projectors || !Client->Engine->GRenDev->Unknown4C;
+        return Info->Expires != 0.0 && (bClientRefuses || static_cast<FLOAT>(Info->Expires) <= Time
+            || (Info->Unknown8 != 0.0 && Time - static_cast<FLOAT>(Info->Unknown8) > 1.f));
+    }
+
+    // drops the records whose projection has ended and marks the rest as still in use
+    void PurgeProjectorRecords(TArray<FStaticMeshProjectorRenderInfo*>& Records, FLOAT Time)
+    {
+        for (INT i = 0; i < Records.Num(); i++)
+        {
+            FProjectorRenderInfo* Info = Records[i]->RenderInfo;
+            if (ProjectorInfoExpired(Info, Time))
+            {
+                if (--Info->ReferenceCount == 0)
+                    delete Info;
+                delete Records[i];
+                Records.Remove(i--);
+            }
+            else
+            {
+                Info->Unknown8 = Time;
+            }
+        }
+    }
+
+    // picks the base material a projection is modulated by
+    void PickProjectorBaseMaterial(FStaticMeshProjectorRenderInfo* Record, UMaterial* Material)
+    {
+        UTexture* Texture = Cast<UTexture>(Material);
+        UShader* Shader = Cast<UShader>(Material);
+        UFinalBlend* Blend = Cast<UFinalBlend>(Material);
+        if (Texture && (Texture->bMasked || Texture->bAlphaTexture))
+        {
+            Record->BaseMaterial = Material;
+        }
+        else if (Shader)
+        {
+            if (Shader->Opacity)
+                Record->BaseMaterial = Material;
+            Record->bTwoSided = Shader->TwoSided;
+        }
+        else if (Blend && Blend->FrameBufferBlending == 2)
+        {
+            Record->BaseMaterial = Material;
+            Record->bTwoSided = Blend->TwoSided;
+        }
+    }
+
+    FStaticMeshProjectorRenderInfo* NewProjectorRecord()
+    {
+        FStaticMeshProjectorRenderInfo* Record = new FStaticMeshProjectorRenderInfo;
+        Record->RenderInfo = nullptr;
+        Record->BaseMaterial = nullptr;
+        Record->bTwoSided = 0;
+        return Record;
+    }
+
+    // 0x000eb08f
+    void AttachProjectorToActor(AActor* Actor, AProjector* Projector)
+    {
+        const FLOAT Time = Actor->Level->TimeSeconds;
+        for (INT i = 0; i < Actor->Projectors.Num(); i++)
+        {
+            FProjectorRenderInfo* Info = Actor->Projectors[i];
+            if (ProjectorInfoExpired(Info, Time))
+            {
+                if (--Info->ReferenceCount == 0)
+                    delete Info;
+                Actor->Projectors.Remove(i--);
+            }
+            else
+            {
+                Info->Unknown8 = Time;
+            }
+        }
+        Projector->RenderInfo->ReferenceCount++;
+        Actor->Projectors.AddUniqueItem(Projector->RenderInfo);
+    }
+
+    // clips and collects a static mesh's triangles for a projector. 0x28 bytes on the xbox.
+    struct FStaticMeshProjectorBuilder
+    {
+        struct FVertex
+        {
+            FVector Position;
+            FVector UVW;
+            FLOAT   Attenuation;
+            BYTE    OutCode;
+        };
+
+        // a vertex made by clipping. the xbox also records its two parents and the plane.
+        typedef FVertex FClipped;
+
+        TArray<FVertex>  Source;
+        TArray<FClipped> Clipped;
+        // what each output vertex comes from: -1 - source index, or a clipped index
+        TArray<INT>      Refs;
+        FProjectorRenderInfo* Info;
+        FLOAT            Near;
+        FLOAT            Far;
+
+        // 0x00076ab3
+        const FVertex& Get(INT Ref) const { return Ref < 0 ? Source[-1 - Ref] : Clipped[Ref]; }
+
+        // 0x000764ca
+        void SetOutCode(FVertex& V) const
+        {
+            V.OutCode = 0;
+            if (V.UVW.X < -0.001f)
+                V.OutCode |= 1;
+            if (V.UVW.Z + 0.001f < V.UVW.X)
+                V.OutCode |= 2;
+            if (V.UVW.Y < -0.001f)
+                V.OutCode |= 4;
+            if (V.UVW.Z + 0.001f < V.UVW.Y)
+                V.OutCode |= 8;
+            if (V.UVW.Z < Near - 0.001f)
+                V.OutCode |= 16;
+            if (Far + 0.001f < V.UVW.Z)
+                V.OutCode |= 32;
+        }
+
+        // 0x0007a0f0. the point between two vertices on a clip plane, as a new clipped vertex.
+        INT Clip(INT RefA, INT RefB, BYTE Bit)
+        {
+            FPlane Plane(0.f, 0.f, 0.f, 0.f);
+            switch (Bit)
+            {
+            case 1: Plane = FPlane(-1.f, 0.f, 0.f, 0.f); break;
+            case 2: Plane = FPlane(1.f, 0.f, -1.f, 0.f); break;
+            case 4: Plane = FPlane(0.f, -1.f, 0.f, 0.f); break;
+            case 8: Plane = FPlane(0.f, 1.f, -1.f, 0.f); break;
+            case 16: Plane = FPlane(0.f, 0.f, -1.f, -Near); break;
+            case 32: Plane = FPlane(0.f, 0.f, 1.f, Far); break;
+            }
+            const FVertex A = Get(RefA);
+            const FVertex B = Get(RefB);
+            const FLOAT DistA = PlaneDot(Plane, A.UVW);
+            const FLOAT T = -1.f / (PlaneDot(Plane, B.UVW) - DistA) * DistA;
+
+            const INT Result = Clipped.Add();
+            FVertex& V = Clipped[Result];
+            V.Position = (B.Position - A.Position) * T + A.Position;
+            V.UVW = (B.UVW - A.UVW) * T + A.UVW;
+            V.Attenuation = (B.Attenuation - A.Attenuation) * T + A.Attenuation;
+            SetOutCode(V);
+            return Result;
+        }
+
+        // 0x0007aa7b. clips a triangle to the frustum and adds the fan that is left.
+        void AddClippedTriangle(TArray<_WORD>& Indices, INT A, INT B, INT C)
+        {
+            if (Get(A).OutCode & Get(B).OutCode & Get(C).OutCode)
+                return;
+
+            INT Polys[2][16] = { { A, B, C } };
+            INT Counts[2] = { 3, 0 };
+            INT Current = 0;
+            for (INT PlaneIndex = 0; PlaneIndex < 6; PlaneIndex++)
+            {
+                const BYTE Bit = static_cast<BYTE>(1 << PlaneIndex);
+                const INT Next = 1 - Current;
+                Counts[Next] = 0;
+                INT Previous = Polys[Current][Counts[Current] - 1];
+                for (INT i = 0; i < Counts[Current]; i++)
+                {
+                    const INT Vertex = Polys[Current][i];
+                    const UBOOL bVertexOut = (Get(Vertex).OutCode & Bit) != 0;
+                    const UBOOL bPreviousOut = (Get(Previous).OutCode & Bit) != 0;
+                    if (!bVertexOut)
+                    {
+                        if (bPreviousOut)
+                            Polys[Next][Counts[Next]++] = Clip(Previous, Vertex, Bit);
+                        Polys[Next][Counts[Next]++] = Vertex;
+                    }
+                    else if (!bPreviousOut)
+                    {
+                        Polys[Next][Counts[Next]++] = Clip(Previous, Vertex, Bit);
+                    }
+                    Previous = Vertex;
+                }
+                Current = Next;
+                if (!Counts[Current])
+                    return;
+            }
+
+            const _WORD First = static_cast<_WORD>(Refs.AddUniqueItem(Polys[Current][0]));
+            _WORD Last = static_cast<_WORD>(Refs.AddUniqueItem(Polys[Current][1]));
+            for (INT i = 2; i < Counts[Current]; i++)
+            {
+                Indices.AddItem(First);
+                Indices.AddItem(Last);
+                Last = static_cast<_WORD>(Refs.AddUniqueItem(Polys[Current][i]));
+                Indices.AddItem(Last);
+            }
+        }
+
+        // 0x0007ad2d
+        void Build(AActor* Actor, FProjectorRenderInfo* InInfo)
+        {
+            Info = InInfo;
+            AProjector* Projector = Info->Projector;
+            FActorRenderData* Data = GetRenderData(Actor);
+            UStaticMesh* Mesh = Actor->StaticMesh;
+            const FVector Direction = Projector->Rotation.Vector();
+            const FLOAT InvTrace = 1.f / Projector->MaxTraceDistance;
+            const UMaterial* ProjTexture = static_cast<UMaterial*>(Info->Material);
+
+            // tan of half the fov
+            const FLOAT Tangent = tanf(Projector->FOV * 0.008726646f);
+            Near = const_cast<UMaterial*>(ProjTexture)->MaterialUSize() * Projector->DrawScale * 0.5f / Tangent;
+            Far = Projector->MaxTraceDistance + Near;
+
+            const INT NumVertices = Mesh->VertexStream.Vertices.Num();
+            Source.AddZeroed(NumVertices);
+            for (INT i = 0; i < NumVertices; i++)
+            {
+                FVertex& V = Source[i];
+                V.Position = Data->LocalToWorld.TransformFVector(Mesh->VertexStream.Vertices[i].Position);
+                V.UVW = Info->Matrix.TransformFVector(V.Position);
+                SetOutCode(V);
+                V.Attenuation = 1.f;
+                if (Info->Flags & 4)
+                {
+                    const FLOAT Along = (V.Position - Projector->Location) | Direction;
+                    V.Attenuation = Clamp(1.f - Along * Along * InvTrace * InvTrace, 0.f, 1.f);
+                }
+            }
+
+            for (INT iSection = 0; iSection < Mesh->Sections.Num(); iSection++)
+            {
+                const FStaticMeshSection& Section = Mesh->Sections[iSection];
+                FStaticMeshProjectorRenderInfo* Record = NewProjectorRecord();
+                for (INT Tri = 0; Tri < Section.NumPrimitives; Tri++)
+                {
+                    const _WORD* Index = &Mesh->IndexBuffer.Indices[Section.FirstIndex + Tri * 3];
+                    INT A = Index[0];
+                    const INT B = Index[1];
+                    INT C = Index[2];
+                    const FVertex& VA = Source[A];
+                    const FVertex& VB = Source[B];
+                    const FVertex& VC = Source[C];
+                    if ((VA.OutCode & VB.OutCode & VC.OutCode) || VA.Attenuation + VB.Attenuation + VC.Attenuation == 0.f)
+                        continue;
+                    if (Data->Determinant < 0.f)
+                    {
+                        const INT Swap = A;
+                        A = C;
+                        C = Swap;
+                    }
+                    if (!Projector->bClipStaticMesh || !(VA.OutCode | VB.OutCode | VC.OutCode))
+                    {
+                        Record->Indices.AddItem(static_cast<_WORD>(Refs.AddUniqueItem(-1 - A)));
+                        Record->Indices.AddItem(static_cast<_WORD>(Refs.AddUniqueItem(-1 - B)));
+                        Record->Indices.AddItem(static_cast<_WORD>(Refs.AddUniqueItem(-1 - C)));
+                    }
+                    else
+                    {
+                        AddClippedTriangle(Record->Indices, -1 - A, -1 - B, -1 - C);
+                    }
+                }
+
+                if (!Record->Indices.Num())
+                {
+                    delete Record;
+                    continue;
+                }
+
+                Record->Vertices.AddZeroed(Refs.Num());
+                for (INT i = 0; i < Refs.Num(); i++)
+                {
+                    const FVertex& V = Get(Refs[i]);
+                    Record->Vertices[i].Position = V.Position;
+                    Record->Vertices[i].Attenuation = V.Attenuation;
+                }
+
+                UMaterial* Material = Actor->GetSkin(iSection);
+                if (!Material)
+                    Material = Mesh->Materials[iSection].Material;
+                if (!Material)
+                    Material = static_cast<UMaterial*>(UMaterial::StaticClass()->GetDefaultObject())->DefaultMaterial;
+                if (Info->MaterialBlending == 0)
+                    PickProjectorBaseMaterial(Record, Material);
+                else
+                    Record->BaseMaterial = Material;
+
+                if (Record->BaseMaterial)
+                {
+                    Record->BaseUVs.AddZeroed(Refs.Num());
+                    for (INT i = 0; i < Refs.Num(); i++)
+                    {
+                        // vertices made by clipping keep a zero uv
+                        if (Mesh->UVStreams.Num() && Refs[i] < 0)
+                        {
+                            const FStaticMeshUV& UV = Mesh->UVStreams[0].UVs[-1 - Refs[i]];
+                            Record->BaseUVs[i].U = UV.U;
+                            Record->BaseUVs[i].V = UV.V;
+                        }
+                    }
+                }
+
+                Info->ReferenceCount++;
+                Record->RenderInfo = Info;
+                Actor->StaticMeshProjectors.AddUniqueItem(Record);
+                Refs.Empty();
+            }
+        }
+    };
+}
+
+// 0x001819b7. nodes the box touches and whose normal faces against Normal.
+void UModel::ConvexVolumeNodes(INT iNode, const FVector& Center, const FVector& Extent, const FVector& Normal, TArray<INT>& Result)
+{
+    while (iNode != INDEX_NONE)
+    {
+        const FBspNode& Node = Nodes[iNode];
+        const FLOAT Push = Abs(Extent.Z * Node.Plane.Z) + Abs(Node.Plane.Y * Extent.Y) + Abs(Node.Plane.X * Extent.X);
+        const FLOAT Dist = PlaneDot(Node.Plane, Center);
+        if (Dist > Push)
+        {
+            iNode = Node.iChild[1];
+            continue;
+        }
+        if (0.f - Push <= Dist)
+        {
+            for (INT iCoplanar = iNode; iCoplanar != INDEX_NONE; iCoplanar = Nodes[iCoplanar].iPlane)
+            {
+                const FBspNode& Coplanar = Nodes[iCoplanar];
+                if (Normal.Z * Coplanar.Plane.Z + Normal.Y * Coplanar.Plane.Y + Normal.X * Coplanar.Plane.X < -0.0001f)
+                    Result.AddItem(iCoplanar);
+            }
+            ConvexVolumeNodes(Node.iChild[1], Center, Extent, Normal, Result);
+        }
+        iNode = Node.iChild[0];
+    }
+}
+
+// 0x00181b3c. the nodes inside a convex volume that face against Normal.
+INT UModel::ConvexVolumeMultiCheck(const FBox& Box, const FPlane* Planes, INT NumPlanes, const FVector& Normal, TArray<INT>& Result)
+{
+    Result.Empty();
+    if (!Nodes.Num())
+        return 0;
+
+    const FVector Extent = (Box.Max - Box.Min) * 0.5f * 1.1f;
+    ConvexVolumeNodes(0, Box.GetCenter(), Extent, Normal, Result);
+    for (INT i = 0; i < Result.Num(); i++)
+    {
+        const FBspNode& Node = Nodes[Result[i]];
+        if (Surfs[Node.iSurf].PolyFlags & 1)
+            continue;
+        UBOOL bOutside = 0;
+        for (INT Plane = 0; Plane < NumPlanes && !bOutside; Plane++)
+        {
+            bOutside = 1;
+            for (INT Vertex = 0; Vertex < Node.NumVertices && bOutside; Vertex++)
+                bOutside = PlaneDot(Planes[Plane], Points[Verts[Node.iVertPool + Vertex].pVertex]) <= 0.f;
+        }
+        if (bOutside)
+            Result.Remove(i--);
+    }
+    return Result.Num();
+}
+
+// 0x000ad53f. projects onto one node's polygon, clipped to the frustum when Planes is given.
+void UModel::AttachProjector(INT iNode, FProjectorRenderInfo* Info, const FPlane* Planes)
+{
+    FBspNode& Node = Nodes[iNode];
+    FBspSurf& Surf = Surfs[Node.iSurf];
+    AProjector* Projector = Info->Projector;
+    const FVector Direction = Projector->Rotation.Vector();
+    const FLOAT InvTrace = 1.f / Projector->MaxTraceDistance;
+    PurgeProjectorRecords(Node.Projectors, Projector->Level->TimeSeconds);
+
+    FStaticMeshProjectorRenderInfo* Record = NewProjectorRecord();
+    for (INT i = 0; i < Node.NumVertices; i++)
+    {
+        const INT iVertex = Record->Vertices.Add();
+        FStaticProjectorVertex& Vertex = Record->Vertices[iVertex];
+        Vertex.Position = Points[Verts[Node.iVertPool + Node.NumVertices - 1 - i].pVertex];
+
+        FLOAT Facing = 1.f;
+        if (!(Info->Flags & 16))
+            Facing = Max(0.f - (Direction | FVector(Node.Plane.X, Node.Plane.Y, Node.Plane.Z)), 0.f);
+        FLOAT Fade = 1.f;
+        if (Info->Flags & 4)
+            Fade = Clamp(1.f - ((Vertex.Position - Projector->Location) | Direction) * InvTrace, 0.f, 1.f);
+        Vertex.Attenuation = Fade * Facing;
+    }
+
+    if (Info->MaterialBlending == 0)
+        PickProjectorBaseMaterial(Record, Surf.Material);
+    else
+        Record->BaseMaterial = Surf.Material;
+
+    if (Record->BaseMaterial)
+    {
+        const FVector Base = Points[Surf.pBase];
+        const FVector AxisU = Vectors[Surf.vTextureU];
+        const FVector AxisV = Vectors[Surf.vTextureV];
+        const FLOAT ScaleU = 1.f / static_cast<UMaterial*>(Record->BaseMaterial)->MaterialUSize();
+        const FLOAT ScaleV = 1.f / static_cast<UMaterial*>(Record->BaseMaterial)->MaterialVSize();
+        Record->BaseUVs.AddZeroed(Record->Vertices.Num());
+        for (INT i = 0; i < Record->Vertices.Num(); i++)
+        {
+            const FVector Offset = Record->Vertices[i].Position - Base;
+            Record->BaseUVs[i].U = (Offset | AxisU) * ScaleU;
+            Record->BaseUVs[i].V = (Offset | AxisV) * ScaleV;
+        }
+    }
+
+    if (Planes)
+    {
+        for (INT iPlane = 0; iPlane < 6; iPlane++)
+        {
+            TArray<FLOAT> Dists;
+            Dists.AddZeroed(Record->Vertices.Num());
+            for (INT i = 0; i < Record->Vertices.Num(); i++)
+                Dists[i] = PlaneDot(Planes[iPlane], Record->Vertices[i].Position);
+
+            for (INT i = 0; i < Record->Vertices.Num(); i++)
+            {
+                const INT iPrevious = i ? i - 1 : Record->Vertices.Num() - 1;
+                const FLOAT DistPrevious = Dists[iPrevious];
+                const FLOAT DistCurrent = Dists[i];
+                if (DistPrevious * DistCurrent >= 0.f)
+                    continue;
+
+                const FLOAT T = 0.f - DistPrevious / (DistCurrent - DistPrevious);
+                const FStaticProjectorVertex Previous = Record->Vertices[iPrevious];
+                const FStaticProjectorVertex Current = Record->Vertices[i];
+                Record->Vertices.InsertZeroed(i);
+                Record->Vertices[i].Position = (Current.Position - Previous.Position) * T + Previous.Position;
+                Record->Vertices[i].Attenuation = (Current.Attenuation - Previous.Attenuation) * T + Previous.Attenuation;
+                if (Record->BaseMaterial)
+                {
+                    // as on the xbox: this lerps from the zeroed new slot, so clipped uvs are wrong there too
+                    Record->BaseUVs.InsertZeroed(i);
+                    const FProjectorBaseUV UVPrevious = Record->BaseUVs[iPrevious];
+                    Record->BaseUVs[i].U = (0.f - UVPrevious.U) * T;
+                    Record->BaseUVs[i].V = (0.f - UVPrevious.V) * T;
+                }
+                Dists.InsertZeroed(i);
+                Dists[i] = 0.f;
+                i++;
+            }
+
+            INT Write = 0;
+            for (INT i = 0; i < Dists.Num(); i++)
+            {
+                if (Dists[i] >= 0.f)
+                {
+                    Write++;
+                }
+                else
+                {
+                    // the xbox leaves the uvs as they are
+                    Record->Vertices.Remove(Write);
+                }
+            }
+        }
+    }
+
+    if (Record->Vertices.Num() < 1)
+    {
+        delete Record;
+        return;
+    }
+    Info->ReferenceCount++;
+    Record->RenderInfo = Info;
+    Node.Projectors.AddItem(Record);
+}
+
+// 0x0006f0f1. projects onto a rectangle of the sector's quads.
+void UTerrainSector::AttachProjector(AProjector* Projector, FProjectorRenderInfo* Info, INT MinX, INT MinY, INT MaxX, INT MaxY)
+{
+    // 0x0006ce56
+    if (this->Info->JustLoaded)
+    {
+        this->Info->Update(0.f);
+        this->Info->JustLoaded = 0;
+    }
+    PurgeProjectorRecords(Projectors, Projector->Level->TimeSeconds);
+
+    ATerrainInfo* Terrain = this->Info;
+    FStaticMeshProjectorRenderInfo* Record = NewProjectorRecord();
+    const FVector Direction = Info->Projector->Rotation.Vector();
+    const FLOAT InvTrace = 1.f / Info->Projector->MaxTraceDistance;
+
+    for (INT Y = MinY; Y <= MaxY + 1; Y++)
+    {
+        for (INT X = MinX; X <= MaxX + 1; X++)
+        {
+            const INT iVertex = Record->Vertices.Add();
+            FStaticProjectorVertex& Vertex = Record->Vertices[iVertex];
+            Vertex.Position = Terrain->GetVertexFromStreamData(Unknown60 + X, Unknown64 + Y)->Position;
+            Vertex.Attenuation = 1.f;
+            if (Info->Flags & 4)
+            {
+                const FLOAT Along = (Vertex.Position - Info->Projector->Location) | Direction;
+                Vertex.Attenuation = Clamp(1.f - Along * Along * InvTrace * InvTrace, 0.f, 1.f);
+            }
+        }
+    }
+
+    const auto OutCode = [&](const FVector& P)
+    {
+        DWORD Code = 0;
+        for (INT i = 0; i < 6; i++)
+            if (PlaneDot(Projector->FrustumPlanes[i], P) <= 0.f)
+                Code |= 1u << i;
+        return Code;
+    };
+    const INT Stride = MaxX - MinX + 2;
+    const auto Index = [&](INT X, INT Y) { return static_cast<_WORD>(Stride * (Y - MinY) - MinX + X); };
+    const auto AddTriangle = [&](DWORD CodeA, DWORD CodeB, DWORD CodeC, _WORD A, _WORD B, _WORD C)
+    {
+        if (CodeA & CodeB & CodeC)
+            return;
+        Record->Indices.AddItem(A);
+        Record->Indices.AddItem(Terrain->Inverted ? C : B);
+        Record->Indices.AddItem(Terrain->Inverted ? B : C);
+    };
+
+    for (INT Y = MinY; Y <= MaxY; Y++)
+    {
+        for (INT X = MinX; X <= MaxX; X++)
+        {
+            const INT GlobalX = X + Unknown60;
+            const INT GlobalY = Y + Unknown64;
+            if (!Terrain->GetQuadVisibilityBitmap(GlobalX, GlobalY))
+                continue;
+            const DWORD A = OutCode(Terrain->GetVertexFromStreamData(GlobalX, GlobalY)->Position);
+            const DWORD B = OutCode(Terrain->GetVertexFromStreamData(GlobalX + 1, GlobalY)->Position);
+            const DWORD C = OutCode(Terrain->GetVertexFromStreamData(GlobalX + 1, GlobalY + 1)->Position);
+            const DWORD D = OutCode(Terrain->GetVertexFromStreamData(GlobalX, GlobalY + 1)->Position);
+            if (Terrain->GetEdgeTurnBitmap(GlobalX, GlobalY))
+            {
+                AddTriangle(A, D, B, Index(X, Y), Index(X, Y + 1), Index(X + 1, Y));
+                AddTriangle(D, C, B, Index(X, Y + 1), Index(X + 1, Y + 1), Index(X + 1, Y));
+            }
+            else
+            {
+                AddTriangle(A, D, C, Index(X, Y), Index(X, Y + 1), Index(X + 1, Y + 1));
+                AddTriangle(A, C, B, Index(X, Y), Index(X + 1, Y + 1), Index(X + 1, Y));
+            }
+        }
+    }
+
+    if (!Record->Indices.Num())
+    {
+        delete Record;
+        return;
+    }
+    Record->BaseMaterial = nullptr;
+    Record->bTwoSided = 0;
+    Info->ReferenceCount++;
+    Record->RenderInfo = Info;
+    Projectors.AddItem(Record);
+}
+
+// 0x00077a92
+void AProjector::CalcMatrix()
+{
+    if (!GetProjTexture())
+        return;
+
+    const FCoords Axes = GMath.UnitCoords / Rotation;
+    const FVector Forward = Axes.XAxis;
+    const FVector Up = Axes.ZAxis;
+    const FVector Left = FVector(0.f, 0.f, 0.f) - Axes.YAxis;
+    const FVector Back = FVector(0.f, 0.f, 0.f) - Forward;
+    const FVector Down = FVector(0.f, 0.f, 0.f) - Up;
+    const FVector Right = Axes.YAxis;
+
+    const FLOAT SizeU = GetProjTexture()->MaterialUSize() * DrawScale;
+    const FLOAT SizeV = GetProjTexture()->MaterialVSize() * DrawScale;
+    const FLOAT Radius = appSqrt(SizeV * SizeV * 0.25f + SizeU * SizeU * 0.25f);
+
+    const FVector CornerDirs[4] = { Up + Left, Up - Left, Down - Left, Down + Left };
+    for (INT i = 0; i < 4; i++)
+    {
+        // a rotating projector keeps the longer unnormalized diagonals
+        const FVector Dir = Physics == 5 ? CornerDirs[i] : CornerDirs[i].SafeNormal();
+        FrustumVertices[i] = Location + Dir * Radius;
+    }
+
+    FrustumPlanes[0] = FPlane(Forward, Location | Forward);
+    if (FOV == 0)
+    {
+        for (INT i = 0; i < 4; i++)
+        {
+            const FVector Normal = FVector(0.f, 0.f, 0.f) - CornerDirs[i].SafeNormal();
+            FrustumPlanes[i + 1] = FPlane(Normal, FrustumVertices[i] | Normal);
+        }
+
+        FCoords Projection;
+        Projection.Origin = Left * 0.5f * SizeU + Location + Up * 0.5f * SizeV;
+        Projection.XAxis = Right * (1.f / SizeU);
+        Projection.YAxis = Down * (1.f / SizeV);
+        Projection.ZAxis = Forward;
+        Matrix = Projection.Matrix();
+        for (INT i = 0; i < 4; i++)
+            FrustumVertices[i + 4] = FrustumVertices[i] + Forward * static_cast<FLOAT>(MaxTraceDistance);
+    }
+    else
+    {
+        const DOUBLE HalfAngle = FOV * 0.008726646192371845;
+        const FLOAT Tangent = static_cast<FLOAT>(tan(HalfAngle));
+        const FLOAT Cosine = static_cast<FLOAT>(cos(HalfAngle));
+        const FVector Apex = Location - Forward * static_cast<FLOAT>(SizeU * 0.5 / Tangent);
+        FrustumPlanes[1] = PlaneFromPoints(Apex, FrustumVertices[1], FrustumVertices[0]);
+        FrustumPlanes[2] = PlaneFromPoints(Apex, FrustumVertices[2], FrustumVertices[1]);
+        FrustumPlanes[3] = PlaneFromPoints(Apex, FrustumVertices[3], FrustumVertices[2]);
+        FrustumPlanes[4] = PlaneFromPoints(Apex, FrustumVertices[0], FrustumVertices[3]);
+
+        FCoords View;
+        View.Origin = Apex;
+        View.XAxis = Right;
+        View.YAxis = Down;
+        View.ZAxis = Forward;
+
+        FMatrix Projection;
+        memset(&Projection, 0, sizeof(Projection));
+        Projection.M[0][0] = 0.5f / Tangent;
+        Projection.M[1][1] = 0.5f / Tangent;
+        Projection.M[2][0] = 0.5f;
+        Projection.M[2][1] = 0.5f;
+        Projection.M[2][2] = 1.f;
+        Projection.M[3][3] = 1.f;
+        Matrix = View.Matrix() * Projection;
+
+        const FLOAT Reach = 1.f / Cosine;
+        for (INT i = 0; i < 4; i++)
+            FrustumVertices[i + 4] = FrustumVertices[i] + (FrustumVertices[i] - Apex).SafeNormal() * Reach * static_cast<FLOAT>(MaxTraceDistance);
+    }
+
+    FrustumPlanes[5] = FPlane(Back, FrustumVertices[7] | Back);
+
+    if (bGradient && GradientTexture)
+    {
+        const INT Height = GradientTexture->VSize;
+        FCoords Gradient;
+        Gradient.Origin = Location - Forward * static_cast<FLOAT>(MaxTraceDistance / Height);
+        Gradient.XAxis = FVector(0.f, 0.f, 0.f);
+        Gradient.YAxis = Forward * (1.f / (static_cast<FLOAT>(MaxTraceDistance * Height) / static_cast<FLOAT>(Height - 2)));
+        Gradient.ZAxis = FVector(0.f, 0.f, 0.f);
+        GradientMatrix = Gradient.Matrix();
+    }
+
+    Box = FBox(nullptr, 0);
+    for (INT i = 0; i < 8; i++)
+        Box += FrustumVertices[i];
+
+    if (RenderInfo)
+    {
+        RenderInfo->Matrix = Matrix;
+        RenderInfo->InverseMatrix = Matrix.Inverse();
+    }
+}
+
+// 0x0007bc4e
+void AProjector::UpdateAttachment()
+{
+    if (bDynamicAttach)
+    {
+        CalcMatrix();
+        if (RenderInfo)
+            RenderInfo->Init(this, 0.0);
+        XLevel->Unknown1108.AddUniqueItem(RenderInfo);
+        return;
+    }
+    Detach(1);
+    Attach();
+}
+
+// 0x0007b7be
+void AProjector::Attach()
+{
+    UClient* Client = UTexture::__Client;
+    if (Client && !(Client->Projectors && Client->Engine->GRenDev->Unknown4C))
+        return;
+    if (!GetProjTexture() || Level->NetMode == 1)
+        return;
+
+    CalcMatrix();
+    RenderInfo = new FProjectorRenderInfo(this, 0.0);
+    RenderInfo->ReferenceCount++;
+
+    if (bDynamicAttach)
+    {
+        RenderInfo->ReferenceCount++;
+        XLevel->Unknown1108.AddUniqueItem(RenderInfo);
+        return;
+    }
+
+    if (bProjectTerrain)
+    {
+        AZoneInfo* Zone = Region.Zone;
+        for (INT i = 0; i < Zone->Terrains.Num(); i++)
+        {
+            ATerrainInfo* Terrain = Zone->Terrains[i];
+            const FBox Local = Box.TransformBy(FCoords(Terrain->ToHeightmap[0], Terrain->ToHeightmap[1], Terrain->ToHeightmap[2], Terrain->ToHeightmap[3]));
+            const INT BoxMinX = appRound(Local.Min.X);
+            const INT BoxMaxX = appRound(Local.Max.X);
+            const INT BoxMinY = appRound(Local.Min.Y);
+            const INT BoxMaxY = appRound(Local.Max.Y);
+            const INT Size = Terrain->TerrainSectorSize;
+            for (INT SectorY = BoxMinY / Size; SectorY <= BoxMaxY / Size; SectorY++)
+            {
+                if (SectorY < 0 || SectorY >= Terrain->SectorsY)
+                    continue;
+                for (INT SectorX = BoxMinX / Size; SectorX <= BoxMaxX / Size; SectorX++)
+                {
+                    if (SectorX < 0 || SectorX >= Terrain->SectorsX)
+                        continue;
+                    UTerrainSector* Sector = Terrain->Sectors[Terrain->SectorsX * SectorY + SectorX];
+                    if (!Box.Intersect(Sector->BoundingBox))
+                        continue;
+                    const INT QuadsX = Sector->Unknown58 - 1;
+                    const INT QuadsY = Sector->Unknown5C - 1;
+                    Sector->AttachProjector(this, RenderInfo,
+                        Clamp(BoxMinX - Size * SectorX, 0, QuadsX), Clamp(BoxMinY - Size * SectorY, 0, QuadsY),
+                        Clamp(BoxMaxX - Size * SectorX, 0, QuadsX), Clamp(BoxMaxY - Size * SectorY, 0, QuadsY));
+                }
+            }
+        }
+    }
+
+    if (bProjectBSP)
+    {
+        TArray<INT> Nodes;
+        XLevel->Model->ConvexVolumeMultiCheck(Box, FrustumPlanes, 6, Rotation.Vector(), Nodes);
+        for (INT i = 0; i < Nodes.Num(); i++)
+            XLevel->Model->AttachProjector(Nodes[i], RenderInfo, bClipBSP ? FrustumPlanes : nullptr);
+    }
+
+    if ((bProjectStaticMesh || bProjectActor) && XLevel->Hash)
+    {
+        FMemMark Mark(GSceneMem);
+        for (FCheckResult* Link = XLevel->Hash->ActorEncroachmentCheck(GSceneMem, this, Location, Rotation, 0x8000, 0); Link; Link = Link->GetNext())
+        {
+            AActor* Actor = Link->Actor;
+            if (!Actor->bAcceptsProjectors || (ProjectTag != NAME_None && Actor->Tag != ProjectTag) || IsActorExcluded(Actor))
+                continue;
+            if (bProjectStaticMesh && Actor->StaticMesh)
+            {
+                if (Actor->bStatic)
+                {
+                    FStaticMeshProjectorBuilder Builder;
+                    Builder.Build(Actor, RenderInfo);
+                }
+                else
+                {
+                    AttachProjectorToActor(Actor, this);
+                }
+            }
+            else if (bProjectActor && !Actor->StaticMesh)
+            {
+                AttachProjectorToActor(Actor, this);
+            }
+        }
+        Mark.Pop();
+    }
+}
+
+// 0x0012e48e
+void AActor::RenderEditorInfo(FLevelSceneNode* SceneNode, FRenderInterface* RI, FActorRenderData* Data)
+{
+    FLineBatcher Lines(RI, 1);
+    UEngine* Engine = static_cast<UClient*>(SceneNode->Viewport->GetOuter())->Engine;
+    const FColor Color = Engine->C_ActorArrow;
+    if (bDirectional)
+    {
+        RI->SetTransform(TT_LocalToWorld, FMatrix::Identity);
+        Lines.DrawDirectionalArrow(Location, Rotation, Color, DrawScale);
+    }
+    RI->SetTransform(TT_LocalToWorld, FMatrix::Identity);
+    if (StaticMesh && IsAMover())
+        Lines.DrawBox(Data->BoundingBox, Color);
+    if (AmbientSound)
+        Lines.DrawSphere(Location, Color, AmbientSound->GetRadius(), 32);
+    if ((SceneNode->Viewport->Actor->ShowFlags & 0x10000) && Event != NAME_None && !bHiddenEd && !bHiddenEdGroup)
+    {
+        for (INT i = 0; i < XLevel->Actors.Num(); i++)
+        {
+            AActor* Other = XLevel->Actors[i];
+            if (Other && Other->Tag == Event)
+                Lines.DrawLine(Location, Other->Location, Color);
+        }
+    }
 }

@@ -1,3 +1,4 @@
+    FBaseTexture* GetRenderInterface() override { return TextureInterface; }
     // the render texture this material stands for
     FBaseTexture* TextureInterface; // 0x80
 

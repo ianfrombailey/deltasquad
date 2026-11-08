@@ -675,7 +675,7 @@ AActor* UGOAL_FollowLink::GetSubject() const
 void UGOAL_FollowLink::DebugDraw(FLineBatcher& Batcher)
 {
     const FVector Dir = Destination - Link->Start->Location;
-    CTGame::BatcherAddCylinder(Batcher, Link->Start->Location, Dir, FColor{ 0x00, 0xff, 0x00, 0xff }, Bot->Pawn->CollisionRadius * 0.25f, Dir.Size(), 30);
+    Batcher.DrawCone(Link->Start->Location, Dir, FColor{ 0x00, 0xff, 0x00, 0xff }, Bot->Pawn->CollisionRadius * 0.25f, Dir.Size(), 30);
 }
 
 void UGOAL_FollowLink::Deactivate()

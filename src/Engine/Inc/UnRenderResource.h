@@ -130,6 +130,15 @@ public:
     virtual UTexture* GetUTexture() = 0;
 };
 
+// a texture the renderer pieces together from child textures
+class FCompositeTexture : public FBaseTexture
+{
+public:
+    FCompositeTexture* GetCompositeTextureInterface() override { return this; }
+    virtual INT GetNumChildren() = 0;
+    virtual FTexture* GetChild(INT ChildIndex, INT* OutChildX, INT* OutChildY) = 0;
+};
+
 // a texture the renderer draws into
 class FRenderTarget : public FBaseTexture
 {
@@ -300,21 +309,28 @@ struct FProjectorRenderInfo
     // the level time the projection ends
     DOUBLE      Expires;
     UObject*    Material;   // 0x18
+    // the gradient texture
     UObject*    Unknown1C;
     BYTE        MaterialBlending;     // 0x20
     BYTE        FrameBufferBlending;  // 0x21
     FMatrix     Matrix;     // 0x24, world to projected texture
+    FMatrix     InverseMatrix;  // 0x64
     FVector     BoxCenter;  // 0xa4
     FVector     BoxExtent;  // 0xb0
     FPlane      FrustumPlanes[6]; // 0xbc
     FMatrix     GradientMatrix;  // 0x11c
-    DWORD       Flags;      // 0x15c, the UProjectorMaterial bits: 1 projected, 2 on unlit, 4 gradient
+    DWORD       Flags;      // 0x15c, the UProjectorMaterial bits: 1 projected, 2 on unlit, 4 gradient, 8 on alpha, 16 on backfaces
     class FFrustumLineStream* FrustumStream = nullptr;  // 0x160
+    UBOOL       bUseHWOcclusionTests = 0;  // 0x164
     // per viewport slot, as in FActorRenderData
     BYTE        VisibleMask = 0;  // 0x168
     UViewport*  Viewports[4] = {};  // 0x16c
     struct FOcclusionQuery* Queries[4] = {}; // 0x17c
 
+    // 0x00077981
+    FProjectorRenderInfo(AProjector* InProjector, DOUBLE InExpires);
+    // 0x000765a1. copies the projector's state.
+    void Init(AProjector* InProjector, DOUBLE InExpires);
     // 0x00042643
     ~FProjectorRenderInfo();
     // 0x00076404. false once the projector has detached.

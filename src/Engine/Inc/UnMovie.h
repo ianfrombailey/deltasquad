@@ -15,4 +15,12 @@ public:
     virtual UBOOL IsPlaying() = 0;
     virtual INT GetWidth() = 0;
     virtual INT GetHeight() = 0;
+    // slot 0x24. decodes the current frame.
+    virtual void PreRender(void* RenderTarget, INT PosX, INT PosY) = 0;
+    // slot 0x28. writes the current frame as 32 bit pixels.
+    virtual void RenderToRGBAArray(BYTE* Pixels) = 0;
+    // 0x000c81b9, slot 0x30. fills the texture's first mip.
+    virtual void RenderToTexture(class UTexture* Texture);
+    // slot 0x34
+    virtual void Serialize(FArchive& Ar) {}
 };

@@ -8,18 +8,6 @@
 
 namespace CTGame
 {
-    // FLineBatcher 0x00156f68. the class is not decompiled yet.
-    inline void BatcherAddLine(FLineBatcher& Batcher, const FVector& Start, const FVector& End, FColor Color)
-    {
-        NOT_DECOMPILED(0x00156f68);
-    }
-
-    // FLineBatcher 0x001579ef (name invented).
-    inline void BatcherAddCylinder(FLineBatcher& Batcher, const FVector& Start, const FVector& Dir, FColor Color, FLOAT Radius, FLOAT Length, INT Sides)
-    {
-        NOT_DECOMPILED(0x001579ef);
-    }
-
     // ASquad 0x002081ad (name invented).
     inline void SetCombatRole(ASquad* Squad, const APawn* Member, BYTE Role)
     {

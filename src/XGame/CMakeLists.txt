@@ -1,6 +1,7 @@
 add_library(XGame STATIC
     Src/XGameClasses.cpp
     Src/XGameNativeStubs.cpp
+    Src/xUtil.cpp
     Src/DecoText.cpp
 )
 target_include_directories(XGame PUBLIC Inc)

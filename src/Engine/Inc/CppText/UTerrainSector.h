@@ -20,6 +20,8 @@
     INT                                     UnknownA8;
     INT                                     UnknownAC;
 
+    // 0x0006f0f1
+    void AttachProjector(AProjector* Projector, struct FProjectorRenderInfo* Info, INT MinX, INT MinY, INT MaxX, INT MaxY);
     // 0x000617b4. a point of this sector in the heightmap.
     INT GetGlobalVertex(INT X, INT Y);
     // 0x00067232

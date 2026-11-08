@@ -2,7 +2,9 @@
     UBOOL SuperHighDetailActors; // 0x3c
     UBOOL PrecacheOnFlip;        // 0x44
     UBOOL Unknown4C;             // 0x4c, projectors are skipped while clear
+    UBOOL Unknown50;             // 0x50, bsp draws the baked light map when its revision is current
     UBOOL Unknown54;             // 0x54, child views use the stencil buffer
+    UBOOL Unknown60;             // 0x60, lets vision modes use their full shaders
     UBOOL Unknown64;             // 0x64, set when the device has no cubemap support
     UBOOL Unknown68;             // 0x68, the terrain layer bake is allowed
     UBOOL Unknown6C;             // 0x6c

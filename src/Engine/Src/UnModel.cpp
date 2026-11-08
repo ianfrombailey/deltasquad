@@ -228,23 +228,23 @@ FArchive& operator<<(FArchive& Ar, FBspSection& S)
 // 0x000abb8e
 FArchive& operator<<(FArchive& Ar, FModelUnknown30& U)
 {
-    Ar << U.Unknown0 << U.Unknown4 << U.UnknownC << U.Unknown10;
+    Ar << U.Actor << U.Visibility << U.UnknownC << U.Rows;
     if (Ar.Ver() > 90)
-        Ar << U.Unknown2C;
+        Ar << U.Stride;
     if (Ar.Ver() > 106)
-        Ar << U.Unknown14 << U.Unknown18 << U.Unknown1C << U.Unknown20;
+        Ar << U.MinX << U.MinY << U.MaxX << U.MaxY;
     return Ar;
 }
 
 // 0x000ade7f
 FArchive& operator<<(FArchive& Ar, FLightMap& L)
 {
-    Ar << AR_INDEX(L.iTexture) << AR_INDEX(L.Unknown18) << AR_INDEX(L.Unknown1C) << AR_INDEX(L.OffsetX);
-    Ar << AR_INDEX(L.OffsetY) << AR_INDEX(L.Unknown28) << AR_INDEX(L.Unknown2C);
-    Ar << L.WorldToLightMap << L.Unknown70 << L.Unknown7C << L.Unknown88;
+    Ar << AR_INDEX(L.iTexture) << AR_INDEX(L.iSurf) << AR_INDEX(L.iZone) << AR_INDEX(L.OffsetX);
+    Ar << AR_INDEX(L.OffsetY) << AR_INDEX(L.SizeX) << AR_INDEX(L.SizeY);
+    Ar << L.WorldToLightMap << L.Origin << L.XAxis << L.YAxis;
     if (Ar.Ver() >= 107)
     {
-        Ar << L.Unknown94;
+        Ar << L.StaticLights;
         if (Ar.Ver() < 108)
         {
             INT Unused = 0;
@@ -253,11 +253,11 @@ FArchive& operator<<(FArchive& Ar, FLightMap& L)
     }
     if (Ar.Ver() >= 110)
     {
-        Ar << L.Unknown10 << L.Revision;
+        Ar << L.Level << L.Revision;
     }
     else if (Ar.IsLoading())
     {
-        L.Unknown10 = nullptr;
+        L.Level = nullptr;
         L.Revision = 0;
     }
     return Ar;
@@ -267,16 +267,16 @@ FArchive& operator<<(FArchive& Ar, FLightMap& L)
 FArchive& operator<<(FArchive& Ar, FStaticLightMapTexture& T)
 {
     T.FRenderResource::Serialize(Ar);
-    T.Unknown10[0].Serialize(Ar);
-    T.Unknown10[1].Serialize(Ar);
-    return Ar << T.Unknown38 << T.Unknown3C << T.Unknown40 << T.Revision;
+    T.Mips[0].Serialize(Ar);
+    T.Mips[1].Serialize(Ar);
+    return Ar << T.Format << T.Width << T.Height << T.Revision;
 }
 
 // 0x000adf7d
 FArchive& operator<<(FArchive& Ar, FLightMapTexture& T)
 {
     T.FRenderResource::Serialize(Ar);
-    Ar << T.Unknown10 << T.Unknown14 << T.CacheId << T.Revision;
+    Ar << T.Level << T.LightMaps << T.CacheId << T.Revision;
     if (Ar.Ver() >= 116)
         Ar << T.StaticTexture;
     return Ar;

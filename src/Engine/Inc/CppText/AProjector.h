@@ -11,8 +11,12 @@
     virtual void Abandon();
     // 0x0007645f. CT's name. takes the first empty ExclusionList slot; fails when all four are used.
     UBOOL ExcludeActor(AActor* Actor);
+    // 0x0007bc4e. name invented. a dynamic attach projector only refreshes; any other reattaches.
+    void UpdateAttachment();
     // 0x0007648a. CT's name.
     UBOOL IsActorExcluded(AActor* Actor);
+    // 0x00077a92, slot 0x1ec. builds the frustum, its box and the world to texture matrix from the rotation.
+    virtual void CalcMatrix();
     // 0x00077a1b, slot 0x1f0. fills a slot of a particle material with this projection.
     virtual void FillParticleProjector(UParticleMaterial* Material, INT Index);
     // 0x00076458

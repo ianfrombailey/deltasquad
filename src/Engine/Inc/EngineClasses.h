@@ -2226,6 +2226,8 @@ public:
     TArrayNoInit<FVector> LFPoints;
     TArrayNoInit<AActor*> HitActors;
     FLOAT TimeSinceLastDynamicNoise;
+
+#include "CppText/UBeamEmitter.h"
 };
 
 class UMaterial : public UObject
@@ -4696,6 +4698,8 @@ public:
     BITFIELD RenderTwoSided : 1;
     BITFIELD UseParticleColor : 1;
     FVector MeshExtent;
+
+#include "CppText/UMeshEmitter.h"
 };
 
 class UMeshObject : public UObject
@@ -4834,6 +4838,8 @@ public:
     INT FrameRate;
 
     DECLARE_FUNCTION(execInitializeMovie)
+
+#include "CppText/UMovieTexture.h"
 };
 
 class AMutator : public AInfo
@@ -5555,6 +5561,8 @@ public:
     FRibbonPoint LastSampledPoint;
     BITFIELD bKilled : 1;
     BITFIELD bDecaying : 1;
+
+#include "CppText/URibbonEmitter.h"
 };
 
 class URumbleParams : public USoundBase
@@ -5855,6 +5863,8 @@ public:
     INT VerticesPerParticle;
     INT IndicesPerParticle;
     INT PrimitivesPerParticle;
+
+#include "CppText/USparkEmitter.h"
 };
 
 class USpriteEmitter : public UParticleEmitter
@@ -5864,6 +5874,8 @@ public:
     alignas(4) BYTE UseDirectionAs;
     FVector ProjectionNormal;
     FVector RealProjectionNormal;
+
+#include "CppText/USpriteEmitter.h"
 };
 
 class ASquad : public AReplicationInfo
@@ -6368,6 +6380,8 @@ public:
     INT VerticesPerParticle;
     INT IndicesPerParticle;
     INT PrimitivesPerParticle;
+
+#include "CppText/UTrailEmitter.h"
 };
 
 class ATrigger : public ATriggers
@@ -6510,24 +6524,32 @@ public:
     FLOAT PanSpeedX;
     FLOAT PanSpeedY;
     UHardwareShader* AltVisionShader;
+
+#include "CppText/UVisionModeDistort.h"
 };
 
 class UVisionModeEnhance : public UVisionMode
 {
     DECLARE_CLASS(UVisionModeEnhance, UVisionMode, 0x0, UObject)
 public:
+
+#include "CppText/UVisionModeEnhance.h"
 };
 
 class UVisionModeHit : public UVisionMode
 {
     DECLARE_CLASS(UVisionModeHit, UVisionMode, 0x0, UObject)
 public:
+
+#include "CppText/UVisionModeHit.h"
 };
 
 class UVisionModeNormal : public UVisionMode
 {
     DECLARE_CLASS(UVisionModeNormal, UVisionMode, 0x0, UObject)
 public:
+
+#include "CppText/UVisionModeNormal.h"
 };
 
 class UVisionModeScavDrill : public UVisionMode
@@ -6539,12 +6561,15 @@ public:
     FLOAT MinTextureScale;
     FLOAT MaxTextureScale;
     UHardwareShader* AltVisionShader;
+
+#include "CppText/UVisionModeScavDrill.h"
 };
 
 class UVisionModeSniper : public UVisionMode
 {
     DECLARE_CLASS(UVisionModeSniper, UVisionMode, 0x0, UObject)
 public:
+
 #include "CppText/UVisionModeSniper.h"
 };
 
@@ -6737,16 +6762,28 @@ public:
 
 // native classes without script. their members are added when their code is decompiled.
 
+// 120 bytes on the xbox
+class ULevelBase : public UObject, public FNetworkNotify
+{
+    DECLARE_CLASS(ULevelBase, UObject, 0x1, UObject)
+public:
+#include "CppText/ULevelBase.h"
+};
+
 // 100 bytes on the xbox
 class UChannel : public UObject
 {
     DECLARE_CLASS(UChannel, UObject, 0x9, UObject)
+public:
+#include "CppText/UChannel.h"
 };
 
 // 184 bytes on the xbox
 class UActorChannel : public UChannel
 {
     DECLARE_CLASS(UActorChannel, UChannel, 0x8, UObject)
+public:
+#include "CppText/UActorChannel.h"
 };
 
 // 40 bytes on the xbox
@@ -6767,6 +6804,8 @@ public:
 class UDownload : public UObject
 {
     DECLARE_CLASS(UDownload, UObject, 0xd, UObject)
+public:
+#include "CppText/UDownload.h"
 };
 
 // 596 bytes on the xbox
@@ -6787,6 +6826,8 @@ public:
 class UControlChannel : public UChannel
 {
     DECLARE_CLASS(UControlChannel, UChannel, 0x8, UObject)
+public:
+#include "CppText/UControlChannel.h"
 };
 
 // 84 bytes on the xbox
@@ -6814,7 +6855,7 @@ public:
 };
 
 // 156 bytes on the xbox
-class UPendingLevel : public UObject
+class UPendingLevel : public ULevelBase
 {
     DECLARE_CLASS(UPendingLevel, UObject, 0x1, UObject)
 };
@@ -6859,6 +6900,8 @@ class UDemoRecDriver : public UNetDriver
 class UFileChannel : public UChannel
 {
     DECLARE_CLASS(UFileChannel, UChannel, 0x8, UObject)
+public:
+#include "CppText/UFileChannel.h"
 };
 
 // 88 bytes on the xbox
@@ -6911,14 +6954,6 @@ class UKMeshProps : public UObject
     DECLARE_CLASS(UKMeshProps, UObject, 0x0, UObject)
 public:
 #include "CppText/UKMeshProps.h"
-};
-
-// 120 bytes on the xbox
-class ULevelBase : public UObject, public FNetworkNotify
-{
-    DECLARE_CLASS(ULevelBase, UObject, 0x1, UObject)
-public:
-#include "CppText/ULevelBase.h"
 };
 
 // 4464 bytes on the xbox

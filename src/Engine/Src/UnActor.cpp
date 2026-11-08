@@ -743,11 +743,37 @@ UBOOL AProjector::ShouldTrace(AActor* SourceActor, DWORD TraceFlags)
     return AActor::ShouldTrace(SourceActor, TraceFlags);
 }
 
-void AProjector::Attach()
+// 0x00077981
+FProjectorRenderInfo::FProjectorRenderInfo(AProjector* InProjector, DOUBLE InExpires)
+    : ReferenceCount(0)
+    , Unknown8(0.0)
+    , bUseHWOcclusionTests(InProjector->bUseHWOcclusionTests)
+    , VisibleMask(0xff)
 {
-    // the xbox first checks a render global at 0x00460af0, which is null without a render device
-    if (GetProjTexture() && Level->NetMode != 1)
-        NOT_DECOMPILED(0x0007b7fc);
+    Init(InProjector, InExpires);
+}
+
+// 0x000765a1
+void FProjectorRenderInfo::Init(AProjector* InProjector, DOUBLE InExpires)
+{
+    Expires = InExpires;
+    Projector = InProjector;
+    Material = InProjector->GetProjTexture();
+    MaterialBlending = InProjector->MaterialBlendingOp;
+    FrameBufferBlending = InProjector->FrameBufferBlendingOp;
+    Matrix = InProjector->Matrix;
+    InverseMatrix = InProjector->Matrix.Inverse();
+    BoxCenter = InProjector->Box.GetCenter();
+    BoxExtent = (InProjector->Box.Max - InProjector->Box.Min) * 0.5f;
+    for (INT i = 0; i < 6; i++)
+        FrustumPlanes[i] = InProjector->FrustumPlanes[i];
+    Unknown1C = InProjector->GradientTexture;
+    GradientMatrix = InProjector->GradientMatrix;
+    Flags = (InProjector->FOV != 0 ? 1 : 0)
+        | (InProjector->bProjectOnUnlit ? 2 : 0)
+        | (InProjector->bGradient && InProjector->GradientTexture ? 4 : 0)
+        | (InProjector->bProjectOnAlpha ? 8 : 0)
+        | (InProjector->bProjectOnBackfaces ? 16 : 0);
 }
 
 void AProjector::execAttachProjector(FFrame& Stack, RESULT_DECL)

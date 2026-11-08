@@ -142,14 +142,15 @@ class FActorSceneNode : public FCameraSceneNode
 {
 public:
     AActor* RenderActor; // 0x1e8
-    INT     Unknown1EC;  // 0x1ec
+    // lights added to the ones its leaves see. only ever null in this build's callers.
+    TArray<AActor*>* ExtraLights; // 0x1ec
 
     // 0x0013d089
     FActorSceneNode(UViewport* InViewport, FRenderTarget* InRenderTarget, AActor* InActor, AActor* CameraActor, const FVector& CameraLocation,
         const FRotator& CameraRotation, FLOAT CameraFOV, INT InUnknown1E4)
         : FCameraSceneNode(InViewport, InRenderTarget, CameraActor, CameraLocation, CameraRotation, CameraFOV, InUnknown1E4)
         , RenderActor(InActor)
-        , Unknown1EC(0)
+        , ExtraLights(nullptr)
     {
     }
 

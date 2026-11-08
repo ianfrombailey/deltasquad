@@ -1,5 +1,7 @@
 #include "EngineClasses.h"
 #include "UnProfile.h"
+#include "UnEngineGlobals.h"
+#include "UnMovie.h"
 
 #define CPP_PROPERTY(Name) static_cast<INT>(reinterpret_cast<BYTE*>(&this->Name) - reinterpret_cast<BYTE*>(static_cast<UObject*>(this)))
 
@@ -118,7 +120,8 @@ void UBitmapMaterial::Serialize(FArchive& Ar)
     Super::Serialize(Ar);
     // counts the render resource's memory, which only some archives ask for
     if (Ar.GetResourceObject())
-        NOT_DECOMPILED(0x0005c8ad);
+        if (FBaseTexture* Resource = GetRenderInterface())
+            Resource->FRenderResource::Serialize(Ar);
 }
 
 // ---------------------------------------------------------------------------------------------- palettes
@@ -579,4 +582,106 @@ UTexture* UTexture::Get(DOUBLE Time, UViewport* Viewport)
 {
     Update(Time);
     return AnimCurrent ? AnimCurrent : this;
+}
+
+// ---------------------------------------------------------------------------------------------- movie textures
+
+// 0x000c81b9
+void FMovie::RenderToTexture(UTexture* Texture)
+{
+    RenderToRGBAArray(&Texture->Mips[0].DataArray[0]);
+}
+
+// 0x000c8161
+void UMovieTexture::Destroy()
+{
+    delete Movie;
+    Movie = nullptr;
+    Super::Destroy();
+}
+
+// 0x000c8183
+void UMovieTexture::PostEditChange()
+{
+    InitializeMovie();
+}
+
+// 0x000c83e1
+void UMovieTexture::ConstantTimeTick()
+{
+    if (Movie && Movie->FMovie && Mips.Num())
+    {
+        bRealtimeChanged = 1;
+        Movie->FMovie->RenderToTexture(this);
+    }
+    else
+    {
+        InitializeMovie();
+    }
+}
+
+// 0x000c88e2
+void UMovieTexture::InitializeMovie()
+{
+    if (!Movie)
+    {
+        Movie = static_cast<UMovie*>(StaticConstructObject(UMovie::StaticClass()));
+        Movie->FMovie = nullptr;
+    }
+    if (Movie)
+    {
+        delete Movie->FMovie;
+        Movie->FMovie = nullptr;
+
+        const FString Extension = MovieFilename.Right(4).Caps();
+        INT Codec = 4;
+        if (Extension == TEXT(".BIK"))
+        {
+            Codec = 0;
+        }
+        else if (Extension == TEXT(".ROQ"))
+        {
+            Codec = 1;
+        }
+        else if (Extension == TEXT(".XMV"))
+        {
+            Codec = 2;
+        }
+        else if (Extension == TEXT(".AVI"))
+        {
+            // avi files shipped as xmv
+            MovieFilename = MovieFilename.Left(MovieFilename.Len() - 4) + TEXT(".xmv");
+            Codec = 2;
+        }
+
+        // the xbox keeps the first root in a global, 0x0045a7f0, set when the engine starts
+        FString Path = FString(appBaseDir()) * TEXT("..\\") * TEXT("Movies") * *MovieFilename;
+        if (GFileManager->FileSize(*Path) < 1)
+            Path = FString(appBaseDir()) * TEXT("../Movies") * *MovieFilename;
+        Movie->FMovie = GEngine->Client->Viewports[0]->RenDev->GetNewMovie(Codec, Path, 0, FrameRate, 1);
+    }
+
+    if (Movie && Movie->FMovie)
+    {
+        const INT Width = Movie->FMovie->GetWidth();
+        const INT Height = Movie->FMovie->GetHeight();
+        if ((Width & (Width - 1)) == 0 && (Height & (Height - 1)) == 0)
+        {
+            Init(Width, Height);
+            Movie->FMovie->Play(1);
+            ConstantTimeTick();
+        }
+        else
+        {
+            GLog->Logf(TEXT("Movie dimensions are not powers of two."));
+            Init(0, 0);
+        }
+    }
+}
+
+// 0x000c8419
+void UMovieTexture::execInitializeMovie(FFrame& Stack, RESULT_DECL)
+{
+    P_FINISH;
+    InitializeMovie();
 }

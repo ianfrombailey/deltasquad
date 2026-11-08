@@ -1,7 +1,7 @@
 add_library(Core STATIC
     Src/Core.cpp
-    Src/UnArc.cpp
     Src/UnBits.cpp
+    Src/UnArc.cpp
     Src/UnCache.cpp
     Src/UnCoreNet.cpp
     Src/FConfigCacheIni.cpp

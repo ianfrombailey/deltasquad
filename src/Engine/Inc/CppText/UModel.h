@@ -40,6 +40,12 @@
     FPointRegion PointRegion(AZoneInfo* Zone, const FVector& Location) const;
     // 0x000ac5b4. the leaves a box touches.
     void BoxLeaves(const FBox& Box, TArray<INT>& OutLeaves);
+    // 0x001819b7
+    void ConvexVolumeNodes(INT iNode, const FVector& Center, const FVector& Extent, const FVector& Normal, TArray<INT>& Result);
+    // 0x00181b3c
+    INT ConvexVolumeMultiCheck(const FBox& Box, const FPlane* Planes, INT NumPlanes, const FVector& Normal, TArray<INT>& Result);
+    // 0x000ad53f
+    void AttachProjector(INT iNode, struct FProjectorRenderInfo* Info, const FPlane* Planes);
     // 0x000ab8a2. frees the unused space of the model's arrays.
     void ShrinkModel();
     // 0x0017af88. CT's name. whether the line from Start to End stays in open space; with no nodes, RootOutside.

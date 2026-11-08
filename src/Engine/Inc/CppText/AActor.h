@@ -221,6 +221,8 @@
     virtual UBOOL HasAssociatedLevelGeometry(AActor* Other) { return bWorldGeometry && Other == this; }
     // 0x00070cad, the class overrides return 1
     virtual UBOOL IsABrush() { return 0; }
+    // 0x0012e48e, slot 0x12c. the debug lines drawn over this actor.
+    virtual void RenderEditorInfo(FLevelSceneNode* SceneNode, FRenderInterface* RI, FActorRenderData* Data);
     virtual UBOOL IsAMover() { return 0; }
     virtual UBOOL IsAVolume() { return 0; }
     virtual UBOOL IsAPlayerController() { return 0; }

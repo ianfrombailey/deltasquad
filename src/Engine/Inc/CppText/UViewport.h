@@ -4,6 +4,7 @@
     INT SizeX;                  // 0x80
     INT SizeY;                  // 0x84
     INT ColorBytes;             // 0x98
+    BYTE UnknownDC = 0;         // 0xdc, which part of the screen a split view covers
     FViewportRenderTarget RenderTarget{this}; // 0xe0
     // editor show options
     UBOOL bShowBlockingVolumes; // 0x140

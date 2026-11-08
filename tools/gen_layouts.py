@@ -174,6 +174,8 @@ CPP_TYPE_HEADERS = {'Engine': ['UnTex.h', 'UnFont.h', 'UnStaticMesh.h', 'UnSkele
                     'CTGame': ['CTMoveMode.h'], 'IpDrv': ['UnSocket.h']}
 
 # C++ interfaces a native class also derives from, by C++ class name
+# classes whose c++ base differs from their script base. the class object still says Object.
+CPP_BASE_OVERRIDE = {'UPendingLevel': 'ULevelBase'}
 CPP_EXTRA_BASES = {'ULevelBase': 'FNetworkNotify', 'UPlayer': 'FOutputDevice, public FExec'}
 
 # script placeholders for an extra base's vtable pointer: no C++ member, the offset is where the base sits
@@ -344,6 +346,9 @@ class Generator:
             sup = self.layouts.super_of(s)
             if sup and sup['package'].lower() == pkg:
                 visit(sup)
+            base = CPP_BASE_OVERRIDE.get(self.class_cpp(s['name'])) if s.get('kind') == 'class' else None
+            if base:
+                visit(next(c for c in self.layouts.structs.values() if c['kind'] == 'class' and self.class_cpp(c['name']) == base))
             result.append(s)
 
         for s in sorted(self.layouts.structs.values(), key=lambda s: s['name']):
@@ -417,7 +422,7 @@ class Generator:
             sup = self.class_cpp(s['super'])
             within = self.class_cpp(row['within'])
             extra = f', public {CPP_EXTRA_BASES[cpp]}' if cpp in CPP_EXTRA_BASES else ''
-            out.append(f'class {cpp} : public {sup}{extra}')
+            out.append(f'class {cpp} : public {CPP_BASE_OVERRIDE.get(cpp, sup)}{extra}')
             out.append('{')
             out.append(f'    DECLARE_CLASS({cpp}, {sup}, {row["class_flags"]}, {within})')
             out.append('public:')
@@ -433,12 +438,13 @@ class Generator:
             out.append('')
         out.append('// native classes without script. their members are added when their code is decompiled.')
         out.append('')
-        for row in self.shell_classes():
+        # a c++ base has to be declared before the classes that take it
+        for row in sorted(self.shell_classes(), key=lambda r: r['cpp_name'] not in CPP_BASE_OVERRIDE.values()):
             cpp = row['cpp_name']
             sup = self.class_cpp(row['super'])
             out.append(f'// {row["size"]} bytes on the xbox')
             extra = f', public {CPP_EXTRA_BASES[cpp]}' if cpp in CPP_EXTRA_BASES else ''
-            out.append(f'class {cpp} : public {sup}{extra}')
+            out.append(f'class {cpp} : public {CPP_BASE_OVERRIDE.get(cpp, sup)}{extra}')
             out.append('{')
             out.append(f'    DECLARE_CLASS({cpp}, {sup}, {row["class_flags"]}, {self.class_cpp(row["within"])})')
             if os.path.exists(os.path.join(cpptext_dir, cpp + '.h')):

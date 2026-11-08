@@ -1975,11 +1975,11 @@ void ACTBot::DebugDraw(FLineBatcher& Batcher)
         if (AllyInWay && Enemy)
         {
             const FVector Dir = Enemy->Location + FVector(0.f, 0.f, Enemy->CollisionHeight) - Start;
-            CTGame::BatcherAddCylinder(Batcher, Start, Dir, Magenta, AllyInWayRadius, Dir.Size(), 8);
-            CTGame::BatcherAddLine(Batcher, AllyInWay->Location, Start, Magenta);
+            Batcher.DrawCone(Start, Dir, Magenta, AllyInWayRadius, Dir.Size(), 8);
+            Batcher.DrawLine(AllyInWay->Location, Start, Magenta);
         }
         else if (Enemy)
-            CTGame::BatcherAddLine(Batcher, Enemy->Location, Start, Green);
+            Batcher.DrawLine(Enemy->Location, Start, Green);
     }
     if (CurrentState)
         CurrentState->DebugDraw(Batcher);
