@@ -5,7 +5,9 @@
 #include "UnEngineGlobals.h"
 #include "UnCamera.h"
 #include "PortGfx.h"
+#include "HardwareShaderMsl.h"
 
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -387,6 +389,11 @@ public:
         State.Material = FFlatMaterial();
         GFlattenTime = CurrentLevelTime();
         Flatten(Material, State.Material);
+        UMaterial* Program = Material;
+        if (UHardwareShaderWrapper* Wrapper = Cast<UHardwareShaderWrapper>(Program))
+            Program = Wrapper->ShaderImplementation;
+        State.Hardware = Cast<UHardwareShader>(Program);
+        State.HwProgram = State.Hardware ? GetHwProgram(State.Hardware) : nullptr;
         if (Logging() && Material)
         {
             if (UCombiner* C = Cast<UCombiner>(Material))
@@ -407,6 +414,11 @@ public:
             ResolveTexture(State.Material.EmissiveMask, ClampU, ClampV);
             ResolveCubemap(State.Material.Cube);
             ResolveTexture(State.Material.CubeMask, ClampU, ClampV);
+            if (State.HwProgram)
+            {
+                for (INT i = 0; i < 4; i++)
+                    ResolveTexture(State.Hardware->Textures[i] ? State.Hardware->Textures[i]->GetRenderInterface() : nullptr, ClampU, ClampV);
+            }
         }
         if (NumPasses)
             *NumPasses = 1;
@@ -452,6 +464,8 @@ private:
     {
         FMatrix Transforms[3];
         FFlatMaterial Material;
+        UHardwareShader* Hardware = nullptr;
+        void* HwProgram = nullptr;
         INT StencilTest = 8, StencilFail = 1, StencilZFail = 1, StencilPass = 1;
         DWORD StencilRef = 0, StencilMask = 0xff, StencilWriteMask = 0xff;
         static constexpr INT MaxLightsInState = 16;
@@ -490,6 +504,12 @@ private:
     std::map<QWORD, FCachedBytes> StreamCache;
     std::map<QWORD, FCachedBytes> IndexCache;
     std::map<QWORD, FCachedTexture> TextureCache;
+    std::map<UHardwareShader*, void*> HwPrograms;
+    std::vector<float> HwInputs;
+    INT HwInputsPerVertex = 0;
+    void* GetHwProgram(UHardwareShader* Shader);
+    void BuildHwInputs(INT First, INT Count);
+    void FillHwConstants(port::gfx::HwDrawState& Hw);
     std::map<QWORD, void*> RenderTargets;
 
     const BYTE* Indices = nullptr;
@@ -662,6 +682,138 @@ INT FMacRenderInterface::SetDynamicStream(EVertexShader Shader, FVertexStream* S
 {
     SetStreams(&Stream, 1, true);
     return 0;
+}
+
+// a program stays null when its text uses something the translator does not handle, and the stand-in draws instead
+void* FMacRenderInterface::GetHwProgram(UHardwareShader* Shader)
+{
+    auto Found = HwPrograms.find(Shader);
+    if (Found != HwPrograms.end())
+        return Found->second;
+    void* Program = nullptr;
+    std::string Source;
+    if (Shader->StreamMapping.Num() > 0 && TranslateHardwareShader(*Shader->VertexShaderText, *Shader->PixelShaderText, Source))
+        Program = port::gfx::CreateHwProgram(Source.c_str());
+    if (getenv("DELTASQUAD_TEX_LOG"))
+        fprintf(stderr, "hwshader %s %s\n", Shader->GetName(), Program ? "translated" : "stand-in");
+    HwPrograms[Shader] = Program;
+    return Program;
+}
+
+void FMacRenderInterface::BuildHwInputs(INT First, INT Count)
+{
+    UHardwareShader* Shader = State.Hardware;
+    HwInputsPerVertex = Min(Shader->StreamMapping.Num(), 16);
+    HwInputs.assign(Count * HwInputsPerVertex * 4, 0.f);
+    for (INT i = 0; i < Count; i++)
+    {
+        for (INT Register = 0; Register < HwInputsPerVertex; Register++)
+        {
+            float* Out = &HwInputs[(i * HwInputsPerVertex + Register) * 4];
+            Out[3] = 1.f;
+            const BYTE Function = Shader->StreamMapping[Register];
+            for (const FStreamView& View : Views)
+            {
+                if (!View.Data || Function >= 16 || View.Offsets[Function] == -1)
+                    continue;
+                const BYTE* Base = View.Data + (First + i) * View.Stride + View.Offsets[Function];
+                switch (View.Types[Function])
+                {
+                case CT_Float4: memcpy(Out, Base, 16); break;
+                case CT_Float3: memcpy(Out, Base, 12); break;
+                case CT_Float2: memcpy(Out, Base, 8); break;
+                case CT_Float1: memcpy(Out, Base, 4); break;
+                default:
+                    Out[0] = Base[2] / 255.f;
+                    Out[1] = Base[1] / 255.f;
+                    Out[2] = Base[0] / 255.f;
+                    Out[3] = Base[3] / 255.f;
+                    break;
+                }
+                break;
+            }
+        }
+    }
+}
+
+// matrices fill four registers as transposed rows; the numbering is the SDK's EVC list
+void FMacRenderInterface::FillHwConstants(port::gfx::HwDrawState& Hw)
+{
+    UHardwareShader* Shader = State.Hardware;
+    const FMatrix& LocalToWorld = State.Transforms[TT_LocalToWorld];
+    const FMatrix& WorldToCamera = State.Transforms[TT_WorldToCamera];
+    const FMatrix& CameraToScreen = State.Transforms[TT_CameraToScreen];
+    const FMatrix CameraToWorld = WorldToCamera.Inverse();
+    const FVector Eye(CameraToWorld.M[3][0], CameraToWorld.M[3][1], CameraToWorld.M[3][2]);
+    const FLOAT Time = GFlattenTime;
+
+    memset(Hw.VertexConstants, 0, sizeof(Hw.VertexConstants));
+    const auto SetVector = [&](INT Register, FLOAT X, FLOAT Y, FLOAT Z, FLOAT W)
+    {
+        float* Out = &Hw.VertexConstants[Register * 4];
+        Out[0] = X;
+        Out[1] = Y;
+        Out[2] = Z;
+        Out[3] = W;
+    };
+    const auto SetMatrix = [&](INT Register, const FMatrix& M)
+    {
+        for (INT Row = 0; Row < 4 && Register + Row < 96; Row++)
+            SetVector(Register + Row, M.M[0][Row], M.M[1][Row], M.M[2][Row], M.M[3][Row]);
+    };
+
+    for (INT i = 0; i < 96; i++)
+    {
+        const FSConstantsInfo& Info = Shader->VSConstants[i];
+        const BYTE Type = Info.Type;
+        if (Type >= 14 && Type <= 25)
+        {
+            const INT Light = (Type - 14) / 3;
+            const FDynamicLight* Source = Light < State.NumLights ? State.Lights[Light] : nullptr;
+            if (Source)
+            {
+                if ((Type - 14) % 3 == 0)
+                    SetVector(i, Source->Position.X, Source->Position.Y, Source->Position.Z, 1.f);
+                else if ((Type - 14) % 3 == 1)
+                    SetVector(i, Source->Color.X, Source->Color.Y, Source->Color.Z, 1.f);
+                else
+                    SetVector(i, 1.f / Max(Source->Radius, 1.f), 0.f, 0.f, 0.f);
+            }
+            continue;
+        }
+        switch (Type)
+        {
+        case 2: SetMatrix(i, WorldToCamera * CameraToScreen); i += 3; break;
+        case 3: SetMatrix(i, LocalToWorld * WorldToCamera * CameraToScreen); i += 3; break;
+        case 4: SetMatrix(i, LocalToWorld); i += 3; break;
+        case 5: SetMatrix(i, CameraToWorld); i += 3; break;
+        case 6: SetMatrix(i, WorldToCamera); i += 3; break;
+        case 7: SetMatrix(i, LocalToWorld.Inverse()); i += 3; break;
+        case 8: SetVector(i, Time, Time, Time, Time); break;
+        case 9: { const FLOAT V = cosf(Time); SetVector(i, V, V, V, V); break; }
+        case 10: { const FLOAT V = sinf(Time); SetVector(i, V, V, V, V); break; }
+        case 11: { const FLOAT V = tanf(Time); SetVector(i, V, V, V, V); break; }
+        case 12: SetVector(i, Eye.X, Eye.Y, Eye.Z, 1.f); break;
+        case 26: SetVector(i, State.Ambient.R / 255.f, State.Ambient.G / 255.f, State.Ambient.B / 255.f, 1.f); break;
+        case 32: SetMatrix(i, LocalToWorld * WorldToCamera); i += 3; break;
+        case 33:
+        {
+            const FVector Local = LocalToWorld.Inverse().TransformFVector(Eye);
+            SetVector(i, Local.X, Local.Y, Local.Z, 1.f);
+            break;
+        }
+        default: SetVector(i, Info.Value.X, Info.Value.Y, Info.Value.Z, Info.Value.W); break;
+        }
+    }
+    for (INT i = 0; i < 8; i++)
+    {
+        const FPlane& Value = Shader->PSConstants[i].Value;
+        float* Out = &Hw.PixelConstants[i * 4];
+        Out[0] = Value.X;
+        Out[1] = Value.Y;
+        Out[2] = Value.Z;
+        Out[3] = Value.W;
+    }
 }
 
 // particles write nv2a words: decode them back into vertices and draw through the normal path
@@ -854,6 +1006,8 @@ void FMacRenderInterface::BuildVertices(INT First, INT Count)
             memcpy(&Out.Color, &Lit, 4);
         }
     }
+    if (State.HwProgram)
+        BuildHwInputs(First, Count);
 }
 
 void* FMacRenderInterface::ResolveTexture(FBaseTexture* Base, bool& ClampU, bool& ClampV)
@@ -1151,6 +1305,32 @@ void FMacRenderInterface::Submit(EPrimitiveType Type, INT NumPrimitives, const u
         }
         break;
     default:
+        return;
+    }
+
+    if (State.HwProgram)
+    {
+        static port::gfx::HwDrawState Hw;
+        Hw.Base = Draw;
+        Hw.Program = State.HwProgram;
+        FillHwConstants(Hw);
+        UHardwareShader* Shader = State.Hardware;
+        Hw.Base.AlphaRef = Shader->AlphaTest ? Shader->AlphaRef / 255.f : -1.f;
+        Hw.BlendEnable = Shader->AlphaBlending != 0;
+        Hw.SrcBlend = Shader->SrcBlend;
+        Hw.DestBlend = Shader->DestBlend;
+        for (INT i = 0; i < 4; i++)
+        {
+            FBaseTexture* Base = Shader->Textures[i] ? Shader->Textures[i]->GetRenderInterface() : nullptr;
+            Hw.Textures[i] = ResolveTexture(Base, Hw.ClampU[i], Hw.ClampV[i]);
+            Hw.Linear[i] = Base && Base->GetRenderTargetInterface() ? 1 : 0;
+        }
+        if (!Remapped.empty())
+            port::gfx::DrawHw(Hw, Output, HwInputs.data(), VertexCount, HwInputsPerVertex, Remapped.data(), static_cast<int>(Remapped.size()));
+        else if (SourceIndices)
+            port::gfx::DrawHw(Hw, Output, HwInputs.data(), VertexCount, HwInputsPerVertex, SourceIndices, IndexCount);
+        else
+            port::gfx::DrawHw(Hw, Output, HwInputs.data(), Min(VertexCount, IndexCount), HwInputsPerVertex, nullptr, 0);
         return;
     }
 

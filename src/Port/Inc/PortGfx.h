@@ -62,6 +62,23 @@ void Clear(bool color, float r, float g, float b, float a, bool depth, float z, 
 void* CreateTexture(Format format, int width, int height, int mips);
 void UploadTexture(void* texture, int mip, int width, int height, const void* data, int bytesPerRow);
 void DestroyTexture(void* texture);
+// a program built from backend source: the material's own vertex and pixel programs
+struct HwDrawState
+{
+    DrawState Base;   // depth, stencil and cull
+    void* Program;
+    float VertexConstants[96 * 4];
+    float PixelConstants[8 * 4];
+    void* Textures[4];
+    bool ClampU[4], ClampV[4];
+    int Linear[4];    // set for render targets, whose coordinates are in texels
+    bool BlendEnable;
+    int SrcBlend, DestBlend; // the engine's numbering, which is D3D's
+};
+
+void* CreateHwProgram(const char* source);
+void DrawHw(const HwDrawState& state, Prim prim, const float* inputs, int vertexCount, int inputsPerVertex, const uint32_t* indices, int indexCount);
+
 void* CreateCubeTexture(Format format, int size);
 void UploadCubeFace(void* texture, int face, int size, const void* data, int bytesPerRow);
 // a render target owns a colour texture and a depth buffer. null names the window.

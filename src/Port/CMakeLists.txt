@@ -4,6 +4,7 @@ add_library(MacDrv STATIC
     Mac/UnMacClient.cpp
     Mac/UnNullAudio.cpp
     Mac/UnMacRenderDevice.cpp
+    Mac/HardwareShaderMsl.cpp
     Mac/MacApp.mm
     Mac/MetalGfx.mm
 )

@@ -505,6 +505,127 @@ void port::gfx::UploadTexture(void* texture, int mip, int width, int height, con
     [Texture replaceRegion:MTLRegionMake2D(0, 0, width, height) mipmapLevel:mip withBytes:data bytesPerRow:bytesPerRow];
 }
 
+namespace {
+
+struct FHwProgram
+{
+    id<MTLFunction> Vertex;
+    id<MTLFunction> Fragment;
+    std::map<int, id<MTLRenderPipelineState>> Pipelines;
+};
+
+MTLBlendFactor HwBlendFactor(int Value)
+{
+    switch (Value)
+    {
+    case 1: return MTLBlendFactorZero;
+    case 3: return MTLBlendFactorSourceColor;
+    case 4: return MTLBlendFactorOneMinusSourceColor;
+    case 5: return MTLBlendFactorSourceAlpha;
+    case 6: return MTLBlendFactorOneMinusSourceAlpha;
+    case 7: return MTLBlendFactorDestinationAlpha;
+    case 8: return MTLBlendFactorOneMinusDestinationAlpha;
+    case 9: return MTLBlendFactorDestinationColor;
+    case 10: return MTLBlendFactorOneMinusDestinationColor;
+    default: return MTLBlendFactorOne;
+    }
+}
+
+id<MTLRenderPipelineState> HwPipeline(FHwProgram* Program, const port::gfx::HwDrawState& S)
+{
+    const int Key = (S.BlendEnable ? 1 : 0) | (S.SrcBlend << 1) | (S.DestBlend << 9);
+    auto Found = Program->Pipelines.find(Key);
+    if (Found != Program->Pipelines.end())
+        return Found->second;
+    MTLRenderPipelineDescriptor* Desc = [MTLRenderPipelineDescriptor new];
+    Desc.vertexFunction = Program->Vertex;
+    Desc.fragmentFunction = Program->Fragment;
+    Desc.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float_Stencil8;
+    Desc.stencilAttachmentPixelFormat = MTLPixelFormatDepth32Float_Stencil8;
+    MTLRenderPipelineColorAttachmentDescriptor* Color = Desc.colorAttachments[0];
+    Color.pixelFormat = MTLPixelFormatBGRA8Unorm;
+    Color.blendingEnabled = S.BlendEnable;
+    Color.sourceRGBBlendFactor = Color.sourceAlphaBlendFactor = HwBlendFactor(S.SrcBlend);
+    Color.destinationRGBBlendFactor = Color.destinationAlphaBlendFactor = HwBlendFactor(S.DestBlend);
+    NSError* Error = nil;
+    id<MTLRenderPipelineState> State = [GMetalDevice newRenderPipelineStateWithDescriptor:Desc error:&Error];
+    if (!State)
+        fprintf(stderr, "hardware shader pipeline failed: %s\n", Error.localizedDescription.UTF8String);
+    Program->Pipelines[Key] = State;
+    return State;
+}
+
+}
+
+void* port::gfx::CreateHwProgram(const char* source)
+{
+    NSError* Error = nil;
+    id<MTLLibrary> Library = [GMetalDevice newLibraryWithSource:[NSString stringWithUTF8String:source] options:nil error:&Error];
+    if (!Library)
+    {
+        fprintf(stderr, "hardware shader compile failed: %s\n", Error.localizedDescription.UTF8String);
+        return nullptr;
+    }
+    FHwProgram* Program = new FHwProgram;
+    Program->Vertex = [Library newFunctionWithName:@"vsmain"];
+    Program->Fragment = [Library newFunctionWithName:@"fsmain"];
+    return Program;
+}
+
+void port::gfx::DrawHw(const HwDrawState& state, Prim prim, const float* inputs, int vertexCount, int inputsPerVertex, const uint32_t* indices, int indexCount)
+{
+    if (!GCommands || !GTarget || vertexCount <= 0 || !state.Program)
+        return;
+    id<MTLRenderPipelineState> Pipeline = HwPipeline(static_cast<FHwProgram*>(state.Program), state);
+    if (!Pipeline)
+        return;
+    EnsureEncoder();
+
+    MTLPrimitiveType Type = MTLPrimitiveTypeTriangle;
+    switch (prim)
+    {
+    case Prim::Points: Type = MTLPrimitiveTypePoint; break;
+    case Prim::Lines: Type = MTLPrimitiveTypeLine; break;
+    case Prim::LineStrip: Type = MTLPrimitiveTypeLineStrip; break;
+    case Prim::TriangleStrip: Type = MTLPrimitiveTypeTriangleStrip; break;
+    default: break;
+    }
+
+    MTLViewport Viewport = {(double)GViewportX, (double)GViewportY, (double)GViewportW, (double)GViewportH, 0.0, 1.0};
+    [GEncoder setViewport:Viewport];
+    [GEncoder setRenderPipelineState:Pipeline];
+    [GEncoder setDepthStencilState:DepthState(state.Base)];
+    [GEncoder setStencilReferenceValue:state.Base.StencilRef & 0xff];
+    [GEncoder setCullMode:state.Base.Cull == 0 ? MTLCullModeNone : MTLCullModeBack];
+    [GEncoder setFrontFacingWinding:state.Base.Cull == 2 ? MTLWindingClockwise : MTLWindingCounterClockwise];
+
+    id<MTLBuffer> Inputs = [GMetalDevice newBufferWithBytes:inputs length:vertexCount * inputsPerVertex * 16 options:MTLResourceStorageModeShared];
+    [GEncoder setVertexBuffer:Inputs offset:0 atIndex:0];
+    [GEncoder setVertexBytes:state.VertexConstants length:sizeof(state.VertexConstants) atIndex:1];
+    [GEncoder setVertexBytes:&inputsPerVertex length:sizeof(int) atIndex:2];
+    [GEncoder setFragmentBytes:state.PixelConstants length:sizeof(state.PixelConstants) atIndex:0];
+    const float AlphaRef = state.Base.AlphaRef;
+    [GEncoder setFragmentBytes:&AlphaRef length:sizeof(float) atIndex:1];
+    [GEncoder setFragmentBytes:state.Linear length:sizeof(state.Linear) atIndex:2];
+    for (int i = 0; i < 4; i++)
+    {
+        if (!state.Textures[i])
+            continue;
+        [GEncoder setFragmentTexture:(__bridge id<MTLTexture>)state.Textures[i] atIndex:i];
+        [GEncoder setFragmentSamplerState:GSamplers[(state.ClampU[i] ? 1 : 0) | (state.ClampV[i] ? 2 : 0)] atIndex:i];
+    }
+
+    if (indices)
+    {
+        id<MTLBuffer> IndexBuffer = [GMetalDevice newBufferWithBytes:indices length:indexCount * sizeof(uint32_t) options:MTLResourceStorageModeShared];
+        [GEncoder drawIndexedPrimitives:Type indexCount:indexCount indexType:MTLIndexTypeUInt32 indexBuffer:IndexBuffer indexBufferOffset:0];
+    }
+    else
+    {
+        [GEncoder drawPrimitives:Type vertexStart:0 vertexCount:vertexCount];
+    }
+}
+
 void* port::gfx::CreateCubeTexture(Format format, int size)
 {
     MTLPixelFormat Pixel = MTLPixelFormatBGRA8Unorm;
