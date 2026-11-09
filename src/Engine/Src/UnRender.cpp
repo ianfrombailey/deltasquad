@@ -2138,6 +2138,8 @@ namespace
             V2 = V2 * V2;
         }
 
+        // port: no xbox call in this path restores the screen target, which is what this draw needs
+        RI->SetRenderTarget(&Viewport->RenderTarget, 1);
         static FCanvasUtil Canvas(&Viewport->RenderTarget, RI);
         Canvas.SetupCanvas(&Viewport->RenderTarget, RI);
         Canvas.DrawTile_TriHack(static_cast<FLOAT>(-Viewport->SizeX), 0.f, static_cast<FLOAT>(Viewport->SizeX),

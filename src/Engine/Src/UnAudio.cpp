@@ -26,8 +26,9 @@ FLOAT USound::GetDuration()
     if (Duration < 0.f)
     {
         Duration = 0.f;
+        // the xbox asks its audio library at 0x247e35; the port asks its audio subsystem
         if (GAudioSubsystem)
-            NOT_DECOMPILED(0x00247e35);
+            Duration = GAudioSubsystem->GetSoundDuration(this);
     }
     return Duration;
 }

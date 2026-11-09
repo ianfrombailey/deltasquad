@@ -6,10 +6,11 @@
 #include "EngineClasses.h"
 #include "UnEngineGlobals.h"
 #include "UnProfile.h"
+#include "PortApp.h"
 
 // brings up what has been decompiled so far. grows into the real launcher.
 // BASEDIR= names the game's System directory, with a trailing slash; the game starts there.
-int main(int argc, char** argv)
+static int GameMain(int argc, char** argv)
 {
     // BASEDIR= is for the port only and stays off the game's command line
     TCHAR CmdLine[4096] = TEXT("");
@@ -24,6 +25,19 @@ int main(int argc, char** argv)
         strncat(CmdLine, " ", sizeof(CmdLine) - strlen(CmdLine) - 1);
         strncat(CmdLine, argv[i], sizeof(CmdLine) - strlen(CmdLine) - 1);
     }
+    char PortIni[4096];
+    snprintf(PortIni, sizeof(PortIni), "%sMacPort.ini", BaseDir ? BaseDir : "");
+    if (FILE* File = fopen(PortIni, "rb"))
+    {
+        fclose(File);
+    }
+    else
+    {
+        fprintf(stderr, "%s is missing, run tools/make_port_ini.py\n", PortIni);
+        return 1;
+    }
+    // the dash keeps it from being read as the map, which is the first word
+    strncat(CmdLine, " -INI=MacPort.ini", sizeof(CmdLine) - strlen(CmdLine) - 1);
 
     GIsStarted = 1;
     GIsScriptable = 1;
@@ -35,6 +49,7 @@ int main(int argc, char** argv)
     // the game's main (0x00015281) from here. SERVER runs without a client: no viewport, rendering or sound.
     GIsServer = 1;
     GIsClient = !ParseParam(appCmdLine(), TEXT("SERVER"));
+    GUseFrontEnd = !ParseParam(appCmdLine(), TEXT("NOUI"));
     GGlobalSettingsSaveName = TEXT("GLOBAL SETTINGS");
 
     UClass* EngineClass = UObject::StaticLoadClass(UGameEngine::StaticClass(), nullptr, TEXT("ini:Engine.Engine.GameEngine"), nullptr, LOAD_NoFail, nullptr);
@@ -67,4 +82,17 @@ int main(int argc, char** argv)
     GIsStarted = 0;
     CDKeyResponseInterface::mpCDKeyInterface = NULL;
     return 0;
+}
+
+int main(int argc, char** argv)
+{
+    // the log stays complete when the process is killed
+    setvbuf(stdout, nullptr, _IOLBF, 0);
+    // a dedicated server has no window, so it needs no event loop
+    for (int i = 1; i < argc; i++)
+    {
+        if (!strcmp(argv[i], "-SERVER"))
+            return GameMain(argc, argv);
+    }
+    return port::RunApp(GameMain, argc, argv);
 }

@@ -1,0 +1,188 @@
+#import <Cocoa/Cocoa.h>
+#import <GameController/GameController.h>
+#include <pthread.h>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <vector>
+#include "PortApp.h"
+
+using namespace port;
+
+namespace {
+
+int (*GGame)(int, char**);
+int GArgc;
+char** GArgv;
+NSDate* GStartTime;
+volatile bool GKeys[128];
+
+void* GameThread(void*)
+{
+    exit(GGame(GArgc, GArgv));
+    return nullptr;
+}
+
+void InstallKeyMonitor()
+{
+    NSEventMask Mask = NSEventMaskKeyDown | NSEventMaskKeyUp | NSEventMaskFlagsChanged;
+    [NSEvent addLocalMonitorForEventsMatchingMask:Mask handler:^NSEvent*(NSEvent* Event) {
+        const unsigned short Code = Event.keyCode;
+        if (Code >= 128)
+            return Event;
+        if (Event.type == NSEventTypeFlagsChanged)
+        {
+            if (Code == 56)
+                GKeys[Code] = (Event.modifierFlags & NSEventModifierFlagShift) != 0;
+            return Event;
+        }
+        // command key shortcuts stay with the system
+        if (Event.modifierFlags & NSEventModifierFlagCommand)
+            return Event;
+        GKeys[Code] = Event.type == NSEventTypeKeyDown;
+        return nil;
+    }];
+}
+
+// dev aid: DELTASQUAD_PAD_SEQ="a@5-5.2,ly+@10-14" holds a control between two times in seconds
+struct FSeqItem
+{
+    std::string Name;
+    double Start, End;
+};
+
+const std::vector<FSeqItem>& PadSequence()
+{
+    static const std::vector<FSeqItem> Items = [] {
+        std::vector<FSeqItem> Out;
+        const char* Text = getenv("DELTASQUAD_PAD_SEQ");
+        std::string Rest = Text ? Text : "";
+        while (!Rest.empty())
+        {
+            const size_t Comma = Rest.find(',');
+            const std::string Item = Rest.substr(0, Comma);
+            Rest = Comma == std::string::npos ? "" : Rest.substr(Comma + 1);
+            const size_t At = Item.find('@');
+            const size_t Dash = Item.find('-', At);
+            if (At != std::string::npos && Dash != std::string::npos)
+                Out.push_back({Item.substr(0, At), atof(Item.c_str() + At + 1), atof(Item.c_str() + Dash + 1)});
+        }
+        return Out;
+    }();
+    return Items;
+}
+
+void Press(PadState* State, const std::string& Name)
+{
+    static const char* const Analog[] = {"a", "b", "x", "y", "black", "white", "lt", "rt"};
+    for (int i = 0; i < 8; i++)
+    {
+        if (Name == Analog[i])
+            State->Analog[i] = 255;
+    }
+    if (Name == "start") State->Digital |= PAD_Start;
+    if (Name == "back") State->Digital |= PAD_Back;
+    if (Name == "up") State->Digital |= PAD_DpadUp;
+    if (Name == "down") State->Digital |= PAD_DpadDown;
+    if (Name == "left") State->Digital |= PAD_DpadLeft;
+    if (Name == "right") State->Digital |= PAD_DpadRight;
+    if (Name == "lx+") State->LeftX = 32767;
+    if (Name == "lx-") State->LeftX = -32768;
+    if (Name == "ly+") State->LeftY = 32767;
+    if (Name == "ly-") State->LeftY = -32768;
+    if (Name == "rx+") State->RightX = 32767;
+    if (Name == "rx-") State->RightX = -32768;
+    if (Name == "ry+") State->RightY = 32767;
+    if (Name == "ry-") State->RightY = -32768;
+}
+
+int16_t StickValue(float Value)
+{
+    return static_cast<int16_t>(Value < 0.f ? Value * 32768.f : Value * 32767.f);
+}
+
+}
+
+int port::RunApp(int (*game)(int, char**), int argc, char** argv)
+{
+    GGame = game;
+    GArgc = argc;
+    GArgv = argv;
+    GStartTime = [NSDate date];
+
+    [NSApplication sharedApplication];
+    [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+    InstallKeyMonitor();
+
+    pthread_attr_t Attr;
+    pthread_attr_init(&Attr);
+    pthread_attr_setstacksize(&Attr, 64 * 1024 * 1024);
+    pthread_t Thread;
+    pthread_create(&Thread, &Attr, GameThread, nullptr);
+
+    [NSApp run];
+    return 0;
+}
+
+void port::ReadPad(PadState* State)
+{
+    memset(State, 0, sizeof(*State));
+
+    GCController* Controller = GCController.controllers.firstObject;
+    if (GCExtendedGamepad* Pad = Controller.extendedGamepad)
+    {
+        State->Analog[PAD_A] = Pad.buttonA.value * 255.f;
+        State->Analog[PAD_B] = Pad.buttonB.value * 255.f;
+        State->Analog[PAD_X] = Pad.buttonX.value * 255.f;
+        State->Analog[PAD_Y] = Pad.buttonY.value * 255.f;
+        State->Analog[PAD_Black] = Pad.rightShoulder.value * 255.f;
+        State->Analog[PAD_White] = Pad.leftShoulder.value * 255.f;
+        State->Analog[PAD_LeftTrigger] = Pad.leftTrigger.value * 255.f;
+        State->Analog[PAD_RightTrigger] = Pad.rightTrigger.value * 255.f;
+        if (Pad.dpad.up.pressed) State->Digital |= PAD_DpadUp;
+        if (Pad.dpad.down.pressed) State->Digital |= PAD_DpadDown;
+        if (Pad.dpad.left.pressed) State->Digital |= PAD_DpadLeft;
+        if (Pad.dpad.right.pressed) State->Digital |= PAD_DpadRight;
+        if (Pad.buttonMenu.pressed) State->Digital |= PAD_Start;
+        if (Pad.buttonOptions.pressed) State->Digital |= PAD_Back;
+        if (Pad.leftThumbstickButton.pressed) State->Digital |= PAD_LeftThumb;
+        if (Pad.rightThumbstickButton.pressed) State->Digital |= PAD_RightThumb;
+        State->LeftX = StickValue(Pad.leftThumbstick.xAxis.value);
+        State->LeftY = StickValue(Pad.leftThumbstick.yAxis.value);
+        State->RightX = StickValue(Pad.rightThumbstick.xAxis.value);
+        State->RightY = StickValue(Pad.rightThumbstick.yAxis.value);
+    }
+
+    static const struct { int Key; int Analog; } AnalogKeys[] = {
+        {49, PAD_A}, {12, PAD_B}, {14, PAD_X}, {15, PAD_Y}, {48, PAD_Black}, {17, PAD_White}, {5, PAD_LeftTrigger}, {3, PAD_RightTrigger},
+    };
+    for (const auto& Map : AnalogKeys)
+    {
+        if (GKeys[Map.Key])
+            State->Analog[Map.Analog] = 255;
+    }
+    static const struct { int Key; int Bit; } DigitalKeys[] = {
+        {34, PAD_DpadUp}, {40, PAD_DpadDown}, {38, PAD_DpadLeft}, {37, PAD_DpadRight},
+        {36, PAD_Start}, {53, PAD_Back}, {56, PAD_LeftThumb}, {6, PAD_RightThumb},
+    };
+    for (const auto& Map : DigitalKeys)
+    {
+        if (GKeys[Map.Key])
+            State->Digital |= Map.Bit;
+    }
+    if (GKeys[13]) State->LeftY = 32767;
+    if (GKeys[1]) State->LeftY = -32768;
+    if (GKeys[2]) State->LeftX = 32767;
+    if (GKeys[0]) State->LeftX = -32768;
+    if (GKeys[126]) State->RightY = 32767;
+    if (GKeys[125]) State->RightY = -32768;
+    if (GKeys[124]) State->RightX = 32767;
+    if (GKeys[123]) State->RightX = -32768;
+
+    const double Now = -[GStartTime timeIntervalSinceNow];
+    for (const FSeqItem& Item : PadSequence())
+    {
+        if (Now >= Item.Start && Now < Item.End)
+            Press(State, Item.Name);
+    }
+}

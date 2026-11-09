@@ -237,6 +237,13 @@ INT UClient::GetTextureLODBias(BYTE LODSet)
     return TextureLODSet[LODSet] - TextureDetailEnum->Names.Num() / 2;
 }
 
+// 0x0007c2c1
+UClient::UClient()
+{
+    Engine = nullptr;
+    UTexture::__Client = this;
+}
+
 // 0x0007c3c1
 void UClient::StaticConstructor()
 {

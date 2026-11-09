@@ -193,6 +193,14 @@ namespace
             return rename(ToHostPath(Src).c_str(), HostDest.c_str()) == 0;
         }
 
+        UBOOL DeleteDirectory(const TCHAR* Path) override
+        {
+            std::string HostPath = ToHostPath(Path);
+            while (!HostPath.empty() && HostPath.back() == '/')
+                HostPath.pop_back();
+            return rmdir(HostPath.c_str()) == 0;
+        }
+
         UBOOL MakeDirectory(const TCHAR* Path, UBOOL Tree) override
         {
             std::string HostPath = ToHostPath(Path);

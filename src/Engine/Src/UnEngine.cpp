@@ -562,7 +562,7 @@ void UEngine::Serialize(FArchive& Ar)
 void UGlobalTempObjects::Serialize(FArchive& Ar)
 {
     UObject::Serialize(Ar);
-    if (Ar.IsTrans())
+    if (Ar.IsUnknown12())
         ClearGlobalObjects();
 }
 

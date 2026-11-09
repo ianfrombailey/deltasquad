@@ -50,6 +50,9 @@
     UEnum* TextureDetailEnum;
     UInteractionMaster* InteractionMaster; // 0xf0
 
+    // 0x0007c2c1
+    UClient();
+
     // 0x0007c3c1
     void StaticConstructor();
     // 0x0007c29b. the detail setting for LODSet, with the middle of ETextureDetail as zero.

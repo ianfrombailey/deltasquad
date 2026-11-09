@@ -1,3 +1,5 @@
+    // 0x0002ff87
+    UBOOL IsPendingKill() override { return bDeleteMe; }
     void Serialize(FArchive& Ar) override;
     // 0x001052f3. events only run once the level has begun play, and never while garbage is collected.
     void ProcessEvent(UFunction* Function, void* Parms, void* Result = nullptr) override;

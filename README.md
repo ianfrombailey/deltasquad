@@ -11,7 +11,7 @@ Delta Squad is a decompilation of *Star Wars: Republic Commando* for the origina
 
 This decompilation is non-matching. The code is meant to compile and behave like the original, and the compiled output does not match the original binary.
 
-Every counted function is now accounted for, and a macOS port is the next step. The game does not run as a client yet. See [Status](#status).
+Every counted function is now accounted for, and the macOS port is in progress. See [Status](#status).
 
 > [!IMPORTANT]
 > This repository contains no game files. You need your own copy of the game to build and run the project.
@@ -40,7 +40,7 @@ What has been tested:
 
 - The unit tests in `src/Tests` pass.
 - Earlier versions ran as a dedicated server: server travel and bot movement worked. The code added since then has not been run in the game.
-- No client has run. The repository has no graphics, audio or window backend for macOS yet, so nothing is drawn.
+- The game now starts as a macOS client with a Metal renderer and draws level geometry, textures and lightmaps. The front end opens and responds to keyboard and game controller input, and a profile created there starts the campaign. Materials are flattened to one texture and one blend, pixel shaders are not run, and audio is silent. Movies do not play.
 
 To update the progress figure above, run:
 
@@ -102,9 +102,19 @@ cmake --build build
 ./build/src/Launch/deltasquad BASEDIR=$PWD/game/System/
 ```
 
-`BASEDIR` must point to the game's `System` directory. The engine reads `System.ini` and `User.ini` from there.
+`BASEDIR` must point to the game's `System` directory. The engine reads `User.ini` from there, and `MacPort.ini` in place of `System.ini`.
 
-Add `SERVER` to the command line to run without a client. Running as a client needs the macOS backends described in [Status](#status).
+Before the first run, build `MacPort.ini` from your copy of the game. It is `System.ini` with the values in `src/Port/Mac/MacPort.ini` replaced:
+
+```
+python3 tools/make_port_ini.py
+```
+
+Add `-SERVER` to the command line to run without a client. Put a map first to start in it, for example `GEO_01A.ctm`.
+
+Keyboard: WASD moves, arrow keys look, Space is A, Q is B, E is X, R is Y, F and G are the right and left triggers, Tab and T are black and white, Return is Start, Esc is Back, and IJKL is the D-pad. A connected game controller also works.
+
+Environment variables for development: `DELTASQUAD_NOPRESENT` draws to an offscreen target instead of the window, `DELTASQUAD_DUMP_DIR` writes every 30th frame there as a PPM, `DELTASQUAD_TEX_LOG` logs each texture upload, `DELTASQUAD_GPU_LOG=n` logs the draw calls of the first frame after frame `n` that draws anything, and `DELTASQUAD_PAD_SEQ="a@5-5.2,ly+@10-14"` holds pad controls between two times in seconds.
 
 ### Tests
 
