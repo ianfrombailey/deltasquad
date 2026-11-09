@@ -1,3 +1,9 @@
+    void SpawnParticle(INT Index, FLOAT SpawnTime, INT Flags, INT SpawnFlags, const FVector& LocalLocationOffset, const FMatrix& Rotation) override;
+    INT UpdateParticles(FLOAT DeltaTime) override;
+    void PostEditChange() override;
+    void Scale(FLOAT Factor) override;
+    void Initialize(INT InMaxParticles) override;
+    void CleanUp() override;
     // slot 0x9c.
     virtual INT RenderParticles(struct FActorRenderData* Data, class FLevelSceneNode* SceneNode, TMemLink<class FDynamicLight*>* Lights, class FRenderInterface* RI) override;
     // 0x00147c22, slot 0xa0. finds the actor each end point names by tag.

@@ -30,28 +30,6 @@ namespace
         return static_cast<UTcpNetDriver*>(Driver->GetClass()->GetDefaultObject());
     }
 
-    // 0x0022c222. "SIZE.WORD.WORD...", in hex.
-    FString BytesToString(const BYTE* Data, DWORD Size)
-    {
-        FString Out = FString::Printf(TEXT("%X"), Size);
-        for (DWORD i = Size >> 2; i != 0; i--)
-        {
-            DWORD Word;
-            memcpy(&Word, Data, 4);
-            Out += FString::Printf(TEXT(".%X"), Word);
-            Data += 4;
-        }
-        INT Left = static_cast<INT>(Size - (Size >> 2) * 4);
-        if (Left != 0)
-        {
-            DWORD Word = 0;
-            for (INT i = 0; i < Left; i++)
-                Word |= static_cast<DWORD>(*Data++) << (i * 8);
-            Out += FString::Printf(TEXT(".%X"), Word);
-        }
-        return Out;
-    }
-
     // 0x0022b5b3
     void StringToBytes(BYTE* Out, DWORD Size, const FString& Text)
     {
@@ -145,6 +123,34 @@ namespace
         if (XNetQosListen(GHostKey.Id, 0, 0, 0, 1) == 0)
             GLog->Logf(TEXT("Host is listening for QOS packets."));
     }
+}
+
+// 0x0022c222. "SIZE.WORD.WORD...", in hex.
+FString BytesToString(const BYTE* Data, DWORD Size)
+{
+    FString Out = FString::Printf(TEXT("%X"), Size);
+    for (DWORD i = Size >> 2; i != 0; i--)
+    {
+        DWORD Word;
+        memcpy(&Word, Data, 4);
+        Out += FString::Printf(TEXT(".%X"), Word);
+        Data += 4;
+    }
+    INT Left = static_cast<INT>(Size - (Size >> 2) * 4);
+    if (Left != 0)
+    {
+        DWORD Word = 0;
+        for (INT i = 0; i < Left; i++)
+            Word |= static_cast<DWORD>(*Data++) << (i * 8);
+        Out += FString::Printf(TEXT(".%X"), Word);
+    }
+    return Out;
+}
+
+// 0x0022b1a0. null until a host key was created.
+FSessionKey* GetHostSessionKey()
+{
+    return GHostKey.RefCount ? &GHostKey : nullptr;
 }
 
 // 0x0022bb8a
@@ -608,6 +614,12 @@ FString UTcpipConnection::LowLevelDescribe()
 FString UTcpipConnection::LowLevelGetRemoteAddress()
 {
     return IpString(RemoteAddr.sin_addr, ntohs(RemoteAddr.sin_port));
+}
+
+// the xbox unregisters the peer's secure address (XNetUnregisterInAddr) when the driver is in network state 2.
+void UTcpipConnection::Destroy()
+{
+    Super::Destroy();
 }
 
 // 0x0022b145

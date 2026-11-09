@@ -265,6 +265,9 @@ public:
     // the Func slot of the named entry in this class's own table
     Native* FindNative(const TCHAR* NativeName, UBOOL Unknown);
 
+    const TCHAR* GetNameCPP() override;
+    void PostLoad() override;
+    UBOOL IsDefaultValue(const FPropertyInstance& Property) override;
     UClass* GetSuperClass() const { return static_cast<UClass*>(SuperField); }
     UObject* GetDefaultObject() const { return reinterpret_cast<UObject*>(DefaultsClass->Defaults.GetData()); }
 

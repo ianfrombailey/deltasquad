@@ -9,6 +9,8 @@
     virtual UBOOL Tick(FLOAT DeltaTime, ELevelTick TickType);
     // 0x000e46af. runs the latent action and the state code.
     void ProcessState(FLOAT DeltaSeconds) override;
+    // 0x000e96c1
+    UBOOL ProcessRemoteFunction(UFunction* Function, void* Parms, FFrame* Stack) override;
     // 0x00105279
     virtual void UpdateAnimation(FLOAT DeltaSeconds);
     // 0x0013283c. the Tick event, state code, timers, life span and physics.
@@ -383,6 +385,8 @@
     virtual INT* GetOptimizedRepList(BYTE* Recent, void* Retire, INT* Ptr, UPackageMap* Map, UActorChannel* Channel);
     // slot 0xd4, no class overrides it
     virtual void PostNetSend() {}
+    // 0x00130f1b, slot 0x120. CT's name.
+    virtual UBOOL IsNetRelevantFor(APlayerController* RealViewer, AActor* Viewer, const FVector& SrcLocation);
     // slot 0x124, no class overrides it
     virtual UBOOL Unknown124(FLOAT LastUpdate) { return 0; }
     virtual void SetBase(AActor* NewBase, const FVector& NewFloor, UBOOL bNotifyActor);
@@ -444,6 +448,9 @@
     // 0x000f4458. CT's name, slot 0x198. places or spawns a nav point at each locator, with Scout finding the floor;
     // the number of nav points.
     virtual INT AddMyMarker(AActor* Scout);
+    // slots 0x1b8 and 0x1bc. CT's names; called around the path builder's traces, empty except on doors and lifts.
+    virtual void PrePath() {}
+    virtual void PostPath() {}
     // 0x000f4276. CT's name, slot 0x1a0. marks the nav points for removal on the next rebuild and forgets them.
     virtual void ClearMarker();
     // 0x0010b128. CT's name. a sound that every player but the one owning the actor hears.

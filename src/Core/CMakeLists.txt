@@ -10,6 +10,8 @@ add_library(Core STATIC
     Src/UnSave.cpp
     Src/CoreStructLayouts.cpp
     Src/UnCommandlet.cpp
+    Src/UnExporter.cpp
+    Src/UnFactory.cpp
     Src/UnLinker.cpp
     Src/UnMath.cpp
     Src/UnMem.cpp
@@ -20,6 +22,8 @@ add_library(Core STATIC
     Src/UnScript.cpp
     Src/UnStats.cpp
     Src/UnString.cpp
+    Src/UnFileCopy.cpp
+    Src/UnZlib.cpp
     Src/UnSystem.cpp
 )
 target_include_directories(Core PUBLIC Inc)

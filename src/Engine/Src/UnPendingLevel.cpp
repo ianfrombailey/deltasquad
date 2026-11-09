@@ -2265,6 +2265,88 @@ static void CallEventByName(UObject* Obj, const TCHAR* Name)
 
 #define NATIVE_REP(Cls) (Cls::StaticClass()->ClassFlags & CLASS_NativeReplication)
 
+// 0x00106c02
+INT* APawn::GetOptimizedRepList(BYTE* Recent, void* Retire, INT* Ptr, UPackageMap* Map, UActorChannel* Channel)
+{
+    APawn* R = (APawn*)Recent;
+    bCompressedPosition = 0;
+    if (!bNetOwner || bDemoRecording)
+    {
+        if (bUseCompressedPosition && (Base ? Base->bWorldGeometry : R->Base == nullptr))
+        {
+            UBOOL bMoving = !(Velocity == R->Velocity);
+            if (bMoving || (Level->TimeSeconds - LastLocTime > 1.0f && Physics == 1 && Location == R->Location))
+            {
+                bCompressedPosition = 1;
+                PawnPosition.Location = Location;
+                PawnPosition.Rotation = Rotation;
+                LastLocTime = Level->TimeSeconds;
+                if (bMoving)
+                {
+                    PawnPosition.Velocity = Velocity;
+                }
+                else
+                {
+                    // a stationary pawn alternates the Z value so the property still differs on each send.
+                    FLOAT Z = (PawnPosition.Velocity.X == 0.0f && PawnPosition.Velocity.Y == 0.0f && PawnPosition.Velocity.Z == -1.0f) ? -2.0f : -1.0f;
+                    PawnPosition.Velocity = FVector(0.0f, 0.0f, Z);
+                }
+                REP_PROP(APawn, PawnPosition, 0)
+                R->Location = Location;
+                R->Rotation = Rotation;
+                R->Velocity = PawnPosition.Velocity;
+            }
+        }
+        if (!bTearOff && !bNetOwner && Level->TimeSeconds - Channel->Unknown80 < 0.09)
+        {
+            DOREPO(APawn, PlayerReplicationInfo)
+            return Ptr;
+        }
+    }
+    Channel->Unknown80 = Level->TimeSeconds;
+    if (bTearOff && NATIVE_REP(APawn) && Role == 4 && bNetDirty)
+    {
+        DOREP(APawn, TearOffMomentum)
+    }
+    Ptr = AActor::GetOptimizedRepList(Recent, Retire, Ptr, Map, Channel);
+    if (NATIVE_REP(APawn) && Role == 4 && bNetDirty)
+    {
+        DOREPO(APawn, PlayerReplicationInfo)
+        DOREP(APawn, Health)
+        DOREP(APawn, Shields)
+        DOREP(APawn, bWasHit)
+        DOREP(APawn, TeamIndex)
+        if ((bNetOwner || R->Controller) && (!Controller || Map->CanSerializeObject(Controller)))
+            DOREPO(APawn, Controller)
+        if (bNetOwner)
+        {
+            DOREPO(APawn, SelectedItem)
+            DOREP(APawn, GroundSpeed)
+            DOREP(APawn, WaterSpeed)
+            DOREP(APawn, AirSpeed)
+            DOREP(APawn, AccelRate)
+            DOREP(APawn, JumpZ)
+            DOREP(APawn, AirControl)
+            DOREPO(APawn, CurrentGrenade)
+            DOREPO(APawn, LastHitBy)
+        }
+        DOREP(APawn, bDidDamageThisFrame)
+        DOREPO(APawn, HitDamageType)
+        DOREP(APawn, TakeHitLocation)
+        DOREP(APawn, AnimAction)
+        DOREP(APawn, bSimulateGravity)
+        DOREP(APawn, bIsCrouched)
+        DOREP(APawn, bIsWalking)
+        DOREP(APawn, bIncapacitated)
+        DOREP(APawn, bEnableTurn)
+        DOREP(APawn, bEnableAim)
+        DOREP(APawn, HealthLevel)
+        if (!bTearOff)
+            DOREP(APawn, TearOffMomentum)
+    }
+    return Ptr;
+}
+
 // 0x00107882
 INT* AController::GetOptimizedRepList(BYTE* Recent, void* Retire, INT* Ptr, UPackageMap* Map, UActorChannel* Channel)
 {
@@ -3201,6 +3283,32 @@ void UControlChannel::FControlOutput::Serialize(const TCHAR* Text, EName Event)
         Channel->SendBunch(&Bunch, 1);
     else
         GLog->Logf(NAME_DevNet, TEXT("Control channel bunch overflowed"));
+}
+
+// 0x00054ece
+void UControlChannel::Destroy()
+{
+    if (ChannelDestroyedWithConnection(this, Connection))
+        return;
+    UChannel::Destroy();
+}
+
+// 0x00054ffc
+void UFileChannel::Destroy()
+{
+    if (ChannelDestroyedWithConnection(this, Connection))
+        return;
+    if (SendFileAr)
+    {
+        delete SendFileAr;
+        SendFileAr = nullptr;
+    }
+    if (OpenedLocally && Download)
+    {
+        Download->DownloadDone();
+        delete Download;
+    }
+    UChannel::Destroy();
 }
 
 // 0x00059df0. the side that opened the channel downloads; the other side sends.

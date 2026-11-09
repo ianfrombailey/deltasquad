@@ -152,6 +152,8 @@ namespace
 
         FArchive* CreateFileWriter(const TCHAR* Filename, DWORD WriteFlags, FOutputDevice* Error) override
         {
+            if ((WriteFlags & FILEWRITE_NoReplaceExisting) && FileSize(Filename) >= 0)
+                return nullptr;
             FILE* File = fopen(ToHostPath(Filename).c_str(), (WriteFlags & FILEWRITE_Append) ? "ab" : "wb");
             if (!File)
             {

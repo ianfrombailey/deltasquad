@@ -13,5 +13,7 @@
     FString LowLevelDescribe() override;
     // 0x0022ba2e, slot 0x80
     FString LowLevelGetRemoteAddress() override;
+    // 0x0022b125
+    void Destroy() override;
     // 0x0022b145
     void MarkClosed();

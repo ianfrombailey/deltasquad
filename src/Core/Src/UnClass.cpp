@@ -1388,3 +1388,18 @@ void UEnum::Serialize(FArchive& Ar)
     }
     Ar << Names;
 }
+
+// 0x00099c8a
+void UClass::PostLoad()
+{
+    UStruct::PostLoad();
+    if (SuperField)
+        SuperField->ConditionalPostLoad();
+}
+
+// 0x00099ca0. a property declared by this class has no parent value to compare with.
+UBOOL UClass::IsDefaultValue(const FPropertyInstance& Property)
+{
+    UObject* ParentDefaults = Property.GetProperty()->GetOuter() == this ? nullptr : GetSuperClass()->GetDefaultObject();
+    return Property.Matches(GetDefaultObject(), ParentDefaults);
+}

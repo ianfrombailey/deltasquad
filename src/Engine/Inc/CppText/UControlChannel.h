@@ -17,3 +17,5 @@
 
     // 0x00058c4b
     FString Describe() override;
+    // 0x00054ece
+    void Destroy() override;

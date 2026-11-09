@@ -7,21 +7,10 @@
 
 #include "UnInternetLink.h"
 
-// 0x0003b53a, appSleep. Core has none yet.
-static void AppSleep(FLOAT Seconds)
-{
-    usleep(static_cast<useconds_t>(Seconds * 1000000.f));
-}
-
 // socket errors the tcp and udp links report; the xbox prints winsock numbers
 static INT LastSocketError()
 {
     return errno;
-}
-
-static UBOOL WouldBlock(INT Code)
-{
-    return Code == EWOULDBLOCK || Code == EAGAIN || Code == EINPROGRESS;
 }
 
 // ---------------------------------------------------------------------------------------------- addresses
@@ -220,9 +209,9 @@ void FTcpLink::Listen(INT InPort)
     else
         Data.Addr.sin_addr = GetLocalHostAddr(*GLog);
     if (bind(Data.Socket, reinterpret_cast<sockaddr*>(&Data.Addr), sizeof(Data.Addr)) == SOCKET_ERROR)
-        GWarn->Logf(TEXT("Failed to bind listen socket"));
+        GError->Logf(TEXT("Failed to bind listen socket"));
     if (listen(Data.Socket, 200) == SOCKET_ERROR)
-        GWarn->Logf(TEXT("Failed to listen on TCP socket"));
+        GError->Logf(TEXT("Failed to listen on TCP socket"));
     GLog->Logf(TEXT("TCP socket %d listening on port %d"), Data.Socket, Data.Port);
     State = TCPSTATE_Listening;
 }
@@ -246,7 +235,7 @@ void FTcpLink::Connect(FIpAddr Addr)
     Data.Port = 0;
     SetSocketReuseAddr(Data.Socket);
     if (bind(Data.Socket, reinterpret_cast<sockaddr*>(&Data.Addr), sizeof(Data.Addr)) == SOCKET_ERROR)
-        GWarn->Logf(TEXT("Failed to bind connect socket"));
+        GError->Logf(TEXT("Failed to bind connect socket"));
     Data.UpdateFromSocket();
 
     sockaddr_in Remote = GetSockAddr(Addr);
@@ -326,7 +315,7 @@ UBOOL FTcpLink::Poll(INT WaitTime)
     if (!bRead && !bWrite)
     {
         if (WaitTime)
-            AppSleep(static_cast<FLOAT>(WaitTime));
+            appSleep(static_cast<FLOAT>(WaitTime));
         return 1;
     }
 
@@ -529,9 +518,9 @@ INT FUdpLink::BindPort(INT InPort)
         Data.Addr.sin_addr = GetLocalHostAddr(*GLog);
     INT TrueValue = 1;
     if (setsockopt(Data.Socket, SOL_SOCKET, SO_BROADCAST, &TrueValue, sizeof(TrueValue)))
-        GWarn->Logf(TEXT("FUdpLink::BindPort: setsockopt failed"));
+        GError->Logf(TEXT("FUdpLink::BindPort: setsockopt failed"));
     if (bind(Data.Socket, reinterpret_cast<sockaddr*>(&Data.Addr), sizeof(Data.Addr)) == SOCKET_ERROR)
-        GWarn->Logf(TEXT("FUdpLink::BindPort: Failed to bind UDP socket to port"));
+        GError->Logf(TEXT("FUdpLink::BindPort: Failed to bind UDP socket to port"));
     if (InPort == 0)
         Data.UpdateFromSocket();
     return 1;

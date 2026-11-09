@@ -37,6 +37,7 @@ public:
 
     // 0x0022f263
     virtual UBOOL HasBudgetToRecv();
+    virtual ~FInternetLink() {}
 };
 
 // connect state of a tcp link. numbers are the xbox's.
@@ -58,7 +59,7 @@ enum ETcpLinkMode
 
 struct FArchiveTcpWriter;
 struct FArchiveTcpReader;
-struct FResolveInfo;
+class FResolveInfo;
 
 // vtable 0x003fac30, slots in declaration order
 class FTcpLink : public FInternetLink
@@ -77,8 +78,6 @@ public:
 
     // 0x00233661
     FTcpLink();
-    // 0x00233110
-    virtual ~FTcpLink();
 
     // 0x0022d949
     UBOOL HasBudgetToRecv() override;
@@ -86,6 +85,8 @@ public:
     virtual INT InternalDataAvailable();
     // 0x0022da2f
     virtual UBOOL HasSendPending();
+    // 0x00233110
+    ~FTcpLink() override;
     // 0x00233df9. buffers whatever could not be sent right away and reports it all as sent.
     virtual INT Send(BYTE* Buffer, INT Count);
     // 0x00233156
@@ -134,7 +135,7 @@ public:
     // 0x00234048
     FUdpLink();
     // 0x00232b1c
-    virtual ~FUdpLink();
+    ~FUdpLink() override;
 
     // 0x002340aa
     virtual INT BindPort(INT Port);
@@ -190,6 +191,8 @@ struct FArchiveTcpReader : public FArchiveTcpSocket
     void Serialize(void* V, INT Length) override;
     // 0x00168422 (shared)
     UBOOL AtEnd() override { return bAtEnd; }
+    // 0x000547c6
+    INT GetMaxSerializeSize() override { return 10000; }
     // 0x0023454f
     virtual void ReceiveDataFromLink();
     // 0x00232fd0
@@ -208,6 +211,8 @@ struct FArchiveUdpReader : public FArchive
     void Serialize(void* V, INT Length) override;
     // 0x00232be4
     UBOOL AtEnd() override { return Count == 0; }
+    // 0x000547c6
+    INT GetMaxSerializeSize() override { return 10000; }
 };
 
 // vtable 0x003faea0

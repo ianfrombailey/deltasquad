@@ -2,6 +2,7 @@
 
 // port: posix sockets stand in for the xbox's winsock. the calls keep their winsock names and meaning.
 #include <netinet/in.h>
+#include <cerrno>
 
 #include "Core.h"
 
@@ -19,6 +20,11 @@ enum
 UBOOL InitSockets(FString& Error);
 // 0x00234a6b. the error's winsock name; -1 means the last error.
 const TCHAR* SocketError(INT Code = -1);
+
+inline UBOOL WouldBlock(INT Code)
+{
+    return Code == EWOULDBLOCK || Code == EAGAIN || Code == EINPROGRESS;
+}
 // 0x00234d7d
 UBOOL SetNonBlocking(SOCKET Socket);
 // 0x00234d9e
@@ -53,8 +59,9 @@ in_addr GetLocalHostAddr(FOutputDevice& Out);
 UBOOL SetSocketLinger(SOCKET Socket);
 
 // a name lookup in progress. 0x208 bytes on the xbox.
-struct FResolveInfo
+class FResolveInfo
 {
+public:
     in_addr Addr;            // 0x00
     INT     ThreadId;        // 0x04, nonzero until the lookup ends
     TCHAR   HostName[256];   // 0x08
@@ -90,6 +97,11 @@ struct FSessionKey
     BYTE XnAddr[36];    // 0x18
     INT  RefCount;      // 0x3c
 };
+
+// 0x0022c222
+FString BytesToString(const BYTE* Data, DWORD Size);
+// 0x0022b1a0
+FSessionKey* GetHostSessionKey();
 
 // port: stand-ins for the xbox system link calls.
 INT XNetCreateKey(BYTE* Id, BYTE* Key);

@@ -7,6 +7,10 @@ add_library(Engine STATIC
     Src/UnEngine.cpp
     Src/UnFont.cpp
     Src/UnActor.cpp
+    Src/UnEmitter.cpp
+    Src/UnActorNet.cpp
+    Src/UnMatinee.cpp
+    Src/UnRoQ.cpp
     Src/UnAudio.cpp
     Src/UnGame.cpp
     Src/UnIMuse.cpp

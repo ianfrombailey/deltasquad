@@ -19,5 +19,7 @@
 #include "UnSystem.h"
 #include "UnBits.h"
 #include "UnCommandlet.h"
+#include "UnExporter.h"
+#include "UnFactory.h"
 #include "UnMisc.h"
 #include "UnStats.h"

@@ -34,6 +34,7 @@ extern FString GPlatformName;
 extern FString GMachineCPU;
 
 // starts Core: logging, files, config, names, objects and GSys
+UBOOL appCreateBitmap(const TCHAR* Pattern, INT Width, INT Height, DWORD* Data, class FFileManager* FileManager = nullptr);
 void appInit(const TCHAR* InCmdLine, FOutputDevice* InLog, FOutputDeviceError* InError, FFeedbackContext* InWarn,
     FConfigCache* (*ConfigFactory)(), UBOOL RequireConfig);
 // 0x00036897. saves and closes the config and shuts down the object system.

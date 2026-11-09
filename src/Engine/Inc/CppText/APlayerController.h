@@ -1,3 +1,5 @@
+    // 0x00132b0d
+    UBOOL Tick(FLOAT DeltaSeconds, ELevelTick TickType) override;
     // 0x00032743
     UBOOL IsAPlayerController() override { return 1; }
     // 0x00100860. frees the input and cheat objects.
@@ -16,6 +18,8 @@
     void SetAnchor(ANavigationPoint* NewAnchor) override;
     // 0x0010012f. follows RealViewTarget's pawn or view target and tells the client about a change.
     AActor* GetViewTarget() override;
+    // 0x00130679. a controller only matters to itself.
+    UBOOL IsNetRelevantFor(APlayerController* RealViewer, AActor* Viewer, const FVector& SrcLocation) override;
     // 0x000fd69d
     void eventClientSetViewTarget(AActor* A)
     {

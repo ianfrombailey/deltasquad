@@ -1,3 +1,5 @@
+    // 0x000fcfbc
+    UBOOL Tick(FLOAT DeltaTime, ELevelTick TickType) override;
     // 0x000fcdb7, slot 0x1e0
     virtual void Initialize();
     // 0x000fce7c, slot 0x1e4. points the particle material at the projectors touching the emitter, at most four.

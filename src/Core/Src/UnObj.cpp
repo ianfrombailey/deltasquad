@@ -9,6 +9,85 @@ TArray<ULinkerLoad*> GObjLoaders;
 INT                  GObjBeginLoadCount;
 INT                  GImportCount;
 UBOOL                GIsLevelLoading;
+// 0x00024de2, vtable 0x003b5274. live and peak object counts per class, started by STARTOBJECTPROFILE.
+class FObjectProfiler
+{
+public:
+    enum { MaxNodes = 3000 };
+
+    struct FNode
+    {
+        UClass* Key;
+        FName   Name;
+        INT     Count;
+        INT     Live;
+        INT     Peak;
+        FNode*  Next;
+    };
+
+    // 0x00023667. the list stays sorted by key. there is no check against MaxNodes, as on the xbox.
+    void Add(UClass* Key, FName Name)
+    {
+        Total++;
+        FNode* Prev = nullptr;
+        FNode* Node = Head;
+        while (Node && Node->Key < Key)
+        {
+            Prev = Node;
+            Node = Node->Next;
+        }
+        if (Node && Node->Key == Key)
+        {
+            Node->Count++;
+            Node->Live++;
+            if (Node->Live > Node->Peak)
+                Node->Peak = Node->Live;
+            return;
+        }
+        // 0x00023009
+        FNode* NewNode = &Nodes[Used++];
+        NewNode->Key = Key;
+        NewNode->Name = Name;
+        NewNode->Count = 1;
+        NewNode->Live = 1;
+        NewNode->Peak = 1;
+        NewNode->Next = Node;
+        if (Prev)
+            Prev->Next = NewNode;
+        else
+            Head = NewNode;
+    }
+
+    // 0x00023741. the node stays in the list when its count reaches zero.
+    void Remove(UClass* Key)
+    {
+        FNode* Node = Head;
+        while (Node && Node->Key < Key)
+            Node = Node->Next;
+        if (Node && Node->Key == Key)
+            Node->Live--;
+    }
+
+    // 0x000254a5
+    void Dump()
+    {
+        INT Remaining = 0;
+        for (FNode* Node = Head; Node; Node = Node->Next)
+        {
+            Remaining += Node->Live;
+            GLog->Logf(TEXT("%s %d %d %d"), *Node->Name, Node->Count, Node->Live, Node->Peak);
+        }
+        GLog->Logf(TEXT("Total # of objects remaining: %d"), Remaining);
+        GLog->Logf(TEXT("Total # of objects: %d"), Total);
+        GLog->Logf(TEXT("Total # types of objects: %d"), Used);
+    }
+
+    FNode  Nodes[MaxNodes];
+    FNode* Head = nullptr;
+    INT    Used = 0;
+    INT    Total = 0;
+};
+
 FPeriodicCallbacks   GPeriodicCallbacks;
 UBOOL                GIsGarbageCollecting;
 UBOOL                GExitPurge;
@@ -19,7 +98,7 @@ TArray<UObject*>     GObjRoot;
 UObject*             GObjTransientPkg;
 INT                  GObjMaxIndex;
 UBOOL                GCheckConflicts;
-UObject*             GObjProfiler;
+FObjectProfiler*     GObjProfiler;
 UBOOL                GObjInitialized;
 UObject*             GAutoRegister;
 TArray<UObject*>     GObjRegistrants;
@@ -67,7 +146,7 @@ UObject::UObject(ENativeConstructor, UClass* InClass, const TCHAR* InName, const
 UObject::~UObject()
 {
     if (GObjProfiler)
-        NOT_DECOMPILED(0x00023741);
+        GObjProfiler->Remove(Class);
 
     if (Index != INDEX_NONE && GObjInitialized && !GIsCriticalError)
     {
@@ -609,7 +688,7 @@ UObject* UObject::StaticAllocateObject(UClass* InClass, UObject* InOuter, FName 
     }
 
     if (GObjProfiler)
-        NOT_DECOMPILED(0x00023667);
+        GObjProfiler->Add(InClass, InClass->GetFName());
 
     return Obj;
 }
@@ -703,19 +782,33 @@ public:
     UObject* Context;
 };
 
+// 0x000253aa. only the engine's memory stats call this, to measure the object manager's tables.
+void UObject::SerializeObjectTables(FArchive& Ar)
+{
+    Ar << GObjLoaded << GObjObjects << GObjAvailable << GObjLoaders << GObjRoot << GObjRegistrants;
+    Ar << GObjTransientPkg;
+    if (GObjProfiler)
+        Ar.Serialize(GObjProfiler, sizeof(FObjectProfiler));
+}
+
+// 0x00025736. the root set, the config cache, then whatever carries any of KeepFlags and all of MustHave.
+static void AddRoots(FArchive& Ar, DWORD KeepFlags, DWORD MustHave)
+{
+    Ar << GObjRoot;
+    GConfig->Serialize(Ar);
+    for (INT i = 0; i < GObjObjects.Num(); i++)
+    {
+        UObject* Object = GObjObjects[i];
+        if (Object && (Object->GetFlags() & KeepFlags) && (Object->GetFlags() & MustHave) == MustHave)
+            Ar << Object;
+    }
+}
+
 void UObject::CollectGarbage(DWORD KeepFlags, UBOOL bOnlyFlagged)
 {
     GLog->Logf(NAME_Log, TEXT("Collecting garbage"));
     FArchiveTagUsed TagUsed;
-    // 0x00025736. the root set, the config cache, then whatever carries KeepFlags.
-    TagUsed << GObjRoot;
-    GConfig->Serialize(TagUsed);
-    for (INT i = 0; i < GObjObjects.Num(); i++)
-    {
-        UObject* Object = GObjObjects[i];
-        if (Object && (Object->GetFlags() & KeepFlags) && (Object->GetFlags() & RF_TagGarbage))
-            TagUsed << Object;
-    }
+    AddRoots(TagUsed, KeepFlags, RF_TagGarbage);
     PurgeGarbage(bOnlyFlagged);
 }
 
@@ -1296,6 +1389,17 @@ const TCHAR* UStruct::GetNameCPP()
     return Result;
 }
 
+// 0x00026b19
+const TCHAR* UClass::GetNameCPP()
+{
+    TCHAR* Result = appStaticString1024();
+    UClass* Class = this;
+    while (Class && appStricmp(Class->GetName(), TEXT("Actor")))
+        Class = Class->GetSuperClass();
+    appSprintf(Result, TEXT("%s%s"), Class ? TEXT("A") : TEXT("U"), GetName());
+    return Result;
+}
+
 // 0x00024cde
 void UTextBuffer::Serialize(FArchive& Ar)
 {
@@ -1585,7 +1689,64 @@ void UClass::Destroy()
 
 // everything below is waiting to be decompiled
 
-UBOOL UObject::IsDefaultValue(const FPropertyInstance& Property) { NOT_DECOMPILED(0x00023172); return 0; }
+// 0x000278b5
+void UObject::ParseParms(const TCHAR* Parms)
+{
+    if (!Parms)
+        return;
+    for (TFieldIterator<UProperty> It(GetClass()); It; ++It)
+    {
+        if (It->GetOuter() == UObject::StaticClass())
+            continue;
+        FString Value;
+        if (Parse(Parms, *(FString(It->GetName()) + TEXT("=")), Value))
+            It->ImportText(*Value, reinterpret_cast<BYTE*>(this) + It->Offset, 1);
+    }
+}
+
+// 0x00023172
+UBOOL UObject::IsDefaultValue(const FPropertyInstance& Property)
+{
+    return Property.Matches(GetClass()->GetDefaultObject(), this);
+}
+
+// 0x000b4071
+BYTE* FPropertyInstance::GetAddress(void* Base) const
+{
+    BYTE* Result = static_cast<BYTE*>(Base);
+    for (INT i = 0; i < NestedProperties.Num(); i++)
+    {
+        if (!Result)
+            return nullptr;
+        Result = NestedProperties[i].Property->GetAddress(Result, NestedProperties[i].ArrayIndex);
+    }
+    return Result;
+}
+
+// 0x000b4034
+UProperty* FPropertyInstance::GetProperty() const
+{
+    const PropertyInfo& Last = NestedProperties[NestedProperties.Num() - 1];
+    UArrayProperty* ArrayProperty = Cast<UArrayProperty>(Last.Property);
+    if (ArrayProperty && Last.ArrayIndex >= 0)
+        return ArrayProperty->Inner;
+    return Last.Property;
+}
+
+// 0x000b40bc
+UBOOL FPropertyInstance::Matches(void* A, void* B) const
+{
+    BYTE* AddressA = GetAddress(A);
+    BYTE* AddressB = GetAddress(B);
+    if (!AddressA)
+    {
+        if (!AddressB)
+            return 1;
+        return GetProperty()->Identical(AddressB, nullptr);
+    }
+    return GetProperty()->Identical(AddressA, AddressB);
+}
+
 
 // inlined at every use in the xbox build
 UObject* UObject::GetTransientPackage()
@@ -1832,6 +1993,328 @@ void UObject::GlobalSetProperty(const TCHAR* Value, UClass* Class, UProperty* Pr
 
 namespace
 {
+    // copy of the class in UnGame.cpp, which is private to that file.
+    // 0x00023b56. the xbox asks its allocator for each block's real size; here the requested size is all there is.
+    class FArchiveCountMem : public FArchive
+    {
+    public:
+        explicit FArchiveCountMem(UObject* Object)
+        {
+            Object->Serialize(*this);
+        }
+
+        // 0x00023bb2
+        void CountBytes(void* Data, DWORD Max) override
+        {
+            if (Data)
+                Add(Total, FMemCount{ Max, Max, Max });
+        }
+
+        // 0x00023bdd
+        void CountBytes(char Category, const FMemCount& Count) override
+        {
+            Add(Category ? Find(Category) : Total, Count);
+        }
+
+        // 0x000235fb. overflow goes to a shared slot, as on the xbox.
+        FMemCount& Find(char Category)
+        {
+            for (INT i = 0; i < NumCategories; i++)
+                if (Categories[i] == Category)
+                    return Counts[i];
+            if (NumCategories < 6)
+            {
+                Categories[NumCategories] = Category;
+                return Counts[NumCategories++];
+            }
+            static FMemCount Overflow;
+            Overflow = FMemCount{ 0, 0, 0 };
+            return Overflow;
+        }
+
+        // 0x00035c11. the total plus every category, each category adding one to Num.
+        FMemCount Sum() const
+        {
+            FMemCount Result = Total;
+            for (INT i = 0; i < NumCategories; i++)
+            {
+                // 0x0001100d
+                Result.Num += 1;
+                Result.Slack += Counts[i].Slack;
+                Result.Max += Counts[i].Max ? Counts[i].Max : Counts[i].Slack;
+            }
+            return Result;
+        }
+
+        static void Add(FMemCount& To, const FMemCount& Count)
+        {
+            To.Num += Count.Num;
+            To.Max += Count.Max;
+            To.Slack += Count.Slack;
+        }
+
+        FMemCount Total{};
+        INT       NumCategories = 0;
+        char      Categories[6]{};
+        FMemCount Counts[6]{};
+    };
+
+    // one row of OBJ MEM, in bytes
+    struct FObjMemRow
+    {
+        DWORD    Total;
+        DWORD    Res;
+        DWORD    Waste;
+        UObject* Object;
+
+        // 0x000249b6
+        void Add(FArchiveCountMem& Count)
+        {
+            const FMemCount Sum = Count.Sum();
+            Total += Sum.Max;
+            Res += Count.Find('R').Max;
+            Waste += Sum.Slack - Sum.Max;
+        }
+    };
+
+    // the comparison of 0x00023976, sorted by 0x00025074: largest first, then highest index first
+    int CompareObjMemRows(const void* A, const void* B)
+    {
+        const FObjMemRow& RowA = *static_cast<const FObjMemRow*>(A);
+        const FObjMemRow& RowB = *static_cast<const FObjMemRow*>(B);
+        INT Result = static_cast<INT>(RowB.Total - RowA.Total);
+        if (Result == 0)
+            Result = RowB.Object->GetIndex() - RowA.Object->GetIndex();
+        return Result;
+    }
+
+    // vtable 0x003b4f18. logs what Source refers to outside Outer and the excluded packages.
+    class FArchiveShowReferences : public FArchive
+    {
+    public:
+        // 0x00022e58
+        FArchiveShowReferences(FOutputDevice& InAr, UObject* InOuter, UObject* InSource, TArray<UObject*>& InExclude)
+            : Ar(InAr), Outer(InOuter), Source(InSource), Exclude(InExclude)
+        {
+            Source->Serialize(*this);
+        }
+
+        // 0x00024918
+        FArchive& operator<<(UObject*& Object) override
+        {
+            if (Object && Object->GetOuter() != Outer)
+            {
+                INT i;
+                for (i = 0; i < Exclude.Num(); i++)
+                    if (Exclude[i] == Object->GetOuter())
+                        break;
+                if (i == Exclude.Num())
+                {
+                    if (!bFound)
+                        Ar.Logf(TEXT("   %s references:"), Source->GetFullName());
+                    Ar.Logf(TEXT("      %s"), Object->GetFullName());
+                    bFound = 1;
+                }
+            }
+            return *this;
+        }
+
+        UBOOL             bFound = 0;
+        FOutputDevice&    Ar;
+        UObject*          Outer;
+        UObject*          Source;
+        TArray<UObject*>& Exclude;
+    };
+
+    // vtable 0x003b4f80. counts the references to Target.
+    class FArchiveFindReferencer : public FArchive
+    {
+    public:
+        // 0x00022eab
+        FArchiveFindReferencer(UObject* InTarget, UObject* Source)
+            : Target(InTarget)
+        {
+            Source->Serialize(*this);
+        }
+
+        // 0x00022eef
+        FArchive& operator<<(UObject*& Object) override
+        {
+            if (Object == Target)
+                Count++;
+            return *this;
+        }
+
+        UObject* Target;
+        INT      Count = 0;
+    };
+
+    struct FRootRoute
+    {
+        INT      Depth;
+        UObject* Referencer;
+    };
+
+    // vtable 0x003b53a8. walks from the root set and stores the shortest way to reach each object.
+    class FArchiveTraceRoute : public FArchive
+    {
+    public:
+        // 0x00025c8a
+        explicit FArchiveTraceRoute(TMap<UObject*, FRootRoute>& InRoutes)
+            : Routes(InRoutes)
+        {
+            for (INT i = 0; i < GObjObjects.Num(); i++)
+                if (GObjObjects[i])
+                    GObjObjects[i]->SetFlags(RF_TagExp);
+            AddRoots(*this, RF_Native, 0);
+            for (INT i = 0; i < GObjObjects.Num(); i++)
+                if (GObjObjects[i])
+                    GObjObjects[i]->ClearFlags(RF_TagExp);
+        }
+
+        // 0x0002767e
+        FArchive& operator<<(UObject*& Object) override
+        {
+            if (Object)
+            {
+                FRootRoute* Route = Routes.Find(Object);
+                if (!Route || Depth < Route->Depth)
+                    Routes.Set(Object, FRootRoute{ Depth, Prev });
+                if (Object && (Object->GetFlags() & RF_TagExp))
+                {
+                    Object->ClearFlags(RF_TagExp);
+                    UObject* SavedPrev = Prev;
+                    Depth++;
+                    Prev = Object;
+                    Object->Serialize(*this);
+                    Depth--;
+                    Prev = SavedPrev;
+                }
+            }
+            return *this;
+        }
+
+        TMap<UObject*, FRootRoute>& Routes;
+        INT                         Depth = 0;
+        UObject*                    Prev = nullptr;
+    };
+
+    // 0x0002755f. the path from the root set to Object, empty when it is not reachable.
+    TArray<UObject*> FindRootPath(UObject* Object)
+    {
+        TMap<UObject*, FRootRoute> Routes;
+        FArchiveTraceRoute Trace(Routes);
+        TArray<UObject*> Path;
+        if (FRootRoute* Route = Routes.Find(Object))
+        {
+            Path.AddItem(Object);
+            while (Route->Depth != 0)
+            {
+                Object = Route->Referencer;
+                Path.InsertZeroed(0);
+                Path[0] = Object;
+                Route = Routes.Find(Object);
+            }
+        }
+        return Path;
+    }
+
+    // 0x0002a4c1. object memory by class and by object, filtered by CLASS=, PACKAGE= and INSIDE=.
+    void ObjMem(const TCHAR* Str, FOutputDevice& Ar)
+    {
+        UObject* CheckClass = nullptr;
+        UObject* CheckPackage = nullptr;
+        UObject* CheckInside = nullptr;
+        ParseObject(Str, TEXT("CLASS="), UClass::StaticClass(), CheckClass, ANY_PACKAGE);
+        ParseObject(Str, TEXT("PACKAGE="), UPackage::StaticClass(), CheckPackage, nullptr);
+        ParseObject(Str, TEXT("INSIDE="), UPackage::StaticClass(), CheckInside, nullptr);
+        const UBOOL bUnrendered = ParseParam(Str, TEXT("UNRENDERED"));
+        const UBOOL bFiltered = CheckClass || CheckPackage || CheckInside || bUnrendered;
+
+        FString Title(TEXT("Objects"));
+        if (CheckClass)
+            Title += FString::Printf(TEXT(" of class %s"), CheckClass->GetName());
+        if (CheckPackage)
+            Title += FString::Printf(TEXT(" in package %s"), CheckPackage->GetName());
+        Ar.Log(*Title);
+
+        UClass* NavigationClass = Cast<UClass>(UObject::StaticFindObject(UClass::StaticClass(), ANY_PACKAGE, TEXT("NavigationPoint")));
+        UClass* ActorClass = Cast<UClass>(UObject::StaticFindObject(UClass::StaticClass(), ANY_PACKAGE, TEXT("Actor")));
+        UClass* FieldClass = Cast<UClass>(UObject::StaticFindObject(UClass::StaticClass(), ANY_PACKAGE, TEXT("Field")));
+
+        TArray<FObjMemRow> ClassRows;
+        TArray<FObjMemRow> ObjectRows;
+        FObjMemRow Totals = { 0, 0, 0, nullptr };
+        for (INT i = 0; i < GObjObjects.Num(); i++)
+        {
+            UObject* Object = GObjObjects[i];
+            if (!Object)
+                continue;
+
+            UBOOL bMatch = 0;
+            if (CheckClass && Object->IsA(static_cast<UClass*>(CheckClass)))
+                bMatch = 1;
+            if (!bMatch && CheckPackage && Object->GetOuter() == CheckPackage)
+                bMatch = 1;
+            if (!bMatch && CheckInside)
+                for (UObject* Outer = Object->GetOuter(); Outer && !bMatch; Outer = Outer->GetOuter())
+                    bMatch = Outer == CheckInside;
+            if (!bMatch && (CheckClass || CheckPackage || CheckInside))
+                continue;
+
+            FArchiveCountMem Count(Object);
+            if (bUnrendered && (Count.Find('U').Num == 0 || Count.Find('R').Num != 0))
+                continue;
+
+            // without CLASS= these three classes take in their children
+            UClass* RowClass = Object->GetClass();
+            if (!CheckClass)
+            {
+                if (RowClass->IsChildOf(NavigationClass))
+                    RowClass = NavigationClass;
+                else if (RowClass->IsChildOf(ActorClass))
+                    RowClass = ActorClass;
+                else if (RowClass->IsChildOf(FieldClass))
+                    RowClass = FieldClass;
+            }
+
+            INT Row;
+            for (Row = 0; Row < ClassRows.Num(); Row++)
+                if (ClassRows[Row].Object == RowClass)
+                    break;
+            if (Row == ClassRows.Num())
+                ClassRows.AddItem(FObjMemRow{ 0, 0, 0, RowClass });
+
+            if (bFiltered)
+            {
+                // 0x00025482
+                FObjMemRow ObjectRow = { 0, 0, 0, Object };
+                ObjectRow.Add(Count);
+                ObjectRows.AddItem(ObjectRow);
+            }
+            ClassRows[Row].Add(Count);
+            Totals.Add(Count);
+        }
+
+        for (INT Table = 0; Table < 2; Table++)
+        {
+            TArray<FObjMemRow>& Rows = Table == 0 ? ClassRows : ObjectRows;
+            if (Rows.Num() == 0)
+                continue;
+            qsort(Rows.GetData(), Rows.Num(), sizeof(FObjMemRow), CompareObjMemRows);
+            Ar.Logf(Table == 0 ? TEXT("%10s  %10s  %10s  Class") : TEXT("%10s  %10s  %10s  Object"),
+                TEXT("KB Total"), TEXT("KB Res"), TEXT("KB Waste"));
+            Ar.Logf(TEXT("%10i  %10i  %10i  TOTAL"), Totals.Total >> 10, Totals.Res >> 10, Totals.Waste >> 10);
+            for (INT i = 0; i < Rows.Num() && Rows[i].Total >= 0x1000; i++)
+            {
+                // the object table prints slot 0x58's description, the class table just the name
+                FString Label = Table == 0 ? FString(Rows[i].Object->GetName()) : Rows[i].Object->GetDescription();
+                Ar.Logf(TEXT("%10i  %10i  %10i  %s"), Rows[i].Total >> 10, Rows[i].Res >> 10, Rows[i].Waste >> 10, *Label);
+            }
+            Ar.Log(TEXT(""));
+        }
+    }
+
     // 0x00025413. logs the class tree under Class, indented by depth; the real name is not known.
     void ShowClasses(UClass* Class, FOutputDevice& Ar, INT Indent)
     {
@@ -1887,12 +2370,15 @@ UBOOL UObject::StaticExec(const TCHAR* Cmd, FOutputDevice& Ar)
     }
     else if (ParseCommand(&Str, TEXT("DUMPOBJECTPROFILE")))
     {
-        // the object profiler is not decompiled yet
-        NOT_DECOMPILED(0x00022f1f);
+        // 0x00022f1f
+        if (GObjProfiler)
+            GObjProfiler->Dump();
     }
     else if (ParseCommand(&Str, TEXT("STARTOBJECTPROFILE")))
     {
-        NOT_DECOMPILED(0x00025d13);
+        // 0x00025d13, freeing the old one first with 0x00022f02
+        delete GObjProfiler;
+        GObjProfiler = new FObjectProfiler;
     }
     else if (ParseCommand(&Str, TEXT("DUMPFREELIST")))
     {
@@ -1961,8 +2447,7 @@ UBOOL UObject::StaticExec(const TCHAR* Cmd, FOutputDevice& Ar)
             // collects even with -NOGC
             const UBOOL SavedNoGC = GNoGC;
             GNoGC = 0;
-            // CollectGarbage(RF_Native)
-            NOT_DECOMPILED(0x00025946);
+            CollectGarbage(RF_Native);
             GNoGC = SavedNoGC;
         }
         else if (ParseCommand(&Str, TEXT("MARK")))
@@ -1987,8 +2472,30 @@ UBOOL UObject::StaticExec(const TCHAR* Cmd, FOutputDevice& Ar)
             if (ParseObject(Str, TEXT("CLASS="), UClass::StaticClass(), Class, ANY_PACKAGE)
                 && ParseObject(Str, TEXT("NAME="), static_cast<UClass*>(Class), Object, ANY_PACKAGE))
             {
-                // the referencers and the shortest path from the root set
-                NOT_DECOMPILED(0x0002a1c5);
+                Ar.Logf(TEXT(""));
+                Ar.Logf(TEXT("Referencers of %s:"), Object->GetFullName());
+                for (INT i = 0; i < GObjObjects.Num(); i++)
+                {
+                    UObject* Other = GObjObjects[i];
+                    if (!Other)
+                        continue;
+                    FArchiveFindReferencer Find(Object, Other);
+                    if (Find.Count)
+                        Ar.Logf(TEXT("   %s"), Other->GetFullName());
+                }
+                Ar.Logf(TEXT(""));
+                Ar.Logf(TEXT("Shortest reachability from root to %s:"), Object->GetFullName());
+                TArray<UObject*> Path = FindRootPath(Object);
+                for (INT i = 0; i < Path.Num(); i++)
+                {
+                    const TCHAR* Kind = TEXT("");
+                    if (i == 0)
+                        Kind = (Path[0]->GetFlags() & RF_Native) ? TEXT(" (native)") : TEXT(" (root)");
+                    Ar.Logf(TEXT("   %s%s"), Path[i]->GetFullName(), Kind);
+                }
+                if (Path.Num() == 0)
+                    Ar.Logf(TEXT("   (Object is not currently rooted)"));
+                Ar.Logf(TEXT(""));
             }
         }
         else if (ParseCommand(&Str, TEXT("HASH")))
@@ -2004,12 +2511,25 @@ UBOOL UObject::StaticExec(const TCHAR* Cmd, FOutputDevice& Ar)
         {
             UObject* Pkg;
             if (ParseObject(Str, TEXT("PACKAGE="), UPackage::StaticClass(), Pkg, nullptr))
-                NOT_DECOMPILED(0x0002a3c4);
+            {
+                TArray<UObject*> Exclude;
+                for (INT i = 0; i < 16; i++)
+                {
+                    TCHAR Match[32];
+                    appSprintf(Match, TEXT("EXCLUDE%i="), i);
+                    FName PackageName;
+                    if (Parse(Str, Match, PackageName))
+                        Exclude.AddItem(CreatePackage(nullptr, *PackageName));
+                }
+                Ar.Logf(TEXT("Dependencies of %s:"), Pkg->GetPathName());
+                for (INT i = 0; i < GObjObjects.Num(); i++)
+                    if (GObjObjects[i] && GObjObjects[i]->GetOuter() == Pkg)
+                        FArchiveShowReferences Show(Ar, Pkg, GObjObjects[i], Exclude);
+            }
         }
         else if (ParseCommand(&Str, TEXT("MEM")))
         {
-            // object memory by class or by object, optionally filtered by CLASS=, PACKAGE= and INSIDE=
-            NOT_DECOMPILED(0x0002a4c1);
+            ObjMem(Str, Ar);
         }
         else if (ParseCommand(&Str, TEXT("VFHASH")))
         {

@@ -1,3 +1,7 @@
+    void SpawnParticle(INT Index, FLOAT SpawnTime, INT Flags, INT SpawnFlags, const FVector& LocalLocationOffset, const FMatrix& Rotation) override;
+    INT UpdateParticles(FLOAT DeltaTime) override;
+    void PostLoad() override;
+    void Initialize(INT InMaxParticles) override;
     // slot 0x9c.
     virtual INT RenderParticles(struct FActorRenderData* Data, class FLevelSceneNode* SceneNode, TMemLink<class FDynamicLight*>* Lights, class FRenderInterface* RI) override;
     // 0x0014d488, slot 0xa4. width scale at a relative time.

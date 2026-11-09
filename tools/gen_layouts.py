@@ -143,7 +143,9 @@ CPP_CLASS_NAMES = {'Object': 'UObject', 'Class': 'UClass', 'Field': 'UField', 'S
 
 # C++-only members whose real type script can't express, by (class, member). the type replaces the script
 # placeholder's array size too.
-CPP_MEMBER_TYPES = {('Texture', 'Mips'): 'TArrayNoInit<FMipmap>', ('Texture', 'RenderInterface'): 'class FStaticTexture*', ('Cubemap', 'CubemapRenderInterface'): 'class FStaticCubemap*', ('EnvLightmap', 'RenderTarget'): 'class FDynamicCubemap*', ('Sound', 'Data'): 'TLazyArray<BYTE>',
+CPP_MEMBER_TYPES = {('InternetLink', 'PrivateResolveInfo'): 'class FResolveInfo*', ('MasterServerLink', 'LinkPtr'): 'class FInternetLink*',
+                    ('MasterServerClient', 'MSLinkPtr'): 'class FInternetLink*',
+                    ('Texture', 'Mips'): 'TArrayNoInit<FMipmap>', ('Texture', 'RenderInterface'): 'class FStaticTexture*', ('Cubemap', 'CubemapRenderInterface'): 'class FStaticCubemap*', ('EnvLightmap', 'RenderTarget'): 'class FDynamicCubemap*', ('Sound', 'Data'): 'TLazyArray<BYTE>',
                     ('Actor', 'OctreeNodes'): 'TArrayNoInit<FOctreeNode*>',
                     ('Actor', 'Projectors'): 'TArrayNoInit<FProjectorRenderInfo*>',
                     ('Actor', 'StaticMeshProjectors'): 'TArrayNoInit<FStaticMeshProjectorRenderInfo*>',

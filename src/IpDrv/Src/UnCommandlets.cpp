@@ -2,14 +2,6 @@
 
 #define COMPRESSED_SUFFIX TEXT(".uz2")
 
-// stands in for FFileManager::Copy with its compression mode (slot 0x14), which Core does not have yet.
-// mode 1 compresses to Dest.uz2, mode 2 decompresses from Dest.uz2.
-static INT CopyCompressed(const TCHAR* Dest, const TCHAR* Src, INT Mode)
-{
-    NOT_DECOMPILED(0x0022d56b);
-    return 1;
-}
-
 // 0x0022d3b0
 INT UCompressCommandlet::Main(const TCHAR* Parms)
 {
@@ -30,7 +22,7 @@ INT UCompressCommandlet::Main(const TCHAR* Parms)
         for (INT i = 0; i < Files.Num(); i++)
         {
             FString Src = Path + Files[i];
-            INT Result = CopyCompressed(*Src, *Src, 1);
+            INT Result = GFileManager->Copy(*Src, *Src, 1, 1, 0, 1, nullptr);
             if (Result == 2)
                 GError->Logf(TEXT("Error occurred opening %s"), *Src);
             else if (Result == 3)
@@ -56,7 +48,7 @@ INT UDecompressCommandlet::Main(const TCHAR* Parms)
         Dest = Src.Left(Src.Len() - appStrlen(COMPRESSED_SUFFIX));
     else
         GError->Logf(TEXT("Compressed files must end in %s"), COMPRESSED_SUFFIX);
-    INT Result = CopyCompressed(*Dest, *Dest, 2);
+    INT Result = GFileManager->Copy(*Dest, *Dest, 1, 1, 0, 2, nullptr);
     if (Result == 2)
         GError->Logf(TEXT("Error occurred opening %s%s"), *Dest, COMPRESSED_SUFFIX);
     else if (Result == 3)

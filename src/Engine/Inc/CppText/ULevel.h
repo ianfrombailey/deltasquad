@@ -43,6 +43,8 @@
     // 0x00129074
     virtual UBOOL FarMoveActor(AActor* Actor, const FVector& DestLocation, UBOOL Test = 0, UBOOL bNoCheck = 0,
         UBOOL bAttachedMove = 0);
+    // 0x000a65df. drops the actor onto what is below it; 0 if it would not fit.
+    UBOOL ToFloor(AActor* InActor, UBOOL InAlign, AActor* InIgnore);
     // 0x00129d5b
     virtual UBOOL DestroyActor(AActor* Actor, UBOOL bNetForce = 0);
     // 0x001284e7

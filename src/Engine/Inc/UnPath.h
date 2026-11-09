@@ -10,6 +10,8 @@ public:
     ULevel* Level;          // 0x44
     // 0x4d. name taken from the pc's BuildOnTheFly(); while set, an actor whose nav point count changed rebuilds them
     BYTE    bBuildOnTheFly;
+    BYTE    Unknown4C;      // 0x4c. while set, a new or moved node does not relink itself.
+    BYTE    Unknown4E;      // 0x4e. node radii are adjusted as they are linked.
 
     // 0x000f3f33. finds or spawns the scout, with an AI controller, ready to test where paths can go.
     AScout* getScout();

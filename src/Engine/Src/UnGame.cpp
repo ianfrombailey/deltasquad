@@ -2465,7 +2465,7 @@ void UGameEngine::Draw(UViewport* Viewport, UBOOL Blit, BYTE* HitData, INT* HitS
     {
         GEngineStats.Render(Viewport, this);
         if (GStatGraph)
-            NOT_DECOMPILED(0x00199616);
+            GStatGraph->Render(Viewport, Viewport->RI);
         Viewport->Unlock();
     }
 

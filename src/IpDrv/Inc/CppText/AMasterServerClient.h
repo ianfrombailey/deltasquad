@@ -6,3 +6,9 @@
     void delegateOnReceivedServer(FServerResponseLine& Server);
     // 0x0022dbdf
     void eventGetMasterServer(FString& Host, INT& Port);
+    // 0x0022d712
+    UBOOL Poll(INT WaitTime) override;
+    // 0x0022d738
+    void Destroy() override;
+    // 0x0022fcfc
+    void CreateQueryLink();

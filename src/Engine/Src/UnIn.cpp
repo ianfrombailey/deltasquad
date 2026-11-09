@@ -102,7 +102,7 @@ UInput::FInputReplay::~FInputReplay()
 }
 
 // 0x000af666
-static void PlayerCalcView(APlayerController* Player, AActor*& ViewActor, FVector& CameraLocation, FRotator& CameraRotation)
+void PlayerCalcView(APlayerController* Player, AActor*& ViewActor, FVector& CameraLocation, FRotator& CameraRotation)
 {
     struct { AActor* ViewActor; FVector CameraLocation; FRotator CameraRotation; } Parms;
     static FName NAME_PlayerCalcView(TEXT("PlayerCalcView"), FNAME_Intrinsic);

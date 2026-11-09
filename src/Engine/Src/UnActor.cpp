@@ -625,6 +625,70 @@ UBOOL AVolume::Encompasses(FVector Point)
     return Brush->PointCheck(Hit, this, Point, FVector(0.f, 0.f, 0.f), 0) == 0;
 }
 
+// 0x001366fd (name invented)
+static UBOOL RangeIsZero(const FRange& Range)
+{
+    return Range.Min == 0.f && Range.Max == 0.f;
+}
+
+// builds the range from -Extent to Extent, whichever way round those are
+static FRange SymmetricRange(FLOAT Extent)
+{
+    FRange Range;
+    Range.Min = Extent < -Extent ? Extent : -Extent;
+    Range.Max = -Extent < Extent ? Extent : -Extent;
+    return Range;
+}
+
+// 0x00136721
+void AVolume::PostBeginPlay()
+{
+    Super::PostBeginPlay();
+    if (DecoList.Num() <= 0)
+        return;
+
+    // the box corners go through LocalToWorld here and the random points go through it again, as on the xbox
+    FBox Box = Brush->GetRenderBoundingBox(nullptr);
+    FVector Min = LocalToWorld().TransformFVector(Box.Min);
+    FVector Max = LocalToWorld().TransformFVector(Box.Max);
+    FVector Extent = (Max - Min) * 0.5f;
+
+    for (INT i = 0; i < DecoList.Num(); i++)
+    {
+        FDecorationType& Type = DecoList[i];
+        INT Count = static_cast<INT>(Type.Count.GetRand());
+        for (INT j = 0; j < Count; j++)
+        {
+            // the xbox draws z, then y, then x
+            FLOAT Z = SymmetricRange(Extent.Z).GetRand();
+            FLOAT Y = SymmetricRange(Extent.Y).GetRand();
+            FLOAT X = SymmetricRange(Extent.X).GetRand();
+            FVector Location = LocalToWorld().TransformFVector(FVector(X, Y, Z));
+
+            ADecoVolumeObject* Deco = Cast<ADecoVolumeObject>(
+                XLevel->SpawnActor(ADecoVolumeObject::StaticClass(), NAME_None, Location, FRotator(0, 0, 0)));
+            if (!Deco)
+                continue;
+
+            Deco->StaticMesh = Type.StaticMesh;
+            if (!XLevel->ToFloor(Deco, Type.bAlign, this))
+            {
+                XLevel->DestroyActor(Deco);
+                continue;
+            }
+
+            if (Type.bRandomPitch)
+                Deco->Rotation.Pitch += appRand() % 0x10000;
+            if (Type.bRandomYaw)
+                Deco->Rotation.Yaw += appRand() % 0x10000;
+            if (Type.bRandomRoll)
+                Deco->Rotation.Roll += appRand() % 0x10000;
+            if (!RangeIsZero(Type.DrawScale))
+                Deco->SetDrawScale(Type.DrawScale.GetRand());
+        }
+    }
+}
+
 // 0x000e49d9
 void AVolume::execEncompasses(FFrame& Stack, RESULT_DECL)
 {

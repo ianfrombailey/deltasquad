@@ -1,5 +1,44 @@
+    enum ETestMoveResult
+    {
+        TESTMOVE_Stopped = 0,
+        TESTMOVE_Moved = 1,
+        TESTMOVE_Fell = 2,
+        TESTMOVE_HitGoal = 5,
+    };
+
+    // 0x00130b0e
+    UBOOL IsNetRelevantFor(APlayerController* RealViewer, AActor* Viewer, const FVector& SrcLocation) override;
+    // 0x00130685. CT's name.
+    UBOOL CacheNetRelevancy(UBOOL bIsRelevant, APlayerController* RealViewer, AActor* Viewer)
+    {
+        bCachedRelevant = bIsRelevant;
+        NetRelevancyTime = Level->TimeSeconds;
+        LastRealViewer = RealViewer;
+        LastViewer = Viewer;
+        return bIsRelevant;
+    }
+    // slot 0x1f4. CT's name.
+    virtual UBOOL HurtByVolume(AActor* P);
+    UBOOL ValidAnchor();
+    ETestMoveResult HitGoal(AActor* GoalActor);
+    ETestMoveResult walkMove(FVector Delta, FCheckResult& Hit, AActor* GoalActor, FLOAT threshold);
+    ETestMoveResult flyMove(FVector Delta, AActor* GoalActor, FLOAT threshold);
+    ETestMoveResult swimMove(FVector Delta, AActor* GoalActor, FLOAT threshold);
+    ETestMoveResult FindJumpUp(FVector Delta);
+    FVector SuggestJumpVelocity(FVector Dest, FLOAT XYSpeed, FLOAT BaseZSpeed);
+    UBOOL jumpLanding(FVector TestVel, UBOOL bMoveActor);
+    UBOOL FindBestJump(FVector Dest);
+    INT walkReachable(const FVector& Dest, INT reachFlags, AActor* GoalActor);
+    INT flyReachable(const FVector& Dest, INT reachFlags, AActor* GoalActor);
+    INT swimReachable(const FVector& Dest, INT reachFlags, AActor* GoalActor);
+    INT Reachable(FVector Dest, AActor* GoalActor);
+    // slot 0x1ec. CT's name.
+    virtual INT pointReachable(FVector Dest, INT bKnowVisible);
+    // slot 0x1f0. CT's name.
+    virtual INT actorReachable(AActor* Goal, UBOOL bKnowVisible, UBOOL bNoAnchorCheck);
     // 0x00032743
     UBOOL IsAPawn() override { return 1; }
+    INT* GetOptimizedRepList(BYTE* Recent, void* Retire, INT* Ptr, UPackageMap* Map, UActorChannel* Channel) override;
     // 0x000eb641
     APawn* GetPlayerPawn() const override;
     // 0x000ed673, a jump to 0x00179c7f.
@@ -214,3 +253,5 @@
     }
     // 0x000f3015. the team beacon and name above a pawn on another player's screen (name invented).
     void DrawTeamBeacon(class FSceneNode* Node);
+    // 0x001323a6. a pawn another machine controls: moves smoothly and falls on its own.
+    void TickSimulated(FLOAT DeltaSeconds) override;

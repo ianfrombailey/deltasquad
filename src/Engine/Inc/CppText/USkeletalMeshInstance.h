@@ -75,6 +75,8 @@
     FMatrix GetBoneCoords(FName BoneName, INT Space);
     // 0x00048391
     FVector GetBonePosition(FName BoneName, INT Space);
+    // 0x0004acaa. name invented.
+    INT GetMeshJointsAndNormals(AActor* Owner, TArray<FVector>* Result, INT Unused);
     // 0x0004c082
     void GetFrame(AActor* Owner, FLevelSceneNode* SceneNode, FVector* Verts, INT Size, INT& LODRequest, DWORD TaskFlag);
     // 0x00041fba

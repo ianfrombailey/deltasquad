@@ -9,53 +9,71 @@ class UAudioSubsystem;
 class UGlobalTempObjects;
 
 // a value of the second map in FStatGraph; its fields are not known yet
-struct FStatGraphUnknown5C
+// one stat's line in the graph; the history is a ring of 256 samples
+struct FStatGraphLine
 {
-    INT Unknown0;
-    INT Unknown4;
-    INT Unknown8;
+    UBOOL         bHidden;
+    TArray<FLOAT> History;
+    INT           Head;
+    FColor        Color;
+    FString       Name;
+    FLOAT         YMin;
+    FLOAT         YMax;
+    FLOAT         Unknown24;
+    UBOOL         bAutoScale;
 };
 
-// graphs of named stats drawn over the game view
+// one stat in the bar graph
+struct FStatGraphBar
+{
+    FStatRecord* Stat;
+    FLOAT        Max;
+    INT          Small;
+};
+
+// graphs of named stats drawn over the game view. all member names are invented.
 class FStatGraph
 {
 public:
     // 0x00198f0a
     FStatGraph()
-        : Unknown0(1), Unknown4(0), Unknown28(250.f), Unknown2C(150.f), Unknown30(100.f), Unknown34(200.f)
-        , Unknown38(100), Unknown3C(0), Unknown40(0.33f), Unknown44(100), Unknown50(0)
+        : bLineGraphHidden(1), bLockScale(0), XSize(250.f), YSize(150.f), XPos(100.f), YPos(200.f)
+        , XRange(100), bKeyHidden(0), ZeroYRatio(0.33f), BackgroundAlpha(100), bBarGraphShown(0), BarMaterial1(nullptr), BarMaterial2(nullptr)
     {}
 
     // 0x00199041
     void Reset()
     {
-        Unknown18.Empty();
-        Unknown8.Empty();
+        Lines.Empty();
+        LineMap.Empty();
     }
 
     // 0x00199134. GRAPH and BARGRAPH.
     UBOOL Exec(const TCHAR* Cmd, FOutputDevice& Ar);
+    // 0x00199616
+    void Render(UViewport* Viewport, FRenderInterface* RI);
+    // 0x00199057. a new sample for the named line, which is created when bCreate is set.
+    void AddDataPoint(const FString& Name, FLOAT Value, UBOOL bCreate);
 
-    // set hides the line graph
-    INT                                  Unknown0;
-    INT                                  Unknown4;
-    TMap<FString, INT>                   Unknown8;
-    TArray<INT>                          Unknown18;
-    TArray<INT>                          Unknown20;
-    FLOAT                                Unknown28;
-    FLOAT                                Unknown2C;
-    FLOAT                                Unknown30;
-    FLOAT                                Unknown34;
-    INT                                  Unknown38;
-    INT                                  Unknown3C;
-    FLOAT                                Unknown40;
-    BYTE                                 Unknown44;
-    TArray<INT>                          Unknown48;
-    // set shows the bar graph
-    INT                                  Unknown50;
-    TArray<INT>                          Unknown54;
-    TMap<FString, FStatGraphUnknown5C>   Unknown5C;
-    TArray<INT>                          Unknown6C;
+    UBOOL                          bLineGraphHidden;
+    UBOOL                          bLockScale;
+    TMap<FString, INT>             LineMap;
+    TArray<FStatGraphLine>         Lines;
+    TArray<FStatRecord*>           LineStats;
+    FLOAT                          XSize;
+    FLOAT                          YSize;
+    FLOAT                          XPos;
+    FLOAT                          YPos;
+    INT                            XRange;
+    UBOOL                          bKeyHidden;
+    FLOAT                          ZeroYRatio;
+    BYTE                           BackgroundAlpha;
+    FString                        Filter;
+    UBOOL                          bBarGraphShown;
+    TArray<FStatRecord*>           BarStats;
+    TMap<FString, FStatGraphBar>   BarMap;
+    class UMaterial*               BarMaterial1;
+    class UMaterial*               BarMaterial2;
 };
 
 // debug lines and boxes drawn for one frame

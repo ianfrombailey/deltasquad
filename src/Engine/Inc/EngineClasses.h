@@ -1518,6 +1518,8 @@ public:
     FLOAT PctStarting;
     FLOAT PctEnding;
     FLOAT PctDuration;
+
+#include "CppText/UMatAction.h"
 };
 
 class UActionMoveCamera : public UMatAction
@@ -2283,6 +2285,8 @@ class ABlockedPath : public ANavigationPoint
     DECLARE_CLASS(ABlockedPath, ANavigationPoint, 0x0, UObject)
 public:
     AActor* MyBlocker;
+
+#include "CppText/ABlockedPath.h"
 };
 
 class ABrush : public AActor
@@ -4030,6 +4034,8 @@ public:
     FLOAT DiffUVScale;
     FLOAT BlendUVScale;
     FLOAT BumpUVScale;
+
+#include "CppText/UHsBumpDiffBlend.h"
 };
 
 class UHsBumpDiffBlendMask : public UHardwareShaderWrapper
@@ -4043,6 +4049,8 @@ public:
     FLOAT BlendUVScale;
     FLOAT BumpUVScale;
     BYTE VertexToTextureBlend;
+
+#include "CppText/UHsBumpDiffBlendMask.h"
 };
 
 class UHsBumpDiffBlendMaskIllum : public UHardwareShaderWrapper
@@ -4056,6 +4064,8 @@ public:
     FLOAT BlendUVScale;
     FLOAT BumpUVScale;
     BYTE VertexToTextureBlend;
+
+#include "CppText/UHsBumpDiffBlendMaskIllum.h"
 };
 
 class UHsBumpDiffSpec : public UHardwareShaderWrapper
@@ -4068,6 +4078,8 @@ public:
     FLOAT BumpUVScale;
     BYTE Specularity;
     FColor SpecularTint;
+
+#include "CppText/UHsBumpDiffSpec.h"
 };
 
 class UHsFalloff : public UHardwareShaderWrapper
@@ -4088,6 +4100,8 @@ public:
     BITFIELD : 0;
     BITFIELD ZTest : 1;
     BITFIELD ZWrite : 1;
+
+#include "CppText/UHsFalloff.h"
 };
 
 class UHsHologram : public UHardwareShaderWrapper
@@ -4098,6 +4112,8 @@ public:
     FColor HologramColor;
     BITFIELD : 0;
     BITFIELD UseMarkerColorInstead : 1;
+
+#include "CppText/UHsHologram.h"
 };
 
 class UHsWorldDistortion : public UHardwareShaderWrapper
@@ -4656,6 +4672,8 @@ public:
     FLOAT PctStarting;
     FLOAT PctEnding;
     FLOAT PctDuration;
+
+#include "CppText/UMatSubAction.h"
 };
 
 class UMaterialSequence : public UModifier
@@ -5395,6 +5413,8 @@ public:
     BITFIELD bClearSecondary : 1;
     FLOAT LastSpawnCampTime;
     TArrayNoInit<FString> StartInventory;
+
+#include "CppText/APlayerStart.h"
 };
 
 class APolyMarker : public AKeypoint
@@ -6140,6 +6160,8 @@ class USubActionCameraShake : public UMatSubAction
     DECLARE_CLASS(USubActionCameraShake, UMatSubAction, 0x0, UObject)
 public:
     FRangeVector Shake;
+
+#include "CppText/USubActionCameraShake.h"
 };
 
 class USubActionFOV : public UMatSubAction
@@ -6147,6 +6169,8 @@ class USubActionFOV : public UMatSubAction
     DECLARE_CLASS(USubActionFOV, UMatSubAction, 0x0, UObject)
 public:
     FRange FOV;
+
+#include "CppText/USubActionFOV.h"
 };
 
 class USubActionFade : public UMatSubAction
@@ -6156,6 +6180,8 @@ public:
     alignas(4) FColor FadeColor;
     BITFIELD : 0;
     BITFIELD bFadeOut : 1;
+
+#include "CppText/USubActionFade.h"
 };
 
 class USubActionGameSpeed : public UMatSubAction
@@ -6163,6 +6189,8 @@ class USubActionGameSpeed : public UMatSubAction
     DECLARE_CLASS(USubActionGameSpeed, UMatSubAction, 0x0, UObject)
 public:
     FRange GameSpeed;
+
+#include "CppText/USubActionGameSpeed.h"
 };
 
 class USubActionOrientation : public UMatSubAction
@@ -6170,6 +6198,8 @@ class USubActionOrientation : public UMatSubAction
     DECLARE_CLASS(USubActionOrientation, UMatSubAction, 0x0, UObject)
 public:
     FOrientation CamOrientation;
+
+#include "CppText/USubActionOrientation.h"
 };
 
 class USubActionSceneSpeed : public UMatSubAction
@@ -6177,6 +6207,8 @@ class USubActionSceneSpeed : public UMatSubAction
     DECLARE_CLASS(USubActionSceneSpeed, UMatSubAction, 0x0, UObject)
 public:
     FRange SceneSpeed;
+
+#include "CppText/USubActionSceneSpeed.h"
 };
 
 class USubActionTrigger : public UMatSubAction
@@ -6184,6 +6216,8 @@ class USubActionTrigger : public UMatSubAction
     DECLARE_CLASS(USubActionTrigger, UMatSubAction, 0x0, UObject)
 public:
     FName EventName;
+
+#include "CppText/USubActionTrigger.h"
 };
 
 class ATeamInfo : public AReplicationInfo
@@ -6221,6 +6255,8 @@ public:
     AActor* TriggerActor2;
     FName AcceptEvent;
     FLOAT LastFired;
+
+#include "CppText/ATeleporter.h"
 };
 
 class ATerrainInfo : public AInfo
@@ -6649,6 +6685,8 @@ class AWarpZoneMarker : public ANavigationPoint
     DECLARE_CLASS(AWarpZoneMarker, ANavigationPoint, 0x0, UObject)
 public:
     AWarpZoneInfo* markedWarpZone;
+
+#include "CppText/AWarpZoneMarker.h"
 };
 
 class AWeapon : public AInventory

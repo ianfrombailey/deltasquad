@@ -34,8 +34,9 @@
     DOUBLE      LastReceiveTime;  // 0xd0
     DOUBLE      LastSendTime;     // 0xd8
     DOUBLE      LastTickTime;     // 0xe0
-    DOUBLE      UnknownE8;
+    DOUBLE      UnknownE8;        // 0xe8, time of the last replication
     INT         QueuedBytes;      // 0xf0
+    INT         TickCount;        // 0xf4
     INT         Unknown_F8;
     FBitWriterMark LastStart;     // 0xfc
     FBitWriterMark LastEnd;       // 0x104
@@ -93,6 +94,9 @@
     TMap<AActor*, UActorChannel*> ActorChannels; // 0x3e58
     UDownload*  Download;         // 0x3e68
     TArray<FDownloadInfo> DownloadInfo; // 0x3e6c
+    AActor*     Viewer;           // 0x3e80, null when nothing goes to this client this tick
+    AActor**    OwnedConsiderList; // 0x3e84, in the scene stack during ServerTickClients
+    INT         OwnedConsiderListSize; // 0x3e88
     INT         PktLoss;          // 0x3e8c
     INT         PktOrder;         // 0x3e90
     INT         PktDup;           // 0x3e94
@@ -106,6 +110,7 @@
     };
     TArray<FDelayedPacket> Delayed; // 0x3e9c
     INT         SentRetry;        // 0x3ea4, RETRY_CONNECTION goes out only once
+    INT         Unknown3ea8;      // 0x3ea8, the master server uplink tests it for < 0
     INT         Unknown3EA8;
 
     // 0x0005754f
@@ -152,6 +157,8 @@
     void Destroy() override;
     // 0x0005326a
     void ReceivedNak(INT NakPacketId);
+    // 0x001319f7. CT's name.
+    void SetActorDirty(AActor* DirtyActor);
     // 0x00055aa5
     UChannel* CreateChannel(INT Type, UBOOL bOpenedLocally, INT ChannelIndex = INDEX_NONE);
 

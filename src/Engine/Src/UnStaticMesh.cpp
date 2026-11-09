@@ -1048,27 +1048,616 @@ void UStaticMeshInstance::Serialize(FArchive& Ar)
 
 namespace
 {
-    // 0x00192bb7 builds the check, 0x00195518 walks the collision tree from node 0
-    UBOOL LineCheckCollisionTree(FCheckResult& Result, AActor* Owner, UStaticMesh* Mesh, const FVector& Start, const FVector& End)
+    // the per owner triangle and vertex cache the box and point checks keep in GCache
+    struct FCollisionTriCache
     {
-        NOT_DECOMPILED(0x00195518);
-        return 0;
+        INT    bValid;
+        FPlane Plane;
+        INT    QueryTag;
+    };
+
+    struct FCollisionVertCache
+    {
+        INT     bValid;
+        FVector Position;
+    };
+
+    struct FCollisionCache
+    {
+        AActor*              Owner;
+        UStaticMesh*         Mesh;
+        FMatrix              LocalToWorld;
+        FMatrix              WorldToLocal;
+        FLOAT                Determinant;
+        FCollisionTriCache*  Tris;
+        FCollisionVertCache* Verts;
+        INT                  QueryCount;
+
+        // 0x00192710. the determinant is written out longhand on the xbox.
+        void UpdateMatrices()
+        {
+            LocalToWorld = Owner->LocalToWorld();
+            WorldToLocal = Owner->WorldToLocal();
+            const FMatrix& M = LocalToWorld;
+            const FLOAT A = M.M[2][2] * M.M[3][3] - M.M[3][2] * M.M[2][3];
+            const FLOAT B = M.M[3][3] * M.M[1][2] - M.M[3][2] * M.M[1][3];
+            const FLOAT C = M.M[2][3] * M.M[1][2] - M.M[2][2] * M.M[1][3];
+            const FLOAT D = M.M[3][3] * M.M[0][2] - M.M[3][2] * M.M[0][3];
+            const FLOAT E = M.M[2][3] * M.M[0][2] - M.M[2][2] * M.M[0][3];
+            const FLOAT F = M.M[1][3] * M.M[0][2] - M.M[1][2] * M.M[0][3];
+            Determinant = ((A * M.M[1][1] - M.M[2][1] * B) + M.M[3][1] * C) * M.M[0][0]
+                - ((A * M.M[0][1] - M.M[2][1] * D) + M.M[3][1] * E) * M.M[1][0]
+                + ((B * M.M[0][1] - D * M.M[1][1]) + M.M[3][1] * F) * M.M[2][0]
+                - ((C * M.M[0][1] - E * M.M[1][1]) + M.M[2][1] * F) * M.M[3][0];
+        }
+
+        // 0x00192880
+        void Init(AActor* InOwner, UStaticMesh* InMesh)
+        {
+            Owner = InOwner;
+            Mesh = InMesh;
+            UpdateMatrices();
+            Tris = reinterpret_cast<FCollisionTriCache*>(this + 1);
+            Verts = reinterpret_cast<FCollisionVertCache*>(Tris + Mesh->CollisionTriangles.Num());
+            QueryCount = 0;
+            for (INT i = 0; i < Mesh->CollisionTriangles.Num(); i++)
+            {
+                Tris[i].bValid = 0;
+                Tris[i].QueryTag = 0;
+            }
+            for (INT i = 0; i < Mesh->VertexStream.Vertices.Num(); i++)
+                Verts[i].bValid = 0;
+        }
+
+        const FVector& WorldVertex(INT Index)
+        {
+            FCollisionVertCache& Vert = Verts[Index];
+            if (!Vert.bValid)
+            {
+                Vert.bValid = Owner->bStatic;
+                Vert.Position = LocalToWorld.TransformFVector(Mesh->VertexStream.Vertices[Index].Position);
+            }
+            return Vert.Position;
+        }
+    };
+
+    // 0x00192935
+    INT CollisionCacheSize(UStaticMesh* Mesh)
+    {
+        return sizeof(FCollisionCache) + Mesh->VertexStream.Vertices.Num() * sizeof(FCollisionVertCache)
+            + Mesh->CollisionTriangles.Num() * sizeof(FCollisionTriCache);
     }
 
-    // 0x001936a5 builds the check, 0x00194db7 walks the collision tree from node 0
+    // what the box check moves through the triangle tests. 0x00192a2e fills it.
+    struct FBoxSweep
+    {
+        FVector Start;
+        FVector End;
+        FVector Extent;
+        FVector Normal;
+        FLOAT   MinTime;
+        FLOAT   MaxTime;
+        INT     bHit;
+
+        // 0x00192a8e. 0 once the box is known to miss.
+        UBOOL ClipTo(const FPlane& Plane)
+        {
+            const FLOAT D0 = (Start | FVector(Plane.X, Plane.Y, Plane.Z)) - Plane.W;
+            const FLOAT Radius = Abs(Extent.Z * Plane.Z) + Abs(Extent.Y * Plane.Y) + Abs(Plane.X * Extent.X);
+            const FLOAT D1 = (End | FVector(Plane.X, Plane.Y, Plane.Z)) - Plane.W;
+            if (!(D0 - D1 > 0.00001f))
+            {
+                if (D0 - D1 < -0.00001f)
+                {
+                    const FLOAT Time = (Radius - D0) / (D1 - D0);
+                    if (Time < MaxTime)
+                        MaxTime = Time;
+                }
+                else if (Radius < D0 && Radius < D1)
+                {
+                    return 0;
+                }
+            }
+            else
+            {
+                const FLOAT Time = (Radius - D0) / (D1 - D0);
+                if (MinTime < Time)
+                {
+                    MinTime = Time;
+                    Normal = FVector(Plane.X, Plane.Y, Plane.Z);
+                    bHit = 1;
+                }
+            }
+            return MinTime < MaxTime && MaxTime > 0.f;
+        }
+    };
+
+    // what the point check moves through the triangle tests. 0x00192958 fills it.
+    struct FPointOverlap
+    {
+        FVector Location;
+        FVector Extent;
+        FVector Normal;
+        FLOAT   Best;
+
+        // 0x00192989
+        UBOOL ClipTo(const FPlane& Plane)
+        {
+            const FVector N(Plane.X, Plane.Y, Plane.Z);
+            const FLOAT Depth = (Abs(Extent.Z * N.Z) + Abs(Extent.Y * N.Y) + Abs(Extent.X * N.X)) - ((Location | N) - Plane.W);
+            if (Depth < Best)
+            {
+                Normal = N;
+                Best = Depth;
+            }
+            return Depth > 0.f;
+        }
+    };
+
+    // 0x00192da4 and 0x00193066
+    template <typename T>
+    UBOOL ClipToBox(T& Test, const FBox& Box)
+    {
+        return Test.ClipTo(FPlane(-1.f, 0.f, 0.f, -Box.Min.X)) && Test.ClipTo(FPlane(1.f, 0.f, 0.f, Box.Max.X))
+            && Test.ClipTo(FPlane(0.f, -1.f, 0.f, -Box.Min.Y)) && Test.ClipTo(FPlane(0.f, 1.f, 0.f, Box.Max.Y))
+            && Test.ClipTo(FPlane(0.f, 0.f, -1.f, -Box.Min.Z)) && Test.ClipTo(FPlane(0.f, 0.f, 1.f, Box.Max.Z));
+    }
+
+    // 0x00192eee and 0x001931b0. the plane through Point holding Edge and Axis, turned to face Inside.
+    template <typename T>
+    UBOOL ClipToEdge(T& Test, const FVector& Point, const FVector& Edge, const FVector& Inside, const FVector& Axis)
+    {
+        FVector N(Edge.Z * Axis.Y - Edge.Y * Axis.Z, Edge.X * Axis.Z - Edge.Z * Axis.X, Edge.Y * Axis.X - Edge.X * Axis.Y);
+        N = N * (1.f / appSqrt(N.X * N.X + N.Y * N.Y + N.Z * N.Z));
+        if ((Inside | N) < 0.f)
+            N = N * -1.f;
+        return Test.ClipTo(FPlane(N.X, N.Y, N.Z, Point | N));
+    }
+
+    // 0x00193a26 and 0x00194217
+    template <typename T>
+    UBOOL ClipToTriangle(FCollisionCache* Cache, const FStaticMeshCollisionTriangle& Tri, INT TriIndex, T& Test)
+    {
+        FCollisionTriCache& Entry = Cache->Tris[TriIndex];
+        if (!Entry.bValid)
+        {
+            Entry.bValid = Cache->Owner->bStatic;
+            const FVector& V0 = Cache->WorldVertex(Tri.VertexIndices[0]);
+            const FVector& V1 = Cache->WorldVertex(Tri.VertexIndices[1]);
+            const FVector& V2 = Cache->WorldVertex(Tri.VertexIndices[2]);
+            FVector N = (V1 - V2) ^ (V0 - V2);
+            const FLOAT SizeSquared = N.X * N.X + N.Y * N.Y + N.Z * N.Z;
+            if (SizeSquared != 0.f)
+                N = N * (1.f / appSqrt(SizeSquared));
+            Entry.Plane = FPlane(N.X, N.Y, N.Z, V2 | N);
+            if (Cache->Determinant < 0.f)
+                Entry.Plane = FPlane(-Entry.Plane.X, -Entry.Plane.Y, -Entry.Plane.Z, -Entry.Plane.W);
+        }
+
+        const FPlane Plane = Entry.Plane;
+        FVector Verts[3] = { Cache->WorldVertex(Tri.VertexIndices[0]), Cache->WorldVertex(Tri.VertexIndices[1]),
+            Cache->WorldVertex(Tri.VertexIndices[2]) };
+        if (Cache->Determinant < 0.f)
+        {
+            const FVector Swap = Verts[0];
+            Verts[0] = Verts[2];
+            Verts[2] = Swap;
+        }
+
+        FBox Box(nullptr, 0);
+        Box += Verts[0];
+        Box += Verts[1];
+        Box += Verts[2];
+        if (!ClipToBox(Test, Box) || !Test.ClipTo(Plane) || !Test.ClipTo(FPlane(-Plane.X, -Plane.Y, -Plane.Z, -Plane.W)))
+            return 0;
+
+        const FVector N(Plane.X, Plane.Y, Plane.Z);
+        for (INT i = 0; i < 3; i++)
+        {
+            const FVector Edge = Verts[(i + 1) % 3] - Verts[i];
+            const FVector Inside = N ^ Edge;
+            if ((Edge.Y != 0.f || Edge.Z != 0.f) && !ClipToEdge(Test, Verts[i], Edge, Inside, FVector(1.f, 0.f, 0.f)))
+                return 0;
+            if ((Edge.X != 0.f || Edge.Z != 0.f) && !ClipToEdge(Test, Verts[i], Edge, Inside, FVector(0.f, 1.f, 0.f)))
+                return 0;
+            if ((Edge.X != 0.f || Edge.Y != 0.f) && !ClipToEdge(Test, Verts[i], Edge, Inside, FVector(0.f, 0.f, 1.f)))
+                return 0;
+        }
+        return 1;
+    }
+
+    UMaterial* TriangleMaterial(AActor* Owner, UStaticMesh* Mesh, INT Index)
+    {
+        UMaterial* Material = Owner->GetSkin(Index);
+        if (!Material)
+            Material = Mesh->Materials[Index].Material;
+        if (!Material)
+            Material = static_cast<UMaterial*>(UMaterial::StaticClass()->GetDefaultObject())->DefaultMaterial;
+        return Material;
+    }
+
+    // one axis of the slab test against a node's bounds. false when the line leaves without reaching them.
+    UBOOL SlabAxis(FLOAT Min, FLOAT Max, FLOAT Start, FLOAT Dir, FLOAT Inverse, FLOAT& Time, UBOOL& bInside)
+    {
+        Time = 0.f;
+        if (Min <= Start)
+        {
+            if (Start <= Max)
+                return 1;
+            if (Dir >= 0.f)
+                return 0;
+            Time = (Max - Start) * Inverse;
+        }
+        else
+        {
+            if (Dir <= 0.f)
+                return 0;
+            Time = (Min - Start) * Inverse;
+        }
+        bInside = 0;
+        return 1;
+    }
+
+    // whether a line can touch these bounds, shared by the line and box walks
+    UBOOL LineTouchesBounds(const FVector& Min, const FVector& Max, const FVector& Start, const FVector& Dir, const FVector& Inverse)
+    {
+        UBOOL bInside = 1;
+        FLOAT TimeX, TimeY, TimeZ;
+        if (!SlabAxis(Min.X, Max.X, Start.X, Dir.X, Inverse.X, TimeX, bInside)
+            || !SlabAxis(Min.Y, Max.Y, Start.Y, Dir.Y, Inverse.Y, TimeY, bInside)
+            || !SlabAxis(Min.Z, Max.Z, Start.Z, Dir.Z, Inverse.Z, TimeZ, bInside))
+        {
+            return 0;
+        }
+        if (bInside)
+            return 1;
+
+        FLOAT Time = TimeZ > TimeY ? TimeZ : TimeY;
+        if (TimeX > Time)
+            Time = TimeX;
+        if (Time < 0.f || Time > 1.f)
+            return 0;
+        const FVector P = Start + Dir * Time;
+        return P.X > Min.X - 0.1f && P.X < Max.X + 0.1f && P.Y > Min.Y - 0.1f && P.Y < Max.Y + 0.1f
+            && P.Z > Min.Z - 0.1f && P.Z < Max.Z + 0.1f;
+    }
+
+    FVector NodeBound(const _WORD* Bounds, const FVector& Scale)
+    {
+        return FVector(static_cast<FLOAT>(static_cast<SWORD>(Bounds[0])) * Scale.X,
+            static_cast<FLOAT>(static_cast<SWORD>(Bounds[1])) * Scale.Y,
+            static_cast<FLOAT>(static_cast<SWORD>(Bounds[2])) * Scale.Z);
+    }
+
+    struct FLineTreeCheck
+    {
+        FCheckResult* Result;
+        AActor*       Owner;
+        UStaticMesh*  Mesh;
+        FVector       LocalStart;
+        FVector       LocalEnd;
+        FVector       Dir;
+        FVector       Inverse;
+
+        // 0x00192bb7
+        FLineTreeCheck(FCheckResult& InResult, AActor* InOwner, UStaticMesh* InMesh, const FVector& Start, const FVector& End)
+            : Result(&InResult), Owner(InOwner), Mesh(InMesh)
+        {
+            const FMatrix ToLocal = Owner->WorldToLocal();
+            LocalStart = ToLocal.TransformFVector(Start);
+            LocalEnd = ToLocal.TransformFVector(End);
+            Dir = LocalEnd - LocalStart;
+            Inverse = FVector(1.f / Dir.X, 1.f / Dir.Y, 1.f / Dir.Z);
+        }
+
+        // 0x00195518
+        UBOOL Walk(_WORD NodeIndex)
+        {
+            while (NodeIndex != 0xffff)
+            {
+                const FStaticMeshCollisionNode& Node = Mesh->CollisionNodes[NodeIndex];
+                const FStaticMeshCollisionTriangle& Tri = Mesh->CollisionTriangles[Node.TriangleIndex];
+                if (!LineTouchesBounds(NodeBound(Node.BoundsMin, Mesh->CollisionScale), NodeBound(Node.BoundsMax, Mesh->CollisionScale), LocalStart, Dir, Inverse))
+                    return 0;
+
+                const FVector Verts[3] = { Mesh->VertexStream.Vertices[Tri.VertexIndices[0]].Position,
+                    Mesh->VertexStream.Vertices[Tri.VertexIndices[1]].Position,
+                    Mesh->VertexStream.Vertices[Tri.VertexIndices[2]].Position };
+                const FVector Raw = (Verts[1] - Verts[2]) ^ (Verts[0] - Verts[2]);
+                FVector N = Raw;
+                const FLOAT SizeSquared = Raw.X * Raw.X + Raw.Y * Raw.Y + Raw.Z * Raw.Z;
+                if (SizeSquared != 0.f)
+                    N = Raw * (1.f / appSqrt(SizeSquared));
+                const FLOAT W = N | Verts[0];
+                const FLOAT D0 = (LocalStart | N) - W;
+                const FLOAT D1 = (LocalEnd | N) - W;
+
+                if (D0 > -0.001f && D1 > -0.001f)
+                {
+                    NodeIndex = Node.ChildIndices[1];
+                    continue;
+                }
+                if (!(D0 >= 0.001f) && !(D1 >= 0.001f))
+                {
+                    NodeIndex = Node.ChildIndices[0];
+                    continue;
+                }
+
+                const INT Near = D0 > -0.001f;
+                if (Walk(Node.ChildIndices[Near]) || Walk(Node.CoplanarIndex))
+                    return 1;
+
+                const FLOAT Time = -D0 / (D1 - D0);
+                const FVector Hit = LocalStart + Dir * Time;
+                UBOOL bInside = 1;
+                for (INT i = 0; i < 3 && bInside; i++)
+                {
+                    const FVector Edge = Verts[(i + 1) % 3] - Verts[i];
+                    const FVector EdgeNormal = Raw ^ Edge;
+                    if (((Hit | EdgeNormal) - (Verts[i] | EdgeNormal)) >= 0.f)
+                        bInside = 0;
+                }
+                if (!bInside)
+                {
+                    NodeIndex = Node.ChildIndices[1 - Near];
+                    continue;
+                }
+
+                const FMatrix ToWorld = Owner->LocalToWorld();
+                Result->Normal = FVector(ToWorld.M[1][0] * N.Y + ToWorld.M[2][0] * N.Z + N.X * ToWorld.M[0][0],
+                    ToWorld.M[0][1] * N.X + ToWorld.M[1][1] * N.Y + ToWorld.M[2][1] * N.Z,
+                    ToWorld.M[0][2] * N.X + ToWorld.M[1][2] * N.Y + ToWorld.M[2][2] * N.Z);
+                Result->Time = Time;
+                Result->Item = Node.TriangleIndex;
+                Result->Material = TriangleMaterial(Owner, Mesh, Tri.MaterialIndex);
+                return 1;
+            }
+            return 0;
+        }
+    };
+
+    // the setup shared by the box and point checks
+    struct FCachedTreeCheck
+    {
+        FCheckResult*          Result;
+        AActor*                Owner;
+        UStaticMesh*           Mesh;
+        FVector                Location;
+        FVector                Extent;
+        FVector                LocalLocation;
+        FVector                LocalExtent;
+        FLOAT                  Best;
+        FMemCache::FCacheItem* Item;
+        FCollisionCache*       Cache;
+
+        // 0x00193328
+        FCachedTreeCheck(FCheckResult& InResult, AActor* InOwner, UStaticMesh* InMesh, const FVector& InLocation, const FVector& InExtent)
+            : Result(&InResult), Owner(InOwner), Mesh(InMesh), Location(InLocation), Extent(InExtent), Best(100000.f), Item(nullptr)
+        {
+            const QWORD OwnerIndex = Owner ? Owner->GetIndex() : 0;
+            const QWORD MeshIndex = Mesh ? Mesh->GetIndex() : 0;
+            const QWORD CacheId = (MeshIndex << 32) + OwnerIndex * 0x100 + 0xe3;
+            Cache = reinterpret_cast<FCollisionCache*>(GCache.Get(CacheId, Item, 16));
+            if (Cache && (Cache->Owner != Owner || Cache->Mesh != Mesh))
+            {
+                Item->Unlock();
+                GCache.Flush(CacheId);
+                Cache = nullptr;
+            }
+            if (!Cache)
+            {
+                Cache = reinterpret_cast<FCollisionCache*>(GCache.Create(CacheId, Item, CollisionCacheSize(Mesh), 16));
+                if (Cache)
+                    Cache->Init(Owner, Mesh);
+            }
+            else if (!Owner->bStatic)
+            {
+                Cache->UpdateMatrices();
+            }
+            Cache->QueryCount++;
+
+            const FMatrix& M = Cache->WorldToLocal;
+            LocalLocation = M.TransformFVector(Location);
+            // the local box around the extent, from all eight corners
+            FBox Box(nullptr, 0);
+            for (INT X = -1; X <= 1; X += 2)
+                for (INT Y = -1; Y <= 1; Y += 2)
+                    for (INT Z = -1; Z <= 1; Z += 2)
+                        Box += M.TransformFVector(FVector(Extent.X * X, Extent.Y * Y, Extent.Z * Z));
+            LocalExtent = (Box.Max - Box.Min) * 0.5f;
+        }
+
+        ~FCachedTreeCheck()
+        {
+            if (Item)
+                Item->Unlock();
+        }
+
+        // 0x00194a08
+        UBOOL WalkPoint(_WORD NodeIndex)
+        {
+            UBOOL bHit = 0;
+            while (NodeIndex != 0xffff)
+            {
+                const FStaticMeshCollisionNode& Node = Mesh->CollisionNodes[NodeIndex];
+                const FStaticMeshCollisionTriangle& Tri = Mesh->CollisionTriangles[Node.TriangleIndex];
+                const FVector Min = NodeBound(Node.BoundsMin, Mesh->CollisionScale) - LocalExtent;
+                const FVector Max = NodeBound(Node.BoundsMax, Mesh->CollisionScale) + LocalExtent;
+                if (LocalLocation.X < Min.X || Max.X < LocalLocation.X || LocalLocation.Y < Min.Y || Max.Y < LocalLocation.Y
+                    || LocalLocation.Z < Min.Z || Max.Z < LocalLocation.Z)
+                {
+                    return bHit;
+                }
+
+                const FVector V0 = Mesh->VertexStream.Vertices[Tri.VertexIndices[0]].Position;
+                const FVector V1 = Mesh->VertexStream.Vertices[Tri.VertexIndices[1]].Position;
+                const FVector V2 = Mesh->VertexStream.Vertices[Tri.VertexIndices[2]].Position;
+                const FVector N = (V1 - V2) ^ (V0 - V2);
+                const FLOAT Dist = (LocalLocation | N) - (V0 | N);
+                const FLOAT Radius = Abs(LocalExtent.Z * N.Z) + Abs(LocalExtent.Y * N.Y) + Abs(LocalExtent.X * N.X);
+                if (!(-Radius < Dist))
+                {
+                    NodeIndex = Node.ChildIndices[0];
+                    continue;
+                }
+                if (!(Dist < Radius))
+                {
+                    NodeIndex = Node.ChildIndices[1];
+                    continue;
+                }
+
+                const INT Near = Dist > 0.f;
+                if (WalkPoint(Node.ChildIndices[Near]) || WalkPoint(Node.CoplanarIndex))
+                    bHit = 1;
+
+                FPointOverlap Overlap;
+                Overlap.Location = Location;
+                Overlap.Extent = Extent;
+                Overlap.Best = Best;
+                Overlap.Normal = Result->Normal;
+                if (ClipToTriangle(Cache, Tri, Node.TriangleIndex, Overlap))
+                {
+                    Result->Location = Location + Overlap.Normal * Overlap.Best;
+                    Result->Normal = Overlap.Normal;
+                    Result->Item = Node.TriangleIndex;
+                    Result->Material = TriangleMaterial(Owner, Mesh, Tri.MaterialIndex);
+                    bHit = 1;
+                    Best = Overlap.Best;
+                }
+                NodeIndex = Node.ChildIndices[1 - Near];
+            }
+            return bHit;
+        }
+    };
+
+    struct FBoxTreeCheck : FCachedTreeCheck
+    {
+        FVector WorldStart;
+        FVector WorldEnd;
+        FVector LocalStart;
+        FVector LocalEnd;
+        FVector Dir;
+        FVector Inverse;
+
+        // 0x001936a5
+        FBoxTreeCheck(FCheckResult& InResult, AActor* InOwner, UStaticMesh* InMesh, const FVector& Start, const FVector& End, const FVector& InExtent)
+            : FCachedTreeCheck(InResult, InOwner, InMesh, Start, InExtent), WorldStart(Start), WorldEnd(End)
+        {
+            LocalStart = LocalLocation;
+            LocalEnd = Cache->WorldToLocal.TransformFVector(End);
+            Dir = LocalEnd - LocalStart;
+            Inverse = FVector(1.f / Dir.X, 1.f / Dir.Y, 1.f / Dir.Z);
+        }
+
+        // 0x00194db7
+        UBOOL Walk(_WORD NodeIndex)
+        {
+            UBOOL bHit = 0;
+            while (NodeIndex != 0xffff)
+            {
+                const FStaticMeshCollisionNode& Node = Mesh->CollisionNodes[NodeIndex];
+                const FStaticMeshCollisionTriangle& Tri = Mesh->CollisionTriangles[Node.TriangleIndex];
+                const FVector Min = NodeBound(Node.BoundsMin, Mesh->CollisionScale) - LocalExtent;
+                const FVector Max = NodeBound(Node.BoundsMax, Mesh->CollisionScale) + LocalExtent;
+                if (!LineTouchesBounds(Min, Max, LocalStart, Dir, Inverse))
+                    return bHit;
+
+                const FVector V0 = Mesh->VertexStream.Vertices[Tri.VertexIndices[0]].Position;
+                const FVector V1 = Mesh->VertexStream.Vertices[Tri.VertexIndices[1]].Position;
+                const FVector V2 = Mesh->VertexStream.Vertices[Tri.VertexIndices[2]].Position;
+                FVector N = (V1 - V2) ^ (V0 - V2);
+                const FLOAT SizeSquared = N.X * N.X + N.Y * N.Y + N.Z * N.Z;
+                if (SizeSquared != 0.f)
+                    N = N * (1.f / appSqrt(SizeSquared));
+                const FLOAT W = N | V0;
+                const FLOAT D0 = (LocalStart | N) - W;
+                const FLOAT D1 = (LocalEnd | N) - W;
+                const FLOAT Radius = Abs(LocalExtent.Z * N.Z) + Abs(LocalExtent.Y * N.Y) + Abs(LocalExtent.X * N.X);
+
+                if (!(-Radius < D0) && !(-Radius < D1))
+                {
+                    NodeIndex = Node.ChildIndices[0];
+                    continue;
+                }
+                if (!(D0 < Radius) && !(D1 < Radius))
+                {
+                    NodeIndex = Node.ChildIndices[1];
+                    continue;
+                }
+
+                const INT Near = D1 <= D0;
+                if (Walk(Node.ChildIndices[Near]))
+                {
+                    const FLOAT Dist = ((LocalStart + Dir * Result->Time) | N) - W;
+                    bHit = 1;
+                    if (Near == 0)
+                    {
+                        if (!(-Radius < Dist) && Dist != -Radius)
+                            return 1;
+                    }
+                    else if (!(Dist < Radius) && Dist != Radius)
+                    {
+                        return 1;
+                    }
+                }
+                if (Walk(Node.CoplanarIndex))
+                    bHit = 1;
+
+                FCollisionTriCache& Entry = Cache->Tris[Node.TriangleIndex];
+                if (Entry.QueryTag != Cache->QueryCount)
+                {
+                    FBoxSweep Sweep;
+                    Sweep.Start = WorldStart;
+                    Sweep.End = WorldEnd;
+                    Sweep.Extent = Extent;
+                    Sweep.Normal = FVector(0.f, 0.f, 0.f);
+                    Sweep.MinTime = -1.f;
+                    Sweep.MaxTime = Result->Time;
+                    Sweep.bHit = 0;
+                    if (ClipToTriangle(Cache, Tri, Node.TriangleIndex, Sweep) && Sweep.bHit)
+                    {
+                        Result->Normal = Sweep.Normal;
+                        Result->Time = Sweep.MinTime;
+                        Result->Item = Node.TriangleIndex;
+                        Result->Material = TriangleMaterial(Owner, Mesh, Tri.MaterialIndex);
+                        bHit = 1;
+                    }
+                    Entry.QueryTag = Cache->QueryCount;
+                }
+
+                UBOOL bBelow = 1;
+                UBOOL bAbove = 1;
+                if (bHit)
+                {
+                    const FLOAT Dist = ((LocalStart + Dir * Result->Time) | N) - W;
+                    bAbove = D0 <= Radius || Dist <= Radius;
+                    bBelow = -Radius <= D0 || -Radius <= Dist;
+                }
+                if (!(Near == 0 ? bBelow : bAbove))
+                    return bHit;
+                NodeIndex = Node.ChildIndices[1 - Near];
+            }
+            return bHit;
+        }
+    };
+
+    UBOOL LineCheckCollisionTree(FCheckResult& Result, AActor* Owner, UStaticMesh* Mesh, const FVector& Start, const FVector& End)
+    {
+        return FLineTreeCheck(Result, Owner, Mesh, Start, End).Walk(0);
+    }
+
     UBOOL BoxCheckCollisionTree(FCheckResult& Result, AActor* Owner, UStaticMesh* Mesh, const FVector& Start, const FVector& End,
         const FVector& Extent)
     {
-        NOT_DECOMPILED(0x00194db7);
-        return 0;
+        FBoxTreeCheck Check(Result, Owner, Mesh, Start, End, Extent);
+        return Check.Walk(0);
     }
 
-    // 0x00193328 builds the check, 0x00194a08 walks the collision tree from node 0
     UBOOL PointCheckCollisionTree(FCheckResult& Result, AActor* Owner, UStaticMesh* Mesh, const FVector& Location,
         const FVector& Extent)
     {
-        NOT_DECOMPILED(0x00194a08);
-        return 0;
+        FCachedTreeCheck Check(Result, Owner, Mesh, Location, Extent);
+        return Check.WalkPoint(0);
     }
 }
 
@@ -1124,7 +1713,7 @@ UBOOL UFluidSurfacePrimitive::LineCheck(FCheckResult& Result, AActor* Owner, con
     if (Extent.X != 0.f || Extent.Y != 0.f || Extent.Z != 0.f)
     {
         const FVector Corners[2] = { FVector(-Extent.X, -Extent.Y, -Extent.Z), Extent };
-        FBox Box;
+        FBox Box(nullptr, 0);
         for (INT X = 0; X < 2; X++)
             for (INT Y = 0; Y < 2; Y++)
                 for (INT Z = 0; Z < 2; Z++)
@@ -1144,10 +1733,91 @@ UBOOL UFluidSurfacePrimitive::LineCheck(FCheckResult& Result, AActor* Owner, con
     return 0;
 }
 
+// 0x00076f9b. the swept box against the twelve planes around the projector.
 UBOOL UProjectorPrimitive::LineCheck(FCheckResult& Result, AActor* Owner, const FVector& End, const FVector& Start, const FVector& Extent, DWORD ExtraNodeFlags, DWORD TraceFlags)
 {
-    NOT_DECOMPILED(0x00076f9b);
-    return 1;
+    if (!Owner)
+        return 1;
+    AProjector* Projector = Cast<AProjector>(Owner);
+
+    // the frustum planes pushed out by the extent, then the projector's box grown by it
+    const INT PlaneVertex[6] = { 0, 0, 1, 2, 3, 4 };
+    FPlane Planes[12];
+    for (INT i = 0; i < 6; i++)
+    {
+        const FPlane& Plane = Projector->FrustumPlanes[i];
+        const FVector& Vertex = Projector->FrustumVertices[PlaneVertex[i]];
+        const FLOAT PushOut = fabsf(Plane.Z * Extent.Z) + fabsf(Plane.Y * Extent.Y) + fabsf(Extent.X * Plane.X);
+        Planes[i] = FPlane(Plane.X, Plane.Y, Plane.Z,
+            Plane.X * (Vertex.X - Plane.X * PushOut) + Plane.Z * (Vertex.Z - Plane.Z * PushOut) + Plane.Y * (Vertex.Y - Plane.Y * PushOut));
+    }
+    const FBox& Box = Projector->Box;
+    Planes[6] = FPlane(0.f, 0.f, 1.f, Box.Min.Z - Extent.Z);
+    Planes[7] = FPlane(0.f, 0.f, -1.f, 0.f - (Extent.Z + Box.Max.Z));
+    Planes[8] = FPlane(1.f, 0.f, 0.f, Box.Min.X - Extent.X);
+    Planes[9] = FPlane(-1.f, 0.f, 0.f, 0.f - (Extent.X + Box.Max.X));
+    Planes[10] = FPlane(0.f, 1.f, 0.f, Box.Min.Y - Extent.Y);
+    Planes[11] = FPlane(0.f, -1.f, 0.f, 0.f - (Box.Max.Y + Extent.Y));
+
+    const FVector Delta = End - Start;
+    FVector Direction = Delta;
+    const FLOAT SizeSquared = Delta.Z * Delta.Z + Delta.Y * Delta.Y + Delta.X * Delta.X;
+    if (SizeSquared != 0.f)
+        Direction = Delta * (1.f / appSqrt(SizeSquared));
+    const FLOAT Length = SizeSquared != 0.f ? appSqrt(SizeSquared) : 0.f;
+
+    FLOAT TimeIn = -3.4028235e38f;
+    FLOAT TimeOut = Length;
+    INT HitPlane = INDEX_NONE;
+    for (INT i = 0; i < 12; i++)
+    {
+        const FVector Normal(0.f - Planes[i].X, 0.f - Planes[i].Y, 0.f - Planes[i].Z);
+        const FLOAT Denominator = Direction.Z * Normal.Z + Direction.Y * Normal.Y + Normal.X * Direction.X;
+        const FLOAT Distance = (Normal.Z * Start.Z + Start.X * Normal.X + Normal.Y * Start.Y) - (0.f - Planes[i].W);
+        if (Denominator == 0.f)
+        {
+            if (0.f < Distance)
+                return 1;
+        }
+        else
+        {
+            const FLOAT Time = 0.f - Distance / Denominator;
+            if (0.f <= Denominator)
+            {
+                if (Time < 0.f)
+                    return 1;
+                if (Time < TimeOut)
+                    TimeOut = Time;
+            }
+            else
+            {
+                if (TimeOut < Time)
+                    return 1;
+                if (TimeIn < Time)
+                {
+                    HitPlane = i;
+                    TimeIn = Time;
+                }
+            }
+        }
+    }
+
+    Result.Actor = Owner;
+    Result.Primitive = nullptr;
+    if (TimeIn < 0.f)
+    {
+        Result.Time = 0.f;
+        Result.Location = Start;
+        Result.Normal = Direction * -1.f;
+    }
+    else
+    {
+        const FLOAT Time = TimeIn / Length;
+        Result.Time = Time;
+        Result.Location = FVector(Start.X + Time * Delta.X, Delta.Y * Time + Start.Y, Delta.Z * Time + Start.Z);
+        Result.Normal = FVector(Planes[HitPlane].X * -1.f, Planes[HitPlane].Y * -1.f, Planes[HitPlane].Z * -1.f);
+    }
+    return 0;
 }
 
 UBOOL UTerrainPrimitive::LineCheck(FCheckResult& Result, AActor* Owner, const FVector& End, const FVector& Start, const FVector& Extent, DWORD ExtraNodeFlags, DWORD TraceFlags)

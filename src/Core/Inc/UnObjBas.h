@@ -253,6 +253,9 @@ public:
     static void PurgeGarbage(UBOOL OnlyFlagged = 0);
     // 0x00025946. marks what the root set and KeepFlags objects reach, then purges the rest.
     static void CollectGarbage(DWORD KeepFlags, UBOOL bOnlyFlagged = 0);
+    static void SerializeObjectTables(FArchive& Ar);
+    static void ExportProperties(FOutputDevice& Out, UClass* ObjectClass, BYTE* Object, INT Indent, UClass* DiffClass, BYTE* Diff);
+    void ParseParms(const TCHAR* Parms);
     // 0x00029bea. allocator, object and name debugging commands, GET and SET.
     static UBOOL StaticExec(const TCHAR* Cmd, FOutputDevice& Ar);
     // 0x00028fea. sets the property in the class's defaults and saves its config; Immediate also sets it in

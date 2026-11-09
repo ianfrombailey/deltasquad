@@ -199,6 +199,12 @@ void appSystemTime(INT& Year, INT& Month, INT& DayOfWeek, INT& Day, INT& Hour, I
 }
 
 // 0x0003b4da. counts from the first call, as the xbox's millisecond tick sum does.
+// 0x0003b53a
+void appSleep(FLOAT Seconds)
+{
+    usleep(static_cast<useconds_t>(Seconds * 1000000.f));
+}
+
 DOUBLE appSeconds()
 {
     static const std::chrono::steady_clock::time_point Start = std::chrono::steady_clock::now();

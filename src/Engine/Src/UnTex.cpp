@@ -1866,3 +1866,228 @@ FBaseTexture* UCubemap::GetRenderInterface()
 {
     return CubemapRenderInterface;
 }
+
+// each wrapper writes its settings into the shared shader for one draw and puts the old values back.
+
+static FPlane ColorPlane(const FColor& Color, FLOAT Alpha)
+{
+    const FLOAT Scale = 1.f / 255.f;
+    return FPlane(Color.R * Scale, Color.G * Scale, Color.B * Scale, Alpha);
+}
+
+// 0x0011cae2
+INT UHsBumpDiffBlend::SetupShaderWrapper(FRenderInterface* RI)
+{
+    UHardwareShader* Shader = ShaderImplementation;
+    if (!Shader)
+        return 0;
+    UBitmapMaterial* OldDiffuse = Shader->Textures[0];
+    UBitmapMaterial* OldNormal = Shader->Textures[1];
+    UBitmapMaterial* OldBlend = Shader->Textures[3];
+    const FPlane OldScale = Shader->VSConstants[0].Value;
+
+    Shader->Textures[0] = reinterpret_cast<UBitmapMaterial*>(DiffuseTexture);
+    Shader->Textures[1] = reinterpret_cast<UBitmapMaterial*>(NormalMap);
+    Shader->Textures[3] = reinterpret_cast<UBitmapMaterial*>(BlendTexture);
+    Shader->VSConstants[0].Value.X = DiffUVScale;
+    Shader->VSConstants[0].Value.Y = BumpUVScale;
+    Shader->VSConstants[0].Value.Z = BlendUVScale;
+    FallbackMaterial = Shader->Textures[0];
+    RI->SetHardwareShaderMaterial(Shader, nullptr, nullptr);
+
+    Shader->Textures[0] = OldDiffuse;
+    Shader->Textures[1] = OldNormal;
+    Shader->Textures[3] = OldBlend;
+    Shader->VSConstants[0].Value = OldScale;
+    return 0;
+}
+
+template <typename T>
+static void SetupMaskedBlend(T* Self, FRenderInterface* RI)
+{
+    UHardwareShader* Shader = Self->ShaderImplementation;
+    if (!Shader)
+        return;
+    UBitmapMaterial* OldDiffuse = Shader->Textures[0];
+    UBitmapMaterial* OldNormal = Shader->Textures[1];
+    UBitmapMaterial* OldBlend = Shader->Textures[3];
+    const FPlane OldPS2 = Shader->PSConstants[2].Value;
+    const FPlane OldPS3 = Shader->PSConstants[3].Value;
+    const FPlane OldScale = Shader->VSConstants[0].Value;
+
+    Shader->Textures[0] = reinterpret_cast<UBitmapMaterial*>(Self->DiffuseTexture);
+    Shader->Textures[1] = reinterpret_cast<UBitmapMaterial*>(Self->NormalMap);
+    Shader->Textures[3] = reinterpret_cast<UBitmapMaterial*>(Self->BlendTexture);
+    Shader->VSConstants[0].Value.X = Self->DiffUVScale;
+    Shader->VSConstants[0].Value.Y = Self->BumpUVScale;
+    Shader->VSConstants[0].Value.Z = Self->BlendUVScale;
+    const FLOAT Blend = Self->VertexToTextureBlend * (1.f / 255.f);
+    Shader->PSConstants[2].Value.W = Blend;
+    Shader->PSConstants[3].Value.W = 1.f - Blend;
+    Self->FallbackMaterial = Shader->Textures[0];
+    RI->SetHardwareShaderMaterial(Shader, nullptr, nullptr);
+
+    Shader->Textures[0] = OldDiffuse;
+    Shader->Textures[1] = OldNormal;
+    Shader->Textures[3] = OldBlend;
+    Shader->PSConstants[2].Value = OldPS2;
+    Shader->PSConstants[3].Value = OldPS3;
+    Shader->VSConstants[0].Value = OldScale;
+}
+
+// 0x0011cbb9
+INT UHsBumpDiffBlendMask::SetupShaderWrapper(FRenderInterface* RI)
+{
+    SetupMaskedBlend(this, RI);
+    return 0;
+}
+
+// 0x0011cbb9
+INT UHsBumpDiffBlendMaskIllum::SetupShaderWrapper(FRenderInterface* RI)
+{
+    SetupMaskedBlend(this, RI);
+    return 0;
+}
+
+// 0x0011c9a1
+INT UHsBumpDiffSpec::SetupShaderWrapper(FRenderInterface* RI)
+{
+    UHardwareShader* Shader = ShaderImplementation;
+    if (!Shader)
+        return 0;
+    UBitmapMaterial* OldDiffuse = Shader->Textures[0];
+    UBitmapMaterial* OldNormal = Shader->Textures[1];
+    const FPlane OldPS0 = Shader->PSConstants[0].Value;
+    const FPlane OldScale = Shader->VSConstants[0].Value;
+
+    Shader->Textures[0] = reinterpret_cast<UBitmapMaterial*>(DiffuseTexture);
+    Shader->Textures[1] = reinterpret_cast<UBitmapMaterial*>(NormalMap);
+    const FLOAT Half = 1.f / 510.f;
+    Shader->PSConstants[0].Value.X = static_cast<FLOAT>(255 - SpecularTint.R - Specularity) * Half + 0.5f;
+    Shader->PSConstants[0].Value.Y = static_cast<FLOAT>(255 - SpecularTint.G - Specularity) * Half + 0.5f;
+    Shader->PSConstants[0].Value.Z = static_cast<FLOAT>(255 - SpecularTint.B - Specularity) * Half + 0.5f;
+    Shader->VSConstants[0].Value.X = DiffUVScale;
+    Shader->VSConstants[0].Value.Y = BumpUVScale;
+    FallbackMaterial = Shader->Textures[0];
+    RI->SetHardwareShaderMaterial(Shader, nullptr, nullptr);
+
+    Shader->Textures[0] = OldDiffuse;
+    Shader->Textures[1] = OldNormal;
+    Shader->PSConstants[0].Value = OldPS0;
+    Shader->VSConstants[0].Value = OldScale;
+    return 0;
+}
+
+// 0x0011cfc1
+INT UHsFalloff::SetupShaderWrapper(FRenderInterface* RI)
+{
+    UHardwareShader* Shader = ShaderImplementation;
+    if (!Shader)
+        return 0;
+    UBitmapMaterial* OldDiffuse = Shader->Textures[0];
+    UBitmapMaterial* OldGradient = Shader->Textures[1];
+    const FPlane OldPS0 = Shader->PSConstants[0].Value;
+    const FPlane OldPS1 = Shader->PSConstants[1].Value;
+    const FLOAT OldBlendMode = Shader->PSConstants[2].Value.W;
+    const FPlane OldVS0 = Shader->VSConstants[0].Value;
+    const FPlane OldVS1 = Shader->VSConstants[1].Value;
+    const BYTE OldSrc = Shader->SrcBlend;
+    const BYTE OldDest = Shader->DestBlend;
+    const UBOOL OldZTest = Shader->ZTest;
+    const UBOOL OldZWrite = Shader->ZWrite;
+
+    Shader->VSConstants[0].Value.X = UOscilationRate;
+    Shader->VSConstants[0].Value.Y = VOscilationRate;
+    Shader->VSConstants[1].Value.X = UPanRate;
+    Shader->VSConstants[1].Value.Y = VPanRate;
+    Shader->Textures[0] = reinterpret_cast<UBitmapMaterial*>(DiffuseTexture);
+    Shader->Textures[1] = reinterpret_cast<UBitmapMaterial*>(FalloffGradient);
+    Shader->PSConstants[0].Value = ColorPlane(DiffuseTint, DiffuseTint.A * (1.f / 255.f));
+    Shader->PSConstants[1].Value = ColorPlane(GradientTint, GradientTint.A * (1.f / 255.f));
+    Shader->PSConstants[2].Value.W = GradientBlendMode;
+    Shader->SrcBlend = SrcBlend;
+    Shader->DestBlend = DestBlend;
+    Shader->ZTest = ZTest;
+    Shader->ZWrite = ZWrite;
+    FallbackMaterial = Shader->Textures[0];
+    RI->SetHardwareShaderMaterial(Shader, nullptr, nullptr);
+
+    Shader->Textures[0] = OldDiffuse;
+    Shader->Textures[1] = OldGradient;
+    Shader->PSConstants[0].Value = OldPS0;
+    Shader->PSConstants[1].Value = OldPS1;
+    // the xbox puts the saved w back into x
+    Shader->PSConstants[2].Value.X = OldBlendMode;
+    Shader->VSConstants[0].Value = OldVS0;
+    Shader->VSConstants[1].Value = OldVS1;
+    Shader->SrcBlend = OldSrc;
+    Shader->DestBlend = OldDest;
+    Shader->ZTest = OldZTest;
+    Shader->ZWrite = OldZWrite;
+    return 0;
+}
+
+// 0x0011cee0
+INT UHsHologram::SetupShaderWrapper(FRenderInterface* RI)
+{
+    UHardwareShader* Shader = ShaderImplementation;
+    if (!Shader)
+        return 0;
+    UBitmapMaterial* OldTexture = Shader->Textures[0];
+    const FPlane OldColor = Shader->PSConstants[1].Value;
+
+    if (DiffuseTexture)
+        Shader->Textures[1] = reinterpret_cast<UBitmapMaterial*>(DiffuseTexture);
+    if (!UseMarkerColorInstead)
+        Shader->PSConstants[1].Value = ColorPlane(HologramColor, 1.f);
+    FallbackMaterial = Shader->Textures[1];
+    RI->SetHardwareShaderMaterial(Shader, nullptr, nullptr);
+
+    // the xbox saves texture 0 and restores it into texture 1
+    Shader->Textures[1] = OldTexture;
+    if (!UseMarkerColorInstead)
+        Shader->PSConstants[1].Value = OldColor;
+    return 0;
+}
+
+// 0x0011ccff
+INT UHsWorldDistortion::SetupShaderWrapper(FRenderInterface* RI)
+{
+    UHardwareShader* Shader = ShaderImplementation;
+    if (!Shader)
+        return 0;
+    const FPlane OldVS4 = Shader->VSConstants[4].Value;
+    const FPlane OldVS6 = Shader->VSConstants[6].Value;
+    const FPlane OldVS11 = Shader->VSConstants[11].Value;
+    const FPlane OldVS12 = Shader->VSConstants[12].Value;
+    const FLOAT OldAlpha = Shader->PSConstants[0].Value.W;
+    const UBOOL OldBlending = Shader->AlphaBlending;
+
+    Shader->VSConstants[4].Value.X = WorldDistortion;
+    Shader->VSConstants[4].Value.Y = WorldDistortion;
+    Shader->VSConstants[6].Value.X = WobbleScale;
+    Shader->VSConstants[6].Value.Y = WobbleSpeed;
+    Shader->VSConstants[6].Value.Z = WobbleAmplitute;
+    const FLOAT Scale = 1.f / 255.f;
+    Shader->VSConstants[11].Value.X = ColorVariation.R * Scale;
+    Shader->VSConstants[11].Value.Y = ColorVariation.G * Scale;
+    Shader->VSConstants[11].Value.Z = ColorVariation.B * Scale;
+    Shader->VSConstants[12].Value.X = ColorAdd.R * Scale;
+    Shader->VSConstants[12].Value.Y = ColorAdd.G * Scale;
+    Shader->VSConstants[12].Value.Z = ColorAdd.B * Scale;
+    if (Alpha != 0xff)
+    {
+        Shader->AlphaBlending = 1;
+        Shader->PSConstants[0].Value.W = Alpha * Scale;
+    }
+    FallbackMaterial = Shader->Textures[0];
+    RI->SetHardwareShaderMaterial(Shader, nullptr, nullptr);
+
+    Shader->VSConstants[4].Value = OldVS4;
+    Shader->VSConstants[6].Value = OldVS6;
+    Shader->VSConstants[11].Value = OldVS11;
+    Shader->VSConstants[12].Value = OldVS12;
+    Shader->AlphaBlending = OldBlending;
+    Shader->PSConstants[0].Value.W = OldAlpha;
+    return 0;
+}

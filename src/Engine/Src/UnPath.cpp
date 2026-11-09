@@ -2546,6 +2546,942 @@ UBOOL AScout::findStart(const FVector& Start)
     return 1;
 }
 
+// 0x000f664e. closed doors get out of the path builder's way.
+void ADoor::PrePath()
+{
+    if (bBlockedWhenClosed)
+        bBlocked = bInitiallyClosed;
+    for (AMover* Mover = MyDoor; Mover; Mover = Mover->Follower)
+    {
+        if (Mover->bBlockActors && Mover->bCollideActors)
+        {
+            Mover->SetCollision(0, Mover->bBlockActors, Mover->bBlockPlayers);
+            bTempNoCollide = 1;
+        }
+    }
+}
+
+// 0x000f6722
+void ADoor::PostPath()
+{
+    if (bTempNoCollide)
+    {
+        for (AMover* Mover = MyDoor; Mover; Mover = Mover->Follower)
+            Mover->SetCollision(1, Mover->bBlockActors, Mover->bBlockPlayers);
+    }
+    bTempNoCollide = 0;
+}
+
+// 0x000f66ae
+void ABlockedPath::PrePath()
+{
+    if (MyBlocker && MyBlocker->bBlockActors && MyBlocker->bCollideActors)
+    {
+        MyBlocker->SetCollision(0, MyBlocker->bBlockActors, MyBlocker->bBlockPlayers);
+        bTempNoCollide = 1;
+    }
+}
+
+// 0x000f66e8
+void ABlockedPath::PostPath()
+{
+    if (bTempNoCollide && MyBlocker)
+    {
+        MyBlocker->SetCollision(1, MyBlocker->bBlockActors, MyBlocker->bBlockPlayers);
+        bTempNoCollide = 0;
+    }
+}
+
+// 0x000f69c4. CT's name.
+UReachSpec* ANavigationPoint::GetReachSpecTo(ANavigationPoint* Nav)
+{
+    for (INT i = 0; i < PathList.Num(); i++)
+    {
+        if (PathList[i]->End == Nav)
+            return PathList[i];
+    }
+    return nullptr;
+}
+
+// 0x000eda94. CT's name.
+UBOOL APawn::HurtByVolume(AActor* P)
+{
+    for (INT i = 0; i < P->Touching.Num(); i++)
+    {
+        APhysicsVolume* Volume = Cast<APhysicsVolume>(P->Touching[i]);
+        if (Volume && Volume->bPainCausing && 0.f < Volume->DamagePerSec)
+            return 1;
+    }
+    return 0;
+}
+
+// 0x001431fc. CT's name.
+UBOOL APawn::ValidAnchor()
+{
+    if (Anchor && !Anchor->bBlocked && ReachedDestination(Anchor->Location - Location, Anchor))
+    {
+        LastValidAnchorTime = Level->TimeSeconds;
+        LastAnchor = Anchor;
+        return 1;
+    }
+    return 0;
+}
+
+// 0x000ec06c. CT's name. only nav points need more than touching.
+APawn::ETestMoveResult APawn::HitGoal(AActor* GoalActor)
+{
+    return GoalActor->IsA(ANavigationPoint::StaticClass()) ? TESTMOVE_Stopped : TESTMOVE_HitGoal;
+}
+
+// 0x000ec08d. CT's name. steps over what it hits, and reports a drop with nothing to land on.
+APawn::ETestMoveResult APawn::walkMove(FVector Delta, FCheckResult& Hit, AActor* GoalActor, FLOAT threshold)
+{
+    Delta.Z = 0.f;
+    const FVector StartLocation = Location;
+    const FLOAT GravDir = CurrentPhysicsVolume->Gravity.Z > 0.f ? 1.f : -1.f;
+    const FVector Down(0.f, 0.f, GravDir * 35.f);
+
+    XLevel->MoveActor(this, Delta, Rotation, Hit, 1, 1, 0, 0, 0);
+    if (GoalActor && Hit.Actor == GoalActor)
+        return HitGoal(GoalActor);
+
+    const FVector StepLocation = Location;
+    if (Hit.Time < 1.f)
+    {
+        const FLOAT Rest = 1.f - Hit.Time;
+        Delta = FVector(Delta.X * Rest, Delta.Y * Rest, Rest * Delta.Z);
+        XLevel->MoveActor(this, Down * -1.f, Rotation, Hit, 1, 1, 0, 0, 0);
+        XLevel->MoveActor(this, Delta, Rotation, Hit, 1, 1, 0, 0, 0);
+        if (GoalActor && Hit.Actor == GoalActor)
+            return HitGoal(GoalActor);
+        XLevel->MoveActor(this, Down, Rotation, Hit, 1, 1, 0, 0, 0);
+        if (Hit.Time < 1.f && Hit.Normal.Z < 0.7f)
+        {
+            XLevel->FarMoveActor(this, StepLocation, 1, 1, 0);
+            return TESTMOVE_Stopped;
+        }
+    }
+
+    const FVector BeforeDrop = Location;
+    XLevel->MoveActor(this, FVector(0.f, 0.f, GravDir * 37.f), Rotation, Hit, 1, 1, 0, 0, 0);
+    if (Hit.Time == 1.f || Hit.Normal.Z < 0.7f)
+    {
+        XLevel->FarMoveActor(this, BeforeDrop, 1, 1, 0);
+        return TESTMOVE_Fell;
+    }
+    if (GoalActor && Hit.Actor == GoalActor)
+        return HitGoal(GoalActor);
+    return (Location - StartLocation).SizeSquared() < threshold * threshold ? TESTMOVE_Stopped : TESTMOVE_Moved;
+}
+
+// 0x000ec379. CT's name.
+APawn::ETestMoveResult APawn::flyMove(FVector Delta, AActor* GoalActor, FLOAT threshold)
+{
+    const FVector StartLocation = Location;
+    const FVector Up(-0.f, -0.f, 35.f);
+    FCheckResult Hit(1.f);
+    XLevel->MoveActor(this, Delta, Rotation, Hit, 1, 1, 0, 0, 0);
+    if (GoalActor && Hit.Actor == GoalActor)
+        return HitGoal(GoalActor);
+    if (Hit.Time < 1.f)
+    {
+        const FLOAT Rest = 1.f - Hit.Time;
+        Delta = Delta * Rest;
+        XLevel->MoveActor(this, Up, Rotation, Hit, 1, 1, 0, 0, 0);
+        XLevel->MoveActor(this, Delta, Rotation, Hit, 1, 1, 0, 0, 0);
+        if (GoalActor && Hit.Actor == GoalActor)
+            return HitGoal(GoalActor);
+    }
+    return threshold * threshold <= (Location - StartLocation).SizeSquared() ? TESTMOVE_Moved : TESTMOVE_Stopped;
+}
+
+// 0x000ec52f. CT's name. leaving the water stops the test at the surface.
+APawn::ETestMoveResult APawn::swimMove(FVector Delta, AActor* GoalActor, FLOAT threshold)
+{
+    const FVector StartLocation = Location;
+    const FVector Up(-0.f, -0.f, 35.f);
+    FCheckResult Hit(1.f);
+    XLevel->MoveActor(this, Delta, Rotation, Hit, 1, 1, 0, 0, 0);
+    if (GoalActor && Hit.Actor == GoalActor)
+        return HitGoal(GoalActor);
+    if (!CurrentPhysicsVolume->bWaterVolume)
+    {
+        const FVector WaterLine = findWaterLine(StartLocation, Location);
+        if (WaterLine != Location)
+            XLevel->MoveActor(this, WaterLine - Location, Rotation, Hit, 1, 1, 0, 0, 0);
+        return TESTMOVE_Stopped;
+    }
+    if (Hit.Time < 1.f)
+    {
+        const FLOAT Rest = 1.f - Hit.Time;
+        Delta = Delta * Rest;
+        XLevel->MoveActor(this, Up, Rotation, Hit, 1, 1, 0, 0, 0);
+        XLevel->MoveActor(this, Delta, Rotation, Hit, 1, 1, 0, 0, 0);
+        if (GoalActor && Hit.Actor == GoalActor)
+            return HitGoal(GoalActor);
+    }
+    return threshold * threshold <= (Location - StartLocation).SizeSquared() ? TESTMOVE_Moved : TESTMOVE_Stopped;
+}
+
+// 0x000eebf7. CT's name.
+APawn::ETestMoveResult APawn::FindJumpUp(FVector Delta)
+{
+    const FVector StartLocation = Location;
+    FCheckResult Hit(1.f);
+    XLevel->MoveActor(this, FVector(0.f, 0.f, 61.f), Rotation, Hit, 1, 1, 0, 0, 0);
+    ETestMoveResult Result = walkMove(Delta, Hit, nullptr, 4.1f);
+    FVector Reference(StartLocation.X, StartLocation.Y, Location.Z);
+    if (Result == TESTMOVE_Stopped)
+    {
+        XLevel->FarMoveActor(this, Reference, 1, 1, 0);
+    }
+    else
+    {
+        XLevel->MoveActor(this, FVector(0.f, 0.f, -96.f), Rotation, Hit, 1, 1, 0, 0);
+        // faithful: the z term is the new height less itself
+        if ((Reference.Y - Location.Y) * (Reference.Y - Location.Y) + (Reference.X - Location.X) * (Reference.X - Location.X) < 16.81f)
+            Result = TESTMOVE_Stopped;
+    }
+    return Result;
+}
+
+// 0x000ef0fa. CT's name.
+FVector APawn::SuggestJumpVelocity(FVector Dest, FLOAT XYSpeed, FLOAT BaseZSpeed)
+{
+    const FVector Flight = Dest - Location;
+    const FLOAT DistXY = appSqrt(Flight.Y * Flight.Y + Flight.X * Flight.X);
+    const FLOAT GravZ = CurrentPhysicsVolume->Gravity.Z * 0.5f;
+    if (DistXY == 0.f)
+        return FVector(0.f, 0.f, JumpZ <= BaseZSpeed ? BaseZSpeed : JumpZ);
+
+    const FLOAT Inverse = 1.f / DistXY;
+    FLOAT ZSpeed;
+    if (CurrentPhysicsVolume->Gravity.Z < 0.f)
+    {
+        const FLOAT Time = DistXY / GroundSpeed;
+        const FLOAT Needed = Flight.Z / Time - Time * GravZ;
+        ZSpeed = BaseZSpeed;
+        if (BaseZSpeed < Needed)
+        {
+            ZSpeed = JumpZ * 0.5f + BaseZSpeed;
+            if (ZSpeed < Needed)
+                ZSpeed = JumpZ + BaseZSpeed;
+        }
+        const FLOAT Discriminant = ZSpeed * ZSpeed + Flight.Z * GravZ * 4.f;
+        if (0.f <= Discriminant)
+        {
+            const FLOAT Root = Discriminant != 0.f ? appSqrt(Discriminant) : 0.f;
+            XYSpeed = DistXY / ((ZSpeed * -1.f - Root) / (GravZ * 2.f));
+            if (GroundSpeed <= XYSpeed)
+                XYSpeed = GroundSpeed;
+        }
+    }
+    else
+    {
+        ZSpeed = GroundSpeed * Inverse * 0.f;
+        XYSpeed = GroundSpeed;
+    }
+    return FVector(XYSpeed * Inverse * Flight.X, Flight.Y * Inverse * XYSpeed, ZSpeed);
+}
+
+// 0x000ee730. CT's name. true when a jump at this velocity ends somewhere else.
+UBOOL APawn::jumpLanding(FVector TestVel, UBOOL bMoveActor)
+{
+    const FVector StartLocation = Location;
+    UBOOL bDone = 0;
+    INT Iterations = 0;
+    FVector Vel = TestVel;
+    do
+    {
+        APhysicsVolume* Volume = CurrentPhysicsVolume;
+        const FLOAT Friction = Volume->bWaterVolume ? Volume->FluidFriction : 0.f;
+        const FLOAT Keep = 1.f - Friction * 0.1f;
+        Vel = FVector(Vel.X * Keep + Volume->Gravity.X * 0.1f, Vel.Y * Keep + Volume->Gravity.Y * 0.1f, Keep * Vel.Z + Volume->Gravity.Z * 0.1f);
+        const FVector Adjusted = (Volume->ZoneVelocity + Vel) * 0.1f;
+
+        FCheckResult Hit(1.f);
+        XLevel->MoveActor(this, Adjusted, Rotation, Hit, 1, 1, 0, 0, 0);
+
+        if (CurrentPhysicsVolume->bWaterVolume)
+        {
+            bDone = 1;
+        }
+        else if (MaxFallSpeed * -1.f <= Vel.Z)
+        {
+            if (Hit.Time < 1.f)
+            {
+                if (0.7f <= Hit.Normal.Z)
+                {
+                    bDone = 1;
+                }
+                else
+                {
+                    const FVector OldHitNormal = Hit.Normal;
+                    const FLOAT Dot = Hit.Normal | Adjusted;
+                    const FLOAT Rest = 1.f - Hit.Time;
+                    FVector Slide = (Adjusted - Hit.Normal * Dot) * Rest;
+                    if (0.f <= (Slide | Adjusted))
+                    {
+                        XLevel->MoveActor(this, Slide, Rotation, Hit, 1, 1, 0, 0, 0);
+                        if (Hit.Time < 1.f)
+                        {
+                            if (0.7f <= Hit.Normal.Z)
+                                bDone = 1;
+                            FVector Desired = Adjusted;
+                            const FLOAT AdjustedSquared = Adjusted.SizeSquared();
+                            if (AdjustedSquared != 0.f)
+                                Desired = Adjusted * (1.f / appSqrt(AdjustedSquared));
+                            TwoWallAdjust(Desired, Slide, Hit.Normal, OldHitNormal, Hit.Time);
+                            XLevel->MoveActor(this, Slide, Rotation, Hit, 1, 1, 0, 0, 0);
+                            if (0.7f <= Hit.Normal.Z)
+                                bDone = 1;
+                        }
+                    }
+                }
+            }
+        }
+        else
+        {
+            bDone = 1;
+            XLevel->FarMoveActor(this, StartLocation, 1, 1, 0);
+        }
+
+        Iterations++;
+        if (Region.ZoneNumber == 0 || Iterations > 35)
+        {
+            XLevel->FarMoveActor(this, StartLocation, 1, 1, 0);
+            bDone = 1;
+        }
+    } while (!bDone);
+
+    if (AScout* Scout = Cast<AScout>(this))
+    {
+        const FLOAT Landing = Vel.Z * -1.f;
+        Scout->MaxLandingVelocity = Scout->MaxLandingVelocity < Landing ? Landing : Scout->MaxLandingVelocity;
+    }
+    const FVector Landed = Location;
+    if (!bMoveActor)
+        XLevel->FarMoveActor(this, StartLocation, 1, 1, 0);
+    return Landed != StartLocation;
+}
+
+// 0x000ef3b4. CT's name. whether a jump gets closer to Dest.
+UBOOL APawn::FindBestJump(FVector Dest)
+{
+    const FVector Start = Location;
+    const FVector Velocity2 = SuggestJumpVelocity(Dest, GroundSpeed, 0.f);
+    if (jumpLanding(Velocity2, 1) && !HurtByVolume(this) && (bCanSwim || !CurrentPhysicsVolume->bWaterVolume))
+    {
+        const FLOAT Before = (Dest.Y - Start.Y) * (Dest.Y - Start.Y) + (Dest.X - Start.X) * (Dest.X - Start.X);
+        const FLOAT After = (Dest.Y - Location.Y) * (Dest.Y - Location.Y) + (Dest.X - Location.X) * (Dest.X - Location.X);
+        const FLOAT BeforeDist = Before != 0.f ? appSqrt(Before) : 0.f;
+        const FLOAT AfterDist = After != 0.f ? appSqrt(After) : 0.f;
+        if (0.f < BeforeDist - AfterDist)
+            return 1;
+    }
+    return 0;
+}
+
+// the warp zone test the reach functions share when they fail
+static UBOOL ReachedWarpZone(const APawn* Pawn, AActor* GoalActor)
+{
+    AWarpZoneMarker* Marker = GoalActor ? Cast<AWarpZoneMarker>(GoalActor) : nullptr;
+    return Marker && Pawn->Region.Zone == Marker->markedWarpZone;
+}
+
+// 0x000f149a. CT's name.
+INT APawn::walkReachable(const FVector& Dest, INT reachFlags, AActor* GoalActor)
+{
+    reachFlags |= 1;
+    const FVector OriginalPos = Location;
+    const FVector SavedVelocity = Velocity;
+    INT Success = 0;
+    FLOAT StepSize = bCanJump ? 128.f : 12.f;
+    if (StepSize < CollisionRadius)
+        StepSize = CollisionRadius;
+    if (GoalActor && GoalActor->IsA(APerch::StaticClass()))
+        return 0;
+
+    FCheckResult Hit(1.f);
+    const FLOAT StepSquared = StepSize * StepSize;
+    INT Iterations = 100;
+    INT Result;
+    do
+    {
+        FVector Delta = Dest - Location;
+        if (ReachedDestination(Delta, GoalActor))
+        {
+            Success = 1;
+            break;
+        }
+        Delta.Z = 0.f;
+        FLOAT Threshold = 8.f;
+        if (StepSquared <= Delta.Y * Delta.Y + Delta.X * Delta.X)
+        {
+            FVector Direction(Delta.X, Delta.Y, 0.f);
+            const FLOAT DeltaSquared = Delta.Y * Delta.Y + 0.f + Delta.X * Delta.X;
+            if (DeltaSquared != 0.f)
+                Direction = Direction * (1.f / appSqrt(DeltaSquared));
+            Delta = Direction * StepSize;
+            Threshold = 4.1f;
+        }
+        Result = walkMove(Delta, Hit, GoalActor, Threshold);
+        if (Result != TESTMOVE_Moved)
+        {
+            if (Result == TESTMOVE_HitGoal)
+            {
+                Result = 0;
+                Success = 1;
+            }
+            else if (Region.ZoneNumber == 0)
+            {
+                GLog->Logf(TEXT("Walked out of world!!!"));
+                Result = 0;
+                Success = 0;
+            }
+            else if (bCanFly)
+            {
+                Result = 0;
+                reachFlags = flyReachable(Dest, reachFlags, GoalActor);
+                Success = reachFlags;
+            }
+            else if (bCanJump)
+            {
+                reachFlags |= 8;
+                if (Result == TESTMOVE_Fell)
+                {
+                    FVector JumpDest = Dest;
+                    JumpDest.Z = (Dest.Z - GoalActor->CollisionHeight) + CollisionHeight;
+                    Result = FindBestJump(JumpDest);
+                }
+                else if (Result == TESTMOVE_Stopped)
+                {
+                    Result = FindJumpUp(Delta);
+                    if (Result == TESTMOVE_HitGoal)
+                    {
+                        Result = 0;
+                        Success = 1;
+                    }
+                }
+            }
+            else if (Result == TESTMOVE_Fell && 35.0 < static_cast<DOUBLE>(StepSize))
+            {
+                Result = TESTMOVE_Moved;
+                StepSize = 35.f;
+            }
+        }
+        if (HurtByVolume(this))
+        {
+            Result = 0;
+            Success = 0;
+        }
+        else if (CurrentPhysicsVolume->bWaterVolume)
+        {
+            Result = 0;
+            if (bCanSwim)
+            {
+                reachFlags = swimReachable(Dest, reachFlags, GoalActor);
+                Success = reachFlags;
+            }
+        }
+        if (--Iterations < 0)
+            Result = 0;
+    } while (Result == TESTMOVE_Moved);
+
+    if (!Success)
+        Success = ReachedWarpZone(this, GoalActor);
+
+    XLevel->FarMoveActor(this, OriginalPos, 1, 1, 0);
+    Velocity = SavedVelocity;
+    return Success ? reachFlags : 0;
+}
+
+// 0x000f11ce. CT's name.
+INT APawn::flyReachable(const FVector& Dest, INT reachFlags, AActor* GoalActor)
+{
+    reachFlags |= 2;
+    const FVector OriginalPos = Location;
+    const FVector SavedVelocity = Velocity;
+    INT Success = 0;
+    FLOAT StepSize = 200.f < CollisionRadius ? CollisionRadius : 200.f;
+    const FLOAT StepSquared = StepSize * StepSize;
+    INT Iterations = 100;
+    INT Result;
+    do
+    {
+        const FVector Delta = Dest - Location;
+        if (ReachedDestination(Delta, GoalActor))
+        {
+            Result = 0;
+            Success = 1;
+        }
+        else
+        {
+            if (StepSquared <= Delta.Z * Delta.Z + Delta.Y * Delta.Y + Delta.X * Delta.X)
+            {
+                FVector Direction = Delta;
+                const FLOAT DeltaSquared = Delta.Z * Delta.Z + Delta.Y * Delta.Y + Delta.X * Delta.X;
+                if (DeltaSquared != 0.f)
+                    Direction = Delta * (1.f / appSqrt(DeltaSquared));
+                Result = flyMove(Direction * StepSize, GoalActor, 4.1f);
+            }
+            else
+            {
+                Result = flyMove(Delta, GoalActor, 8.f);
+            }
+            if (Result == TESTMOVE_HitGoal)
+            {
+                Result = 0;
+                Success = 1;
+            }
+            if (Result != 0 && CurrentPhysicsVolume->bWaterVolume)
+            {
+                Result = 0;
+                if (bCanSwim && !HurtByVolume(this))
+                {
+                    reachFlags = swimReachable(Dest, reachFlags, GoalActor);
+                    Success = reachFlags;
+                }
+            }
+        }
+        if (--Iterations < 0)
+            Result = 0;
+    } while (Result != 0);
+
+    if (!Success)
+        Success = ReachedWarpZone(this, GoalActor);
+    XLevel->FarMoveActor(this, OriginalPos, 1, 1, 0);
+    Velocity = SavedVelocity;
+    return Success ? reachFlags : 0;
+}
+
+// 0x000ee359. CT's name.
+INT APawn::swimReachable(const FVector& Dest, INT reachFlags, AActor* GoalActor)
+{
+    reachFlags |= 4;
+    INT Success = 0;
+    const FVector OriginalPos = Location;
+    const FVector SavedVelocity = Velocity;
+    FLOAT StepSize = 200.f < CollisionRadius ? CollisionRadius : 200.f;
+    const FLOAT StepSquared = StepSize * StepSize;
+    INT Iterations = 100;
+    INT Result;
+    do
+    {
+        const FVector Delta = Dest - Location;
+        if (ReachedDestination(Delta, GoalActor))
+        {
+            Result = 0;
+            Success = 1;
+        }
+        else
+        {
+            if (StepSquared <= Delta.Z * Delta.Z + Delta.Y * Delta.Y + Delta.X * Delta.X)
+            {
+                FVector Direction = Delta;
+                const FLOAT DeltaSquared = Delta.Z * Delta.Z + Delta.Y * Delta.Y + Delta.X * Delta.X;
+                if (DeltaSquared != 0.f)
+                    Direction = Delta * (1.f / appSqrt(DeltaSquared));
+                Result = swimMove(Direction * StepSize, GoalActor, 4.1f);
+            }
+            else
+            {
+                Result = swimMove(Delta, GoalActor, 8.f);
+            }
+            if (Result == TESTMOVE_HitGoal)
+            {
+                Result = 0;
+                Success = 1;
+            }
+            if (!CurrentPhysicsVolume->bWaterVolume)
+            {
+                Result = 0;
+                if (bCanFly)
+                {
+                    reachFlags = flyReachable(Dest, reachFlags, GoalActor);
+                    Success = reachFlags;
+                }
+                else if (bCanWalk && Dest.Z < Location.Z + 100.f + 35.f)
+                {
+                    // room to climb out above the surface
+                    FLOAT Height = CollisionHeight + 35.f;
+                    if (Height < Dest.Z - Location.Z)
+                        Height = Dest.Z - Location.Z;
+                    FCheckResult Hit(1.f);
+                    XLevel->MoveActor(this, FVector(0.f, 0.f, Height), Rotation, Hit, 1, 1, 0, 0, 0);
+                    if (Hit.Time == 1.f)
+                    {
+                        // faithful: the exit is tested with the flying function
+                        Success = flyReachable(Dest, reachFlags, GoalActor);
+                        reachFlags = 1;
+                    }
+                }
+            }
+            else if (HurtByVolume(this))
+            {
+                Result = 0;
+                Success = 0;
+            }
+        }
+        if (--Iterations < 0)
+            Result = 0;
+    } while (Result != 0);
+
+    if (!Success && GoalActor)
+        Success = ReachedWarpZone(this, GoalActor);
+    XLevel->FarMoveActor(this, OriginalPos, 1, 1, 0);
+    Velocity = SavedVelocity;
+    return Success ? reachFlags : 0;
+}
+
+// 0x000f19fe. CT's name. a crouching pawn fits where a standing one would not.
+INT APawn::Reachable(FVector Dest, AActor* GoalActor)
+{
+    INT Result = 0;
+    UBOOL bCrouched = 0;
+    if (bCanCrouch && !bIsCrouched)
+    {
+        bCrouched = 1;
+        Crouch(1);
+    }
+    if (CurrentPhysicsVolume->bWaterVolume)
+    {
+        Result = swimReachable(Dest, 0, GoalActor);
+    }
+    else if (Physics == 1 || Physics == 3 || Physics == 11 || Physics == 2)
+    {
+        Result = walkReachable(Dest, 0, GoalActor);
+    }
+    else if (Physics == 4)
+    {
+        Result = flyReachable(Dest, 0, GoalActor);
+    }
+    if (bCrouched)
+        UnCrouch(1);
+    return Result;
+}
+
+// 0x000f203d. CT's name.
+INT APawn::pointReachable(FVector Dest, INT bKnowVisible)
+{
+    if (!((Dest.Y - Location.Y) * (Dest.Y - Location.Y) + (Dest.X - Location.X) * (Dest.X - Location.X) <= 1440000.f))
+        return 0;
+    if (!bKnowVisible)
+    {
+        FCheckResult Hit(1.f);
+        const FVector Eye(Location.X, Location.Y, BaseEyeHeight + Location.Z);
+        XLevel->SingleLineCheck(Hit, this, Dest, Eye, 0x286, FVector(0.f, 0.f, 0.f));
+        if (Hit.Actor)
+            return 0;
+    }
+    const FVector Start = Location;
+    FVector Target = Dest;
+    if (XLevel->FarMoveActor(this, Dest, 1, 0, 0))
+    {
+        XLevel->FarMoveActor(this, Start, 1, 1, 0);
+        Target = Location;
+    }
+    return Reachable(Target, nullptr);
+}
+
+// 0x000f1a98. CT's name.
+INT APawn::actorReachable(AActor* Goal, UBOOL bKnowVisible, UBOOL bNoAnchorCheck)
+{
+    if (!Goal || Goal->bDeleteMe)
+        return 0;
+    if (Goal->Physics == 4 && !bCanFly)
+        return 0;
+
+    AActor* Original = nullptr;
+    if (APickup* Pickup = Cast<APickup>(Goal))
+    {
+        if (Pickup->GetAnchor())
+        {
+            Original = Goal;
+            Goal = Pickup->GetAnchor();
+        }
+    }
+
+    if (ANavigationPoint* Nav = Goal ? Cast<ANavigationPoint>(Goal) : nullptr)
+    {
+        const FVector Dir = Goal->Location - Location;
+        if (!bNoAnchorCheck)
+        {
+            if (ReachedDestination(Dir, Nav))
+            {
+                Anchor = Nav;
+                return 1;
+            }
+            if (ValidAnchor())
+            {
+                UReachSpec* Spec = Anchor->GetReachSpecTo(Nav);
+                if (!Spec
+                    || Spec->Start->CollisionRadius < static_cast<FLOAT>(static_cast<INT>(CollisionRadius))
+                    || Spec->End->CollisionRadius < static_cast<FLOAT>(static_cast<INT>(CollisionRadius))
+                    || Spec->Start->CollisionHeight < static_cast<FLOAT>(static_cast<INT>(CollisionHeight))
+                    || Spec->End->CollisionHeight < static_cast<FLOAT>(static_cast<INT>(CollisionHeight)))
+                    return 0;
+                return (calcMoveFlags() & Spec->reachFlags) == Spec->reachFlags;
+            }
+        }
+        if (720000.f < (Dir | Dir))
+            return 0;
+    }
+
+    if (Original)
+        Goal = Original;
+
+    const FLOAT DistSquared = (Goal->Location.Z - Location.Z) * (Goal->Location.Z - Location.Z)
+        + (Goal->Location.Y - Location.Y) * (Goal->Location.Y - Location.Y)
+        + (Goal->Location.X - Location.X) * (Goal->Location.X - Location.X);
+    if (!(DistSquared <= 1440000.f) || HurtByVolume(Goal))
+        return 0;
+    if (!((Goal->CurrentPhysicsVolume && Goal->CurrentPhysicsVolume->bWaterVolume) ? bCanSwim : (bCanFly || bCanWalk)))
+        return 0;
+
+    if (!bKnowVisible)
+    {
+        FCheckResult Hit(1.f);
+        const FVector Eye(Location.X, Location.Y, BaseEyeHeight + Location.Z);
+        XLevel->SingleLineCheck(Hit, this, Goal->Location, Eye, 0x86, FVector(0.f, 0.f, 0.f));
+        if (Hit.Time != 1.f && Hit.Actor != Goal)
+            return 0;
+    }
+
+    if (Goal->IsA(APawn::StaticClass()))
+    {
+        const FLOAT Reach = CollisionRadius * 2.5f + Goal->CollisionRadius;
+        if (DistSquared <= Reach * Reach)
+            return 1;
+    }
+
+    const FVector Start = Location;
+    FVector Destination = Goal->Location;
+    if (Goal->Physics != 2)
+    {
+        if ((Goal->CollisionRadius < CollisionRadius || Goal->CollisionHeight < CollisionHeight)
+            && XLevel->FarMoveActor(this, Destination, 1, 0, 0))
+        {
+            Destination = Location;
+            XLevel->FarMoveActor(this, Start, 1, 1, 0);
+        }
+        return Reachable(Destination, Goal);
+    }
+
+    // a falling goal is tested from the floor below it
+    FCheckResult Hit(1.f);
+    XLevel->SingleLineCheck(Hit, this, FVector(Goal->Location.X, Goal->Location.Y, Goal->Location.Z - 400.f), Goal->Location, 0x86, FVector(0.f, 0.f, 0.f));
+    if (Hit.Time != 1.f)
+    {
+        const FVector Floor(Hit.Location.X, Hit.Location.Y, Hit.Location.Z + CollisionRadius + 35.f);
+        Destination = Floor;
+        if (XLevel->FarMoveActor(this, Destination, 1, 0, 0))
+        {
+            Destination = Location;
+            XLevel->FarMoveActor(this, Start, 1, 1, 0);
+            const FVector Eye(Location.X, Location.Y, BaseEyeHeight + Location.Z);
+            XLevel->SingleLineCheck(Hit, this, Destination, Eye, 0x86, FVector(0.f, 0.f, 0.f));
+            if (Hit.Time == 1.f || Hit.Actor == Goal)
+                return Reachable(Destination, Goal);
+        }
+    }
+    return 0;
+}
+
+// 0x000f4c54
+INT ANavigationPoint::AddMyMarker(AActor* Scout)
+{
+    if (!bOverrideCeilingHeight)
+    {
+        PrePath();
+        FCheckResult Hit(1.f);
+        const FVector Up(Location.X, Location.Y, Location.Z + 100000.f);
+        XLevel->SingleLineCheck(Hit, this, Up, Location, 0x286, FVector(0.f, 0.f, 0.f));
+        CeilingHeight = Hit.Actor ? Hit.Location.Z - Location.Z : 100000.f;
+        PostPath();
+    }
+    return AActor::AddMyMarker(Scout) + 1;
+}
+
+// 0x000f4d2b. traces out the point's cover distance, strafe room, height, lean and corner values.
+INT ACoverPoint::AddMyMarker(AActor* Scout)
+{
+    ANavigationPoint::AddMyMarker(Scout);
+
+    const FLOAT MaxDistance = CollisionRadius * 2.f;
+    if (CoverProvider)
+        bHadCoverProvider = 1;
+
+    const FVector Direction = Rotation.Vector();
+    const FVector Sideways(0.f - Direction.Y, Direction.X, 0.f);
+    const FVector NoExtent(0.f, 0.f, 0.f);
+    FCheckResult Hit(1.f);
+
+    const auto Trace = [&](const FVector& End, const FVector& Start, DWORD Flags)
+    {
+        XLevel->SingleLineCheck(Hit, this, End, Start, Flags, NoExtent);
+        return Hit.Actor != nullptr;
+    };
+    const auto Distance = [](const FVector& A, const FVector& B)
+    {
+        const FLOAT SizeSquared = (A - B).SizeSquared();
+        return SizeSquared != 0.f ? appSqrt(SizeSquared) : 0.f;
+    };
+
+    // the floor under the point, 500 down
+    FVector Floor(0.f, 0.f, 0.f);
+    if (Trace(FVector(Location.X, Location.Y, Location.Z - 500.f), Location, 0x86))
+        Floor = Hit.Location;
+    const FVector Base(Floor.X, Floor.Y, Floor.Z + 15.f);
+
+    // how far ahead the cover is, along the floor if it is level ground
+    const FVector Ahead(Direction.X * 300.f, Direction.Y * 300.f, Direction.Z * 300.f);
+    UBOOL bLevelTrace = 0;
+    if (Trace(Ahead + Base, Base, 0x86) && !Hit.Actor->IsA(ATerrainInfo::StaticClass()))
+    {
+        DistanceToCover = Distance(Base, Hit.Location);
+        bLevelTrace = 1;
+    }
+    if (!bLevelTrace)
+    {
+        DistanceToCover = 300.f;
+        if (Trace(Location + Ahead, Location, 0x86))
+            DistanceToCover = Distance(Location, Hit.Location);
+    }
+
+    if (!bOverrideStrafe)
+    {
+        FVector Side = Sideways;
+        const FLOAT SideSquared = Side.X * Side.X + Side.Z * Side.Z + Side.Y * Side.Y;
+        if (SideSquared != 0.f)
+            Side = Side * (1.f / appSqrt(SideSquared));
+        Side = Side * 500.f;
+        StrafeDistRight = 500.f;
+        if (Trace(Location + Side, Location, 0x86))
+            StrafeDistRight = Distance(Hit.Location, Location);
+        StrafeDistLeft = 500.f;
+        if (Trace(Location - Side, Location, 0x86))
+            StrafeDistLeft = Distance(Hit.Location, Location);
+    }
+
+    if (!bOverrideHeight)
+    {
+        FLOAT Headroom = CeilingHeight < 400.f ? CeilingHeight : 400.f;
+        const FLOAT Reach = (MaxDistance < DistanceToCover ? MaxDistance : DistanceToCover) + 15.f;
+        if (Trace(FVector(Base.X, Base.Y, Base.Z + Headroom), Base, 0x86))
+            Headroom = (Hit.Location.Z - Base.Z) - 5.f;
+        // the top of the cover: step up along it until a trace misses
+        FLOAT Step = 0.5f;
+        FLOAT Probe = Reach;
+        if (!Trace(Location + Direction * Reach, Location, 0x86))
+        {
+            Step = Location.Z - Floor.Z;
+        }
+        else
+        {
+            CoverHeight = Hit.Location.Z - Floor.Z;
+            FVector From = Location;
+            Probe = Distance(Hit.Location, From) + 10.f;
+            Step = Headroom * 0.5f;
+            FVector Start(Base.X, Base.Y, Base.Z + Step);
+            if (Trace(Start + Direction * Probe, Start, 0x86))
+            {
+                CoverHeight = Hit.Location.Z - Floor.Z;
+                Probe = Distance(Hit.Location, Start) + 10.f;
+                Start.Z = Base.Z + Headroom;
+                if (Trace(Start + Direction * Probe, Start, 0x86))
+                {
+                    CoverHeight = Hit.Location.Z - Floor.Z;
+                    Probe = Distance(Hit.Location, Start) + 10.f;
+                    Step = CoverHeight;
+                }
+                else
+                {
+                    Step = Headroom;
+                }
+            }
+        }
+        if (!Hit.Actor)
+        {
+            const FVector Top(Direction.X * Probe + Base.X, Direction.Y * Probe + Base.Y, Direction.Z * Probe + Base.Z);
+            if (Trace(Top, FVector(Top.X, Top.Y, Top.Z + Step), 0x86))
+                CoverHeight = Hit.Location.Z - Floor.Z;
+            else
+                CoverHeight = 0.f;
+        }
+    }
+
+    const FVector Forward = Direction * MaxDistance;
+    FVector Side = Sideways;
+    const FLOAT SideSquared = Sideways.Z * Sideways.Z + Sideways.Y * Sideways.Y + Sideways.X * Sideways.X;
+    if (SideSquared != 0.f)
+        Side = Sideways * (1.f / appSqrt(SideSquared));
+
+    if (!bOverrideLean)
+    {
+        if (!Trace(Location + Forward, Location, 0x86))
+        {
+            CanLeanLeft = 0;
+            CanLeanRight = 0;
+        }
+        else
+        {
+            const FVector Offset = Side * 70.f;
+            if (Trace(Location + Offset, Location, 0x286))
+            {
+                CanLeanRight = 0;
+            }
+            else
+            {
+                const FVector Start = Location + Offset;
+                CanLeanRight = !Trace(Start + Forward, Start, 0x286);
+            }
+            if (Trace(Location - Offset, Location, 0x286))
+            {
+                CanLeanLeft = 0;
+            }
+            else
+            {
+                const FVector Start = Location - Offset;
+                if (!Trace(Start + Forward, Start, 0x286))
+                    CanLeanLeft = 1;
+            }
+        }
+    }
+
+    if (!bOverrideCorner)
+    {
+        if (CoverHeight >= 160.f)
+        {
+            if (!Trace(Location + Forward, Location, 0x286))
+            {
+                CanCornerRight = 0;
+                CanCornerLeft = 0;
+            }
+            else
+            {
+                const FVector Offset = Side * 105.f;
+                const FVector RightStart = Location + Offset;
+                if (Trace(RightStart, Location, 0x286))
+                    CanCornerRight = 0;
+                else
+                    CanCornerRight = !Trace(RightStart + Forward, RightStart, 0x286);
+                const FVector LeftStart = Location - Offset;
+                if (Trace(LeftStart, Location, 0x286))
+                    CanCornerLeft = 0;
+                else
+                    CanCornerLeft = !Trace(LeftStart + Forward, LeftStart, 0x286);
+            }
+        }
+        else
+        {
+            CanCornerLeft = 0;
+            CanCornerRight = 0;
+        }
+    }
+    return 1;
+}
+
 // 0x000f4458
 INT AActor::AddMyMarker(AActor* S)
 {
@@ -2622,4 +3558,641 @@ AScout* FPathBuilder::getScout()
     Scout->CurrentPhysicsVolume = Scout->Level->GetDefaultPhysicsVolume();
     Scout->SetVolumes();
     return Scout;
+}
+
+static UReachSpec* NewReachSpec(ULevel* InLevel)
+{
+    return static_cast<UReachSpec*>(UObject::StaticConstructObject(UReachSpec::StaticClass(), InLevel->GetOuter(), NAME_None, 4, nullptr, GError));
+}
+
+// 0x000f6611
+UBOOL ANavigationPoint::ShouldBeBased()
+{
+    return !CurrentPhysicsVolume->bWaterVolume && !bNotBased;
+}
+
+// 0x0019d54a
+void UReachSpec::Init()
+{
+    bPruned = 0;
+    bForced = 0;
+    End = nullptr;
+    Start = nullptr;
+    Distance = 0;
+    reachFlags = 0;
+}
+
+// 0x0019d55d
+UBOOL UReachSpec::operator<=(const UReachSpec& Spec) const
+{
+    return (reachFlags | Spec.reachFlags) == Spec.reachFlags;
+}
+
+// 0x0019d573
+void AScout::InitForPathing()
+{
+    JumpZ = 420.f;
+    GroundSpeed = 600.f;
+    Physics = 1;
+    bCanWalk = 1;
+    bCanClimbLadders = 1;
+    bCanFly = 0;
+    MaxFallSpeed = 2500.f;
+}
+
+// 0x0019d64a
+UBOOL UReachSpec::IsPathClear()
+{
+    AScout* Scout = GPathBuilder.getScout();
+    FCheckResult Hit(1.f);
+    FVector Dir(-(End->Location.X - Start->Location.X), End->Location.Y - Start->Location.Y, 0.f);
+    const FLOAT SizeSquared = Dir.X * Dir.X + Dir.Y * Dir.Y;
+    if (SizeSquared < 1.f)
+    {
+        Scout->XLevel->SingleLineCheck(Hit, Scout, End->Location, Start->Location, 0x86, FVector(0.f, 0.f, 0.f));
+        return Hit.Time == 1.f;
+    }
+
+    const FLOAT Scale = 1.f / appSqrt(SizeSquared);
+    // x and y swap to give the side of the link
+    const FVector Side(Dir.Y * Scale, Dir.X * Scale, 0.f);
+    const FVector EndSide = Side * End->CollisionRadius;
+    const FVector StartSide = Side * Start->CollisionRadius;
+    Scout->XLevel->SingleLineCheck(Hit, Scout, Start->Location + StartSide, End->Location + EndSide, 0x86, FVector(0.f, 0.f, 0.f));
+    if (Hit.Time != 1.f)
+        return 0;
+    Scout->XLevel->SingleLineCheck(Hit, Scout, Start->Location - StartSide, End->Location - EndSide, 0x86, FVector(0.f, 0.f, 0.f));
+    return Hit.Time == 1.f;
+}
+
+// 0x0019d61c
+UBOOL ANavigationPoint::ReduceRadius(FLOAT Amount)
+{
+    if (RadiusOverride <= 0.f)
+    {
+        CollisionRadius -= Amount;
+        return 1;
+    }
+    return 0;
+}
+
+// 0x0019d947
+void UReachSpec::AdjustRadii()
+{
+    if (Start->RadiusOverride > 0.f && End->RadiusOverride > 0.f)
+        return;
+
+    FVector Side(End->Location.Y - Start->Location.Y, -(End->Location.X - Start->Location.X), 0.f);
+    const FLOAT SizeSquared = Side.X * Side.X + Side.Y * Side.Y;
+    if (SizeSquared != 0.f)
+        Side = Side * (1.f / appSqrt(SizeSquared));
+
+    AScout* Scout = GPathBuilder.getScout();
+    End->PrePath();
+    UBOOL bStop = 0;
+    while (Max(Start->CollisionRadius, End->CollisionRadius) > 48.f && !IsPathClear() && !bStop)
+    {
+        const FLOAT Radius = Min(Start->CollisionRadius, End->CollisionRadius);
+        const FVector Offset = Side * Radius;
+        FCheckResult Hit(1.f);
+        Scout->XLevel->SingleLineCheck(Hit, Scout, End->Location + Offset, Start->Location + Offset, 0x86, FVector(0.f, 0.f, 0.f));
+        UBOOL bClear = Hit.Time == 1.f;
+        if (bClear)
+        {
+            Scout->XLevel->SingleLineCheck(Hit, Scout, End->Location - Offset, Start->Location - Offset, 0x86, FVector(0.f, 0.f, 0.f));
+            bClear = Hit.Time == 1.f;
+        }
+        if (bClear || Radius >= 68.f)
+        {
+            ANavigationPoint* Larger = End->CollisionRadius > Start->CollisionRadius ? End : Start;
+            bStop = !Larger->ReduceRadius(20.f);
+        }
+        else
+        {
+            bStop = 1;
+        }
+    }
+    End->PostPath();
+}
+
+// 0x0019dd01
+void UReachSpec::MarkObstructed()
+{
+    Start->PrePath();
+    End->PrePath();
+    reachFlags &= ~0x400;
+    if (!IsPathClear() && !bForced)
+    {
+        reachFlags |= 0x400;
+        bPruned = 1;
+    }
+    Start->PostPath();
+    End->PostPath();
+}
+
+// 0x0019dd8e
+UBOOL UReachSpec::PlaceScout(AScout* Scout)
+{
+    FCheckResult Hit(1.f);
+    UBOOL bPlaced = 0;
+    if (Start->Base)
+    {
+        FLOAT Up = Scout->CollisionRadius - Start->CollisionRadius;
+        if (Up <= 0.f)
+            Up = 0.f;
+        Up = (Scout->CollisionHeight - Start->CollisionHeight) + Up;
+        const FVector Location(Start->Location.X, Start->Location.Y, Start->Location.Z + Up);
+        if (Scout->XLevel->FarMoveActor(Scout, Location))
+        {
+            Scout->XLevel->MoveActor(Scout, FVector(0.f, 0.f, -Up), Scout->Rotation, Hit, 0, 0, 0, 0, 0);
+            bPlaced = 1;
+        }
+    }
+    if (!bPlaced && !Scout->XLevel->FarMoveActor(Scout, Start->Location))
+        return 0;
+
+    if (Scout->Physics == 1 && !Scout->CurrentPhysicsVolume->bWaterVolume)
+    {
+        const FVector Down(0.f, 0.f, -Start->CollisionHeight);
+        Scout->XLevel->MoveActor(Scout, Down, Scout->Rotation, Hit, 0, 0, 0, 0, 0);
+    }
+    return 1;
+}
+
+// 0x0019e08b
+UBOOL UReachSpec::findBestReachable(AScout* Scout)
+{
+    Scout->SetCollisionSize(50.f, 60.f);
+    if (!PlaceScout(Scout))
+        return 0;
+
+    FCheckResult Hit(1.f);
+    Scout->MaxLandingVelocity = 0.f;
+    const FVector Top(Start->Location.X, Start->Location.Y, Start->CollisionHeight + Start->Location.Z);
+    Scout->XLevel->SingleLineCheck(Hit, Scout, End->Location, Top, 0x86, FVector(0.f, 0.f, 0.f));
+    if (Hit.Time != 1.f)
+    {
+        Scout->XLevel->SingleLineCheck(Hit, Scout, End->Location, Scout->Location, 0x86, FVector(0.f, 0.f, 0.f));
+        if (Hit.Time != 1.f)
+            return 0;
+    }
+
+    const INT Flags = Scout->actorReachable(End, 1, 1);
+    if (!Flags)
+        return 0;
+    reachFlags = Flags;
+    Distance = static_cast<INT>((End->Location - Start->Location).Size());
+    if (reachFlags & 4)
+        Distance = static_cast<INT>(static_cast<FLOAT>(Distance) * 2.f);
+    return 1;
+}
+
+// 0x0019e406
+UBOOL UReachSpec::defineFor(ANavigationPoint* Begin, ANavigationPoint* Dest, APawn* Bot)
+{
+    Start = Begin;
+    End = Dest;
+    AScout* Scout = Cast<AScout>(Bot);
+    Scout->InitForPathing();
+    if (Cast<AFlyPoint>(End))
+        Scout->Physics = 4;
+
+    Start->PrePath();
+    End->PrePath();
+    const UBOOL bResult = findBestReachable(Scout);
+    Start->PostPath();
+    End->PostPath();
+    return bResult;
+}
+
+// 0x000f6a15
+UBOOL ANavigationPoint::ProscribedPathTo(ANavigationPoint* Nav)
+{
+    if (bOneWayPath && ((Nav->Location - Location) | Rotation.Vector()) <= 0.f)
+        return 1;
+    if ((Location - Nav->Location).SizeSquared() > 1440000.f)
+        return 1;
+    for (INT i = 0; i < PathList.Num(); i++)
+    {
+        if (PathList[i]->End == Nav)
+            return 1;
+    }
+    return 0;
+}
+
+// 0x000f75c1
+void ANavigationPoint::addReachSpecs(APawn* Scout, UBOOL bOnlyChanged)
+{
+    bPathsChanged = bPathsChanged || !bOnlyChanged;
+    if (!Base && ShouldBeBased() && (GetClass()->ClassFlags & 0x200))
+        GWarn->MapCheck_Add(1, this, TEXT("Navigation point not on valid base, or too close to steep slope"));
+    if (Base && Base->bPathColliding)
+        GWarn->MapCheck_Add(0, this, *FString::Printf(TEXT("This type of NavigationPoint cannot be based on %s"), Base->GetName()));
+    if (Region.ZoneNumber == 0)
+        GWarn->MapCheck_Add(0, this, TEXT("Navigation point imbedded in level geometry"));
+
+    for (ANavigationPoint* Nav = Level->NavigationPointList; Nav; Nav = Nav->nextNavigationPoint)
+    {
+        if (!Nav->bDeleteMe && !Nav->bNoAutoConnect && !Nav->bSourceOnly && Nav != this
+            && (bPathsChanged || Nav->bPathsChanged))
+        {
+            addReachSpecTo(Nav, Scout);
+        }
+    }
+}
+
+// 0x000f7a04
+void ANavigationPoint::addReachSpecTo(ANavigationPoint* Nav, APawn* Scout)
+{
+    if (!Nav || Nav->bDeleteMe || Nav->bNoAutoConnect || Nav->bSourceOnly || Nav == this)
+        return;
+    if ((Nav->Location - Location).SizeSquared() < 100.f && (Nav->GetClass()->ClassFlags & 0x200))
+        GWarn->MapCheck_Add(1, this, TEXT("May be too close to other navigation points"));
+
+    UReachSpec* Spec = NewReachSpec(XLevel);
+    const UBOOL Proscribed = ProscribedPathTo(Nav);
+    Spec->Init();
+
+    const UBOOL bThisFly = IsA(AFlyPoint::StaticClass());
+    const UBOOL bNavFly = Nav->IsA(AFlyPoint::StaticClass());
+    if (bThisFly || bNavFly)
+        Spec->bFly = 1;
+    else if (IsA(AJumpDest::StaticClass()) || Nav->IsA(AJumpDest::StaticClass()))
+        Spec->bJump = 1;
+    else if (IsA(APerch::StaticClass()) || Nav->IsA(APerch::StaticClass()))
+        Spec->bPerch = 1;
+
+    const FLOAT DX = Nav->Location.X - Location.X;
+    const FLOAT DY = Nav->Location.Y - Location.Y;
+    const FLOAT Dist2D = appSqrt(DX * DX + DY * DY);
+    APerch* ThisPerch = Cast<APerch>(this);
+    APerch* NavPerch = Cast<APerch>(Nav);
+    if ((ThisPerch && ThisPerch->bCeiling && Dist2D > 100.f) || (NavPerch && NavPerch->bCeiling && Dist2D < 500.f))
+    {
+        delete Spec;
+        return;
+    }
+
+    // a link between flying and walking nodes has to be forced
+    INT ForcedIndex = 0;
+    const UBOOL bForcedLink = ForcedLinks.FindItem(Nav, ForcedIndex);
+    if (bThisFly != bNavFly && !bForcedLink)
+    {
+        delete Spec;
+        return;
+    }
+
+    if (Proscribed == 2)
+    {
+        Spec->reachFlags = 0x80;
+        Spec->Start = this;
+        Spec->End = Nav;
+        PathList.AddItem(Spec);
+        return;
+    }
+
+    if (bForcedLink)
+    {
+        Spec->Init();
+        Spec->reachFlags = 0x100;
+        Spec->Start = this;
+        Spec->End = Nav;
+        Spec->bForced = 1;
+        Spec->Distance = static_cast<INT>((Location - Nav->Location).Size());
+        PathList.AddItem(Spec);
+        Nav->SetupForcedPath(Scout, Spec);
+        return;
+    }
+
+    if (bDestinationOnly || Proscribed || !Spec->defineFor(this, Nav, Scout))
+    {
+        delete Spec;
+        return;
+    }
+    PathList.AddItem(Spec);
+}
+
+// 0x000f71ed
+UBOOL ANavigationPoint::CanReach(ANavigationPoint* Dest, FLOAT Dist)
+{
+    if (this == Dest)
+        return 1;
+    if (!(Dist > 0.f))
+        return 0;
+    for (INT i = 0; i < PathList.Num(); i++)
+    {
+        UReachSpec* Spec = PathList[i];
+        if (Spec->reachFlags & 0x80)
+            continue;
+        if (static_cast<FLOAT>(Spec->Distance) > 1.f)
+        {
+            if (Spec->End->CanReach(Dest, Dist - static_cast<FLOAT>(Spec->Distance)))
+                return 1;
+        }
+        else
+        {
+            GLog->Logf(TEXT("%s negative or zero distance to %s!"), GetName(), Spec->End->GetName());
+            GWarn->MapCheck_Add(0, this, *FString::Printf(TEXT("negative or zero distance to %s!"), Spec->End->GetName()));
+        }
+    }
+    return 0;
+}
+
+// 0x000f7333
+UBOOL ANavigationPoint::ReviewPath(APawn* Scout)
+{
+    for (INT i = 0; i < PathList.Num(); i++)
+    {
+        UReachSpec* Spec = PathList[i];
+        if ((Spec->reachFlags & 0x188) || !(static_cast<FLOAT>(Spec->Distance) > 1000.f))
+            continue;
+        if (!(Abs(Spec->Start->Location.Z - Spec->End->Location.Z) < 500.f))
+            continue;
+
+        UBOOL bFound = 0;
+        for (INT j = 0; j < PathList.Num() && !bFound; j++)
+        {
+            if (static_cast<FLOAT>(PathList[j]->Distance) < 700.f)
+            {
+                FLOAT Budget = static_cast<FLOAT>(Spec->Distance - PathList[j]->Distance) * 1.25f;
+                if (Budget < 700.f)
+                    Budget = 700.f;
+                bFound = PathList[j]->End->CanReach(Spec->End, Budget);
+            }
+        }
+        if (!bFound)
+            GWarn->MapCheck_Add(1, this, *FString::Printf(TEXT("Path to %s is very long - add a pathnode in between."), Spec->End->GetName()));
+    }
+    return 1;
+}
+
+// 0x000f6ea7
+void ANavigationPoint::AdjustRadius()
+{
+    if (RadiusOverride > 0.f)
+    {
+        CollisionRadius = RadiusOverride;
+        return;
+    }
+
+    CollisionRadius = 420.f;
+    AScout* Scout = GPathBuilder.getScout();
+    Scout->CollisionHeight = CollisionHeight * 0.8f;
+    const FVector OldLocation = Location;
+    PrePath();
+
+    UBOOL bFits = 0;
+    while (CollisionRadius > 48.f && !bFits)
+    {
+        CollisionRadius -= 20.f;
+        if (CollisionRadius < 48.f)
+            CollisionRadius = 48.f;
+        XLevel->FarMoveActor(Scout, Location, 1, 1, 0);
+        Scout->CollisionRadius = CollisionRadius;
+        FCheckResult Hit(1.f);
+        const FVector Extent(CollisionRadius, CollisionRadius, Scout->CollisionHeight);
+        bFits = XLevel->EncroachingWorldGeometry(Hit, Location, Extent, 0, Cast<ALevelInfo>(XLevel->Actors[0])) == 0;
+    }
+
+    if (!(Abs(OldLocation.X - Location.X) < 0.0001f) || !(Abs(OldLocation.Y - Location.Y) < 0.0001f)
+        || !(Abs(OldLocation.Z - Location.Z) < 0.0001f))
+    {
+        GLog->Logf(TEXT("Navigation Point moved to fit radius"));
+    }
+
+    for (INT i = 0; i < PathList.Num(); i++)
+        PathList[i]->AdjustRadii();
+    PostPath();
+    Scout->CollisionHeight = CollisionHeight;
+}
+
+// 0x000f6bee
+UBOOL ANavigationPoint::FindAlternatePath(UReachSpec* StraightPath, INT AccumulatedDistance)
+{
+    ANavigationPoint* Dest = StraightPath->End;
+    const FVector Dir = Dest->Location - StraightPath->Start->Location;
+    const FLOAT Limit = static_cast<FLOAT>(StraightPath->Distance) * 1.2f;
+
+    for (INT i = 0; i < PathList.Num(); i++)
+    {
+        UReachSpec* Spec = PathList[i];
+        if (!Spec->bPruned && Spec->End == Dest && ((Dest->Location - Location) | Dir) >= 0.f)
+        {
+            if (Limit <= static_cast<FLOAT>(Spec->Distance + AccumulatedDistance))
+                return 0;
+            return *Spec <= *StraightPath;
+        }
+    }
+
+    for (INT i = 0; i < PathList.Num(); i++)
+    {
+        UReachSpec* Spec = PathList[i];
+        if (Spec->bPruned || !(static_cast<FLOAT>(Spec->Distance) > 0.f))
+            continue;
+        if (!(static_cast<FLOAT>(Spec->Distance + AccumulatedDistance) < Limit) || !(*Spec <= *StraightPath))
+            continue;
+        if (Spec->End != StraightPath->Start && ((Spec->End->Location - Location) | Dir) > 0.f
+            && Spec->End->FindAlternatePath(StraightPath, Spec->Distance + AccumulatedDistance))
+        {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+// 0x000f6b20
+UBOOL ANavigationPoint::IsIdentifiedAs(FName InName)
+{
+    return InName == GetFName();
+}
+
+// 0x000f6b67
+void ADoor::PostaddReachSpecs(APawn* Scout)
+{
+    for (INT i = 0; i < PathList.Num(); i++)
+        PathList[i]->reachFlags |= 0x10;
+    for (ANavigationPoint* Nav = Level->NavigationPointList; Nav; Nav = Nav->nextNavigationPoint)
+    {
+        for (INT i = 0; i < Nav->PathList.Num(); i++)
+        {
+            if (Nav->PathList[i]->End == this)
+                Nav->PathList[i]->reachFlags |= 0x10;
+        }
+    }
+}
+
+// 0x000f74c1
+void ANavigationPoint::ClearNodeInfo()
+{
+    RadiusOverride = -1.f;
+    ForcedLinks.Empty();
+    IgnoredList.Empty();
+    PathList.Empty();
+}
+
+// 0x000f7501. the cover settings go back to the class defaults.
+void ACoverPoint::ClearNodeInfo()
+{
+    ANavigationPoint::ClearNodeInfo();
+    const ACoverPoint* Default = static_cast<const ACoverPoint*>(GetClass()->GetDefaultObject());
+    bOverrideStrafe = Default->bOverrideStrafe;
+    bOverrideHeight = Default->bOverrideHeight;
+    bOverrideLean = Default->bOverrideLean;
+    bOverrideCorner = Default->bOverrideCorner;
+    CanCornerLeft = 0;
+    CanCornerRight = 0;
+}
+
+// 0x000f7571
+void ANavigationPoint::CleanUpPruned()
+{
+    for (INT i = PathList.Num() - 1; i >= 0; i--)
+    {
+        if (PathList[i] && PathList[i]->bPruned)
+            PathList.Remove(i);
+    }
+    PathList.Shrink();
+}
+
+// 0x000f76ec
+void APlayerStart::addReachSpecs(APawn* Scout, UBOOL bOnlyChanged)
+{
+    ANavigationPoint::addReachSpecs(Scout, bOnlyChanged);
+    Scout->SetCollisionSize(50.f, 100.f);
+    if (!XLevel->FarMoveActor(Scout, Location, 1, 0, 0))
+        GWarn->MapCheck_Add(0, this, TEXT("PlayerStart is not useable"));
+}
+
+// 0x000f7754
+void ANavigationPoint::ClearPaths()
+{
+    nextNavigationPoint = nullptr;
+    PathList.Empty();
+}
+
+// 0x000f776a
+INT ANavigationPoint::PrunePaths()
+{
+    INT Pruned = 0;
+    GLog->Logf(TEXT("Prune paths from %s"), GetName());
+    for (INT i = 0; i < PathList.Num(); i++)
+    {
+        for (INT j = 0; j < PathList.Num(); j++)
+        {
+            if (i != j && !PathList[j]->bPruned && *PathList[j] <= *PathList[i]
+                && PathList[j]->End->FindAlternatePath(PathList[i], PathList[j]->Distance))
+            {
+                PathList[i]->bPruned = 1;
+                Pruned++;
+                break;
+            }
+        }
+    }
+    CleanUpPruned();
+    return Pruned;
+}
+
+// 0x000f7844
+void ANavigationPoint::RemoveObstructed()
+{
+    for (INT i = 0; i < PathList.Num(); i++)
+        PathList[i]->MarkObstructed();
+    CleanUpPruned();
+}
+
+// 0x000f787f
+void ANavigationPoint::FixupPostMoveOrSpawn()
+{
+    FindBase();
+    AScout* Scout = GPathBuilder.getScout();
+    if (!Scout)
+        return;
+    addReachSpecs(Scout, 0);
+    PostaddReachSpecs(Scout);
+    PrunePaths();
+    if (GPathBuilder.Unknown4E)
+        AdjustRadius();
+    for (INT i = 0; i < PathList.Num(); i++)
+    {
+        ANavigationPoint* Other = PathList[i]->End;
+        Other->addReachSpecTo(this, Scout);
+        Other->PostaddReachSpecs(Scout);
+        Other->PrunePaths();
+        if (GPathBuilder.Unknown4E)
+            Other->AdjustRadius();
+    }
+}
+
+// 0x000f795e
+void ANavigationPoint::Spawned()
+{
+    Level->bPathsRebuilt = 0;
+    bPathsChanged = 1;
+    if (GPathBuilder.Unknown4E)
+        CollisionRadius = 400.f;
+    if (GPathBuilder.bBuildOnTheFly && !GPathBuilder.Unknown4C)
+    {
+        PathList.Empty();
+        nextNavigationPoint = Level->NavigationPointList;
+        Level->NavigationPointList = this;
+        FixupPostMoveOrSpawn();
+    }
+}
+
+// 0x000f79c8
+void ANavigationPoint::PostEditMove()
+{
+    AActor::PostEditMove();
+    Level->bPathsRebuilt = 0;
+    bPathsChanged = 1;
+    if (bMovedInEditor && GPathBuilder.bBuildOnTheFly && !GPathBuilder.Unknown4C)
+        FixupPostMoveOrSpawn();
+    bMovedInEditor = 0;
+}
+
+// 0x000f7f30. the second object is made and dropped, as on the xbox.
+void ATeleporter::addReachSpecs(APawn* Scout, UBOOL bOnlyChanged)
+{
+    UReachSpec* Spec = NewReachSpec(XLevel);
+    bPathsChanged = bPathsChanged || !bOnlyChanged;
+    for (INT i = 0; i < XLevel->Actors.Num(); i++)
+    {
+        ATeleporter* Other = Cast<ATeleporter>(XLevel->Actors[i]);
+        if (Other && Other != this && Other->Tag != NAME_None && URL == *Other->Tag
+            && (bPathsChanged || Other->bPathsChanged))
+        {
+            Spec->Init();
+            Spec->End = Other;
+            Spec->reachFlags = 0x20;
+            Spec->Start = this;
+            Spec->Distance = 100;
+            PathList.AddItem(Spec);
+            NewReachSpec(XLevel);
+            break;
+        }
+    }
+    ANavigationPoint::addReachSpecs(Scout, bOnlyChanged);
+}
+
+// 0x000f80a8. the second object is made and dropped, as on the xbox.
+void AWarpZoneMarker::addReachSpecs(APawn* Scout, UBOOL bOnlyChanged)
+{
+    UReachSpec* Spec = NewReachSpec(XLevel);
+    for (INT i = 0; i < XLevel->Actors.Num(); i++)
+    {
+        AWarpZoneMarker* Other = Cast<AWarpZoneMarker>(XLevel->Actors[i]);
+        if (Other && Other != this && markedWarpZone->OtherSideURL == *Other->markedWarpZone->ThisTag
+            && (bPathsChanged || Other->bPathsChanged))
+        {
+            Spec->Init();
+            Spec->End = Other;
+            Spec->reachFlags = 0x20;
+            Spec->Start = this;
+            Spec->Distance = 100;
+            PathList.AddItem(Spec);
+            NewReachSpec(XLevel);
+            break;
+        }
+    }
+    ANavigationPoint::addReachSpecs(Scout, bOnlyChanged);
 }
