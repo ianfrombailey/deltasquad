@@ -2887,9 +2887,6 @@ namespace
         if (Uploaded && bReport)
             GLog->Logf(TEXT("Uploading StaticMesh: Actor=[%s] StaticMesh=[%s], Size=[%i]"), *Actor->GetPathName(), *Mesh->GetPathName(), Uploaded);
 
-        // port: the xbox sections run from compiled push buffers that carry their own indices, so it binds nothing here
-        RI->SetIndexBuffer(&Mesh->IndexBuffer, 0);
-
         // the skins, sorted skins, then each frame effect over the top
         UFrameFX* FrameFX = Viewport->Actor->FrameFX;
         const INT NumPasses = (FrameFX ? FrameFX->ActorShaderFX.Num() : 0) + 2;

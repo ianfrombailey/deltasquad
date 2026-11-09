@@ -599,7 +599,28 @@ void USkeletalMesh::PostLoad()
             LODModels.Remove(0, Drop);
         Unknown1C4 += Drop;
     }
-    // the rest makes xbox push buffers for each lod model's sections
+    // both section lists of each lod model. 5 is the xbox triangle list
+    for (INT Pass = 0; Pass < 2; Pass++)
+    {
+        for (INT i = 0; i < LODModels.Num(); i++)
+        {
+            FStaticLODModel& Model = LODModels[i];
+            TArray<FSkelMeshSection>& List = Pass == 0 ? Model.Sections : Model.Sections2;
+            FRawIndexBuffer& Buffer = Pass == 0 ? Model.IndexBuffer : Model.IndexBuffer2;
+            INT First = 0;
+            for (INT j = 0; j < List.Num(); j++)
+            {
+                FSkelMeshSection& Section = List[j];
+                if (Section.Unknown12)
+                {
+                    Section.Unknown1C = CompilePushBuffer(5, Section.Unknown12 * 3, &Buffer.Indices[First], 0);
+                    First += Section.Unknown12 * 3;
+                }
+                else
+                    Section.Unknown1C = nullptr;
+            }
+        }
+    }
 }
 
 // 0x000455a6

@@ -937,10 +937,14 @@ void UStaticMesh::PostLoad()
 
     // InternalVersion < 9 called an empty function here (0x00052bf0)
 
-    // the Xbox fills Unknown14 with a compiled push buffer (0x0025e74c) when NumPrimitives is not 0.
-    // that waits on the push buffer decision, so it stays null, which the draw code already handles.
+    // 5 is the xbox triangle list
     for (INT i = 0; i < Sections.Num(); i++)
-        Sections[i].Unknown14 = nullptr;
+    {
+        FStaticMeshSection& Section = Sections[i];
+        Section.Unknown14 = Section.NumPrimitives
+            ? CompilePushBuffer(5, Section.NumPrimitives * 3, &IndexBuffer.Indices[Section.FirstIndex], 0)
+            : nullptr;
+    }
 
     KCacheDefaultStaticMeshGeometry(this);
 }

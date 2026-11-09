@@ -4,6 +4,7 @@
 #include "UnRenDev.h"
 #include "UnEngineGlobals.h"
 #include "UnCamera.h"
+#include "UnPushBuffer.h"
 #include "PortGfx.h"
 #include "HardwareShaderMsl.h"
 
@@ -31,6 +32,14 @@ struct FFlatMaterial
     bool bHasBlend = false;
     bool bIgnoreVertexColor = false;
     float AlphaRef = -1.f;
+    INT ProjectorFB = -1;      // -1 when this is not a projector
+    INT ProjectorBase = 0;
+    FBaseTexture* Gradient = nullptr;
+    bool bStaticProjector = false;
+    bool bProjected = false;
+    bool bBackfaces = false;
+    FMatrix ProjectorMatrix;
+    FMatrix GradientMatrix;
     float Tint[4] = {1.f, 1.f, 1.f, 1.f};
     float UV[6] = {1.f, 0.f, 0.f, 1.f, 0.f, 0.f};
     FBaseTexture* Texture2 = nullptr;
@@ -97,6 +106,42 @@ void Flatten(UMaterial* Material, FFlatMaterial& Out, INT Depth = 0)
 {
     if (!Material || Depth > 16)
         return;
+    // follows 0x00274399. the projected texture goes in Texture, and the base material in Texture2
+    if (UProjectorMaterial* Projector = Cast<UProjectorMaterial>(Material))
+    {
+        Flatten(Projector->Projected, Out, Depth + 1);
+        Out.Texture2 = nullptr;
+        Out.CombineOp = -1;
+        Out.ProjectorFB = Projector->FrameBufferBlending;
+        Out.ProjectorBase = Projector->BaseMaterialBlending;
+        Out.bStaticProjector = Projector->bStaticProjector != 0;
+        Out.bProjected = Projector->bProjected != 0;
+        Out.bBackfaces = Projector->bProjectOnBackfaces != 0;
+        Out.ProjectorMatrix = Projector->Matrix;
+        Out.GradientMatrix = Projector->GradientMatrix;
+        if (Projector->bGradient && Projector->Gradient)
+            Out.Gradient = Projector->Gradient->GetRenderInterface();
+        if (Projector->BaseMaterialBlending && Projector->BaseMaterial)
+        {
+            FFlatMaterial Base;
+            Flatten(Projector->BaseMaterial, Base, Depth + 1);
+            Out.Texture2 = Base.Texture;
+            memcpy(Out.UV2, Base.UV, sizeof(Out.UV2));
+        }
+        Out.bHasBlend = true;
+        Out.DepthWrite = false;
+        Out.TwoSided = Projector->bTwoSided != 0;
+        Out.AlphaRef = -1.f;
+        Out.bIgnoreVertexColor = !Out.bStaticProjector;
+        switch (Projector->FrameBufferBlending)
+        {
+        case 2: Out.BlendMode = Blend::Alpha; break;
+        case 3: Out.BlendMode = Blend::Add; break;
+        case 4: Out.BlendMode = Blend::Premultiplied; break;
+        default: Out.BlendMode = Blend::Modulate2X; break;
+        }
+        return;
+    }
     if (UFinalBlend* Final = Cast<UFinalBlend>(Material))
     {
         bool Write = Final->ZWrite != 0;
@@ -389,11 +434,16 @@ public:
         State.Material = FFlatMaterial();
         GFlattenTime = CurrentLevelTime();
         Flatten(Material, State.Material);
-        UMaterial* Program = Material;
-        if (UHardwareShaderWrapper* Wrapper = Cast<UHardwareShaderWrapper>(Program))
-            Program = Wrapper->ShaderImplementation;
-        State.Hardware = Cast<UHardwareShader>(Program);
-        State.HwProgram = State.Hardware ? GetHwProgram(State.Hardware) : nullptr;
+        State.Hardware = nullptr;
+        State.HwProgram = nullptr;
+        if (UHardwareShaderWrapper* Wrapper = Cast<UHardwareShaderWrapper>(Material))
+        {
+            Wrapper->SetupShaderWrapper(this);
+            if (!State.Hardware && Wrapper->ShaderImplementation)
+                SetHardwareShaderMaterial(Wrapper->ShaderImplementation);
+        }
+        else if (UHardwareShader* Hardware = Cast<UHardwareShader>(Material))
+            SetHardwareShaderMaterial(Hardware);
         if (Logging() && Material)
         {
             if (UCombiner* C = Cast<UCombiner>(Material))
@@ -414,14 +464,33 @@ public:
             ResolveTexture(State.Material.EmissiveMask, ClampU, ClampV);
             ResolveCubemap(State.Material.Cube);
             ResolveTexture(State.Material.CubeMask, ClampU, ClampV);
+            ResolveTexture(State.Material.Gradient, ClampU, ClampV);
             if (State.HwProgram)
             {
                 for (INT i = 0; i < 4; i++)
-                    ResolveTexture(State.Hardware->Textures[i] ? State.Hardware->Textures[i]->GetRenderInterface() : nullptr, ClampU, ClampV);
+                    ResolveHwStage(i, ClampU, ClampV);
             }
         }
         if (NumPasses)
             *NumPasses = 1;
+    }
+    // wrappers change the shader, call this, and put the shader back, so the values have to be copied here
+    UBOOL SetHardwareShaderMaterial(UHardwareShader* Material, FString* ErrorString = nullptr, UMaterial** ErrorMaterial = nullptr) override
+    {
+        State.Hardware = Material;
+        State.HwProgram = Material ? GetHwProgram(Material) : nullptr;
+        if (Material)
+        {
+            memcpy(State.HwVS, Material->VSConstants, sizeof(State.HwVS));
+            memcpy(State.HwPS, Material->PSConstants, sizeof(State.HwPS));
+            memcpy(State.HwTextures, Material->Textures, sizeof(State.HwTextures));
+            State.HwAlphaBlending = Material->AlphaBlending != 0;
+            State.HwAlphaTest = Material->AlphaTest != 0;
+            State.HwAlphaRef = Material->AlphaRef;
+            State.HwSrcBlend = Material->SrcBlend;
+            State.HwDestBlend = Material->DestBlend;
+        }
+        return 1;
     }
     void SetStencilOp(INT Test, DWORD Ref, DWORD Mask, INT FailOp, INT ZFailOp, INT PassOp, DWORD WriteMask) override
     {
@@ -436,7 +505,7 @@ public:
     void EnableStencil(UBOOL Enable) override {}
     void EnableDepth(UBOOL Enable) override { State.bDepth = Enable != 0; }
     void SetPrecacheMode(INT PrecacheMode) override { bPrecaching = PrecacheMode != 0; }
-    void SetZBias(INT ZBias) override {}
+    void SetZBias(INT ZBias) override { State.ZBias = ZBias; }
     INT SetVertexStreams(EVertexShader Shader, FVertexStream** Streams, INT NumStreams) override;
     INT SetDynamicStream(EVertexShader Shader, FVertexStream* Stream) override;
     INT SetIndexBuffer(FIndexBuffer* IndexBuffer, INT BaseIndex) override;
@@ -446,6 +515,8 @@ public:
     UBOOL DrawPrimitiveUP(INT NumPrimitives, INT Stride, void* Data, EPrimitiveType PrimitiveType) override;
     DWORD* BeginPush(DWORD Size, UBOOL SetupMaterial, UBOOL ResetTexCoords) override;
     void EndPush(DWORD* Push) override;
+    void SetupPushPasses(INT* Passes, UBOOL bSorted) override;
+    INT CullOverride = -1;
 
     void Reset();
     static constexpr INT MaxLights = 16;
@@ -466,6 +537,12 @@ private:
         FFlatMaterial Material;
         UHardwareShader* Hardware = nullptr;
         void* HwProgram = nullptr;
+        INT ZBias = 0;
+        FSConstantsInfo HwVS[96];
+        FSConstantsInfo HwPS[8];
+        UBitmapMaterial* HwTextures[4] = {};
+        bool HwAlphaBlending = false, HwAlphaTest = false;
+        BYTE HwAlphaRef = 0, HwSrcBlend = 0, HwDestBlend = 0;
         INT StencilTest = 8, StencilFail = 1, StencilZFail = 1, StencilPass = 1;
         DWORD StencilRef = 0, StencilMask = 0xff, StencilWriteMask = 0xff;
         static constexpr INT MaxLightsInState = 16;
@@ -489,10 +566,12 @@ private:
     void SetStreams(FVertexStream** Streams, INT NumStreams, bool bDynamic);
     void BuildVertices(INT First, INT Count);
     void Submit(EPrimitiveType Type, INT NumPrimitives, const uint32_t* SourceIndices);
+    void DrawIndices(EPrimitiveType Type, INT NumPrimitives, std::vector<uint32_t>& Source, INT Base);
     void* ResolveTexture(FBaseTexture* Base, bool& ClampU, bool& ClampV);
     void* TargetHandle(FBaseTexture* Target);
     void* ResolveComposite(FBaseTexture* Base, FCompositeTexture* Composite);
     void* ResolveCubemap(FBaseTexture* Base);
+    void* ResolveHwStage(INT Stage, bool& ClampU, bool& ClampV);
     const BYTE* CachedStream(FVertexStream* Stream);
 
     UMacRenderDevice* Device;
@@ -542,6 +621,7 @@ public:
         Caps.MaxSimultaneousTerrainLayers = 1;
         Caps.PixelShaderVersion = 0;
         Caps.HardwareTL = 1;
+        Unknown4C = 1;
     }
     void Destroy() override
     {
@@ -692,7 +772,16 @@ void* FMacRenderInterface::GetHwProgram(UHardwareShader* Shader)
         return Found->second;
     void* Program = nullptr;
     std::string Source;
-    if (Shader->StreamMapping.Num() > 0 && TranslateHardwareShader(*Shader->VertexShaderText, *Shader->PixelShaderText, Source))
+    // the pc driver takes its macros from this engine setting
+    UHardwareShaderMacros* Macros = GEngine ? Cast<UHardwareShaderMacros>(GEngine->HBumpShaderMacros) : nullptr;
+    unsigned CubeStages = 0;
+    for (INT i = 0; i < 4; i++)
+    {
+        FBaseTexture* Base = Shader->Textures[i] ? Shader->Textures[i]->GetRenderInterface() : nullptr;
+        if (Base && Base->GetCubemapInterface())
+            CubeStages |= 1u << i;
+    }
+    if (Shader->StreamMapping.Num() > 0 && TranslateHardwareShader(*Shader->VertexShaderText, *Shader->PixelShaderText, Macros ? *Macros->Macros : "", CubeStages, Source))
         Program = port::gfx::CreateHwProgram(Source.c_str());
     if (getenv("DELTASQUAD_TEX_LOG"))
         fprintf(stderr, "hwshader %s %s\n", Shader->GetName(), Program ? "translated" : "stand-in");
@@ -739,13 +828,16 @@ void FMacRenderInterface::BuildHwInputs(INT First, INT Count)
 // matrices fill four registers as transposed rows; the numbering is the SDK's EVC list
 void FMacRenderInterface::FillHwConstants(port::gfx::HwDrawState& Hw)
 {
-    UHardwareShader* Shader = State.Hardware;
     const FMatrix& LocalToWorld = State.Transforms[TT_LocalToWorld];
     const FMatrix& WorldToCamera = State.Transforms[TT_WorldToCamera];
     const FMatrix& CameraToScreen = State.Transforms[TT_CameraToScreen];
     const FMatrix CameraToWorld = WorldToCamera.Inverse();
     const FVector Eye(CameraToWorld.M[3][0], CameraToWorld.M[3][1], CameraToWorld.M[3][2]);
-    const FLOAT Time = GFlattenTime;
+    // 0x0025b796: the level time wrapped to two minutes
+    const FLOAT Time = fmodf(GUnknown462110, 120.f);
+    const FMatrix WorldToObject = LocalToWorld.Inverse();
+    AActor* CurrentActor = GCubemapManager ? GCubemapManager->CurrentActor : nullptr;
+    const FDynamicLight* FirstLight = State.NumLights > 0 ? State.Lights[0] : nullptr;
 
     memset(Hw.VertexConstants, 0, sizeof(Hw.VertexConstants));
     const auto SetVector = [&](INT Register, FLOAT X, FLOAT Y, FLOAT Z, FLOAT W)
@@ -762,22 +854,46 @@ void FMacRenderInterface::FillHwConstants(port::gfx::HwDrawState& Hw)
             SetVector(Register + Row, M.M[0][Row], M.M[1][Row], M.M[2][Row], M.M[3][Row]);
     };
 
+    // follows 0x0025b71f, the xbox driver's constant fill
     for (INT i = 0; i < 96; i++)
     {
-        const FSConstantsInfo& Info = Shader->VSConstants[i];
+        const FSConstantsInfo& Info = State.HwVS[i];
         const BYTE Type = Info.Type;
         if (Type >= 14 && Type <= 25)
         {
-            const INT Light = (Type - 14) / 3;
-            const FDynamicLight* Source = Light < State.NumLights ? State.Lights[Light] : nullptr;
-            if (Source)
+            const INT Slot = (Type - 14) / 3;
+            const INT Kind = (Type - 14) % 3;
+            const FDynamicLight* Light = Slot < State.NumLights ? State.Lights[Slot] : nullptr;
+            if (!Light || !Light->Actor)
             {
-                if ((Type - 14) % 3 == 0)
-                    SetVector(i, Source->Position.X, Source->Position.Y, Source->Position.Z, 1.f);
-                else if ((Type - 14) % 3 == 1)
-                    SetVector(i, Source->Color.X, Source->Color.Y, Source->Color.Z, 1.f);
+                if (Kind == 1)
+                    SetVector(i, 0.f, 0.f, 0.f, 0.f);
                 else
-                    SetVector(i, 1.f / Max(Source->Radius, 1.f), 0.f, 0.f, 0.f);
+                    SetVector(i, 1e7f, 1e7f, 1e7f, 0.f);
+                continue;
+            }
+            const bool bSun = Light->Actor->LightEffect == 0x13;
+            if (Kind == 0)
+            {
+                FVector World = Light->Position;
+                if (bSun)
+                    World = FVector(LocalToWorld.M[3][0], LocalToWorld.M[3][1], LocalToWorld.M[3][2]) - Light->Direction * 65365.f;
+                const FVector Local = WorldToObject.TransformFVector(World);
+                SetVector(i, Local.X, Local.Y, Local.Z, 1.f);
+            }
+            else if (Kind == 1)
+            {
+                const bool bChanging = (CurrentActor && !CurrentActor->bStatic) || Light->Dynamic || Light->Changed;
+                const FLOAT Scale = 2.f * Light->Alpha;
+                SetVector(i, Light->Color.X * Scale, Light->Color.Y * Scale, Light->Color.Z * Scale, bChanging ? 0.f : 1.f);
+            }
+            else if (bSun)
+                SetVector(i, 1e-8f, 1e-8f, Light->Radius - Light->InnerRadius, 1.f);
+            else
+            {
+                const FLOAT AxisX = FVector(LocalToWorld.M[0][0], LocalToWorld.M[0][1], LocalToWorld.M[0][2]).Size();
+                const FLOAT Range = AxisX / (Light->Radius - Light->InnerRadius);
+                SetVector(i, Range, Range, Light->InnerRadius, 1.f);
             }
             continue;
         }
@@ -788,18 +904,82 @@ void FMacRenderInterface::FillHwConstants(port::gfx::HwDrawState& Hw)
         case 4: SetMatrix(i, LocalToWorld); i += 3; break;
         case 5: SetMatrix(i, CameraToWorld); i += 3; break;
         case 6: SetMatrix(i, WorldToCamera); i += 3; break;
-        case 7: SetMatrix(i, LocalToWorld.Inverse()); i += 3; break;
-        case 8: SetVector(i, Time, Time, Time, Time); break;
-        case 9: { const FLOAT V = cosf(Time); SetVector(i, V, V, V, V); break; }
-        case 10: { const FLOAT V = sinf(Time); SetVector(i, V, V, V, V); break; }
-        case 11: { const FLOAT V = tanf(Time); SetVector(i, V, V, V, V); break; }
+        case 7: SetMatrix(i, WorldToObject); i += 3; break;
+        case 8: SetVector(i, Time, Time, Time, 1.f); break;
+        case 9:
+        case 10:
+        case 11:
+        {
+            const FLOAT Rate = Info.Value.X != 0.f ? Info.Value.X : 1.f;
+            const FLOAT V = Type == 9 ? cosf(Rate * Time) : Type == 10 ? sinf(Rate * Time) : tanf(Rate * Time);
+            SetVector(i, V, V, V, V);
+            break;
+        }
         case 12: SetVector(i, Eye.X, Eye.Y, Eye.Z, 1.f); break;
-        case 26: SetVector(i, State.Ambient.R / 255.f, State.Ambient.G / 255.f, State.Ambient.B / 255.f, 1.f); break;
+        case 13: SetVector(i, cosf(Time) * 500.f, sinf(Time) * 500.f, 0.f, 1.f); break;
+        case 26: SetVector(i, State.Ambient.R / 127.5f, State.Ambient.G / 127.5f, State.Ambient.B / 127.5f, 2.f); break;
+        case 27:
+        {
+            // three random numbers shared by every flicker constant, rolled once per level tick
+            static FLOAT LastTick = -1.f, RollA = 0.f, RollB = 0.f, RollC = 0.f;
+            if (GUnknown462110 != LastTick)
+            {
+                LastTick = GUnknown462110;
+                RollA = appFrand();
+                RollB = appFrand();
+                RollC = appFrand();
+            }
+            const FLOAT Threshold = Info.Value.X;
+            const FLOAT Amount = Info.Value.Y;
+            const auto Flicker = [&](FLOAT Test, FLOAT Roll) { return Test <= Threshold ? 1.f : Amount * Roll + (1.f - Amount); };
+            SetVector(i, Flicker(RollA, RollC), Flicker(RollB, RollA), Flicker(RollC, RollB), 1.f);
+            break;
+        }
+        case 28:
+            if (FirstLight && FirstLight->Actor && FirstLight->Actor->LightCone)
+                SetVector(i, FirstLight->Direction.X, FirstLight->Direction.Y, FirstLight->Direction.Z, 1.f);
+            else
+                SetVector(i, 1.f, 0.f, 0.f, 1.f);
+            break;
+        case 29:
+            if (FirstLight && FirstLight->Actor && FirstLight->Actor->LightCone)
+            {
+                const FLOAT Cone = 1.f - FirstLight->Actor->LightCone * 0.0009766f;
+                const FLOAT CosCone = Cone * Cone * 1.075f;
+                const FLOAT Falloff = CosCone * 0.1f;
+                SetVector(i, CosCone, Falloff, 1.f / Falloff, 1.f);
+            }
+            else
+                SetVector(i, 0.f, 0.f, 0.f, 1.f);
+            break;
+        case 30:
+            if (CurrentActor)
+                SetVector(i, CurrentActor->DrawScale3D.X, CurrentActor->DrawScale3D.Y, CurrentActor->DrawScale3D.Z, 0.f);
+            else
+                SetVector(i, FVector(LocalToWorld.M[0][0], LocalToWorld.M[0][1], LocalToWorld.M[0][2]).Size(),
+                    FVector(LocalToWorld.M[1][0], LocalToWorld.M[1][1], LocalToWorld.M[1][2]).Size(),
+                    FVector(LocalToWorld.M[2][0], LocalToWorld.M[2][1], LocalToWorld.M[2][2]).Size(), 1.f);
+            break;
+        case 31:
+        {
+            const FLOAT Inverse = 1.f / (State.FogEnd - State.FogStart);
+            SetVector(i, State.FogStart, State.FogEnd, State.FogEnd * Inverse, Inverse);
+            break;
+        }
         case 32: SetMatrix(i, LocalToWorld * WorldToCamera); i += 3; break;
         case 33:
         {
-            const FVector Local = LocalToWorld.Inverse().TransformFVector(Eye);
+            const FVector Local = WorldToObject.TransformFVector(Eye);
             SetVector(i, Local.X, Local.Y, Local.Z, 1.f);
+            break;
+        }
+        case 34:
+        {
+            const FLOAT Angle = Info.Value.X * Time;
+            SetVector(i, cosf(Angle), -sinf(Angle), 0.f, 0.f);
+            if (i + 1 < 96)
+                SetVector(i + 1, sinf(Angle), cosf(Angle), 0.f, 0.f);
+            i += 1;
             break;
         }
         default: SetVector(i, Info.Value.X, Info.Value.Y, Info.Value.Z, Info.Value.W); break;
@@ -807,7 +987,7 @@ void FMacRenderInterface::FillHwConstants(port::gfx::HwDrawState& Hw)
     }
     for (INT i = 0; i < 8; i++)
     {
-        const FPlane& Value = Shader->PSConstants[i].Value;
+        const FPlane& Value = State.HwPS[i].Value;
         float* Out = &Hw.PixelConstants[i * 4];
         Out[0] = Value.X;
         Out[1] = Value.Y;
@@ -930,6 +1110,7 @@ void FMacRenderInterface::BuildVertices(INT First, INT Count)
         Out.U = Out.V = 0.f;
         Out.U2 = Out.V2 = 0.f;
         bool bHasDiffuse = false, bHasSpecular = false, bHasNormal = false;
+        bool bHasStaticProjection = false;
         DWORD Diffuse = 0xffffffff, Specular = 0xffffffff;
         FVector Normal(0.f, 0.f, 1.f);
         const INT Index = First + i;
@@ -947,6 +1128,11 @@ void FMacRenderInterface::BuildVertices(INT First, INT Count)
             }
             if (View.Offsets[FVF_TexCoord0] != -1)
                 memcpy(&Out.U, Base + View.Offsets[FVF_TexCoord0], 8);
+            if (State.Material.bStaticProjector && View.Offsets[FVF_TexCoord0] != -1)
+            {
+                memcpy(&Out.PS, Base + View.Offsets[FVF_TexCoord0], 12);
+                bHasStaticProjection = true;
+            }
             if (View.Offsets[FVF_TexCoord1] != -1)
                 memcpy(&Out.U2, Base + View.Offsets[FVF_TexCoord1], 8);
             if (View.Offsets[FVF_Diffuse] != -1)
@@ -963,6 +1149,36 @@ void FMacRenderInterface::BuildVertices(INT First, INT Count)
         Out.Color = State.Material.bIgnoreVertexColor ? 0xffffffff
             : bHasDiffuse ? Diffuse : (bHasSpecular && State.bStaticLight) ? (Specular | 0xff000000) : 0xffffffff;
 
+        Out.Atten = 1.f;
+        if (State.Material.ProjectorFB >= 0)
+        {
+            if (bHasStaticProjection)
+            {
+                // the batch stream holds the base coordinates second
+                Out.U = Out.U2;
+                Out.V = Out.V2;
+            }
+            else
+            {
+                const FVector World = State.Transforms[TT_LocalToWorld].TransformFVector(FVector(Out.X, Out.Y, Out.Z));
+                const auto Apply = [&](const FMatrix& M, INT Column)
+                {
+                    return World.X * M.M[0][Column] + World.Y * M.M[1][Column] + World.Z * M.M[2][Column] + M.M[3][Column];
+                };
+                const FMatrix& P = State.Material.ProjectorMatrix;
+                Out.PS = Apply(P, 0);
+                Out.PT = Apply(P, 1);
+                Out.PQ = State.Material.bProjected ? Apply(P, 2) : 1.f;
+                Out.GS = Apply(State.Material.GradientMatrix, 0);
+                Out.GT = Apply(State.Material.GradientMatrix, 1);
+                if (!State.Material.bBackfaces && bHasNormal)
+                {
+                    const FVector Axis = FVector(P.M[0][2], P.M[1][2], P.M[2][2]).SafeNormal();
+                    const FVector WorldNormal = State.Transforms[TT_LocalToWorld].TransformNormal(Normal).SafeNormal();
+                    Out.Atten = Max(0.f, -(WorldNormal | Axis));
+                }
+            }
+        }
         if (State.Material.Cube && bHasNormal)
         {
             const FMatrix& LocalToWorld = State.Transforms[TT_LocalToWorld];
@@ -1117,6 +1333,17 @@ void* FMacRenderInterface::ResolveTexture(FBaseTexture* Base, bool& ClampU, bool
 }
 
 // one mip of six static faces. faces rendered at runtime have no texels to read and leave it unbound.
+void* FMacRenderInterface::ResolveHwStage(INT Stage, bool& ClampU, bool& ClampV)
+{
+    FBaseTexture* Base = State.HwTextures[Stage] ? State.HwTextures[Stage]->GetRenderInterface() : nullptr;
+    if (Base && Base->GetCubemapInterface())
+    {
+        ClampU = ClampV = false;
+        return ResolveCubemap(Base);
+    }
+    return ResolveTexture(Base, ClampU, ClampV);
+}
+
 void* FMacRenderInterface::ResolveCubemap(FBaseTexture* Base)
 {
     FCubemap* Cube = Base ? Base->GetCubemapInterface() : nullptr;
@@ -1238,9 +1465,10 @@ void FMacRenderInterface::Submit(EPrimitiveType Type, INT NumPrimitives, const u
     Draw.Fog = State.bFog;
     Draw.FogStart = State.FogStart;
     Draw.FogEnd = State.FogEnd;
-    Draw.FogColor[0] = bFogBlack ? 0.f : bFogWhite ? 1.f : State.FogColor.R / 255.f;
-    Draw.FogColor[1] = bFogBlack ? 0.f : bFogWhite ? 1.f : State.FogColor.G / 255.f;
-    Draw.FogColor[2] = bFogBlack ? 0.f : bFogWhite ? 1.f : State.FogColor.B / 255.f;
+    const bool bFogGrey = State.Material.BlendMode == Blend::Modulate2X;
+    Draw.FogColor[0] = bFogBlack ? 0.f : bFogWhite ? 1.f : bFogGrey ? 0.5f : State.FogColor.R / 255.f;
+    Draw.FogColor[1] = bFogBlack ? 0.f : bFogWhite ? 1.f : bFogGrey ? 0.5f : State.FogColor.G / 255.f;
+    Draw.FogColor[2] = bFogBlack ? 0.f : bFogWhite ? 1.f : bFogGrey ? 0.5f : State.FogColor.B / 255.f;
     Draw.Texture = ResolveTexture(State.Material.Texture, Draw.ClampU, Draw.ClampV);
     bool LightClampU, LightClampV;
     Draw.Lightmap = ResolveTexture(State.Lightmap, LightClampU, LightClampV);
@@ -1249,7 +1477,11 @@ void FMacRenderInterface::Submit(EPrimitiveType Type, INT NumPrimitives, const u
     Draw.DepthTest = State.Material.DepthTest && State.bDepth;
     Draw.DepthWrite = State.Material.DepthWrite && State.bDepth;
     Draw.AlphaRef = State.Material.AlphaRef;
-    Draw.Cull = (State.Material.TwoSided || State.Cull == CM_None) ? 0 : (State.Cull == CM_CW ? 1 : 2);
+    Draw.Cull = CullOverride >= 0 ? CullOverride : (State.Material.TwoSided || State.Cull == CM_None) ? 0 : (State.Cull == CM_CW ? 1 : 2);
+    Draw.ZBias = State.ZBias;
+    Draw.ProjectorFB = State.Material.ProjectorFB;
+    Draw.ProjectorBase = State.Material.ProjectorBase;
+    Draw.Gradient = State.Material.Gradient ? ResolveTexture(State.Material.Gradient, CombineClampU, CombineClampV) : nullptr;
 
     // dev aid: DELTASQUAD_GPU_LOG=n logs every draw of the first frame after n that draws anything
     if (Logging())
@@ -1314,15 +1546,14 @@ void FMacRenderInterface::Submit(EPrimitiveType Type, INT NumPrimitives, const u
         Hw.Base = Draw;
         Hw.Program = State.HwProgram;
         FillHwConstants(Hw);
-        UHardwareShader* Shader = State.Hardware;
-        Hw.Base.AlphaRef = Shader->AlphaTest ? Shader->AlphaRef / 255.f : -1.f;
-        Hw.BlendEnable = Shader->AlphaBlending != 0;
-        Hw.SrcBlend = Shader->SrcBlend;
-        Hw.DestBlend = Shader->DestBlend;
+        Hw.Base.AlphaRef = State.HwAlphaTest ? State.HwAlphaRef / 255.f : -1.f;
+        Hw.BlendEnable = State.HwAlphaBlending;
+        Hw.SrcBlend = State.HwSrcBlend;
+        Hw.DestBlend = State.HwDestBlend;
         for (INT i = 0; i < 4; i++)
         {
-            FBaseTexture* Base = Shader->Textures[i] ? Shader->Textures[i]->GetRenderInterface() : nullptr;
-            Hw.Textures[i] = ResolveTexture(Base, Hw.ClampU[i], Hw.ClampV[i]);
+            Hw.Textures[i] = ResolveHwStage(i, Hw.ClampU[i], Hw.ClampV[i]);
+            FBaseTexture* Base = State.HwTextures[i] ? State.HwTextures[i]->GetRenderInterface() : nullptr;
             Hw.Linear[i] = Base && Base->GetRenderTargetInterface() ? 1 : 0;
         }
         if (!Remapped.empty())
@@ -1377,19 +1608,76 @@ void FMacRenderInterface::DrawPrimitive(EPrimitiveType PrimitiveType, INT FirstI
     }
 
     std::vector<uint32_t> Source(Count);
-    INT Lowest = INT_MAX, Highest = -1;
     for (INT i = 0; i < Count; i++)
     {
         uint32_t Value = 0;
         memcpy(&Value, Indices + (FirstIndex + i) * IndexSize, IndexSize);
         Source[i] = Value;
+    }
+    DrawIndices(PrimitiveType, NumPrimitives, Source, BaseVertex);
+}
+
+// rebases the indices so only the vertices they use are built
+void FMacRenderInterface::DrawIndices(EPrimitiveType Type, INT NumPrimitives, std::vector<uint32_t>& Source, INT Base)
+{
+    INT Lowest = INT_MAX, Highest = -1;
+    for (uint32_t Value : Source)
+    {
         Lowest = Min(Lowest, static_cast<INT>(Value));
         Highest = Max(Highest, static_cast<INT>(Value));
     }
     for (uint32_t& Value : Source)
         Value -= Lowest;
-    BuildVertices(Lowest + BaseVertex, Highest - Lowest + 1);
-    Submit(PrimitiveType, NumPrimitives, Source.data());
+    BuildVertices(Lowest + Base, Highest - Lowest + 1);
+    Submit(Type, NumPrimitives, Source.data());
+}
+
+// 0x00260877 runs a compiled draw once per material pass. materials flatten to one pass here, so this
+// reads the nv2a words back into indices. the indices are relative to the bound stream.
+void FMacRenderInterface::SetupPushPasses(INT* Passes, UBOOL bSorted)
+{
+    DrawCalls++;
+    if (Views.empty())
+        return;
+    const FCompiledPushBuffer* Buffer = reinterpret_cast<const FCompiledPushBuffer*>(Passes);
+    const DWORD* Word = static_cast<const DWORD*>(Buffer->Data);
+    const DWORD* End = Word + Buffer->Size / sizeof(DWORD);
+    std::vector<uint32_t> Source;
+    while (Word < End)
+    {
+        const DWORD Header = *Word++;
+        const DWORD Method = Header & 0x1fff;
+        const DWORD Count = (Header >> 18) & 0x7ff;
+        if (Method == 0x1800)
+        {
+            for (DWORD i = 0; i < Count; i++)
+            {
+                Source.push_back(Word[i] & 0xffff);
+                Source.push_back(Word[i] >> 16);
+            }
+        }
+        else if (Method == 0x1808)
+        {
+            for (DWORD i = 0; i < Count; i++)
+                Source.push_back(Word[i]);
+        }
+        Word += Count;
+    }
+    if (Source.empty())
+        return;
+    const INT NumTriangles = static_cast<INT>(Source.size()) / 3;
+    // sorted two sided passes draw the far faces first. DrawIndices rebases the list, so each draw gets a copy
+    if (bSorted && State.Material.TwoSided && State.Cull != CM_None)
+    {
+        std::vector<uint32_t> Back = Source;
+        CullOverride = State.Cull == CM_CW ? 2 : 1;
+        DrawIndices(PT_TriangleList, NumTriangles, Back, 0);
+        CullOverride = State.Cull == CM_CW ? 1 : 2;
+        DrawIndices(PT_TriangleList, NumTriangles, Source, 0);
+        CullOverride = -1;
+        return;
+    }
+    DrawIndices(PT_TriangleList, NumTriangles, Source, 0);
 }
 
 UBOOL FMacRenderInterface::DrawPrimitiveUP(INT NumPrimitives, INT Stride, void* Data, EPrimitiveType PrimitiveType)

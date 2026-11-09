@@ -27,6 +27,31 @@ std::string StripBlockComments(std::string Text)
     return Text;
 }
 
+// {NAME} pulls in the text after NAME's definition, up to the next definition
+std::string ExpandMacros(std::string Text, const std::string& Macros)
+{
+    size_t Open = 0;
+    while ((Open = Text.find('{', Open)) != std::string::npos)
+    {
+        const size_t Close = Text.find('}', Open);
+        if (Close == std::string::npos)
+            break;
+        const std::string Key = Text.substr(Open, Close + 1 - Open);
+        const size_t Found = Macros.find(Key);
+        if (Found == std::string::npos)
+        {
+            Open = Close + 1;
+            continue;
+        }
+        const size_t Begin = Found + Key.size();
+        const size_t Next = Macros.find('{', Begin);
+        const std::string Block = Macros.substr(Begin, Next == std::string::npos ? std::string::npos : Next - Begin);
+        Text.replace(Open, Close + 1 - Open, Block);
+        Open += Block.size();
+    }
+    return Text;
+}
+
 std::vector<FLine> ParseLines(const std::string& Source)
 {
     std::vector<FLine> Lines;
@@ -144,6 +169,10 @@ std::string SourceExpression(std::string Text, bool bPixel)
         else
             return std::string();
     }
+
+    // the assembler also takes constants written c[20]
+    if (Text.size() > 3 && Text.compare(0, 2, "c[") == 0 && Text.back() == ']' && IsNumber(Text.substr(2, Text.size() - 3)))
+        Text = "c" + Text.substr(2, Text.size() - 3);
 
     std::string Result = RegisterExpression(Text, bPixel);
     if (Result.empty())
@@ -301,9 +330,16 @@ bool TranslateVertex(const std::string& Text, std::string& Body)
     return bHeader;
 }
 
-bool TranslatePixel(const std::string& Text, std::string& Body)
+// the stage of a tN register, or -1
+int TextureStage(const std::string& Text)
+{
+    return Text.size() == 2 && Text[0] == 't' && Text[1] >= '0' && Text[1] <= '3' ? Text[1] - '0' : -1;
+}
+
+bool TranslatePixel(const std::string& Text, unsigned CubeStages, std::string& Body)
 {
     bool bHeader = false;
+    int Pads = 0;
     for (const FLine& Line : ParseLines(Text))
     {
         if (Line.Op.compare(0, 3, "ps.") == 0)
@@ -322,11 +358,57 @@ bool TranslatePixel(const std::string& Text, std::string& Body)
         }
         if (Line.Op == "tex")
         {
-            if (Line.Args.size() != 1 || Line.Args[0].size() != 2 || Line.Args[0][0] != 't' || Line.Args[0][1] < '0' || Line.Args[0][1] > '3')
+            const int Stage = Line.Args.size() == 1 ? TextureStage(Line.Args[0]) : -1;
+            if (Stage < 0)
                 return false;
-            const std::string N(1, Line.Args[0][1]);
-            // render targets are linear textures on the xbox, addressed in texels
-            Body += "    t[" + N + "] = tex" + N + ".sample(s" + N + ", linear[" + N + "] ? i.t" + N + ".xy / float2(tex" + N + ".get_width(), tex" + N + ".get_height()) : i.t" + N + ".xy);\n";
+            const std::string N = std::to_string(Stage);
+            if (CubeStages & (1u << Stage))
+                Body += "    t[" + N + "] = tex" + N + ".sample(s" + N + ", i.t" + N + ".xyz);\n";
+            else
+                // render targets are linear textures on the xbox, addressed in texels
+                Body += "    t[" + N + "] = tex" + N + ".sample(s" + N + ", linear[" + N + "] ? i.t" + N + ".xy / float2(tex" + N + ".get_width(), tex" + N + ".get_height()) : i.t" + N + ".xy);\n";
+            continue;
+        }
+        if (Line.Op == "texm3x2pad" || Line.Op == "texm3x3pad" || Line.Op == "texm3x2tex" || Line.Op == "texm3x3vspec" || Line.Op == "texreg2rgb")
+        {
+            const int Stage = Line.Args.size() == 2 ? TextureStage(Line.Args[0]) : -1;
+            if (Stage < 0)
+                return false;
+            const std::string Source = SourceExpression(Line.Args[1], true);
+            if (Source.empty())
+                return false;
+            const std::string N = std::to_string(Stage);
+            const bool bCube = (CubeStages & (1u << Stage)) != 0;
+            const std::string Row = "dot(i.t" + N + ".xyz, (" + Source + ").xyz)";
+            if (Line.Op == "texreg2rgb")
+            {
+                Body += "    t[" + N + "] = tex" + N + ".sample(s" + N + ", (" + Source + ")." + (bCube ? "xyz" : "xy") + ");\n";
+                continue;
+            }
+            if (Pads > 2)
+                return false;
+            Body += "    m[" + std::to_string(Pads) + "] = " + Row + ";\n";
+            if (Line.Op == "texm3x2pad" || Line.Op == "texm3x3pad")
+            {
+                Pads++;
+                continue;
+            }
+            if (Line.Op == "texm3x2tex")
+            {
+                if (bCube || Pads != 1)
+                    return false;
+                Body += "    t[" + N + "] = tex" + N + ".sample(s" + N + ", float2(m[0], m[1]));\n";
+            }
+            else
+            {
+                // the eye vector rides in the w of the three matrix rows
+                if (!bCube || Pads != 2 || Stage < 2)
+                    return false;
+                const std::string A = std::to_string(Stage - 2), B = std::to_string(Stage - 1);
+                Body += "    { float3 n = float3(m[0], m[1], m[2]); float3 e = float3(i.t" + A + ".w, i.t" + B + ".w, i.t" + N + ".w);\n";
+                Body += "      t[" + N + "] = tex" + N + ".sample(s" + N + ", 2.0 * dot(n, e) / dot(n, n) * n - e); }\n";
+            }
+            Pads = 0;
             continue;
         }
         if (Line.Args.size() < 2)
@@ -376,10 +458,10 @@ struct VOut { float4 pos [[position]]; float4 d0; float4 d1; float4 t0; float4 t
 
 }
 
-bool TranslateHardwareShader(const std::string& VertexText, const std::string& PixelText, std::string& OutSource)
+bool TranslateHardwareShader(const std::string& VertexText, const std::string& PixelText, const std::string& Macros, unsigned CubeStages, std::string& OutSource)
 {
     std::string VertexBody, PixelBody;
-    if (!TranslateVertex(VertexText, VertexBody) || !TranslatePixel(PixelText, PixelBody))
+    if (!TranslateVertex(ExpandMacros(VertexText, Macros), VertexBody) || !TranslatePixel(PixelText, CubeStages, PixelBody))
         return false;
 
     OutSource = GHeader;
@@ -398,15 +480,21 @@ bool TranslateHardwareShader(const std::string& VertexText, const std::string& P
     (void)unusedPts;
     return o;
 }
-fragment float4 fsmain(VOut i [[stage_in]], constant float4* c [[buffer(0)]], constant float& alphaRef [[buffer(1)]], constant int* linear [[buffer(2)]],
-    texture2d<float> tex0 [[texture(0)]], sampler s0 [[sampler(0)]], texture2d<float> tex1 [[texture(1)]], sampler s1 [[sampler(1)]],
-    texture2d<float> tex2 [[texture(2)]], sampler s2 [[sampler(2)]], texture2d<float> tex3 [[texture(3)]], sampler s3 [[sampler(3)]])
+fragment float4 fsmain(VOut i [[stage_in]], constant float4* c [[buffer(0)]], constant float& alphaRef [[buffer(1)]], constant int* linear [[buffer(2)]])";
+    for (int Stage = 0; Stage < 4; Stage++)
+    {
+        const std::string N = std::to_string(Stage);
+        OutSource += std::string(",\n    ") + (CubeStages & (1u << Stage) ? "texturecube" : "texture2d") + "<float> tex" + N + " [[texture(" + N + ")]], sampler s" + N + " [[sampler(" + N + ")]]";
+    }
+    OutSource += R"()
 {
     float4 C[8];
     for (int n = 0; n < 8; n++)
         C[n] = c[n];
     float4 t[4] = {};
     float4 r[12] = {};
+    float m[3] = {};
+    (void)m;
 )";
     OutSource += PixelBody;
     OutSource += R"(    if (alphaRef >= 0.0 && r[0].a < alphaRef)

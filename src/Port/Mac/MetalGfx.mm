@@ -25,11 +25,11 @@ namespace {
 const char* const GShaderSource = R"(
 #include <metal_stdlib>
 using namespace metal;
-struct VIn { float3 pos [[attribute(0)]]; float4 color [[attribute(1)]]; float2 uv [[attribute(2)]]; float2 uv2 [[attribute(3)]]; float3 refl [[attribute(4)]]; };
-struct VOut { float4 pos [[position]]; float4 color; float2 uv; float2 uv2; float2 uvB; float2 uvM; float2 uvE; float2 uvEM; float2 uvCM; float3 refl; float viewW; };
+struct VIn { float3 pos [[attribute(0)]]; float4 color [[attribute(1)]]; float2 uv [[attribute(2)]]; float2 uv2 [[attribute(3)]]; float3 refl [[attribute(4)]]; float3 proj [[attribute(5)]]; float2 grad [[attribute(6)]]; float atten [[attribute(7)]]; };
+struct VOut { float4 pos [[position]]; float4 color; float2 uv; float2 uv2; float2 uvB; float2 uvM; float2 uvE; float2 uvEM; float2 uvCM; float3 refl; float viewW; float3 proj; float2 grad; float atten; };
 struct VU { float4x4 m; float4 tint; float4 uvU; float4 uvV; float4 bU; float4 bV; float4 mU; float4 mV; float4 eU; float4 eV; float4 emU; float4 emV; float4 cmU; float4 cmV; };
 struct FU { float alphaRef; int hasTex; int hasLightmap; int modulate2x; int combineOp; int alphaOp; int invertMask; int hasMask; float combineScale;
-    float fogStart; float fogEnd; int useFog; float4 fogColor; int hasEmissive; int hasEmissiveMask; int hasCube; int hasCubeMask; };
+    float fogStart; float fogEnd; int useFog; float4 fogColor; int hasEmissive; int hasEmissiveMask; int hasCube; int hasCubeMask; int projFB; int projBase; int hasGradient; int hasBase; };
 vertex VOut vs(VIn i [[stage_in]], constant VU& u [[buffer(1)]])
 {
     VOut o;
@@ -45,6 +45,10 @@ vertex VOut vs(VIn i [[stage_in]], constant VU& u [[buffer(1)]])
     o.refl = i.refl;
     o.viewW = o.pos.w;
     o.uv2 = i.uv2;
+    // modifiers apply before the per pixel divide, so they scale the homogeneous coordinate
+    o.proj = float3(dot(i.proj, u.uvU.xyz), dot(i.proj, u.uvV.xyz), i.proj.z);
+    o.grad = i.grad;
+    o.atten = i.atten;
     return o;
 }
 fragment float4 fs(VOut i [[stage_in]], constant FU& u [[buffer(0)]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]],
@@ -54,8 +58,49 @@ fragment float4 fs(VOut i [[stage_in]], constant FU& u [[buffer(0)]], texture2d<
     texture2d<float> et [[texture(4)]], sampler es [[sampler(4)]],
     texture2d<float> emt [[texture(5)]], sampler ems [[sampler(5)]],
     texturecube<float> ct [[texture(6)]], sampler cs [[sampler(6)]],
-    texture2d<float> cmt [[texture(7)]], sampler cms [[sampler(7)]])
+    texture2d<float> cmt [[texture(7)]], sampler cms [[sampler(7)]],
+    texture2d<float> gt [[texture(8)]], sampler gs [[sampler(8)]])
 {
+    if (u.projFB >= 0)
+    {
+        const float4 p = t.sample(s, i.proj.xy / i.proj.z);
+        float3 rgb = p.rgb;
+        float alpha = p.a;
+        if (u.hasBase)
+        {
+            const float4 b = t2.sample(s2, i.uvB);
+            switch (u.projBase)
+            {
+            case 1: rgb = p.rgb * b.rgb * 2.0; break;
+            case 2: rgb = mix(b.rgb, p.rgb, p.a); break;
+            case 4: rgb = p.rgb * b.rgb * 4.0; break;
+            default: break;
+            }
+        }
+        float3 fade = float3(i.atten) * i.color.rgb;
+        float fadeAlpha = i.atten * i.color.a;
+        int stages = 1;
+        if (u.hasGradient)
+        {
+            const float4 g = gt.sample(gs, i.grad);
+            fade *= g.rgb;
+            fadeAlpha *= g.a;
+            stages = 2;
+        }
+        switch (u.projFB)
+        {
+        case 2: alpha *= fadeAlpha; break;
+        case 3: rgb *= fade; break;
+        case 4: rgb *= fade * float(stages) * 2.0; alpha *= fadeAlpha; break;
+        default: rgb = mix(float3(0.5), rgb, fade); break;
+        }
+        float4 out = float4(rgb, alpha);
+        if (u.useFog)
+            out.rgb = mix(u.fogColor.rgb, out.rgb, clamp((u.fogEnd - i.viewW) / max(u.fogEnd - u.fogStart, 0.001), 0.0, 1.0));
+        if (u.alphaRef >= 0.0 && out.a < u.alphaRef)
+            discard_fragment();
+        return out;
+    }
     float4 c = i.color;
     if (u.hasTex)
     {
@@ -113,7 +158,7 @@ fragment float4 fs(VOut i [[stage_in]], constant FU& u [[buffer(0)]], texture2d<
 
 struct VertexUniforms { float Matrix[16]; float Tint[4]; float UVU[4]; float UVV[4]; float BU[4]; float BV[4]; float MU[4]; float MV[4]; float EU[4]; float EV[4]; float EMU[4]; float EMV[4]; float CMU[4]; float CMV[4]; };
 struct FragmentUniforms { float AlphaRef; int HasTexture; int HasLightmap; int Modulate2X; int CombineOp; int AlphaOp; int InvertMask; int HasMask; float CombineScale;
-    float FogStart; float FogEnd; int UseFog; float FogColor[4]; int HasEmissive; int HasEmissiveMask; int HasCube; int HasCubeMask; };
+    float FogStart; float FogEnd; int UseFog; float FogColor[4]; int HasEmissive; int HasEmissiveMask; int HasCube; int HasCubeMask; int ProjFB; int ProjBase; int HasGradient; int HasBase; };
 
 // the shader wants a coordinate's u and v rows of the three by two matrix
 void SplitUV(const float UV[6], float U[4], float V[4])
@@ -128,7 +173,7 @@ CAMetalLayer* GLayer;
 NSWindow* GWindow;
 PortWindowDelegate* GDelegate;
 
-id<MTLRenderPipelineState> GPipelines[6];
+id<MTLRenderPipelineState> GPipelines[7];
 std::map<uint64_t, id<MTLDepthStencilState>> GDepthStates;
 id<MTLSamplerState> GSamplers[4];
 id<MTLTexture> GDepthTexture;
@@ -175,6 +220,12 @@ id<MTLRenderPipelineState> MakePipeline(id<MTLLibrary> Library, Blend Mode)
     Vertices.attributes[3].offset = offsetof(Vertex, U2);
     Vertices.attributes[4].format = MTLVertexFormatFloat3;
     Vertices.attributes[4].offset = offsetof(Vertex, RX);
+    Vertices.attributes[5].format = MTLVertexFormatFloat3;
+    Vertices.attributes[5].offset = offsetof(Vertex, PS);
+    Vertices.attributes[6].format = MTLVertexFormatFloat2;
+    Vertices.attributes[6].offset = offsetof(Vertex, GS);
+    Vertices.attributes[7].format = MTLVertexFormatFloat;
+    Vertices.attributes[7].offset = offsetof(Vertex, Atten);
     Vertices.layouts[0].stride = sizeof(Vertex);
 
     MTLRenderPipelineDescriptor* Desc = [MTLRenderPipelineDescriptor new];
@@ -203,6 +254,10 @@ id<MTLRenderPipelineState> MakePipeline(id<MTLLibrary> Library, Blend Mode)
     case Blend::Modulate2X:
         Color.sourceRGBBlendFactor = Color.sourceAlphaBlendFactor = MTLBlendFactorDestinationColor;
         Color.destinationRGBBlendFactor = Color.destinationAlphaBlendFactor = MTLBlendFactorSourceColor;
+        break;
+    case Blend::Premultiplied:
+        Color.sourceRGBBlendFactor = Color.sourceAlphaBlendFactor = MTLBlendFactorOne;
+        Color.destinationRGBBlendFactor = Color.destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
         break;
     case Blend::Invisible:
         Color.sourceRGBBlendFactor = Color.sourceAlphaBlendFactor = MTLBlendFactorZero;
@@ -384,7 +439,7 @@ void port::gfx::Open(int width, int height)
                                                   defer:NO];
         GDelegate = [PortWindowDelegate new];
         GWindow.delegate = GDelegate;
-        GWindow.title = @"Republic Commando";
+        GWindow.title = @"Delta Squad";
 
         GLayer = [CAMetalLayer layer];
         GLayer.device = GMetalDevice;
@@ -676,6 +731,8 @@ void port::gfx::Draw(const DrawState& state, Prim prim, const Vertex* vertices, 
     [GEncoder setStencilReferenceValue:state.StencilRef & 0xff];
     [GEncoder setCullMode:state.Cull == 0 ? MTLCullModeNone : MTLCullModeBack];
     [GEncoder setFrontFacingWinding:state.Cull == 2 ? MTLWindingClockwise : MTLWindingCounterClockwise];
+    // pulls decals and projectors toward the camera, as the xbox z bias does
+    [GEncoder setDepthBias:state.ZBias ? -2.f * state.ZBias : 0.f slopeScale:state.ZBias ? -1.f : 0.f clamp:0.f];
 
     VertexUniforms VU;
     memcpy(VU.Matrix, state.Matrix, sizeof(VU.Matrix));
@@ -692,7 +749,8 @@ void port::gfx::Draw(const DrawState& state, Prim prim, const Vertex* vertices, 
     FragmentUniforms FU = {state.AlphaRef, state.Texture != nullptr, state.Lightmap != nullptr, state.Modulate2X,
         CombineOp, state.AlphaOp, state.InvertMask, state.MaskTexture != nullptr, state.CombineScale,
         state.FogStart, state.FogEnd, state.Fog, {state.FogColor[0], state.FogColor[1], state.FogColor[2], 1.f},
-        state.Emissive != nullptr, state.EmissiveMask != nullptr, state.Cube != nullptr, state.CubeMask != nullptr};
+        state.Emissive != nullptr, state.EmissiveMask != nullptr, state.Cube != nullptr, state.CubeMask != nullptr,
+        state.ProjectorFB, state.ProjectorBase, state.Gradient != nullptr, state.Texture2 != nullptr};
     [GEncoder setFragmentBytes:&FU length:sizeof(FU) atIndex:0];
     if (state.Texture)
     {
@@ -733,6 +791,12 @@ void port::gfx::Draw(const DrawState& state, Prim prim, const Vertex* vertices, 
     {
         [GEncoder setFragmentTexture:(__bridge id<MTLTexture>)state.CubeMask atIndex:7];
         [GEncoder setFragmentSamplerState:GSamplers[0] atIndex:7];
+    }
+
+    if (state.Gradient)
+    {
+        [GEncoder setFragmentTexture:(__bridge id<MTLTexture>)state.Gradient atIndex:8];
+        [GEncoder setFragmentSamplerState:GSamplers[3] atIndex:8];
     }
 
     id<MTLBuffer> VertexBuffer = [GMetalDevice newBufferWithBytes:vertices length:vertexCount * sizeof(Vertex) options:MTLResourceStorageModeShared];

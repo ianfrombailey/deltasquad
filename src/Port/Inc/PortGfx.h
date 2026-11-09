@@ -5,7 +5,7 @@
 
 namespace port::gfx {
 
-enum class Blend { Opaque, Alpha, Add, Modulate, Modulate2X, Invisible };
+enum class Blend { Opaque, Alpha, Add, Modulate, Modulate2X, Invisible, Premultiplied };
 enum class Prim { Points, Lines, LineStrip, Triangles, TriangleStrip };
 enum class Format { BGRA8, DXT1, DXT3, DXT5 };
 
@@ -16,6 +16,9 @@ struct Vertex
     float U, V;
     float U2, V2;
     float RX, RY, RZ; // world space reflection, read only when a cubemap is bound
+    float PS, PT, PQ; // projector coordinates, divided by PQ per pixel
+    float GS, GT;     // projector gradient coordinates
+    float Atten;      // projector directional attenuation
 };
 
 struct DrawState
@@ -52,6 +55,10 @@ struct DrawState
     bool DepthTest, DepthWrite;
     int Cull;         // 0 none, 1 clockwise, 2 counter clockwise
     float AlphaRef;   // negative for no alpha test
+    int ZBias;
+    int ProjectorFB;  // negative when this is not a projector, otherwise the engine's projector blending
+    int ProjectorBase; // the engine's blending of the projected texture over Texture2
+    void* Gradient;
 };
 
 // makes the window and its drawing surface
