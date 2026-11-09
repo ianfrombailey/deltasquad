@@ -18,6 +18,8 @@
 using namespace port::gfx;
 
 class UMacRenderDevice;
+class FMovie;
+FMovie* NewMacMovie(const FString& Filename, UBOOL bUseSound);
 
 namespace {
 
@@ -154,6 +156,13 @@ void Flatten(UMaterial* Material, FFlatMaterial& Out, INT Depth = 0)
         if (Final->AlphaTest)
             Out.AlphaRef = Final->AlphaRef / 255.f;
         Flatten(Final->Material, Out, Depth + 1);
+        // an occlusion test draws depth tested with no colour
+        if (!Final->ColorWriteEnable)
+        {
+            Out.BlendMode = Blend::Invisible;
+            Out.DepthWrite = false;
+            Out.bHasBlend = true;
+        }
     }
     else if (UMaterialSwitch* Switch = Cast<UMaterialSwitch>(Material))
     {
@@ -303,6 +312,16 @@ void Flatten(UMaterial* Material, FFlatMaterial& Out, INT Depth = 0)
     }
     else if (UBitmapMaterial* Bitmap = Cast<UBitmapMaterial>(Material))
     {
+        // as the xbox's 0x26ca5f: the material picks the bitmap for this moment, which also ticks movies and queues shadows
+        if (UClient* Client = UTexture::__Client)
+        {
+            if (Client->Viewports.Num())
+            {
+                UViewport* Viewport = Client->Viewports[0];
+                if (UBitmapMaterial* Current = Bitmap->Get(Viewport->LockTime, Viewport))
+                    Bitmap = Current;
+            }
+        }
         Out.Texture = Bitmap->GetRenderInterface();
         if (UTexture* Texture = Cast<UTexture>(Bitmap))
         {
@@ -506,6 +525,34 @@ public:
     void EnableDepth(UBOOL Enable) override { State.bDepth = Enable != 0; }
     void SetPrecacheMode(INT PrecacheMode) override { bPrecaching = PrecacheMode != 0; }
     void SetZBias(INT ZBias) override { State.ZBias = ZBias; }
+    // the engine names a query only at its end, and the backend needs a slot at its start
+    UBOOL BeginOcclusionQuery() override
+    {
+        CurrentQuerySlot = NextQuerySlot;
+        NextQuerySlot = (NextQuerySlot + 1) % port::gfx::MaxQueries;
+        port::gfx::BeginQuery(CurrentQuerySlot);
+        return 1;
+    }
+    UBOOL EndOcclusionQuery(DWORD QueryNum) override
+    {
+        port::gfx::EndQuery();
+        QuerySlots[QueryNum] = CurrentQuerySlot;
+        return 1;
+    }
+    UBOOL GetOcclusionQueryResults(DWORD QueryNum, DWORD& Pixels) override
+    {
+        // a query that was never issued has no slot
+        if (QueryNum >= port::gfx::MaxQueries)
+            return 1;
+        unsigned Samples = 0;
+        if (!port::gfx::QueryResult(QuerySlots[QueryNum], Samples))
+            return 0;
+        Pixels = Samples;
+        return 1;
+    }
+    INT CurrentQuerySlot = 0;
+    INT NextQuerySlot = 0;
+    INT QuerySlots[port::gfx::MaxQueries] = {};
     INT SetVertexStreams(EVertexShader Shader, FVertexStream** Streams, INT NumStreams) override;
     INT SetDynamicStream(EVertexShader Shader, FVertexStream* Stream) override;
     INT SetIndexBuffer(FIndexBuffer* IndexBuffer, INT BaseIndex) override;
@@ -609,6 +656,13 @@ class UMacRenderDevice : public URenderDevice
 {
     DECLARE_CLASS(UMacRenderDevice, URenderDevice, 0x4, UObject)
 public:
+    // codec 2 is xmv
+    FMovie* GetNewMovie(INT Codec, FString Filename, UBOOL UseSound, INT FrameRate, INT Unknown) override
+    {
+        if (Codec == 2)
+            return NewMacMovie(Filename, UseSound);
+        return URenderDevice::GetNewMovie(Codec, Filename, UseSound, FrameRate, Unknown);
+    }
     FMacRenderInterface* RenderInterface = nullptr;
     FRenderCaps Caps;
     UViewport* LockedViewport = nullptr;
@@ -1255,6 +1309,16 @@ void* FMacRenderInterface::ResolveTexture(FBaseTexture* Base, bool& ClampU, bool
     Cached.Revision = Base->GetRevision();
 
     const BYTE SourceFormat = Base->GetFormat();
+    // a movie's frame: the engine fills the first mip directly, and it has no static texture data to read
+    if (SourceFormat == 13)
+    {
+        UTexture* Movie = Source->GetUTexture();
+        if (!Movie || !Movie->Mips.Num() || !Movie->Mips[0].DataArray.Num())
+            return nullptr;
+        Cached.Handle = CreateTexture(Format::BGRA8, Movie->USize, Movie->VSize, 1);
+        UploadTexture(Cached.Handle, 0, Movie->USize, Movie->VSize, &Movie->Mips[0].DataArray[0], Movie->USize * 4);
+        return Cached.Handle;
+    }
     Format Target = Format::BGRA8;
     INT BlockBytes = 0;
     if (SourceFormat == 3) { Target = Format::DXT1; BlockBytes = 8; }
@@ -1695,3 +1759,51 @@ UBOOL FMacRenderInterface::DrawPrimitiveUP(INT NumPrimitives, INT Stride, void* 
 }
 
 static_assert(!std::is_abstract_v<UMacRenderDevice> && !std::is_abstract_v<FMacRenderInterface>);
+
+// a whole picture stretched over the window
+void MacDrawFullscreen(UViewport* Viewport, const BYTE* Pixels, INT Width, INT Height)
+{
+    using namespace port::gfx;
+    static void* Texture = nullptr;
+    static INT TextureWidth = 0, TextureHeight = 0;
+    if (!Texture || TextureWidth != Width || TextureHeight != Height)
+    {
+        if (Texture)
+            DestroyTexture(Texture);
+        Texture = CreateTexture(Format::BGRA8, Width, Height, 1);
+        TextureWidth = Width;
+        TextureHeight = Height;
+    }
+    UploadTexture(Texture, 0, Width, Height, Pixels, Width * 4);
+
+    DrawState Draw = {};
+    Draw.Matrix[0] = Draw.Matrix[5] = Draw.Matrix[10] = Draw.Matrix[15] = 1.f;
+    for (INT i = 0; i < 4; i++)
+        Draw.Tint[i] = 1.f;
+    const float Identity[6] = { 1.f, 0.f, 0.f, 1.f, 0.f, 0.f };
+    memcpy(Draw.UV, Identity, sizeof(Identity));
+    memcpy(Draw.UV2, Identity, sizeof(Identity));
+    memcpy(Draw.MaskUV, Identity, sizeof(Identity));
+    Draw.Texture = Texture;
+    Draw.CombineOp = -1;
+    Draw.CombineScale = 1.f;
+    Draw.ClampU = Draw.ClampV = true;
+    Draw.BlendMode = Blend::Opaque;
+    Draw.AlphaRef = -1.f;
+    Draw.ProjectorFB = -1;
+    Draw.StencilTest = 8;
+    Draw.StencilFail = Draw.StencilZFail = Draw.StencilPass = 1;
+    Draw.StencilMask = Draw.StencilWriteMask = 0xff;
+
+    Vertex Quad[4] = {};
+    const float Corners[4][4] = { { -1.f, 1.f, 0.f, 0.f }, { 1.f, 1.f, 1.f, 0.f }, { -1.f, -1.f, 0.f, 1.f }, { 1.f, -1.f, 1.f, 1.f } };
+    for (INT i = 0; i < 4; i++)
+    {
+        Quad[i].X = Corners[i][0];
+        Quad[i].Y = Corners[i][1];
+        Quad[i].U = Corners[i][2];
+        Quad[i].V = Corners[i][3];
+        Quad[i].Color = 0xffffffff;
+    }
+    port::gfx::Draw(Draw, Prim::TriangleStrip, Quad, 4, nullptr, 0);
+}

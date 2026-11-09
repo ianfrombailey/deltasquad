@@ -1902,7 +1902,7 @@ void FOcclusionTracker::IssueQueries(FSceneNode* SceneNode)
             ProjectorQueries.AddItem(Query);
             continue;
         }
-        if (Query->Index <= 0x1000)
+        if (Query->Index <= 0x1000 || !Query->Actor)
             continue;
         const FBox& Box = Query->Actor->BoundingBox;
         const FVector Extent = (Box.Max - Box.Min) * 0.5f;

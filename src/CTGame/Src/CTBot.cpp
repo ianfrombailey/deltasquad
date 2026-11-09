@@ -962,7 +962,7 @@ UBOOL ACTBot::SetEnemy(AActor* NewEnemy)
     if (NewEnemy == Enemy)
         return 0;
     NextGunSafetyCheck = 0.f;
-    SetEnemy(NewEnemy);
+    AController::SetEnemy(NewEnemy);
     Target = Enemy;
     SetFocus(Enemy ? Enemy : Pawn);
     return 1;

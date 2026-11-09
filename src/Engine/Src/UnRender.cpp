@@ -6521,7 +6521,7 @@ UBOOL FLightMap::GetTextureData(INT MipIndex, void* Dest, INT DestStride, BYTE D
     UBOOL bRebuild = 0;
     if (!Cached)
     {
-        Cached = reinterpret_cast<FLightMapCache*>(GCache.Create(Id, Item, (SizeY * SizeX + NumStatic) * 4 + 0x18));
+        Cached = reinterpret_cast<FLightMapCache*>(GCache.Create(Id, Item, (SizeY * SizeX + NumStatic) * 4 + sizeof(FLightMapCache)));
         bRebuild = 1;
         if (Cached)
             Cached->Init(SizeX, SizeY, NumStatic);

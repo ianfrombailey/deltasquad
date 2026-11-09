@@ -220,6 +220,8 @@ struct FActorRenderData
 
     // 0x001394ed
     explicit FActorRenderData(AActor* InActor);
+    // port only: a query can outlive the actor, and the xbox reads freed memory there
+    ~FActorRenderData();
     // 0x001397a5
     void Update();
 };

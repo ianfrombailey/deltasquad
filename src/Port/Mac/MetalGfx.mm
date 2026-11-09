@@ -1,3 +1,4 @@
+#include <atomic>
 #import <Cocoa/Cocoa.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
@@ -329,6 +330,11 @@ id<MTLDepthStencilState> DepthState(const port::gfx::DrawState& S)
     return State;
 }
 
+id<MTLBuffer> GQueries;
+uint64_t GQueryFrame[port::gfx::MaxQueries];
+uint64_t GFrameNumber = 1;
+std::atomic<uint64_t> GCompletedFrame{0};
+
 void EndEncoder()
 {
     if (GEncoder)
@@ -355,6 +361,7 @@ void EnsureEncoder()
     Pass.stencilAttachment.loadAction = GClearStencil ? MTLLoadActionClear : MTLLoadActionLoad;
     Pass.stencilAttachment.storeAction = MTLStoreActionStore;
     Pass.stencilAttachment.clearStencil = GClearStencilValue & 0xff;
+    Pass.visibilityResultBuffer = GQueries;
     GClearColor = GClearDepth = GClearStencil = false;
     GEncoder = [GCommands renderCommandEncoderWithDescriptor:Pass];
 }
@@ -400,6 +407,7 @@ void port::gfx::Open(int width, int height)
     GTargetHeight = height;
     dispatch_sync(dispatch_get_main_queue(), ^{
         GMetalDevice = MTLCreateSystemDefaultDevice();
+        GQueries = [GMetalDevice newBufferWithLength:MaxQueries * sizeof(uint64_t) options:MTLResourceStorageModeShared];
         GQueue = [GMetalDevice newCommandQueue];
 
         NSError* Error = nil;
@@ -582,6 +590,7 @@ MTLBlendFactor HwBlendFactor(int Value)
     case 8: return MTLBlendFactorOneMinusDestinationAlpha;
     case 9: return MTLBlendFactorDestinationColor;
     case 10: return MTLBlendFactorOneMinusDestinationColor;
+    case 11: return MTLBlendFactorSourceAlphaSaturated;
     default: return MTLBlendFactorOne;
     }
 }
@@ -812,6 +821,30 @@ void port::gfx::Draw(const DrawState& state, Prim prim, const Vertex* vertices, 
     }
 }
 
+void port::gfx::BeginQuery(int slot)
+{
+    EnsureEncoder();
+    if (!GEncoder)
+        return;
+    static_cast<uint64_t*>(GQueries.contents)[slot] = 0;
+    GQueryFrame[slot] = GFrameNumber;
+    [GEncoder setVisibilityResultMode:MTLVisibilityResultModeCounting offset:slot * sizeof(uint64_t)];
+}
+
+void port::gfx::EndQuery()
+{
+    if (GEncoder)
+        [GEncoder setVisibilityResultMode:MTLVisibilityResultModeDisabled offset:0];
+}
+
+bool port::gfx::QueryResult(int slot, unsigned& samples)
+{
+    if (!GQueries || !GQueryFrame[slot] || GQueryFrame[slot] > GCompletedFrame.load())
+        return false;
+    samples = static_cast<unsigned>(static_cast<uint64_t*>(GQueries.contents)[slot]);
+    return true;
+}
+
 void port::gfx::EndFrame()
 {
     if (!GCommands)
@@ -823,6 +856,8 @@ void port::gfx::EndFrame()
     DumpFrame();
     if (GDrawable)
         [GCommands presentDrawable:GDrawable];
+    const uint64_t Finished = GFrameNumber++;
+    [GCommands addCompletedHandler:^(id<MTLCommandBuffer>) { GCompletedFrame.store(Finished); }];
     [GCommands commit];
     if (NoPresent())
         [GCommands waitUntilCompleted];

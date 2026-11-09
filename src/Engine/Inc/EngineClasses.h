@@ -5842,6 +5842,8 @@ public:
     UShadowBitmapMaterial* ShadowTexture;
 
     DECLARE_FUNCTION(execUpdateShadow)
+
+#include "CppText/AShadowProjector.h"
 };
 
 class UShowMaterialAlpha : public UMaterial

@@ -3,11 +3,15 @@
 #include "UnRender.h"
 #include "UnEngineGlobals.h"
 #include "PortApp.h"
+#include "UnMovie.h"
 #include <cmath>
 #include <cstdlib>
 #include <string>
 #include <utility>
 #include <vector>
+
+FMovie* NewMacMovie(const FString& Filename, UBOOL bUseSound);
+void MacDrawFullscreen(UViewport* Viewport, const BYTE* Pixels, INT Width, INT Height);
 
 class UMacClient : public UClient
 {
@@ -16,10 +20,13 @@ public:
     BYTE PadButtons[16];
     FVector PadLeftStick;
     FVector PadRightStick;
+    FMovie* FullscreenMovie = nullptr;
+    std::vector<BYTE> MoviePixels;
 
     UMacClient() { memset(PadButtons, 0, sizeof(PadButtons)); }
     void Destroy() override
     {
+        StopMovie();
         UObject::Destroy();
     }
 
@@ -43,7 +50,12 @@ public:
     UViewport* NewViewport(const FName Name) override;
     void MakeCurrent(UViewport* NewViewport) override {}
     UViewport* GetLastCurrent() override { return Viewports[0]; }
+    // the xbox's player interface is not used: fullscreen movies are the same player the textures use
     BaseMovie* CreateMoviePlayer() override { return nullptr; }
+    UBOOL StartMovie(FString Filename, UBOOL bLoop) override;
+    void StopMovie() override;
+    UBOOL IsMoviePlaying() override { return FullscreenMovie && FullscreenMovie->IsPlaying(); }
+    UBOOL UpdateMovie() override;
     UBOOL CreateSaveContainer(FString Name, FString& Container) override;
     UBOOL GetSaveContainer(FString Name, FString& Container) override;
     UBOOL GetSavesAndContainers(FString Path, TArray<FString>& Saves, TArray<FString>& Containers) override;
@@ -78,6 +90,49 @@ public:
 
 IMPLEMENT_CLASS(UMacClient, MacDrv)
 IMPLEMENT_CLASS(UMacViewport, MacDrv)
+
+// follows 0x0023787e's path handling: .avi names were shipped as .xmv
+UBOOL UMacClient::StartMovie(FString Filename, UBOOL bLoop)
+{
+    StopMovie();
+    FString Path = FString(appBaseDir()) + TEXT("../Movies/") + Filename;
+    if (Path.Right(4).Caps() == TEXT(".AVI"))
+        Path = Path.Left(Path.Len() - 4) + TEXT(".xmv");
+    if (GFileManager->FileSize(*Path) < 1)
+    {
+        GLog->Logf(NAME_Warning, TEXT("Couldn't open movie file: %s"), *Path);
+        return 0;
+    }
+    FullscreenMovie = NewMacMovie(Path, 1);
+    return FullscreenMovie->Play(bLoop);
+}
+
+void UMacClient::StopMovie()
+{
+    if (!FullscreenMovie)
+        return;
+    FullscreenMovie->StopNow();
+    delete FullscreenMovie;
+    FullscreenMovie = nullptr;
+}
+
+// false once the movie is over; the engine presents the frame after a true
+UBOOL UMacClient::UpdateMovie()
+{
+    if (!FullscreenMovie || !Viewports.Num())
+        return 0;
+    const INT Width = FullscreenMovie->GetWidth(), Height = FullscreenMovie->GetHeight();
+    MoviePixels.resize(Width * Height * 4);
+    FullscreenMovie->RenderToRGBAArray(MoviePixels.data());
+    if (!FullscreenMovie->IsPlaying())
+        return 0;
+    UViewport* Viewport = Viewports[0];
+    if (!Viewport->Lock())
+        return 0;
+    MacDrawFullscreen(Viewport, MoviePixels.data(), Width, Height);
+    Viewport->Unlock();
+    return 1;
+}
 
 // dev aid: DELTASQUAD_EXEC_SEQ="SAVEGAME a@20,OPEN ?load=a@40" runs console commands at times in seconds
 static void RunExecSequence(UEngine* Engine)

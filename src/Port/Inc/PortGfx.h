@@ -94,6 +94,11 @@ void SetRenderTarget(void* target);
 void* RenderTargetColor(void* target);
 // indices may be null
 void Draw(const DrawState& state, Prim prim, const Vertex* vertices, int vertexCount, const uint32_t* indices, int indexCount);
+// counts the samples drawn between begin and end. slots run below MaxQueries; a result is readable once its frame is done.
+constexpr int MaxQueries = 0x1000;
+void BeginQuery(int slot);
+void EndQuery();
+bool QueryResult(int slot, unsigned& samples);
 // shows the frame
 void EndFrame();
 
