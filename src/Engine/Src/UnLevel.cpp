@@ -1712,9 +1712,7 @@ APlayerController* ULevel::SpawnPlayActor(UPlayer* Player, BYTE RemoteRole, cons
             Actor->xuid = URL.GetOption(TEXT("XUID="), TEXT(""));
             Actor->Skill = appAtoi(URL.GetOption(TEXT("SKILL="), TEXT("")));
             FStringOutputDevice Out;
-            // asks the client "XLIVE IS_GUEST <xuid>" through its Exec (UClient vtable slot 0x94), which the port
-            // does not have
-            NOT_DECOMPILED(0x0012dbbf);
+            Engine->Client->Exec(*FString::Printf(TEXT("XLIVE IS_GUEST %s"), *Actor->xuid), Out);
             Actor->bIsGuest = Out == TEXT("TRUE");
             GLog->Logf(TEXT("Extracted gamertag/xuid[g] from CHALLENGE response: %s/%s[%d]"), *Actor->Gamertag, *Actor->xuid, Actor->bIsGuest);
         }

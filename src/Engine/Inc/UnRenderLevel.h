@@ -214,7 +214,7 @@ struct FLevelRenderState
     TMemLink<INT>*               DrawSections;   // 0x360
     TMemLink<FBspStencilDrawList*>* StencilDrawLists; // 0x364
     DWORD                        StencilMasks;   // 0x368
-    BYTE                         Unknown36C;     // 0x36c
+    BYTE                         bDistortionPass; // 0x36c
 };
 
 // something drawn back to front after the opaque passes. 0x20 bytes on the xbox.
@@ -245,3 +245,6 @@ struct FBspFrame
     INT                    NumLights;    // 0x24
     INT                    NumProjectors; // 0x28
 };
+
+// 0x00172aee
+void EndLevelRender();

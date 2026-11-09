@@ -4,13 +4,20 @@
     INT SizeX;                  // 0x80
     INT SizeY;                  // 0x84
     INT ColorBytes;             // 0x98
+    FLOAT UnknownD0 = 0.f;      // 0xd0, set by the xbox split screen layout
+    FLOAT UnknownD4 = 0.f;      // 0xd4
+    INT UnknownD8 = 0;          // 0xd8, nonzero views are left out of the split
     BYTE UnknownDC = 0;         // 0xdc, which part of the screen a split view covers
+    BYTE UnknownDD = 0;         // 0xdd, 1 for the first view drawn, bit 4 for the last
     FViewportRenderTarget RenderTarget{this}; // 0xe0
     // editor show options
     UBOOL bShowBlockingVolumes; // 0x140
     UBOOL bShowPhysicsVolumes;  // 0x144
     FRenderInterface* RI;       // 0x180, only valid while the viewport is locked
     TArray<INT> HitSizes;       // 0x1a4, the size of each pushed hit proxy
+
+    // 0x000afb19. appends itself to the client's viewports and makes the canvas and input.
+    UViewport();
 
     // 0x000afa58
     void PushHit(const void* Data, INT Count);

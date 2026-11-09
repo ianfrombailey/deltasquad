@@ -16,7 +16,7 @@ struct FIMuseState
     // +0x10c. 1 playing, 2 fading out.
     INT FadeMode;
     // +0x110. the audio subsystem's channel.
-    void* Handle;
+    INT Handle;
     // +0x114
     FIMuseState* Next;
 

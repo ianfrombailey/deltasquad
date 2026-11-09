@@ -2,6 +2,7 @@
 
 #include "EngineClasses.h"
 #include "UnRender.h"
+#include "UnRenderLevel.h"
 #include "UnEngineGlobals.h"
 #include "UnRenderUtil.h"
 #include "UnAudio.h"
@@ -5956,7 +5957,10 @@ void FPlayerSceneNode::Render(FRenderInterface* RI)
 
     Viewport->BeginRenderEvent(TEXT("Draw To Front Buffer"), 0xff, 0xff, 0, 0xff);
     if (bUseFrameFX)
+    {
         PresentFrameFX(FrameFX, Viewport, RI);
+        EndLevelRender();
+    }
     Viewport->EndRenderEvent();
     if (Viewport->InteractionMaster)
         Viewport->InteractionMaster->MasterProcessPreRender(Viewport->Canvas);

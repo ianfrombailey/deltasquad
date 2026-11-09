@@ -19,9 +19,8 @@ FNativeEntry GCommandletNatives[] =
 };
 IMPLEMENT_NATIVE_TABLE(UCommandlet, GCommandletNatives)
 
-// 0x00022fd0. the xbox fills this slot with a thunk that calls the same slot again.
+// 0x00022fd0. faithful: on the xbox this slot holds a thunk that jumps through the same slot, so an unimplemented commandlet never returns.
 INT UCommandlet::Main(const TCHAR* Parms)
 {
-    NOT_DECOMPILED(0x00022fd0);
-    return 0;
+    return Main(Parms);
 }

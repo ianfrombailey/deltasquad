@@ -297,9 +297,7 @@ UBOOL FStatGraph::Exec(const TCHAR* Cmd, FOutputDevice& Ar)
         Parse(Cmd, TEXT("YSIZE="), YSize);
         Parse(Cmd, TEXT("XPOS="), XPos);
         Parse(Cmd, TEXT("YPOS="), YPos);
-        INT Alpha = BackgroundAlpha;
-        if (Parse(Cmd, TEXT("ALPHA="), Alpha))
-            BackgroundAlpha = static_cast<BYTE>(Alpha);
+        Parse(Cmd, TEXT("ALPHA="), BackgroundAlpha);
         Parse(Cmd, TEXT("FILTER="), Filter);
         if (Filter == TEXT("None"))
             Filter = TEXT("");

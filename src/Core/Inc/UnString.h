@@ -125,6 +125,7 @@ UBOOL ParseParam(const TCHAR* Stream, const TCHAR* Param);
 UBOOL Parse(const TCHAR* Stream, const TCHAR* Match, TCHAR* Value, INT MaxLen);
 UBOOL Parse(const TCHAR* Stream, const TCHAR* Match, FString& Value);
 UBOOL Parse(const TCHAR* Stream, const TCHAR* Match, INT& Value);
+UBOOL Parse(const TCHAR* Stream, const TCHAR* Match, BYTE& Value);
 UBOOL Parse(const TCHAR* Stream, const TCHAR* Match, FLOAT& Value);
 // 0x0003537d
 UBOOL Parse(const TCHAR* Stream, const TCHAR* Match, class FName& Name);

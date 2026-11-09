@@ -37,6 +37,8 @@ add_library(Engine STATIC
     Src/UnURL.cpp
     Src/UnRender.cpp
     Src/UnParticleRender.cpp
+    Src/UnPushBuffer.cpp
+    Src/UnViewportConstructor.cpp
     Src/UnPendingLevel.cpp
     Src/UnRenderLevel.cpp
     Src/UnRenderResource.cpp

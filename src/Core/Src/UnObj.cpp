@@ -3,6 +3,7 @@
 #include <cstdio>
 
 #include "Core.h"
+#include "FMallocXbox.h"
 
 TArray<UObject*>     GObjObjects;
 TArray<ULinkerLoad*> GObjLoaders;
@@ -2331,30 +2332,32 @@ namespace
 UBOOL UObject::StaticExec(const TCHAR* Cmd, FOutputDevice& Ar)
 {
     const TCHAR* Str = Cmd;
-    // the allocator commands call the xbox allocator, which the port does not have
     if (ParseCommand(&Str, TEXT("MEM")))
     {
-        NOT_DECOMPILED(0x00029c1c);
+        GMalloc->DumpAllocs();
     }
     else if (ParseCommand(&Str, TEXT("DUMPALLOCSBYSIZE")))
     {
         INT Count = 4;
         if (appStrcmp(Cmd, TEXT("")))
             Count = appAtoi(Str);
-        (void)Count;
-        NOT_DECOMPILED(0x00029c61);
+        GMalloc->DumpAllocsBySize(Count);
     }
     else if (ParseCommand(&Str, TEXT("INCWATERMARK")))
     {
-        NOT_DECOMPILED(0x00029c83);
+        GMalloc->IncrementWatermark();
     }
     else if (ParseCommand(&Str, TEXT("DECWATERMARK")))
     {
-        NOT_DECOMPILED(0x00029ca4);
+        GMalloc->DecrementWatermark();
     }
     else if (ParseCommand(&Str, TEXT("WATERMARK")))
     {
-        NOT_DECOMPILED(0x00029cc8);
+        INT Value = 0;
+        if (appStrcmp(Cmd, TEXT("")) && (Value = appAtoi(Str)) != 0)
+            GMalloc->SetWatermark(Value);
+        else
+            GLog->Logf(TEXT("Current watermark: %d"), GMalloc->Watermark);
     }
     else if (ParseCommand(&Str, TEXT("NAMECOUNT")))
     {
@@ -2362,11 +2365,19 @@ UBOOL UObject::StaticExec(const TCHAR* Cmd, FOutputDevice& Ar)
     }
     else if (ParseCommand(&Str, TEXT("DUMPALLOCPROFILE")))
     {
-        NOT_DECOMPILED(0x00029d5b);
+        GMalloc->DumpAllocProfile();
+        GLog->Logf(TEXT("XBox Contiguous allocator:"));
+        if (GMallocXBC != GMalloc)
+            GMallocXBC->DumpAllocProfile();
     }
     else if (ParseCommand(&Str, TEXT("RESETALLOCPROFILE")))
     {
-        NOT_DECOMPILED(0x00029da8);
+        INT Granularity = 4;
+        if (appStrcmp(Cmd, TEXT("")))
+            Granularity = appAtoi(Str);
+        GMalloc->StartAllocProfile(Granularity);
+        if (GMallocXBC != GMalloc)
+            GMallocXBC->StartAllocProfile(Granularity);
     }
     else if (ParseCommand(&Str, TEXT("DUMPOBJECTPROFILE")))
     {
@@ -2382,7 +2393,7 @@ UBOOL UObject::StaticExec(const TCHAR* Cmd, FOutputDevice& Ar)
     }
     else if (ParseCommand(&Str, TEXT("DUMPFREELIST")))
     {
-        NOT_DECOMPILED(0x00029e3f);
+        GMalloc->DumpFreeList();
     }
     else if (ParseCommand(&Str, TEXT("DUMPNATIVES")))
     {

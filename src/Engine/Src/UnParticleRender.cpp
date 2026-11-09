@@ -3,6 +3,7 @@
 #include "UnRender.h"
 #include "UnEngineGlobals.h"
 #include "UnRenderUtil.h"
+#include "UnRenderLevel.h"
 
 namespace
 {
@@ -29,6 +30,33 @@ namespace
         Mat->ZWrite = Emitter->ZWrite;
         // 0x00070cad, folded with IsPendingKill, always 0
         Mat->Wireframe = SceneNode->Viewport->IsPendingKill();
+    }
+
+    // 0x00038273. the render map shows dynamic lights.
+    UBOOL ViewportHasDynamicLights(UViewport* Viewport)
+    {
+        APlayerController* Actor = Viewport->Actor;
+        return Actor && (Actor->RendMap == 5 || Actor->RendMap == 7 || Actor->RendMap == 8 || Actor->RendMap == 30
+            || (Actor->RendMap == 16 && Actor->Misc1 != 0));
+    }
+
+    // writes vertices as nv2a push buffer words: begin with the primitive mode, inline array packets, end
+    DWORD* WriteInlinePrimitives(DWORD* Push, DWORD Mode, const void* Vertices, DWORD NumDwords, DWORD MaxPerPacket)
+    {
+        *Push++ = 0x417fc;
+        *Push++ = Mode;
+        const DWORD* Source = static_cast<const DWORD*>(Vertices);
+        while (NumDwords)
+        {
+            const DWORD Count = Min(NumDwords, MaxPerPacket);
+            *Push++ = (Count << 18) + 0x40001818;
+            for (DWORD i = 0; i < Count; i++)
+                *Push++ = *Source++;
+            NumDwords -= Count;
+        }
+        *Push++ = 0x417fc;
+        *Push++ = 0;
+        return Push;
     }
 
     INT CountActiveParticles(UParticleEmitter* Emitter)
@@ -440,8 +468,7 @@ INT USparkEmitter::RenderParticles(FActorRenderData* Data, FLevelSceneNode* Scen
     return NumParticles;
 }
 
-// 0x00153b01. the Xbox writes its vertices straight into a push buffer as quads; this goes through the
-// sprite stream instead, which is the same vertices.
+// 0x00153b01. writes its quads straight into the push buffer.
 INT USpriteEmitter::RenderParticles(FActorRenderData* Data, FLevelSceneNode* SceneNode, TMemLink<FDynamicLight*>* Lights, FRenderInterface* RI)
 {
     UParticleEmitter::RenderParticles(Data, SceneNode, Lights, RI);
@@ -459,9 +486,17 @@ INT USpriteEmitter::RenderParticles(FActorRenderData* Data, FLevelSceneNode* Sce
     SetupParticleMaterial(this, SceneNode, BlendBetweenSubdivisions && !UseRandomSubdivision, 1);
     RI->EnableLighting(0, 1, 0, nullptr, 0, FSphere(FVector(0.f, 0.f, 0.f), 0.f), 0);
     RI->SetMaterial(Owner->ParticleMaterial, nullptr, nullptr, nullptr);
-    const INT BaseVertex = RI->SetDynamicStream(VS_FixedFunction, &Stream);
-    RI->SetIndexBuffer(nullptr, 0);
-    RI->DrawPrimitive(PT_QuadList, BaseVertex, NumParticles, INDEX_NONE, INDEX_NONE);
+    RI->SetUserStream(VS_FixedFunction, &Stream);
+
+    const DWORD Size = Stream.GetSize();
+    DWORD* Push = RI->BeginPush(Size + Size / 0x3f * 4 + 0x14, 1, 1);
+    if (!Push)
+        return 0;
+    TArray<BYTE> Vertices;
+    Vertices.Add(Size);
+    Stream.GetStreamData(Vertices.GetData());
+    Push = WriteInlinePrimitives(Push, 8, Vertices.GetData(), Size / sizeof(DWORD), 0x7e0);
+    RI->EndPush(Push);
     return NumParticles;
 }
 
@@ -646,14 +681,153 @@ void USpriteEmitter::FillVertices(void* Dest, FLevelSceneNode* SceneNode)
     }
 }
 
-// 0x00149823 is not written yet, so mesh emitters draw nothing
+// 0x00149823
 INT UMeshEmitter::RenderParticles(FActorRenderData* Data, FLevelSceneNode* SceneNode, TMemLink<FDynamicLight*>* Lights, FRenderInterface* RI)
 {
-    return UParticleEmitter::RenderParticles(Data, SceneNode, Lights, RI);
+    static UColorModifier* GColorModifier = nullptr;
+    static UShader* GWireShader = nullptr;
+
+    UParticleEmitter::RenderParticles(Data, SceneNode, Lights, RI);
+    if (!StaticMesh)
+        return 0;
+
+    const UBOOL bLit = UseMeshBlendMode && !SceneNode->Viewport->IsPendingKill() && ViewportHasDynamicLights(SceneNode->Viewport);
+    RI->EnableLighting(bLit, 0, bLit, nullptr, SceneNode->Viewport->Actor->RendMap == 7, FSphere(&BoundingBox.Min, 2), 0);
+    if (bLit)
+    {
+        Owner->bUnlit = 0;
+        RI->SetAmbientLight(Data->AmbientColor);
+        INT LightIndex = 0;
+        for (; Lights; Lights = Lights->Next)
+            RI->SetLight(LightIndex++, Lights->Value, 1.f);
+    }
+
+    FVertexStream* Streams[9] = { &StaticMesh->VertexStream };
+    INT NumStreams = 1;
+    for (INT i = 0; i < StaticMesh->UVStreams.Num(); i++)
+        Streams[NumStreams++] = &StaticMesh->UVStreams[i];
+    RI->SetVertexStreams(VS_FixedFunction, Streams, NumStreams);
+    RI->SetIndexBuffer(&StaticMesh->IndexBuffer, 0);
+
+    UMaterial* DefaultMat = static_cast<UMaterial*>(UMaterial::StaticClass()->GetDefaultObject())->DefaultMaterial;
+    INT NumDrawn = 0;
+    for (INT SectionIndex = 0; SectionIndex < StaticMesh->Sections.Num(); SectionIndex++)
+    {
+        const FStaticMeshSection& Section = StaticMesh->Sections[SectionIndex];
+        if (!Section.NumTriangles)
+            continue;
+
+        UMaterial* Material;
+        if (Owner->Skins.Num() < 1)
+        {
+            Material = Texture;
+            if (!Material)
+                Material = StaticMesh->Materials[SectionIndex].Material;
+        }
+        else
+        {
+            Material = Owner->GetSkin(SectionIndex);
+            if (!Material)
+                Material = StaticMesh->Materials[SectionIndex].Material;
+        }
+        if (!Material)
+            Material = DefaultMat;
+
+        // materials with a cached type or hardware shaders draw as they are, per particle
+        UBOOL bUseMaterial = 0;
+        if (Material)
+        {
+            if (Material->CachedType & 0x300)
+                bUseMaterial = 1;
+            else if (Material->CachedType == 0 && (Material->IsA(UHardwareShaderWrapper::StaticClass()) || Material->IsA(UHardwareShader::StaticClass())))
+                bUseMaterial = 1;
+        }
+
+        if (!bUseMaterial)
+        {
+            UMaterial* Use = nullptr;
+            if (!UseMeshBlendMode)
+            {
+                SetupParticleMaterial(this, SceneNode, 0, RenderTwoSided);
+                UParticleMaterial* Mat = Owner->ParticleMaterial;
+                Mat->BitmapMaterial = SceneNode->Viewport->Actor->RendMap == 7 ? nullptr : Cast<UBitmapMaterial>(Material);
+                Mat->UseTFactor = 1;
+                Mat->CachedType |= 0x40;
+                Use = Mat;
+            }
+            else
+            {
+                if (!GColorModifier)
+                {
+                    GColorModifier = static_cast<UColorModifier*>(UObject::StaticConstructObject(UColorModifier::StaticClass()));
+                    GGlobalTempObjects->AddGlobalObject(reinterpret_cast<UObject**>(&GColorModifier));
+                }
+                if (SceneNode->Viewport->IsPendingKill())
+                {
+                    if (!GWireShader)
+                    {
+                        GWireShader = static_cast<UShader*>(UObject::StaticConstructObject(UShader::StaticClass()));
+                        GGlobalTempObjects->AddGlobalObject(reinterpret_cast<UObject**>(&GWireShader));
+                        GWireShader->Wireframe = 1;
+                    }
+                    Use = GWireShader;
+                }
+                else
+                {
+                    Use = Material;
+                    if (UseParticleColor)
+                    {
+                        if (GColorModifier->Material != Material)
+                        {
+                            GColorModifier->Material = Material;
+                            GColorModifier->MaterialCacheFlags = 0x40000000;
+                        }
+                        Use = GColorModifier;
+                    }
+                }
+            }
+            RI->SetMaterial(Use, nullptr, nullptr, nullptr);
+        }
+
+        for (INT i = 0; i < ActiveParticles; i++)
+        {
+            FParticle& Particle = Particles[i];
+            if (!(Particle.Flags & PTF_Active))
+                continue;
+            NumDrawn++;
+
+            FRotator Spin(0, 0, 0);
+            if (SpinParticles)
+            {
+                Spin.Yaw = static_cast<INT>(Particle.SpinsPerSecond.X * Particle.Time + Particle.StartSpin.X);
+                Spin.Pitch = static_cast<INT>(Particle.SpinsPerSecond.Y * Particle.Time + Particle.StartSpin.Y);
+                Spin.Roll = static_cast<INT>(Particle.SpinsPerSecond.Z * Particle.Time + Particle.StartSpin.Z);
+            }
+
+            FMatrix Matrix = FTranslationMatrix(-Owner->PrePivot) * FScaleMatrix(Particle.Size);
+            if (SpinParticles)
+                Matrix = Matrix * FRotationTranslationMatrix(Spin, FVector(0.f, 0.f, 0.f));
+            Matrix = Matrix * FTranslationMatrix(Particle.Location);
+            if (CoordinateSystem == PTCS_Relative)
+                Matrix = Matrix * FRotationTranslationMatrix(Owner->Rotation, FVector(0.f, 0.f, 0.f)) * FTranslationMatrix(Owner->Location);
+            RI->SetTransform(TT_LocalToWorld, Matrix);
+
+            if (bUseMaterial)
+                RI->SetMaterial(Material, nullptr, nullptr, nullptr);
+            else
+                RI->SetGlobalColor(Particle.Color);
+
+            if (Section.Unknown14 == nullptr)
+                RI->DrawPrimitive(static_cast<EPrimitiveType>(PT_TriangleList + (Section.IsStrip != 0)), Section.FirstIndex, Section.NumTriangles, Section.MinVertexIndex, Section.MaxVertexIndex);
+            else
+                RI->SetupPushPasses(static_cast<INT*>(Section.Unknown14), 0);
+        }
+    }
+    return NumDrawn;
 }
 
-// 0x001488f4. the Xbox writes each strip straight into a push buffer; this goes through one dynamic stream.
-// the particle loop stops at the active count rather than ActiveParticles, as on the Xbox.
+// 0x001488f4. writes each sheet straight into the push buffer. the particle loop stops at the
+// active count rather than ActiveParticles, as on the Xbox.
 INT UBeamEmitter::RenderParticles(FActorRenderData* Data, FLevelSceneNode* SceneNode, TMemLink<FDynamicLight*>* Lights, FRenderInterface* RI)
 {
     UParticleEmitter::RenderParticles(Data, SceneNode, Lights, RI);
@@ -676,16 +850,26 @@ INT UBeamEmitter::RenderParticles(FActorRenderData* Data, FLevelSceneNode* Scene
         ViewOrigin = WorldToRelative(FRotationTranslationMatrix(Owner->Rotation, FVector(0.f, 0.f, 0.f)), ViewOrigin - Owner->Location);
 
     FBeamVertexStream Stream(this, NumParticles, ViewOrigin);
-    INT BaseVertex = RI->SetDynamicStream(VS_FixedFunction, &Stream);
-    RI->SetIndexBuffer(nullptr, 0);
+    RI->SetUserStream(VS_FixedFunction, &Stream);
+    typedef FBeamVertexStream::FVertex FVertex;
+    TArray<FVertex> Vertices;
+    Vertices.Add(HighFrequencyPoints * 2);
+    UBOOL bSetup = 0;
     for (INT i = 0; i < NumParticles; i++)
     {
         if (!(Particles[i].Flags & PTF_Active))
             continue;
         for (INT Sheet = 0; Sheet < SheetsUsed; Sheet++)
         {
-            RI->DrawPrimitive(PT_QuadStrip, BaseVertex, HighFrequencyPoints - 1, INDEX_NONE, INDEX_NONE);
-            BaseVertex += HighFrequencyPoints * 2;
+            const DWORD Bytes = VerticesPerParticle * 3 * 8 / SheetsUsed * NumParticles;
+            const DWORD Size = Bytes + (Bytes / 0x1fe8 + 1) * 0x14;
+            DWORD* Push = RI->BeginPush(Size, !bSetup, !bSetup);
+            bSetup = 1;
+            if (!Push)
+                continue;
+            const INT Written = FillBeamSheet(Vertices.GetData(), Sheet, i, ViewOrigin);
+            Push = WriteInlinePrimitives(Push, 9, Vertices.GetData(), Written * sizeof(FVertex) / sizeof(DWORD), 0x7f8);
+            RI->EndPush(Push);
         }
     }
     return NumParticles;

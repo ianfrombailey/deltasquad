@@ -539,7 +539,7 @@ void UInteraction::execScreenToWorld(FFrame& Stack, RESULT_DECL)
 static const DWORD PKG_Need = 0x8000;
 
 // 0x000353ae
-static UBOOL ParseDword(const TCHAR* Stream, const TCHAR* Match, DWORD& Value)
+UBOOL ParseDword(const TCHAR* Stream, const TCHAR* Match, DWORD& Value)
 {
     const TCHAR* Found = appStrfind(Stream, Match);
     if (Found)

@@ -1,5 +1,6 @@
 #include <cmath>
 #include "EngineClasses.h"
+#include "UnPushBuffer.h"
 #include "UnEngineGlobals.h"
 #include "Karma.h"
 
@@ -947,9 +948,8 @@ void UStaticMesh::PostLoad()
 FArchive& operator<<(FArchive& Ar, FStaticMeshSection& S)
 {
     Ar << S.IsStrip << S.FirstIndex << S.MinVertexIndex << S.MaxVertexIndex << S.NumTriangles << S.NumPrimitives;
-    // calls vtable slot 0x18 of the object with the archive
     if (S.Unknown14)
-        NOT_DECOMPILED(0x00095312);
+        static_cast<FCompiledPushBuffer*>(S.Unknown14)->Serialize(Ar);
     return Ar;
 }
 
@@ -1138,10 +1138,8 @@ void UStaticMesh::Destroy()
         delete KarmaProps;
         KarmaProps = nullptr;
     }
-    // deletes each section's object; they are null after loading
     for (INT i = 0; i < Sections.Num(); i++)
-        if (Sections[i].Unknown14)
-            NOT_DECOMPILED(0x000954f8);
+        delete static_cast<FCompiledPushBuffer*>(Sections[i].Unknown14);
     UObject::Destroy();
 }
 

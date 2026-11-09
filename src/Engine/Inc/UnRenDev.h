@@ -117,7 +117,8 @@ public:
     virtual INT BeginPushPrimitives(INT NumPrimitives, INT Stride, void** Data, EPrimitiveType PrimitiveType) { return 0; }
     virtual UBOOL EndPushPrimitives() { return 1; }
     virtual UBOOL DrawPrimitiveUP(INT NumPrimitives, INT Stride, void* Data, EPrimitiveType PrimitiveType) = 0;
-    virtual void BeginPush(DWORD Size, UBOOL SetupMaterial, UBOOL ResetTexCoords) {}
+    // returns where the caller writes its push buffer words, or null when there is no room
+    virtual DWORD* BeginPush(DWORD Size, UBOOL SetupMaterial, UBOOL ResetTexCoords) { return nullptr; }
     virtual void EndPush(DWORD* Push) {}
     virtual void SetupPushPasses(INT* Passes, UBOOL Unknown) {}
     virtual UBOOL CopyBackBufferTo(void* Surface) { return 0; }

@@ -3437,8 +3437,11 @@ namespace
         RI->DrawPrimitive(PT_TriangleFan, FirstVertex, 2, INDEX_NONE, INDEX_NONE);
     }
 
-    // 0x0016f9d7, read through 0x004aac74. set while the world distortion pass draws; the frame fx code will own it.
-    BYTE GWorldDistortionPass = 0;
+    // 0x0016f9d7. set while the world distortion pass draws.
+    BYTE IsWorldDistortionPass()
+    {
+        return GTopLevelState ? GTopLevelState->bDistortionPass : 0;
+    }
 
     // 0x000fcc63
     void RenderEmitterActor(FActorRenderData* Data, FLevelSceneNode* SceneNode, TMemLink<FDynamicLight*>* Lighting, FRenderInterface* RI)
@@ -3455,7 +3458,7 @@ namespace
         if (Emitter->UseParticleProjectors)
             Emitter->UpdateParticleProjectors();
         UViewport* Viewport = SceneNode->Viewport;
-        const BYTE bDistortionPass = GWorldDistortionPass;
+        const BYTE bDistortionPass = IsWorldDistortionPass();
         for (INT i = 0; i < Emitter->Emitters.Num(); i++)
         {
             UParticleEmitter* Particles = Emitter->Emitters[i];
@@ -5117,7 +5120,7 @@ namespace
         State->LeafVisibleActors = nullptr;
         State->Translucents = nullptr;
         State->DistortionActors = nullptr;
-        State->Unknown36C = 0;
+        State->bDistortionPass = 0;
         State->Batches.Level = Level;
         State->Batches.Batches = reinterpret_cast<INT*>(GMem.PushBytes(Level->StaticMeshBatches.Num() * sizeof(INT), 16));
         State->Batches.BatchElements = PushZeroed<INT*>(Level->StaticMeshBatches.Num());
@@ -8228,4 +8231,36 @@ void AEmitter::RenderEditorInfo(FLevelSceneNode* SceneNode, FRenderInterface* RI
     AActor::RenderEditorInfo(SceneNode, RI, Data);
     if (Texture)
         RenderSpriteActor(this, SceneNode, RI);
+}
+
+// 0x00172aee. draws the distortion list at the end of a level and frees the top level state.
+void EndLevelRender()
+{
+    FLevelRenderState* State = GTopLevelState;
+    if (State->DistortionActors)
+    {
+        FRenderInterface* RI = State->RI;
+        State->bDistortionPass = 1;
+        RI->PushState(0x8000000e);
+        RI->SetTransform(TT_WorldToCamera, State->SceneNode->WorldToCamera);
+        RI->SetTransform(TT_CameraToScreen, State->SceneNode->CameraToScreen);
+        for (TMemLink<FActorRenderData*>* Link = State->DistortionActors; Link; Link = Link->Next)
+        {
+            AActor* Actor = Link->Value->Actor;
+            const UBOOL bWasUnlit = Actor->bUnlit;
+            Actor->bUnlit = 1;
+            RenderActorData(State, Link->Value);
+            Actor->bUnlit = bWasUnlit;
+        }
+        RI->PopState(0);
+        for (TMemLink<FActorRenderData*>* Link = State->DistortionActors; Link;)
+        {
+            TMemLink<FActorRenderData*>* Next = Link->Next;
+            appFree(Link);
+            Link = Next;
+        }
+        State->DistortionActors = nullptr;
+    }
+    delete GTopLevelState;
+    GTopLevelState = nullptr;
 }

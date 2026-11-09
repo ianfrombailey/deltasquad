@@ -1,6 +1,7 @@
 #include <cfloat>
 
 #include "EngineClasses.h"
+#include "UnPushBuffer.h"
 #include "UnRender.h"
 #include "Karma.h"
 #include "UnEngineGlobals.h"
@@ -341,9 +342,8 @@ FArchive& operator<<(FArchive& Ar, FSkelMeshSection& S)
 {
     Ar << S.MaterialIndex << S.Unknown2 << S.Unknown4 << S.Unknown6 << S.Unknown8;
     Ar << S.UnknownC << S.UnknownE << S.Unknown10 << S.Unknown12;
-    // calls vtable slot 0x18 of the object with the archive
     if (S.Unknown1C)
-        NOT_DECOMPILED(0x00041bfd);
+        static_cast<FCompiledPushBuffer*>(S.Unknown1C)->Serialize(Ar);
     return Ar;
 }
 
@@ -2956,9 +2956,7 @@ void USkeletalMesh::Destroy()
             TArray<FSkelMeshSection>& List = Pass == 0 ? LODModels[i].Sections : LODModels[i].Sections2;
             for (INT j = 0; j < List.Num(); j++)
             {
-                // the xbox deletes this object through its vtable; its type is unknown and it stays null here
-                if (List[j].Unknown1C)
-                    NOT_DECOMPILED(0x00042fa6);
+                delete static_cast<FCompiledPushBuffer*>(List[j].Unknown1C);
                 List[j].Unknown1C = nullptr;
             }
         }

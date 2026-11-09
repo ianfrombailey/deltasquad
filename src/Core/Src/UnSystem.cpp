@@ -1,4 +1,5 @@
 #include "Core.h"
+#include "XboxApi.h"
 #include "UnSystem.h"
 
 USystem* GSys;
@@ -36,12 +37,29 @@ UBOOL USystem::Exec(const TCHAR* Cmd, FOutputDevice& Ar)
 {
     if (ParseCommand(&Cmd, TEXT("MEMSTAT")))
     {
-        // memory statistics from the xbox kernel's GlobalMemoryStatus
-        NOT_DECOMPILED(0x0003e8cd);
+        // 0x0003e8cd
+        FXboxMemoryStatus Status;
+        Status.Length = sizeof(Status);
+        XboxGlobalMemoryStatus(&Status);
+        Ar.Logf(TEXT("Memory available: Phys=%iK/%iK Pagef=%iK/%iK Virt=%iK/%iK"),
+                Status.AvailPhys >> 10, Status.TotalPhys >> 10,
+                Status.AvailPageFile >> 10, Status.TotalPageFile >> 10,
+                Status.AvailVirtual >> 10, Status.TotalVirtual >> 10);
+        Ar.Logf(TEXT("Memory load = %i%%"), Status.MemoryLoad);
+        return 1;
     }
     else if (ParseCommand(&Cmd, TEXT("MEMINFO")))
     {
-        NOT_DECOMPILED(0x0003e940);
+        // 0x0003e940
+        FXboxMemoryStatus Status;
+        Status.Length = sizeof(Status);
+        XboxGlobalMemoryStatus(&Status);
+        Ar.Logf(TEXT("%i %i %i %i %i %i %i"),
+                (Status.TotalPhys - Status.AvailPhys) >> 10, Status.TotalPhys >> 10,
+                (Status.TotalPageFile - Status.AvailPageFile) >> 10, Status.TotalPageFile >> 10,
+                (Status.TotalVirtual - Status.AvailVirtual) >> 10, Status.TotalVirtual >> 10,
+                Status.MemoryLoad);
+        return 1;
     }
     else if (ParseCommand(&Cmd, TEXT("CONFIGHASH")))
     {
@@ -56,8 +74,8 @@ UBOOL USystem::Exec(const TCHAR* Cmd, FOutputDevice& Ar)
     {
         GLog->Logf(TEXT("Relaunch: %s"), Cmd);
         GConfig->Flush(0);
-        // the xbox starts default.xbe again with XLaunchNewImage
-        NOT_DECOMPILED(0x0003ea29);
+        // 0x0003ea29
+        XboxLaunchNewImage("default.xbe", nullptr);
         appRequestExit(0);
     }
     else if (ParseCommand(&Cmd, TEXT("DEBUG")))

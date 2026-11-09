@@ -74,7 +74,7 @@ public:
     INT BeginPushPrimitives(INT NumPrimitives, INT Stride, void** Data, EPrimitiveType PrimitiveType) override { return Inner->BeginPushPrimitives(NumPrimitives, Stride, Data, PrimitiveType); }
     UBOOL EndPushPrimitives() override { return Inner->EndPushPrimitives(); }
     UBOOL DrawPrimitiveUP(INT NumPrimitives, INT Stride, void* Data, EPrimitiveType PrimitiveType) override { return Inner->DrawPrimitiveUP(NumPrimitives, Stride, Data, PrimitiveType); }
-    void BeginPush(DWORD Size, UBOOL SetupMaterial, UBOOL ResetTexCoords) override { Inner->BeginPush(Size, SetupMaterial, ResetTexCoords); }
+    DWORD* BeginPush(DWORD Size, UBOOL SetupMaterial, UBOOL ResetTexCoords) override { return Inner->BeginPush(Size, SetupMaterial, ResetTexCoords); }
     void EndPush(DWORD* Push) override { Inner->EndPush(Push); }
     void SetupPushPasses(INT* Passes, UBOOL Unknown) override { Inner->SetupPushPasses(Passes, Unknown); }
     UBOOL CopyBackBufferTo(void* Surface) override { return Inner->CopyBackBufferTo(Surface); }

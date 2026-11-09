@@ -585,6 +585,17 @@ UBOOL Parse(const TCHAR* Stream, const TCHAR* Match, INT& Value)
     return 1;
 }
 
+// 0x000353e4. false when the text after Match is neither a nonzero number nor a digit, but Value is written anyway.
+UBOOL Parse(const TCHAR* Stream, const TCHAR* Match, BYTE& Value)
+{
+    const TCHAR* Found = appStrfind(Stream, Match);
+    if (!Found)
+        return 0;
+    Found += appStrlen(Match);
+    Value = static_cast<BYTE>(appAtoi(Found));
+    return Value != 0 || (*Found >= '0' && *Found <= '9');
+}
+
 // 0x00035423
 UBOOL Parse(const TCHAR* Stream, const TCHAR* Match, FLOAT& Value)
 {

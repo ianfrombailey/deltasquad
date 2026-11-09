@@ -2,6 +2,7 @@ add_library(XGame STATIC
     Src/XGameClasses.cpp
     Src/XGameNativeStubs.cpp
     Src/xUtil.cpp
+    Src/XContent.cpp
     Src/DecoText.cpp
     Src/DumpCommandlets.cpp
 )
