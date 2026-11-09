@@ -211,6 +211,10 @@
     virtual APawn* GetPlayerPawn() const { return nullptr; }
     // 0x001279f2, slot 0x1b4. the editor map check.
     virtual void CheckForErrors();
+    // 0x0010520d, slot 0x6c. a changed replicated property flags the actor.
+    void NetDirty(UProperty* Property) override;
+    // 0x00105222, slot 0x70
+    UBOOL IsRuntimeStatic() override;
     // xbox slot 0x1cc. name invented. volumes say yes.
     virtual UBOOL IsVolumeBrush() const { return 0; }
     // 0x00109ea9. whether a trace with these flags from SourceActor can hit this actor.
@@ -457,6 +461,10 @@
     // slots 0x1b8 and 0x1bc. CT's names; called around the path builder's traces, empty except on doors and lifts.
     virtual void PrePath() {}
     virtual void PostPath() {}
+    // slot 0x80. CT's name.
+    virtual void PostEditPaste() {}
+    // 0x000f4266, slot 0x1a4. CT's name.
+    virtual void ClearPathReferences();
     // 0x000f4276. CT's name, slot 0x1a0. marks the nav points for removal on the next rebuild and forgets them.
     virtual void ClearMarker();
     // 0x0010b128. CT's name. a sound that every player but the one owning the actor hears.
@@ -577,6 +585,8 @@
     // slots 0xb4 and 0xb8. CT's names. do nothing on actors.
     virtual void PreRaytrace() {}
     virtual void PostRaytrace() {}
+    // 0x001055b0, slot 0xa0. CT's name.
+    virtual void DebugAnim(FOutputDevice& Out);
     // 0x001090e2, slot 0xa4. CT's name.
     virtual FLOAT GetNetPriority(FVector& ViewPos, FVector& ViewDir, AActor* Sent, FLOAT Time, FLOAT Lag);
     // 0x001055e5 (name invented). a skeletal mesh bone's position, else zero.

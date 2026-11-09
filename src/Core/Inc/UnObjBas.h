@@ -703,5 +703,52 @@ class FTransactionBase
 {
 public:
     virtual void SaveObject(UObject* Object) = 0;
+    // records part of an array before it changes. Oper is 0 for a change, 1 for added items, -1 for items about to go.
+    virtual void SaveArray(UObject* Object, FArray* Array, INT Index, INT Count, INT Oper, INT ElementSize,
+        void (*Serializer)(FArchive&, void*), void (*Destructor)(void*)) = 0;
 };
 extern FTransactionBase* GUndo;
+
+template<typename T>
+void TTransArray<T>::ModifyItem(INT Index)
+{
+    if (GUndo)
+        GUndo->SaveArray(Owner, this, Index, 1, 0, sizeof(T), SerializeItem, DestructItem);
+}
+
+template<typename T>
+void TTransArray<T>::Remove(INT Index, INT Count)
+{
+    if (GUndo)
+        GUndo->SaveArray(Owner, this, Index, Count, -1, sizeof(T), SerializeItem, DestructItem);
+    TArray<T>::Remove(Index, Count);
+}
+
+template<typename T>
+INT TTransArray<T>::AddZeroed(INT Count)
+{
+    const INT Index = TArray<T>::AddZeroed(Count);
+    if (GUndo)
+        GUndo->SaveArray(Owner, this, Index, Count, 1, sizeof(T), SerializeItem, DestructItem);
+    return Index;
+}
+
+template<typename T>
+void TTransArray<T>::Empty(INT Slack)
+{
+    if (GUndo)
+        GUndo->SaveArray(Owner, this, 0, this->Num(), -1, sizeof(T), SerializeItem, DestructItem);
+    TArray<T>::Empty(Slack);
+}
+
+template<typename T>
+void TTransArray<T>::SerializeItem(FArchive& Ar, void* Item)
+{
+    Ar << *static_cast<T*>(Item);
+}
+
+template<typename T>
+void TTransArray<T>::DestructItem(void* Item)
+{
+    static_cast<T*>(Item)->~T();
+}

@@ -11,11 +11,14 @@
     TArray<FMatrix>      SpaceBases;
     // MeshToWorld when the pose was built (name invented)
     FMatrix              CachedMeshToWorld;
+    INT                  UnknownE8;
+    INT                  UnknownEC;
     // bones placed by script or by the ragdoll over the animation
     TArray<FBoneDirectorTrack> Directors;
     // each bone's rotation and position relative to its parent in the last pose (names invented)
     TArray<FQuat>        CachedQuats;
     TArray<FVector>      CachedPositions;
+    TArray<INT>          Unknown108;
     // nonzero skips the animation channels and poses the reference skeleton
     INT                  Unknown11C;
     // where the actor's root motion started, from PostInitAnim (name invented)
@@ -76,6 +79,8 @@
     // 0x00048391
     FVector GetBonePosition(FName BoneName, INT Space);
     // 0x0004acaa. name invented.
+    // 0x00047ede
+    void Serialize(FArchive& Ar) override;
     INT GetMeshJointsAndNormals(AActor* Owner, TArray<FVector>* Result, INT Unused);
     // 0x0004c082
     void GetFrame(AActor* Owner, FLevelSceneNode* SceneNode, FVector* Verts, INT Size, INT& LODRequest, DWORD TaskFlag);

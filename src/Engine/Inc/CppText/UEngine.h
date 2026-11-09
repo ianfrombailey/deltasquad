@@ -1,3 +1,5 @@
+    // 0x000a3c98
+    void Serialize(FArchive& Ar) override;
 
     virtual void Init();
     // 0x000a417e
@@ -17,6 +19,12 @@
     virtual void Tick(FLOAT DeltaSeconds) {}
     // slot 0xa4
     virtual void Draw(UViewport* Viewport, UBOOL Blit = 1, BYTE* HitData = nullptr, INT* HitSize = nullptr) {}
+    // slot 0x8c (name invented). the attract mode timers.
+    virtual void SetAttractTiming(FLOAT InTimeUntilExit, FLOAT InInitialAttractTime, UBOOL bInExitDuringMovie) {}
+    // slot 0xf4 (name invented).
+    virtual UBOOL HasViewport() { return 0; }
+    // slot 0xa8. pc name.
+    virtual void MouseDelta(UViewport* Viewport, DWORD Buttons, FLOAT DX, FLOAT DY) {}
     // 0x00011074, slot 0xac. does nothing here.
     virtual void MousePosition(UViewport* Viewport, DWORD Buttons, FLOAT X, FLOAT Y) {}
     // 0x00074cc8. no limit.

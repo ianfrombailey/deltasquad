@@ -7864,6 +7864,14 @@ void AActor::CheckForErrors()
     CheckKarmaErrors(this);
 }
 
+void ALevelInfo::CheckForErrors()
+{
+    if (!bPathsRebuilt)
+        GWarn->MapCheck_Add(1, this, *FString::Printf(TEXT("Paths need to be rebuilt!")));
+    if (Title.Len() == 0)
+        GWarn->MapCheck_Add(1, this, *FString::Printf(TEXT("No title for this level!")));
+}
+
 // 0x00127f1e
 void ANote::CheckForErrors()
 {
@@ -8422,4 +8430,157 @@ const FMeshAnimSeq* USkeletalMesh::GetAnimSeq(INT Index)
         Index -= Anim->Moves.Num();
     }
     return nullptr;
+}
+
+void ABrush::PostEditChange()
+{
+    AActor::PostEditChange();
+    if (Brush)
+        Brush->BuildBound();
+}
+
+void ANavigationPoint::PostEditChange()
+{
+    AActor::PostEditChange();
+    if (RadiusOverride > 0.f)
+        CollisionRadius = RadiusOverride;
+}
+
+ASceneManager::ASceneManager()
+{
+    CamOrientation.CamOrientation = 2;
+    PrevOrientation.CamOrientation = 2;
+    RotInterpolator.bDone = 1;
+    RotInterpolator._value = 1.f;
+}
+
+void AKConstraint::CheckForErrors()
+{
+    AActor::CheckForErrors();
+    if (!KConstraintActor1 && !KConstraintActor2)
+        GWarn->MapCheck_Add(0, this, TEXT("KConstraint which does not point to any Actors."));
+    if ((KConstraintActor1 && !KConstraintActor1->KParams) || (KConstraintActor2 && !KConstraintActor2->KParams))
+        GWarn->MapCheck_Add(0, this, TEXT("KConstraint references Actor with no KParams."));
+}
+
+void AActor::NetDirty(UProperty* Property)
+{
+    if (Property && (Property->PropertyFlags & CPF_Net))
+        bNetDirty = 1;
+}
+
+UBOOL AActor::IsRuntimeStatic()
+{
+    return UObject::IsRuntimeStatic() && bStatic;
+}
+
+void ALevelInfo::Destroy()
+{
+    // 0x000a5df1
+    for (INT i = 0; i < 7; i++)
+    {
+        if (RegionConnection[i])
+        {
+            RegionConnection[i]->ConditionalDestroy();
+            RegionConnection[i] = nullptr;
+        }
+    }
+    AActor::Destroy();
+}
+
+ANavigationPoint* ATurret::GetAnchor()
+{
+    if (!Anchor)
+        Anchor = NavPts.Num() > 0 ? NavPts[0] : APawn::GetAnchor();
+    return Anchor;
+}
+
+void AMover::ClearMarker()
+{
+    AActor::ClearMarker();
+    if (bAutoDoor && MyMarker)
+    {
+        MyMarker->bRemoveMeOnRebuild = 1;
+        MyMarker = nullptr;
+    }
+}
+
+void AMover::Spawned()
+{
+    BasePos = Location;
+    BaseRot = Rotation;
+}
+
+UBOOL APawn::Unknown124(FLOAT LastUpdate)
+{
+    return LastUpdate != Level->TimeSeconds;
+}
+
+UBOOL APawn::PlayerControlled()
+{
+    return Controller && Controller->bIsPlayer;
+}
+
+// 0x0047ec34
+static FLOAT GOldDefaultGravity;
+
+void ALevelInfo::PreNetReceive()
+{
+    GOldDefaultGravity = DefaultGravity;
+    AActor::PreNetReceive();
+}
+
+void ALevelInfo::PostNetReceive()
+{
+    if (DefaultGravity != GOldDefaultGravity)
+        GetDefaultPhysicsVolume()->Gravity.Z = DefaultGravity;
+    AActor::PostNetReceive();
+}
+
+void AActor::DebugAnim(FOutputDevice& Out)
+{
+    if (!Mesh)
+        return;
+    Mesh->MeshGetInstance(this);
+    if (MeshInstance)
+        MeshInstance->DebugAnim(Out);
+}
+
+void AWarpZoneInfo::ClearMarker()
+{
+    AActor::ClearMarker();
+    if (MyMarker)
+    {
+        MyMarker->bRemoveMeOnRebuild = 1;
+        MyMarker = nullptr;
+    }
+}
+
+void AActor::ClearPathReferences()
+{
+    NavPts.Empty();
+}
+
+void AWarpZoneInfo::ClearPathReferences()
+{
+    AActor::ClearPathReferences();
+    MyMarker = nullptr;
+}
+
+void AMover::ClearPathReferences()
+{
+    AActor::ClearPathReferences();
+    MyMarker = nullptr;
+}
+
+void APawn::PostNetSend()
+{
+    if (bWasHit)
+        bWasHitWasSent = 1;
+}
+
+void APawn::SetBase(AActor* NewBase, const FVector& NewFloor, UBOOL bNotifyActor)
+{
+    Floor = NewFloor;
+    AActor::SetBase(NewBase, NewFloor, bNotifyActor);
 }

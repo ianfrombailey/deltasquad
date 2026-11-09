@@ -144,9 +144,11 @@ static FLOAT SearchPath(APawn* P, ANavigationPoint* Start, ANavigationPoint* End
         return 0.f;
     Heap.Start(End);
     Heap.Add(Start, nullptr);
+    INT Explored = 0;
     while (Heap.Nodes.Num())
     {
         ANavigationPoint* Node = Heap.Pop();
+        Explored++;
         if (Node == End)
         {
             ANavigationPoint* Cur = End;
@@ -157,6 +159,7 @@ static FLOAT SearchPath(APawn* P, ANavigationPoint* Start, ANavigationPoint* End
                 if (Cur == Start)
                     break;
             }
+            GPathBuilder.Stats.NoteFound(Explored, Path.Num());
             Heap.Nodes.Empty(Heap.Nodes.Num());
             return static_cast<FLOAT>(End->cost);
         }
@@ -170,6 +173,7 @@ static FLOAT SearchPath(APawn* P, ANavigationPoint* Start, ANavigationPoint* End
             if (Spec->CanPawnTravelLink(P))
                 Heap.Add(Spec->End, Spec);
         }
+        GPathBuilder.Stats.NoteOpenSize(Heap.Nodes.Num());
     }
     return -1.f;
 }
@@ -272,6 +276,7 @@ ANavigationPoint* APawn::GetAnchor()
     if (Level->TimeSeconds - LastValidAnchorTime < 0.25f)
         return Anchor;
 
+    GPathBuilder.Stats.GetAnchorCalls++;
     if (Anchor)
     {
         const FLOAT DX = Location.X - Anchor->Location.X;
@@ -279,6 +284,7 @@ ANavigationPoint* APawn::GetAnchor()
         if (DY * DY + DX * DX < Anchor->CollisionRadius * Anchor->CollisionRadius &&
             std::fabs(Anchor->Location.Z - Location.Z) < Anchor->CollisionHeight)
         {
+            GPathBuilder.Stats.InCurrentAnchor++;
             SetAnchor(Anchor);
             return Anchor;
         }
@@ -286,6 +292,7 @@ ANavigationPoint* APawn::GetAnchor()
         UReachSpec* Link = Anchor->GetLinkTowards(Location, this, 0.f);
         if (Link && Link->IsInsideFatLink(Location))
         {
+            GPathBuilder.Stats.InLinkFromAnchor++;
             ANavigationPoint* LinkEnd = Link->End;
             const FLOAT EX = Location.X - LinkEnd->Location.X;
             const FLOAT EY = Location.Y - LinkEnd->Location.Y;
@@ -299,11 +306,13 @@ ANavigationPoint* APawn::GetAnchor()
 
     if (CurrentLink && CurrentLink->IsInsideFatLink(Location))
     {
+        GPathBuilder.Stats.InCurrentLink++;
         ANavigationPoint* LinkStart = CurrentLink->Start;
         SetAnchor(LinkStart);
         return CurrentLink->Start;
     }
 
+    GPathBuilder.Stats.AnchorSearches++;
     FSortedPathList List;
     for (ANavigationPoint* Node = Level->NavigationPointList; Node; Node = Node->nextNavigationPoint)
     {
@@ -318,6 +327,7 @@ ANavigationPoint* APawn::GetAnchor()
         if (DY * DY + DX * DX < Node->CollisionRadius * Node->CollisionRadius &&
             std::fabs(Node->Location.Z - Location.Z) < Node->CollisionHeight)
         {
+            GPathBuilder.Stats.AnchorSearchHits++;
             SetAnchor(Node);
             return Node;
         }
@@ -326,7 +336,10 @@ ANavigationPoint* APawn::GetAnchor()
     ANavigationPoint* Best = List.numPoints > 0 ? List.findStartAnchor(this) : nullptr;
     SetAnchor(Best);
     if (!Best)
+    {
+        GPathBuilder.Stats.AnchorFailures++;
         FindAnchorFailedTime = Level->TimeSeconds;
+    }
     return Anchor;
 }
 
@@ -3530,6 +3543,33 @@ INT AActor::AddMyMarker(AActor* S)
 }
 
 // at 0x0047e770 on the xbox
+// 0x0047e7c0. 64 colors, four levels of each channel from 63 to 252.
+FColor GPathColors[64];
+
+FPathBuilder::FPathBuilder()
+    : Scout(nullptr), Level(nullptr), bBuildOnTheFly(0), Unknown4C(0), Unknown4E(1)
+{
+    INT Index = 0;
+    for (FLOAT R = 63.f; R <= 255.f; R += 63.f)
+        for (FLOAT G = 63.f; G <= 255.f; G += 63.f)
+            for (FLOAT B = 63.f; B <= 255.f; B += 63.f)
+                GPathColors[Index++] = FColor(static_cast<BYTE>(B), static_cast<BYTE>(G), static_cast<BYTE>(R), 0xff);
+}
+
+void FPathStats::Dump(FOutputDevice& Ar)
+{
+    Ar.Logf(TEXT("Path-Planning Statistics:\n"));
+    Ar.Logf(TEXT("GetAnchor Calls: %d\n"), GetAnchorCalls);
+    Ar.Logf(TEXT("\tIn Current Anchor: %d\n"), InCurrentAnchor);
+    Ar.Logf(TEXT("\tIn Current Link: %d\n"), InCurrentLink);
+    Ar.Logf(TEXT("\tIn Link From Anchor: %d\n"), InLinkFromAnchor);
+    Ar.Logf(TEXT("\tAnchor Searches: %d\n"), AnchorSearches);
+    Ar.Logf(TEXT("\tAnchor Failures: %d\n"), AnchorFailures);
+    Ar.Logf(TEXT("Deepest Path: %d\n"), DeepestPath);
+    Ar.Logf(TEXT("Peak Open Size: %d\n"), PeakOpenSize);
+    Ar.Logf(TEXT("PeakExplored: %d\n"), PeakExplored);
+}
+
 FPathBuilder GPathBuilder;
 
 AScout* FPathBuilder::getScout()
@@ -4293,4 +4333,20 @@ INT AWarpZoneInfo::AddMyMarker(AActor* Scout)
         MyMarker->bRemoveMeOnRebuild = 0;
     }
     return 1;
+}
+
+UBOOL AFlyPoint::CanBeValidAnchorFor(APawn* P) { return P->bCanFly; }
+UBOOL APerch::CanBeValidAnchorFor(APawn* P) { return P->bCanPerch; }
+UBOOL AJumpDest::CanBeValidAnchorFor(APawn* P) { return P->bCanJump; }
+
+INT APathNode::AddMyMarker(AActor* Scout)
+{
+    Level->bHasPathNodes = 1;
+    return ANavigationPoint::AddMyMarker(Scout);
+}
+
+void ANavigationPoint::PostEditPaste()
+{
+    ClearPathReferences();
+    ClearNodeInfo();
 }

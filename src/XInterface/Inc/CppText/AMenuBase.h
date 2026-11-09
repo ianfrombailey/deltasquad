@@ -1,3 +1,5 @@
+    // 0x00061080. hands the edit to script.
+    void PostEditChange() override;
     // 0x002432bb
     void CloseMenu();
     // 0x002433f3

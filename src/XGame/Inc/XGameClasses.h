@@ -151,22 +151,30 @@ public:
 class UDumpGameListCommandlet : public UCommandlet
 {
     DECLARE_CLASS(UDumpGameListCommandlet, UCommandlet, 0x8, UObject)
+public:
+#include "CppText/UDumpGameListCommandlet.h"
 };
 
 // 332 bytes on the xbox
 class UDumpMapListCommandlet : public UCommandlet
 {
     DECLARE_CLASS(UDumpMapListCommandlet, UCommandlet, 0x8, UObject)
+public:
+#include "CppText/UDumpMapListCommandlet.h"
 };
 
 // 332 bytes on the xbox
 class UDumpMutatorListCommandlet : public UCommandlet
 {
     DECLARE_CLASS(UDumpMutatorListCommandlet, UCommandlet, 0x8, UObject)
+public:
+#include "CppText/UDumpMutatorListCommandlet.h"
 };
 
 // 332 bytes on the xbox
 class UDumpWeaponListCommandlet : public UCommandlet
 {
     DECLARE_CLASS(UDumpWeaponListCommandlet, UCommandlet, 0x8, UObject)
+public:
+#include "CppText/UDumpWeaponListCommandlet.h"
 };

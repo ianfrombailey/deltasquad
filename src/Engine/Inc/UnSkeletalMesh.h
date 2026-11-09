@@ -421,12 +421,12 @@ struct FAttachAlias
     }
 };
 
-// a vertex stream used by rigid parts
-class FRigidVertexStream : public FRenderResource
+// a vertex stream used by rigid parts, vtable 0x3ca308
+class FRigidVertexStream : public FVertexStream
 {
 public:
     // 0x00038c01
-    FRigidVertexStream() : Unknown18(nullptr), Unknown1C(0) { CacheId = MakeCacheId(RRT_VertexStream); Revision = 0; }
+    FRigidVertexStream() : Unknown18(0), Unknown1C(0), Unknown20(0) { CacheId = MakeCacheId(RRT_VertexStream); Revision = 0; }
 
     // 0x0003932e
     friend FArchive& operator<<(FArchive& Ar, FRigidVertexStream& S)
@@ -436,9 +436,47 @@ public:
         return Ar << S.Revision;
     }
 
+    INT GetStride() override { return sizeof(FUntransformedVertex); }
+    // 0x00038c5f
+    INT GetSize() override { return GetVertexCount() * sizeof(FUntransformedVertex); }
+    // 0x00045549
+    INT GetComponents(FVertexComponent* Components) override
+    {
+        Components[0] = { CT_Float3, FVF_Position };
+        Components[1] = { CT_Float3, FVF_Normal };
+        Components[2] = { CT_Float2, FVF_TexCoord0 };
+        return 3;
+    }
+    // 0x00038cb1
+    void GetStreamData(void* Dest) override { memcpy(Dest, Vertices.GetData(), GetSize()); }
+    // 0x00153aa4
+    void GetRawStreamData(void** Dest, INT FirstVertex) override { *Dest = &Vertices.GetData()[FirstVertex]; }
+
+    // 0x00038c68, slot 0x2c
+    virtual INT GetVertexCount()
+    {
+        const INT Count = Vertices.Num();
+        return (Unknown18 && Count > Unknown20) ? Unknown20 : Count;
+    }
+
+    // 0x00038c81, slot 0x30. a negative limit turns it off. returns the count now in use.
+    virtual INT SetVertexLimit(INT Limit)
+    {
+        if (Limit >= 0)
+        {
+            Unknown20 = Min(Limit, Vertices.Num());
+            Unknown18 = 1;
+            return Unknown20;
+        }
+        Unknown20 = 0;
+        Unknown18 = 0;
+        return Vertices.Num();
+    }
+
     TArray<FUntransformedVertex> Vertices;
-    void*                        Unknown18;
+    INT                          Unknown18;
     INT                          Unknown1C;
+    INT                          Unknown20;
 };
 
 // part of a mesh that one bone moves, drawn on its own

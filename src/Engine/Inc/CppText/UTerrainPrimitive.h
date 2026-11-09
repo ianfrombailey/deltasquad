@@ -4,6 +4,9 @@
     UTerrainPrimitive() {}
     UTerrainPrimitive(ATerrainInfo* InInfo) : Info(InInfo) {}
 
+    // 0x000617cf
+    void Serialize(FArchive& Ar) override;
+
     // 0x00062328. only the owner's location.
     FBox GetRenderBoundingBox(const AActor* Owner) override;
 

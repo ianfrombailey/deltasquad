@@ -1,3 +1,7 @@
+    // 0x000f69ff, slot 0x80
+    void PostEditPaste() override;
+    // 0x000f65ec
+    void PostEditChange() override;
     // 0x000f69c4. CT's name.
     class UReachSpec* GetReachSpecTo(ANavigationPoint* Nav);
     // 0x000f4c54

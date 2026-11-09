@@ -1,3 +1,7 @@
+    // 0x0009d81c, slot 0xa4
+    UMaterial* CheckFallback() override;
+    // 0x0009d7f4
+    void PostEditChange() override;
     // 0x0009d7aa. the diffuse material's, else the self illumination's.
     INT MaterialUSize() override;
     // 0x0009d7cf

@@ -20,6 +20,8 @@
     virtual void Exit(UViewport* Viewport) = 0;
     virtual void Flush(UViewport* Viewport) = 0;
     virtual void FlushResource(QWORD CacheId) = 0;
+    // slot 0xa0. name invented. what the device holds for a resource, for the object memory counter.
+    virtual FMemCount GetResourceMemory(FRenderResource* Resource, UObject* Object) { return FMemCount{0, 0, 0}; }
     virtual UBOOL ResourceCached(QWORD CacheId) { return 0; }
     virtual FMemCount ResourceMem(FRenderResource* Resource, UObject* Object) { return FMemCount(); }
     virtual FMemCount ResourceMemTotal() { return FMemCount(); }

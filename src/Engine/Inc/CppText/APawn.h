@@ -1,3 +1,11 @@
+    // 0x0010cc72, slot 0xfc. keeps the floor for walking.
+    void SetBase(AActor* NewBase, const FVector& NewFloor, UBOOL bNotifyActor) override;
+    // 0x001052e1, slot 0xd4
+    void PostNetSend() override;
+    // 0x000eb7be, slot 0x124
+    UBOOL Unknown124(FLOAT LastUpdate) override;
+    // 0x000eb692, slot 0x94
+    UBOOL PlayerControlled() override;
     enum ETestMoveResult
     {
         TESTMOVE_Stopped = 0,
@@ -276,3 +284,5 @@
     void DebugOutputSelf(FOutputDevice& Ar) override;
     // 0x00132aba, slot 0x78. a pawn ticks its controller first.
     UBOOL Tick(FLOAT DeltaTime, ELevelTick TickType) override;
+    // 0x000eb8b9
+    FLOAT GetNetPriority(FVector& ViewPos, FVector& ViewDir, AActor* Sent, FLOAT Time, FLOAT Lag) override;

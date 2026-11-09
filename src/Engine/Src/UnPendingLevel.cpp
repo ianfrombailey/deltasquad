@@ -374,6 +374,72 @@ public:
     }
 };
 
+// xbox vtable 0x003d8c88. takes its size and revision from the texture it draws.
+class FScriptedTextureTarget : public FAuxRenderTarget
+{
+public:
+    UScriptedTexture* Owner; // 0x14
+
+    // 0x000c8ec4
+    explicit FScriptedTextureTarget(UScriptedTexture* InOwner)
+        : FAuxRenderTarget(InOwner->USize, InOwner->VSize, 5, 0, 0), Owner(InOwner)
+    {
+        Revision = Owner->Revision;
+    }
+
+    // 0x000c8f28
+    INT GetRevision() override { return Owner->Revision; }
+    // 0x000c8f32
+    INT GetWidth() override { return Owner->USize; }
+    // 0x000c8f39
+    INT GetHeight() override { return Owner->VSize; }
+    // TC_Wrap on the xbox table
+    BYTE GetUClamp() override { return 0; }
+    BYTE GetVClamp() override { return 0; }
+};
+
+// 0x000c91f7
+UBitmapMaterial* UScriptedTexture::Get(DOUBLE Time, UViewport* Viewport)
+{
+    if (!RenderTarget)
+        RenderTarget = new FScriptedTextureTarget(this);
+
+    if (!Viewport->RenDev->ResourceCached(RenderTarget->CacheId))
+        Revision++;
+
+    if (Revision != OldRevision && USize > 0 && VSize > 0)
+    {
+        RenderViewport = Viewport;
+        OldRevision = Revision;
+        FRenderInterface* RI = RenderViewport->RI;
+        RI->PushState(0x8000000e);
+        RI->SetRenderTarget(RenderTarget, 1);
+        RI->Clear(1, FColor(0, 0, 0, 0), 1, 1.f, 1, 0);
+        if (Client)
+        {
+            // 0x000c8e6f. script event RenderTexture on the client.
+            UScriptedTexture* Parms = this;
+            static FName NAME_RenderTexture(TEXT("RenderTexture"), FNAME_Intrinsic);
+            Client->ProcessEvent(Client->FindFunctionChecked(NAME_RenderTexture), &Parms);
+        }
+        else
+        {
+            FCanvasUtil Canvas(RenderTarget, RI);
+            const FLOAT V2 = static_cast<FLOAT>(DefaultMaterial->MaterialVSize());
+            const FLOAT U2 = static_cast<FLOAT>(DefaultMaterial->MaterialUSize());
+            Canvas.DrawTile(0.f, 0.f, static_cast<FLOAT>(USize), static_cast<FLOAT>(VSize), 0.f, 0.f, U2, V2, 0.f,
+                DefaultMaterial, FColor(255, 255, 255, 128));
+            UFont* Font = static_cast<UFont*>(UObject::StaticFindObjectChecked(UFont::StaticClass(), ANY_PACKAGE, TEXT("DefaultFont"), 0));
+            const INT TextWidth = Canvas.DrawString(0, 0, TEXT("Detached client"), Font, FColor(0, 0, 0, 0));
+            Canvas.DrawString(static_cast<INT>(USize * 0.5f - TextWidth * 0.5f), static_cast<INT>(VSize * 0.5f - 8.f),
+                TEXT("Detached client"), Font, FColor(0, 0, 0, 255));
+        }
+        RI->PopState(0);
+        RenderViewport = nullptr;
+    }
+    return this;
+}
+
 // 0x000c974b. the last parameter is read and not used.
 void UScriptedTexture::execDrawPortal(FFrame& Stack, RESULT_DECL)
 {

@@ -1,6 +1,7 @@
 #include "EngineClasses.h"
 #include "UnRender.h"
 #include "UnRenderUtil.h"
+#include "UnEngineGlobals.h"
 #include "GameplayClasses.h"
 
 // 0x00223d7a
@@ -45,4 +46,13 @@ FString UScriptedAction::GetDescription() const
     const TCHAR* ClassName = GetClass()->GetName();
     Result += appStrnicmp(ClassName, TEXT("ACTION_"), 7) == 0 ? ClassName + 7 : ClassName;
     return Result;
+}
+
+// 0x00223d17. the xbox leaves the bool result unset.
+void UACTION_EnableAIVoice::execInitActionFor(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(AScriptedController, C);
+    P_FINISH;
+    if (GEngine->Audio)
+        GEngine->Audio->DisableVoiceCuesManually(!bEnable);
 }

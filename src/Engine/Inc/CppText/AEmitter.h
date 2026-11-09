@@ -1,3 +1,5 @@
+    // 0x00141158, slot 0x128
+    void RenderEditorInfo(FLevelSceneNode* SceneNode, FRenderInterface* RI, FActorRenderData* Data) override;
     // 0x000fcfbc
     UBOOL Tick(FLOAT DeltaTime, ELevelTick TickType) override;
     // 0x000fcdb7, slot 0x1e0

@@ -1751,9 +1751,11 @@ static FLOAT SearchCoverWeighted(APawn* P, ANavigationPoint* Start, ANavigationP
         return 0.f;
     Heap.Start(End);
     AddCoverWeighted(Heap, Start, nullptr);
+    INT Explored = 0;
     while (Heap.Nodes.Num())
     {
         ANavigationPoint* Node = Heap.Pop();
+        Explored++;
         if (Node == End)
         {
             ANavigationPoint* Cur = End;
@@ -1764,6 +1766,7 @@ static FLOAT SearchCoverWeighted(APawn* P, ANavigationPoint* Start, ANavigationP
                 if (Cur == Start)
                     break;
             }
+            GPathBuilder.Stats.NoteFound(Explored, Path.Num());
             Heap.Nodes.Empty(Heap.Nodes.Num());
             return static_cast<FLOAT>(End->cost);
         }
@@ -1777,6 +1780,7 @@ static FLOAT SearchCoverWeighted(APawn* P, ANavigationPoint* Start, ANavigationP
             if (Spec->CanPawnTravelLink(P))
                 AddCoverWeighted(Heap, Spec->End, Spec);
         }
+        GPathBuilder.Stats.NoteOpenSize(Heap.Nodes.Num());
     }
     return -1.f;
 }

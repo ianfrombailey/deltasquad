@@ -114,6 +114,8 @@ public:
     void MultiNodeFilter(AActor* Actor, FCollisionOctree* Octree, const FPlane* Bounds);
     // 0x001d1f55
     void RemoveAllActors(FCollisionOctree* Octree);
+    // 0x001d215d
+    void FindNodes(const FBox& Box, UBOOL bMultiNode, TArray<FOctreeNode*>& Nodes, const FPlane* Bounds);
     // 0x001d1ee6
     void CheckIsEmpty();
     // 0x001d1fdc

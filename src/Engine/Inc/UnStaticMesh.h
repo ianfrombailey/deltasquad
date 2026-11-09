@@ -232,6 +232,8 @@ struct FStaticMeshMaterial
 {
     UMaterial* Material;
     UBOOL      EnableCollision;
+    // PostEditChange compares it with EnableCollision and keeps it in step
+    UBOOL      Unknown8;
 };
 
 // materials of static meshes before version 92, and of static mesh instances

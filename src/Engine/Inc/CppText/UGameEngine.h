@@ -1,3 +1,5 @@
+    // 0x00122038
+    UGameEngine();
 
     void Init() override;
     // 0x0011efc4. saves the level's stats, ends karma, then the engine's own shutdown.
@@ -90,6 +92,12 @@
     UBOOL Key(UViewport* Viewport, BYTE iKey, TCHAR Unicode) override;
     // 0x0011d93a, slot 0xa0
     UBOOL InputEvent(UViewport* Viewport, INT iKey, INT State, FLOAT Delta) override;
+    // 0x0011d792, slot 0x8c
+    void SetAttractTiming(FLOAT InTimeUntilExit, FLOAT InInitialAttractTime, UBOOL bInExitDuringMovie) override;
+    // 0x0011de22, slot 0xf4
+    UBOOL HasViewport() override;
+    // 0x0011e19a, slot 0xa8. the first press takes the mouse and the last release frees it.
+    void MouseDelta(UViewport* Viewport, DWORD Buttons, FLOAT DX, FLOAT DY) override;
     // 0x0011d8cc, slot 0xac
     void MousePosition(UViewport* Viewport, DWORD Buttons, FLOAT X, FLOAT Y) override;
     // 0x0011de3a, slot 0xcc (name invented).

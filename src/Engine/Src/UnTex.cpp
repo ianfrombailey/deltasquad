@@ -1301,7 +1301,7 @@ public:
     FDynamicCubemapFace() = default;
 
     // 0x0005ebdf
-    void Init(UEnvLightmap* InOwner, const FVector& InOrigin, const FVector& InUAxis, const FVector& InVAxis, INT InSize)
+    void Init(UDynamicCubemap* InOwner, const FVector& InOrigin, const FVector& InUAxis, const FVector& InVAxis, INT InSize)
     {
         Revision = 1;
         Origin = InOrigin;
@@ -1331,7 +1331,7 @@ public:
     FVector       UAxis;
     FVector       VAxis;
     INT           Size = 0;
-    UEnvLightmap* Owner = nullptr;
+    UDynamicCubemap* Owner = nullptr;
 };
 
 static const FVector MakeUnit(FVector V)
@@ -1466,7 +1466,7 @@ class FDynamicCubemap : public FCubemap
 {
 public:
     // 0x0005ee7e
-    FDynamicCubemap(UEnvLightmap* Owner, INT InSize) : Size(InSize)
+    FDynamicCubemap(UDynamicCubemap* Owner, INT InSize) : Size(InSize)
     {
         CacheId = MakeCacheId(RRT_Texture);
         Revision = 1;
@@ -1499,7 +1499,7 @@ public:
 
 UBOOL FDynamicCubemapFace::GetTextureData(INT MipIndex, void* Dest, INT DestStride, BYTE DestFormat, UBOOL bColorCodeMips, UBOOL bUnload)
 {
-    if (Owner->RenderTarget && Owner->RenderTarget->bSpecularPass)
+    if (Owner->CubemapRenderInterface && Owner->CubemapRenderInterface->bSpecularPass)
         RenderSpecular(MipIndex, static_cast<DWORD*>(Dest), DestStride);
     else
         RenderDiffuse(MipIndex, static_cast<DWORD*>(Dest), DestStride);
@@ -1511,7 +1511,38 @@ UDynamicCubemap::UDynamicCubemap()
 {
     VSize = 0x100;
     USize = 0x100;
-    RenderTarget = new FDynamicCubemap(this, USize);
+    CubemapRenderInterface = new FDynamicCubemap(this, USize);
+}
+
+UEnvLightmap::UEnvLightmap()
+{
+    VSize = 0x20;
+    USize = 0x20;
+    Format = 5;
+    RenderTarget = new FAuxRenderTarget(USize, VSize, Format, 1, 0);
+}
+
+void UEnvLightmap::Destroy()
+{
+    UTexture::Destroy();
+    delete RenderTarget;
+}
+
+FBaseTexture* UEnvLightmap::GetRenderInterface()
+{
+    return RenderTarget;
+}
+
+void UDynamicCubemap::Destroy()
+{
+    delete CubemapRenderInterface;
+    CubemapRenderInterface = nullptr;
+    UEnvLightmap::Destroy();
+}
+
+FBaseTexture* UDynamicCubemap::GetRenderInterface()
+{
+    return CubemapRenderInterface;
 }
 
 static void ApplyPivot(UMaterial* Material, FMatrix& M, FLOAT UOffset, FLOAT VOffset);
@@ -2090,4 +2121,145 @@ INT UHsWorldDistortion::SetupShaderWrapper(FRenderInterface* RI)
     Shader->AlphaBlending = OldBlending;
     Shader->PSConstants[0].Value.W = OldAlpha;
     return 0;
+}
+
+// ---------------------------------------------------------------------------------------------- edit hooks
+
+void UModifier::PostEditChange()
+{
+    UObject::PostEditChange();
+    if (Material == this)
+        Material = nullptr;
+    GetOutermostPackage()->bDirty = 1;
+}
+
+void UCombiner::PostEditChange()
+{
+    UObject::PostEditChange();
+    if (Material1 == this)
+        Material1 = nullptr;
+    if (Material2 == this)
+        Material2 = nullptr;
+    GetOutermostPackage()->bDirty = 1;
+}
+
+void UMaterialSwitch::PostEditChange()
+{
+    UModifier::PostEditChange();
+    Material = (Current < 0 || Current >= Materials.Num()) ? nullptr : Materials[Current];
+}
+
+void UTexCoordSource::PostEditChange()
+{
+    UModifier::PostEditChange();
+    SourceChannel = Clamp<INT>(SourceChannel, 0, 7);
+    TexCoordSource = static_cast<BYTE>(SourceChannel);
+}
+
+void UTexOscillator::PostEditChange()
+{
+    UModifier::PostEditChange();
+    LastSv = 0.f;
+    LastSu = 0.f;
+}
+
+void UShader::PostEditChange()
+{
+    UObject::PostEditChange();
+    GetOutermostPackage()->bDirty = 1;
+}
+
+void UFinalBlend::PostEditChange()
+{
+    UModifier::PostEditChange();
+    GetOutermostPackage()->bDirty = 1;
+}
+
+void UScriptedTexture::Destroy()
+{
+    Super::Destroy();
+    delete RenderTarget;
+}
+
+void UScriptedTexture::PostEditChange()
+{
+    UObject::PostEditChange();
+    Revision++;
+    USize = UClamp;
+    VSize = VClamp;
+}
+
+void UMovie::Destroy()
+{
+    if (FMovie)
+    {
+        FMovie->StopNow();
+        delete FMovie;
+        FMovie = nullptr;
+    }
+    UObject::Destroy();
+}
+
+void UMovie::Serialize(FArchive& Ar)
+{
+    UObject::Serialize(Ar);
+    if (FMovie && Ar.IsPersistent())
+        FMovie->Serialize(Ar);
+}
+
+UMovieTexture::UMovieTexture()
+{
+    Movie = nullptr;
+    bHasComp = 1;
+    SetFlags(RF_SourceModified);
+    Format = 0xd;
+    UClampMode = 1;
+    VClampMode = 1;
+}
+
+UBOOL UTerrainMaterial::HasFallback()
+{
+    if (UseFallback || Layers.Num() == 0)
+        return 0;
+    UShader* Shader = Cast<UShader>(Layers[0].Texture);
+    return Shader ? Shader->HasFallback() : 0;
+}
+
+// 0x0005df08, slot 0xb8. name invented; flag 2 zeroes every mip (0x0005dec8).
+void UTexture::ClearMips(DWORD Flags)
+{
+    if (!(Flags & 2))
+        return;
+    for (INT i = 0; i < Mips.Num(); i++)
+        if (Mips[i].DataArray.Num())
+            memset(Mips[i].DataArray.GetData(), 0, Mips[i].DataArray.Num());
+}
+
+void UMaterialSequence::Serialize(FArchive& Ar)
+{
+    if (Ar.IsSaving())
+        Material = nullptr;
+    UMaterial::Serialize(Ar);
+}
+
+void UMaterial::Destroy()
+{
+    ClearCachedPasses();
+    UObject::Destroy();
+}
+
+UMaterial* UShader::CheckFallback()
+{
+    if (!UseFallback)
+        return this;
+    if (FallbackMaterial)
+        return FallbackMaterial->CheckFallback();
+    return Diffuse ? Diffuse->CheckFallback() : nullptr;
+}
+
+BYTE UCombiner::RequiredUVStreams()
+{
+    const BYTE Streams1 = Material1 ? Material1->RequiredUVStreams() : 1;
+    const BYTE Streams2 = Material2 ? Material2->RequiredUVStreams() : 1;
+    return Streams1 | Streams2;
 }

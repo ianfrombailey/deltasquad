@@ -14,6 +14,17 @@ add_library(Engine STATIC
     Src/UnShadowBitmap.cpp
     Src/UnMover.cpp
     Src/UnCubemap.cpp
+    Src/UnCameraEffects.cpp
+    Src/UnMaterialSequence.cpp
+    Src/UnHardwareShader.cpp
+    Src/UnNetPriority.cpp
+    Src/UnServerCommandlet.cpp
+    Src/UnTexturePostLoad.cpp
+    Src/UnSoundMultiple.cpp
+    Src/UnVertMesh.cpp
+    Src/UnProjectorEditor.cpp
+    Src/UnNullDrv.cpp
+    Src/UnSubActionCameraEffect.cpp
     Src/UnAudio.cpp
     Src/UnGame.cpp
     Src/UnIMuse.cpp

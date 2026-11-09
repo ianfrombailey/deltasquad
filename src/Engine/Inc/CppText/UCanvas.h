@@ -3,6 +3,9 @@
     void Serialize(FArchive& Ar) override;
 
     void Flush();
+    // 0x000dae65 and 0x000dafde. names invented: the xbox registers both at index -1 and no script calls them.
+    void execDrawScreenActor(FFrame& Stack, RESULT_DECL);
+    void execSetScreenLight(FFrame& Stack, RESULT_DECL);
     // 0x000daf30. sets one of the four lights DrawScreenActor uses; the rest are ignored.
     static void SetScreenLight(INT Index, const FVector& Position, FColor Color, FLOAT Radius);
     // 0x000dab2b. draws the actor over the canvas in its own scene.

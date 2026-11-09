@@ -236,7 +236,23 @@ class TTransArray : public TArray<T>
 public:
     TTransArray() : Owner(nullptr) {}
 
+    // these four are defined in UnObjBas.h, after FTransactionBase.
+    // 0x00129602
+    void ModifyItem(INT Index);
+    // 0x0012caae
+    void Remove(INT Index, INT Count = 1);
+    // 0x0011f441
+    INT AddZeroed(INT Count = 1);
+    // 0x0011ec2a
+    void Empty(INT Slack = 0);
+
     UObject* Owner;
+
+private:
+    // 0x0011e220
+    static void SerializeItem(FArchive& Ar, void* Item);
+    // 0x00052bf0 for pointer items
+    static void DestructItem(void* Item);
 };
 
 // a TArray member left as the object system initialized it

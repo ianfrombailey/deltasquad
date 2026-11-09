@@ -5651,3 +5651,13 @@ namespace
         }
     }
 }
+
+// 0x0008af8a. name invented. draws every enabled constraint of the level's karma world.
+void KDrawLevelConstraints(ULevel* Level)
+{
+    if (!Level->KarmaWorld)
+        return;
+    MeDict* Dict = &Level->KarmaWorld->EnabledConstraints;
+    for (MeDictNode* Node = MeDictFirst(Dict); Node; Node = MeDictNext(Dict, Node))
+        KDrawConstraint(static_cast<MdtConstraint*>(Node->Data), KGData->Unknown15020, KDrawLine);
+}

@@ -1,3 +1,7 @@
+    // 0x000e9adc. creates the two movie objects the hud plays through.
+    AHUD();
+    // 0x000def0b, slot 0x1c. frees the movies the hud plays.
+    void Destroy() override;
     // 0x000defc1
     UFont* eventLoadFontStatic(INT I)
     {

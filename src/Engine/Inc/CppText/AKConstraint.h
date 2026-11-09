@@ -1,3 +1,5 @@
+    // 0x0007d6ec
+    void CheckForErrors() override;
     UBOOL Tick(FLOAT DeltaTime, ELevelTick TickType) override;
     // 0x00070cad
     McdModel* getKModel() const override { return nullptr; }

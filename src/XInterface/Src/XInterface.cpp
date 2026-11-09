@@ -3634,3 +3634,9 @@ void AMenuBase::DrawMenuStringList(UCanvas* Canvas, FMenuStringList* StringList)
     for (INT i = StringList->Position; i <= Last; i++)
         DrawMenuWidgetBase(Canvas, &StringList->Items[i], NAME_MenuButtonText);
 }
+
+void AMenuBase::PostEditChange()
+{
+    static FName NAME_PostEditChange(TEXT("PostEditChange"), FNAME_Intrinsic);
+    ProcessEvent(FindFunctionChecked(NAME_PostEditChange), nullptr);
+}

@@ -435,6 +435,39 @@ void UGameEngine::Destroy()
     Super::Destroy();
 }
 
+void UGameEngine::MouseDelta(UViewport* Viewport, DWORD Buttons, FLOAT DX, FLOAT DY)
+{
+    // 8 is the first button down, 0x10 the last one up
+    if ((Buttons & 8) && Client && Client->Viewports.Num() == 1 && GLevel && !Client->Viewports[0]->IsFullscreen()
+        && !GLevel->IsPaused() && !Viewport->bShowWindowsMouse)
+    {
+        Viewport->SetMouseCapture(1, 1, 1);
+    }
+    else if ((Buttons & 0x10) && Client && !Client->CaptureMouse)
+    {
+        Viewport->SetMouseCapture(0, 0, 0);
+    }
+}
+
+void UGameEngine::SetAttractTiming(FLOAT InTimeUntilExit, FLOAT InInitialAttractTime, UBOOL bInExitDuringMovie)
+{
+    TimeUntilExit = InTimeUntilExit;
+    InitialAttractTime = InInitialAttractTime;
+    ExitDuringMovie = bInExitDuringMovie & 1;
+}
+
+UBOOL UGameEngine::HasViewport()
+{
+    return Client && Client->Viewports.Num() > 0;
+}
+
+UGameEngine::UGameEngine()
+{
+    ExitDuringMovie = 0;
+    TimeUntilExit = 0.f;
+    InitialAttractTime = 0.f;
+}
+
 void UGameEngine::Init()
 {
     Super::Init();
@@ -2018,8 +2051,6 @@ ULevel* UGameEngine::LoadMap(const FURL& URL, UPendingLevel* Pending, const TMap
     for (INT i = 2; i < GLevel->Actors.Num(); i++)
         if (GLevel->Actors[i] && !GLevel->Actors[i]->bStatic)
             Sorted.AddItem(GLevel->Actors[i]);
-    if (GUndo)
-        NOT_DECOMPILED(0x0011ec2a);
     GLevel->Actors.Empty();
     GLevel->Actors.AddZeroed(Sorted.Num());
     for (INT i = 0; i < Sorted.Num(); i++)

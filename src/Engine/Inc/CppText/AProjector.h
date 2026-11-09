@@ -1,3 +1,7 @@
+    // 0x00032911
+    void PostEditMove() override;
+    // 0x0012e783
+    void RenderEditorSelected(FLevelSceneNode* SceneNode, FRenderInterface* RI, FActorRenderData* Data) override;
     // 0x000779f8
     UPrimitive* GetPrimitive() override;
     // 0x000764ad

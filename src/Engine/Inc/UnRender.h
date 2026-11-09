@@ -28,6 +28,9 @@ public:
 };
 
 // a view to render: where it goes and the camera transforms. xbox vtable 0x003dcb54, members in the pc order.
+// 0x001605f9
+void ReleaseAgedDynamicVertexBuffers(UViewport* Viewport);
+
 class FSceneNode
 {
 public:

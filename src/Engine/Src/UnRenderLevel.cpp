@@ -1840,6 +1840,7 @@ namespace
     UShader* GQueryShader = nullptr;
     UFinalBlend* GQueryMaterial = nullptr;
 
+    // 0x00174075
     UStaticMesh* GetQueryMesh(FOcclusionTracker& Tracker)
     {
         if (!Tracker.QueryMesh)
@@ -6530,6 +6531,40 @@ public:
 // 0x0049f938
 static FDynamicVertexBufferEntry* GDynamicVertexBuffers = nullptr;
 
+// 0x001605f9. each entry's age counts down once a frame; an entry at zero is freed.
+void ReleaseAgedDynamicVertexBuffers(UViewport* Viewport)
+{
+    FDynamicVertexBufferEntry* Prev = nullptr;
+    FDynamicVertexBufferEntry* Entry = GDynamicVertexBuffers;
+    while (Entry)
+    {
+        FDynamicVertexBufferEntry* Next = Entry->Next;
+        Entry->Stream = nullptr;
+        if (--Entry->Flags < 1)
+        {
+            if (Prev)
+                Prev->Next = Next;
+            else
+                GDynamicVertexBuffers = Next;
+            Entry->Next = nullptr;
+            Viewport->RenDev->FlushResource(Entry->CacheId);
+            delete Entry;
+        }
+        else
+        {
+            Prev = Entry;
+        }
+        Entry = Next;
+    }
+}
+
+// 0x00160478. declared by its callers; UnSkeletalMesh.cpp is the only one.
+void SerializeDynamicVertexBuffers(FArchive& Ar)
+{
+    for (FDynamicVertexBufferEntry* Entry = GDynamicVertexBuffers; Entry; Entry = Entry->Next)
+        Entry->FRenderResource::Serialize(Ar);
+}
+
 // 0x0016055d. the entry already holding Stream, or the free one closest in size, or a new one.
 static FDynamicVertexBufferEntry* GetDynamicVertexBuffer(FVertexStream* Stream)
 {
@@ -8186,4 +8221,11 @@ void AActor::RenderEditorInfo(FLevelSceneNode* SceneNode, FRenderInterface* RI, 
         Util.DrawTile(Pos.X - HalfU, Pos.Y - HalfV, Pos.X + HalfU, Pos.Y + HalfV, 0.f, 0.f, (FLOAT)ActorIcon->UClamp, (FLOAT)ActorIcon->VClamp,
             Pos.Z, ActorIcon, Color);
     }
+}
+
+void AEmitter::RenderEditorInfo(FLevelSceneNode* SceneNode, FRenderInterface* RI, FActorRenderData* Data)
+{
+    AActor::RenderEditorInfo(SceneNode, RI, Data);
+    if (Texture)
+        RenderSpriteActor(this, SceneNode, RI);
 }

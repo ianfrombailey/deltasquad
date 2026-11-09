@@ -256,6 +256,44 @@ FLOAT FAbstractSource::GetFadeMultiplier(FLOAT DeltaTime)
 
 // ---------------------------------------------------------------------------------------------- subsystem
 
+UAudioSubsystem::FAudioStats::FAudioStats()
+    : Audio(TEXT("Audio"), &FStatRecord::Main())
+    , PlaySound(TEXT("PlaySound"), &Audio)
+    , Occlusion(TEXT("Occlusion"), &Audio)
+    , Update(TEXT("Update"), &Audio)
+    , Streaming(TEXT("Streaming"), &Audio)
+    , Regular(TEXT("Regular"), &Audio)
+    , StoppedSounds(TEXT("StoppedSounds"), &Audio)
+{
+}
+
+UAudioSubsystem::UAudioSubsystem()
+{
+    PawnEnvironment = nullptr;
+    Environment = nullptr;
+    PreAmbientSourceId = 0;
+    NextRandomOneShotTime = 0.f;
+    AmbientActors = TArray<AActor*>();
+
+    // the config values arrive before the constructor runs
+    VoiceVolume = Clamp(VoiceVolume, 0.f, 1.f);
+    MusicVolume = Clamp(MusicVolume, 0.f, 1.f);
+    SoundVolume = Clamp(SoundVolume, 0.f, 1.f);
+    for (INT i = 0; i < 3; i++)
+        DuckLevels[i] = Clamp(DuckLevels[i], 0.01f, 1.f);
+    DuckAttackTime = Clamp(DuckAttackTime, 0.f, 1.f);
+    DuckReleaseTime = Clamp(DuckReleaseTime, 0.f, 1.f);
+
+    bDucking = 0;
+    for (INT i = 0; i < 3; i++)
+        Ducks[i].Current = Ducks[i].Start = Ducks[i].Target = 1.f;
+    DuckDirection = 0.f;
+    DuckTimeLeft = 0.f;
+    NumDuckingVoicesPlaying = 0;
+    bVoiceCuesDisabledManually = 0;
+    bVoiceCuesDisabled = 0;
+}
+
 FAbstractSource* UAudioSubsystem::GetNewQueuedSource()
 {
     FAbstractSource* Source = new FAbstractSource(this);
@@ -318,7 +356,7 @@ void FAbstractSource::UpdateRadii(FLOAT DeltaTime)
         FPointRegion Region = Level->Model->PointRegion(Viewport->Actor->Level, Location);
         FLOAT Multiplier = Level->CalculateRadiusMultiplier(Region.ZoneNumber, Audio->GetListener(ViewportIndex)->Region.ZoneNumber);
         Radius = Multiplier * NewRadius;
-        Audio->NumOccludedSounds++;
+        Audio->Stats.Occlusion.Count++;
         NewRadius = Multiplier * NewRadius * 0.35f;
     }
     else
@@ -395,7 +433,7 @@ UBOOL FAbstractSource::UpdateBase(FLOAT DeltaTime)
     if (!SlotFlags || IsPaused())
         return 1;
     if (!(Flags & 4))
-        Audio->NumActiveSounds++;
+        Audio->Stats.Regular.Count++;
     if (!(Flags & 0x100))
     {
         if (Actor)
@@ -2202,4 +2240,14 @@ void UAudioSubsystem::Render(INT Unused)
             Canvas->WrappedPrintf(Canvas->TinyFont, 0, TEXT("%s : %f"), Source->Sound->GetName(), static_cast<DOUBLE>(Source->VolumeMultiplier));
         }
     }
+}
+
+USound::USound()
+{
+    Looping = 0;
+    Streaming = 0;
+    Handle = 0;
+    Parent = nullptr;
+    Duration = -1.f;
+    Likelihood = 1.f;
 }

@@ -1,3 +1,5 @@
+    // 0x0019bcc6, slot 0x90
+    void Illuminate(AActor* Owner, UBOOL bChangedOnly) override;
     UPolys*                      Polys;
     TTransArray<FBspNode>        Nodes;
     TTransArray<FVert>           Verts;

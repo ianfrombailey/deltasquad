@@ -1,3 +1,11 @@
+    // 0x00109289, slot 0xc0
+    void PreNetReceive() override;
+    // 0x00110153, slot 0xc4
+    void PostNetReceive() override;
+    // 0x000a6057
+    void Destroy() override;
+    // 0x00127955
+    void CheckForErrors() override;
     // 0x001293dc. spawns the level's default physics volume the first time.
     APhysicsVolume* GetDefaultPhysicsVolume();
     // 0x000a69a5. CT's name. whether the client has more than one viewport.

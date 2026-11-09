@@ -12,11 +12,11 @@
     TArray<_WORD>        UnknownA4;
     TArray<FMeshWedge>   Wedges;
     TArray<FMeshMaterial> MeshMaterials;
-    INT                  UnknownBC;
-    INT                  UnknownC0;
+    FLOAT                UnknownBC;
+    FLOAT                UnknownC0;
     INT                  UnknownC4;
     INT                  UnknownC8;
-    INT                  UnknownCC;
+    FLOAT                UnknownCC;
     INT                  UnknownD0;
     FLOAT                  UnknownD4;
     FLOAT                  UnknownD8;

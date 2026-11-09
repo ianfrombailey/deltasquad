@@ -36,8 +36,15 @@
     DOUBLE SourceUpdateTime;                        // 0x148
     DOUBLE AmbientTime;                             // 0x150
     DOUBLE PlayTime;                                // 0x158
-    INT NumOccludedSounds;                          // 0x1b4
-    INT NumActiveSounds;                            // 0x22c
+    struct FAudioStats
+    {
+        FStatRecord Audio, PlaySound, Occlusion, Update, Streaming, Regular, StoppedSounds;
+        // 0x00070bae
+        FAudioStats();
+    } Stats;                                        // 0x160
+
+    // 0x00075833
+    UAudioSubsystem();
 
     // ducking voices playing
     // 0x0046194c

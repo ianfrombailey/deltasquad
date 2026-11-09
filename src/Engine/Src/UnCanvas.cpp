@@ -1451,3 +1451,52 @@ UBOOL AHUD::DrawLevelAction(UCanvas* C)
     C->WrappedPrintf(C->Font, 1, *BigMessage);
     return 1;
 }
+
+void UCanvas::execDrawScreenActor(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(AActor, Actor);
+    P_GET_FLOAT_OPTX(DisplayFOV, Viewport->Actor->FovAngle);
+    P_GET_UBOOL_OPTX(Wireframe, 0);
+    P_GET_UBOOL_OPTX(ClearZ, 0);
+    P_FINISH;
+    DrawScreenActor(Actor, Wireframe, ClearZ, DisplayFOV);
+}
+
+void UCanvas::execSetScreenLight(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_INT(Index);
+    P_GET_STRUCT(FVector, Position);
+    P_GET_STRUCT(FColor, Color);
+    P_GET_FLOAT_OPTX(Radius, 0.f);
+    P_FINISH;
+    SetScreenLight(Index, Position, Color, Radius);
+}
+
+void AHUD::Destroy()
+{
+    if (Movie && Movie->FMovie)
+    {
+        delete Movie->FMovie;
+        Movie->FMovie = nullptr;
+    }
+    if (TextureMovie && TextureMovie->Movie && TextureMovie->Movie->FMovie)
+    {
+        delete TextureMovie->Movie->FMovie;
+        TextureMovie->Movie->FMovie = nullptr;
+    }
+    UObject::Destroy();
+}
+
+AHUD::AHUD()
+{
+    Movie = static_cast<UMovie*>(UObject::StaticConstructObject(UMovie::StaticClass()));
+    if (Movie)
+        Movie->FMovie = nullptr;
+    TextureMovie = static_cast<UMovieTexture*>(UObject::StaticConstructObject(UMovieTexture::StaticClass()));
+    if (TextureMovie)
+    {
+        TextureMovie->Movie = static_cast<UMovie*>(UObject::StaticConstructObject(UMovie::StaticClass()));
+        if (TextureMovie->Movie)
+            TextureMovie->Movie->FMovie = nullptr;
+    }
+}

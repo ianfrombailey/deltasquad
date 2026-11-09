@@ -5,6 +5,7 @@
 #include "UnEngineGlobals.h"
 #include "UnRenderUtil.h"
 #include "UnAudio.h"
+#include "UnKarma.h"
 
 FSceneNode::FSceneNode(FSceneNode* InParent)
     : Viewport(InParent->Viewport)
@@ -903,7 +904,8 @@ void FLevelSceneNode::Render(FRenderInterface* RI)
     }
 
     RenderLevel(this, RI);
-    // the xbox draws the karma debug lines here when the level has a karma world (0x0008af8a)
+    if (!Parent && Level->KarmaWorld)
+        KDrawLevelConstraints(Level);
 
     if (bStencilChild)
     {
@@ -1099,7 +1101,7 @@ void FCameraSceneNode::Render(FRenderInterface* RI)
             DrawBar(i, C, C);
         }
     }
-    // the xbox frees aged out auxiliary render targets here (0x001605f9); nothing adds to that list yet
+    ReleaseAgedDynamicVertexBuffers(Viewport);
     Viewport->Canvas->Flush();
     RI->PopState(0);
 }
@@ -6003,6 +6005,7 @@ void FPlayerSceneNode::Render(FRenderInterface* RI)
         GCubemapManager->Unknown28 &= ~1u;
     }
     Viewport->EndRenderEvent();
+    ReleaseAgedDynamicVertexBuffers(Viewport);
     RI->PopState(0);
     Viewport->EndRenderEvent();
 }

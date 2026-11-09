@@ -1,3 +1,9 @@
+    // 0x000f431d, slot 0x1a4
+    void ClearPathReferences() override;
+    // 0x000f42f4, slot 0x1a0. an auto door also drops its marker.
+    void ClearMarker() override;
+    // 0x0011ae89, slot 0xbc
+    void Spawned() override;
     // 0x00032743
     UBOOL IsAMover() override { return 1; }
     void PreNetReceive() override;

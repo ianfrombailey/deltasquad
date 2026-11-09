@@ -1,3 +1,5 @@
+    // 0x000c846c
+    UMovieTexture();
     // 0x000c8161
     void Destroy() override;
     // 0x000c8183

@@ -29,8 +29,12 @@
     UTexture* Get(DOUBLE Time, UViewport* Viewport) override;
     // 0x0005cad3
     virtual void Clear(DWORD Color);
+    // slot 0xb8
+    virtual void ClearMips(DWORD Flags);
     // 0x0005fa2e. makes one blank mip.
     BYTE ConvertDXT(INT MipIndex, UBOOL bNoReduce, UBOOL bKeepCompressed, DWORD** Out);
     virtual void Init(INT InUSize, INT InVSize);
     // 0x0005cb07. combines Source into this rgba texture by Op.
     virtual void ArithOp(UTexture* Source, INT Op);
+    // 0x0005ec4f
+    void PostLoad() override;

@@ -927,6 +927,7 @@ void UStaticMesh::PostLoad()
                 MaterialIndex = Materials.Add();
                 Materials[MaterialIndex].Material = static_cast<UMaterial*>(Triangle.LegacyMaterial);
                 Materials[MaterialIndex].EnableCollision = 0;
+                Materials[MaterialIndex].Unknown8 = 0;
             }
             Triangle.MaterialIndex = MaterialIndex;
             Triangle.LegacyMaterial = nullptr;
@@ -1104,6 +1105,29 @@ void UStaticMesh::StaticConstructor()
 }
 
 void KTermStaticMeshKarma(UStaticMesh* StaticMesh);
+
+// 0x0009546f. the xbox calls the empty 0x00052bf0 when something changed; the pc would rebuild the mesh here.
+void UStaticMesh::PostEditChange()
+{
+    UObject::PostEditChange();
+    for (INT i = 0; i < Materials.Num(); i++)
+    {
+        FStaticMeshMaterial& Entry = Materials[i];
+        if (Entry.EnableCollision != Entry.Unknown8)
+        {
+            Entry.Unknown8 = Entry.EnableCollision;
+            break;
+        }
+    }
+}
+
+// 0x00097474
+void UStaticMesh::Rename(const TCHAR* NewName, UObject* NewOuter)
+{
+    if (NewOuter && CollisionModel && CollisionModel->GetOuter() == GetOuter())
+        CollisionModel->Rename(CollisionModel->GetName(), NewOuter);
+    UObject::Rename(NewName, NewOuter);
+}
 
 // 0x000954f8. the karma shapes are only freed outside the exit purge.
 void UStaticMesh::Destroy()

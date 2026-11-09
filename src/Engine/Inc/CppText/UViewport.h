@@ -70,6 +70,8 @@
     virtual bool CheckPad() = 0;
     // slot 0x90
     virtual UBOOL IsFullscreen() = 0;
+    // slot 0x94. pc name.
+    virtual void ResizeViewport(DWORD BlitFlags, INT NewX, INT NewY, INT NewFullscreen) {}
     // slot 0xa0, pure on the base viewport
     virtual void OpenWindow(DWORD ParentWindow, UBOOL Temporary, INT NewX, INT NewY, INT OpenX, INT OpenY) = 0;
     // slot 0xa8, pure on the base viewport

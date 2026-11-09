@@ -554,3 +554,29 @@ void FStatGraph::Render(UViewport* Viewport, FRenderInterface* RI)
         Canvas->WrappedPrintf(Canvas->SmallFont, 0, *FString::Printf(TEXT("Stat Bar Graphs")));
     }
 }
+
+void UEngine::Serialize(FArchive& Ar)
+{
+    UObject::Serialize(Ar);
+    Ar << Cylinder << Client << Audio << GRenDev;
+}
+
+void UGlobalTempObjects::Serialize(FArchive& Ar)
+{
+    UObject::Serialize(Ar);
+    if (Ar.IsTrans())
+        ClearGlobalObjects();
+}
+
+void UGlobalTempObjects::ClearGlobalObjects()
+{
+    for (INT i = 0; i < GlobalObjects.Num(); i++)
+        *GlobalObjects[i] = nullptr;
+    GlobalObjects.Empty();
+}
+
+void UGlobalTempObjects::Destroy()
+{
+    UObject::Destroy();
+    ClearGlobalObjects();
+}

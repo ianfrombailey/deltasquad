@@ -1,3 +1,5 @@
+    // 0x0010cc88
+    void PostEditChange() override;
     // 0x000300af
     FCoords ToLocal() const override;
     // 0x0003099f

@@ -1537,3 +1537,43 @@ void URibbonEmitter::Initialize(INT InMaxParticles)
     SampleTimer = SampleRate;
     SheetsUsed = NumSheets < 1 ? 1 : NumSheets;
 }
+
+void UTrailEmitter::PostEditChange()
+{
+    UParticleEmitter::PostEditChange();
+    if (MaxPointsPerTrail < 4)
+        MaxPointsPerTrail = 3;
+    CleanUp();
+    Initialize(MaxParticles);
+}
+
+// the xbox does not check Owner
+FString UParticleEmitter::GetDescription() const
+{
+    return FString(GetClass()->GetName()) + TEXT(" ( ") + Owner->GetFullName() + TEXT(")");
+}
+
+void UParticleEmitter::PostLoad()
+{
+    UObject::PostLoad();
+    Initialize(MaxParticles);
+}
+
+void UParticleEmitter::Destroy()
+{
+    CleanUp();
+    UObject::Destroy();
+}
+
+void URibbonEmitter::PostEditChange()
+{
+    MaxParticles = 1;
+    UParticleEmitter::PostEditChange();
+}
+
+void URibbonEmitter::CleanUp()
+{
+    UParticleEmitter::CleanUp();
+    if (bSamplePoints)
+        RibbonPoints.Empty();
+}

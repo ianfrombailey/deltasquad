@@ -1,3 +1,9 @@
+    // 0x000c51cf
+    void Destroy() override;
+    // 0x000c51b8
+    void PostLoad() override;
+    // 0x000c7c6a
+    FString GetDescription() const override;
     // 0x000c5415, slot 0x9c. draws the particles and returns how many; each emitter type draws its own.
     virtual INT RenderParticles(struct FActorRenderData* Data, class FLevelSceneNode* SceneNode, TMemLink<class FDynamicLight*>* Lights, class FRenderInterface* RI);
     // 0x000c51df. CT's name. starts the emitter over with no particles and a new initial delay and reset time.

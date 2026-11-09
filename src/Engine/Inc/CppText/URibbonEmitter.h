@@ -1,3 +1,7 @@
+    // 0x0014eb00, slot 0x7c
+    void CleanUp() override;
+    // 0x0014d409
+    void PostEditChange() override;
     void SpawnParticle(INT Index, FLOAT SpawnTime, INT Flags, INT SpawnFlags, const FVector& LocalLocationOffset, const FMatrix& Rotation) override;
     INT UpdateParticles(FLOAT DeltaTime) override;
     void PostLoad() override;

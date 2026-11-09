@@ -1156,6 +1156,23 @@ USkeletalMeshInstance::USkeletalMeshInstance()
 {
 }
 
+// 0x00160478, in UnRenderLevel.cpp
+extern void SerializeDynamicVertexBuffers(FArchive& Ar);
+
+// 0x00047ede
+void USkeletalMeshInstance::Serialize(FArchive& Ar)
+{
+    UPrimitive::Serialize(Ar);
+    if (!Ar.IsPersistent())
+    {
+        Ar.Serialize(&UnknownE8, 4);
+        Ar.Serialize(&UnknownEC, 4);
+        Ar << CachedQuats << CachedPositions << Unknown108 << SpaceBases;
+    }
+    if (Ar.GetResourceObject())
+        SerializeDynamicVertexBuffers(Ar);
+}
+
 // 0x0004aa9c
 void USkeletalMeshInstance::SetMesh(UMesh* InMesh)
 {
@@ -1163,7 +1180,8 @@ void USkeletalMeshInstance::SetMesh(UMesh* InMesh)
     if (Mesh == NewMesh)
         return;
     Mesh = NewMesh;
-    // the arrays at +0xf8 and +0x100 are emptied here too, once they are in the port
+    CachedQuats.Empty();
+    CachedPositions.Empty();
     SpaceBases.Empty();
     Directors.Empty();
     NewMesh->ActualizeAnimLinkups();
@@ -3036,7 +3054,7 @@ FLOAT USkeletalMesh::GetAnimRotationSpeed(FName Name)
     return Seq ? RotationSpeed(*static_cast<const FSkelAnimSeq*>(Seq)) : 0.f;
 }
 
-// 0x0004306c. the radius is a float kept in the INT field UnknownBC, as on the xbox.
+// 0x0004306c
 void USkeletalMeshInstance::SetScale(const FVector& NewScale)
 {
     if (!Mesh)
@@ -3044,7 +3062,7 @@ void USkeletalMeshInstance::SetScale(const FVector& NewScale)
     ULodMesh* LodMesh = static_cast<ULodMesh*>(Mesh);
     LodMesh->Scale = NewScale;
     const FLOAT Largest = Max(Abs(LodMesh->Scale.X), Max(Abs(LodMesh->Scale.Y), Abs(LodMesh->Scale.Z)));
-    *reinterpret_cast<FLOAT*>(&LodMesh->UnknownBC) = LodMesh->BoundingSphere.W * Largest * 0.0390625f;
+    LodMesh->UnknownBC = LodMesh->BoundingSphere.W * Largest * 0.0390625f;
     Unknown61 = 0;
 }
 

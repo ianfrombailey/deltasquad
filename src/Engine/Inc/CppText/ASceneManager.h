@@ -1,3 +1,5 @@
+    // 0x000318a9
+    ASceneManager();
     // 0x000fb178. CT's name. the sum of the actions' durations.
     FLOAT GetTotalSceneTime();
     // 0x000fb0bf. CT's name unknown; the action playing at this point of the scene.

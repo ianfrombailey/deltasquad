@@ -122,8 +122,12 @@ void ULevel::Destroy()
         delete Hash;
         Hash = nullptr;
     }
-    if (Unknown1108.Num())
-        NOT_DECOMPILED(0x000a6475);
+    for (INT i = 0; i < Unknown1108.Num(); i++)
+    {
+        FProjectorRenderInfo* Info = static_cast<FProjectorRenderInfo*>(Unknown1108[i]);
+        if (--Info->ReferenceCount == 0)
+            delete Info;
+    }
     if (KarmaWorld && KarmaBridge)
         KTermLevelKarma(this);
     GCoronas.Reset();
@@ -913,15 +917,12 @@ void ULevel::CompactActors()
             GLog->Logf(TEXT("Undeleted %s"), Actor->GetFullName());
             continue;
         }
-        // the undo hooks of TTransArray::ModifyItem and Remove
-        if (c != i && GUndo)
-            NOT_DECOMPILED(0x00129602);
+        if (c != i)
+            Actors.ModifyItem(c);
         Actors[c++] = Actors[i];
     }
     if (c != Actors.Num())
     {
-        if (GUndo)
-            NOT_DECOMPILED(0x0012caae);
         Actors.Remove(c, Actors.Num() - c);
     }
 }
@@ -1397,9 +1398,7 @@ UBOOL ULevel::DestroyActor(AActor* Actor, UBOOL bNetForce)
 
     // the xbox also tells an object at 0x00459600; nothing ever sets it
     const INT ActorIndex = GetActorIndex(Actor);
-    // the undo hook of TTransArray::ModifyItem
-    if (GUndo)
-        NOT_DECOMPILED(0x00129602);
+    Actors.ModifyItem(ActorIndex);
     Actor->Modify();
 
     // the script events may destroy it again; the inner call finishes the job
@@ -1547,8 +1546,6 @@ AActor* ULevel::SpawnActor(UClass* Class, FName InName, const FVector& Location,
 
     // the new slot is recorded for undo
     const INT iActor = Actors.AddZeroed();
-    if (GUndo)
-        NOT_DECOMPILED(0x0011f441);
     AActor* Actor = static_cast<AActor*>(StaticConstructObject(Class, GetOuter(), InName, 0, Template, GError));
     Actors[iActor] = Actor;
     Actor->SetFlags(RF_Transactional);
@@ -2242,8 +2239,20 @@ FCheckResult* ULevel::MultiLineCheck(FMemStack& Mem, const FVector& End, const F
         }
     }
     // debug lines
-    if ((Unknown111C && Size.IsZero() && GTempLineBatcher) || (Unknown1120 && !Size.IsZero() && GTempLineBatcher))
-        NOT_DECOMPILED(0x0012d5f9);
+    if (Unknown111C && Size.IsZero() && GTempLineBatcher)
+    {
+        GTempLineBatcher->AddLine(Start, TraceEnd, Result ? FColor(0x80, 0xff, 0x00, 0xff) : FColor(0x40, 0x40, 0xff, 0xff));
+    }
+    else if (Unknown1120 && !Size.IsZero() && GTempLineBatcher)
+    {
+        const FColor Color = Result ? FColor(0xff, 0xff, 0x00, 0xff) : FColor(0x40, 0x40, 0xff, 0xff);
+        GTempLineBatcher->AddLine(Start, TraceEnd, Color);
+        FBox Box;
+        Box.Min = TraceEnd - Size;
+        Box.Max = TraceEnd + Size;
+        Box.IsValid = 1;
+        GTempLineBatcher->AddBox(Box, Color);
+    }
     return Result;
 }
 
@@ -2778,4 +2787,23 @@ UBOOL ULevel::NotifySendingFile(UNetConnection* Connection, FGuid GUID)
 void ULevel::NotifyReceivedFile(UNetConnection* Connection, INT PackageIndex, const TCHAR* Error, UBOOL Skipped)
 {
     GError->Logf(TEXT("Level received unexpected file"));
+}
+
+void ULevelSummary::PostLoad()
+{
+    UObject::PostLoad();
+    const TCHAR* Localized = Localize(TEXT("LevelInfo0"), TEXT("Title"), GetOuter()->GetName(), nullptr, 1);
+    if (*Localized)
+        Title = Localized;
+}
+
+void UTerrainPrimitive::Serialize(FArchive& Ar)
+{
+    UPrimitive::Serialize(Ar);
+    Ar << Info;
+}
+
+void UModel::Illuminate(AActor* Owner, UBOOL bChangedOnly)
+{
+    GError->Logf(TEXT("Console called UModel::Illuminate!"));
 }
