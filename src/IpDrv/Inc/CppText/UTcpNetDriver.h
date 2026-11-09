@@ -5,10 +5,18 @@
     sockaddr_in LocalAddr;
     SOCKET      Socket;
     // cleared by InitBase; the system link code uses it
-    INT         UnknownB8;
+    FSessionKey* RemoteKey;
     UBOOL       StoredHostInfo;
     FString     StoredHostSessionID;
     FString     StoredHostExchangeKey;
+
+    // 0x0022bb8a
+    void ClearStoredHostInfo();
+    // 0x0022bbda
+    UBOOL LoadStoredHostInfo();
+    // 0x0022ba72
+    void RegisterRemoteKey(const FString& InSessionID, const FString& InExchangeKey, const FString& InHostAddr);
+    void DecodeSessionKey(FURL& URL, UBOOL bFlagFailure);
 
     // 0x0022bc96
     UTcpNetDriver() = default;

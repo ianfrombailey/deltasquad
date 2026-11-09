@@ -1,4 +1,5 @@
 #include "EngineClasses.h"
+#include "UnRender.h"
 #include "UnEngineGlobals.h"
 #include "Karma.h"
 
@@ -7544,4 +7545,115 @@ void APawn::UpdateAnimation(FLOAT DeltaSeconds)
         struct { FLOAT DeltaTime; } Parms{DeltaSeconds};
         ProcessEvent(FindFunctionChecked(FName(NAME_UpdateEyeHeight)), &Parms);
     }
+}
+
+// 0x000f3015
+void APawn::DrawTeamBeacon(FSceneNode* Node)
+{
+    if (!Node || !Node->Viewport)
+        return;
+    APlayerController* PC = Node->Viewport->Actor;
+    if (!PC)
+        return;
+
+    UBOOL bTargeted = 0;
+    UBOOL bTactical = 0;
+    INT LocalTeam = -1;
+    if (PC->Pawn && PC->Pawn->Squad && PC->Pawn->Squad->GetMemberIndex(this) >= 0)
+    {
+        struct { UBOOL ReturnValue; } TacticalParms = { 0 };
+        PC->ProcessEvent(PC->FindFunctionChecked(FName(TEXT("InTacticalVisionMode"), FNAME_Add)), &TacticalParms);
+        if (TacticalParms.ReturnValue)
+            bTactical = 1;
+        else if (PC->Target == this)
+            bTargeted = 1;
+    }
+    if (PC->PlayerReplicationInfo && PC->PlayerReplicationInfo->Team)
+        LocalTeam = PC->PlayerReplicationInfo->Team->TeamIndex;
+    if (!bTargeted && !bTactical && (LocalTeam < 0 || LocalTeam > 1))
+        return;
+
+    INT PawnTeam = -1;
+    if (PlayerReplicationInfo && PlayerReplicationInfo->Team)
+        PawnTeam = PlayerReplicationInfo->Team->TeamIndex;
+    else if (!bTargeted && !bTactical)
+        return;
+
+    UTexture* Beacon = PC->TeamBeaconTexture;
+    if (!bTargeted && !bTactical && !Beacon)
+        return;
+
+    const FMatrix& W2S = Node->WorldToScreen;
+    const FLOAT Depth = Location.Z * W2S.M[2][2] + Location.Y * W2S.M[1][2] + Location.X * W2S.M[0][2] + W2S.M[3][2];
+    if (Depth < 0.f || Depth > PC->TeamBeaconMaxDist)
+        return;
+    if (!bTargeted && !bTactical && PawnTeam != LocalTeam && Depth > PC->TeamBeaconPlayerInfoMaxDist)
+        return;
+    if (!PC->LineOfSightTo(this, 0))
+        return;
+
+    FPlane Color;
+    FLOAT Alpha;
+    if (bTargeted)
+    {
+        Color = FPlane(0.6431372761726379f, 0.7843137383460999f, 0.8156862854957581f, 0.8627451062202454f);
+        Alpha = 0.8627451062202454f;
+    }
+    else if (bTactical)
+    {
+        const FLOAT Scale = 0.003921568859368563f;
+        Color = FPlane(EnhancedVisionColor.R * Scale, EnhancedVisionColor.G * Scale, EnhancedVisionColor.B * Scale, EnhancedVisionColor.A * Scale);
+        // faithful: 220, not 220 / 255
+        Alpha = 220.f;
+    }
+    else
+    {
+        const FLOAT Scale = 0.003921568859368563f;
+        const FColor& Team = PC->TeamBeaconTeamColors[PawnTeam];
+        Color = FPlane(Team.R * Scale, Team.G * Scale, Team.B * Scale, Team.A * Scale);
+        Alpha = Team.A * Scale;
+    }
+
+    const FLOAT InfoDist = PC->TeamBeaconPlayerInfoMaxDist;
+    const FLOAT HeightScale = Clamp(1.f / InfoDist * 0.8500000238418579f * Depth + 0.8500000238418579f, 0.8500000238418579f, 1.850000023841858f);
+    const FLOAT SideScale = Clamp(1.f - 1.f / InfoDist * Depth, 0.f, 1.f);
+    const FVector Top(Location.X, Location.Y, Location.Z + CollisionHeight * HeightScale);
+    FVector Camera = Node->WorldToCamera.TransformFVector(Top);
+    Camera.X += CollisionRadius * SideScale;
+    const FPlane Screen = Node->Project(Node->CameraToWorld.TransformFVector(Camera));
+
+    UCanvas* Canvas = Node->Viewport->Canvas;
+    FLOAT X = (Screen.X + 1.f) * Canvas->ClipX * 0.5f;
+    FLOAT Y = (1.f - Screen.Y) * Canvas->ClipY * 0.5f;
+    if (Beacon)
+    {
+        const FLOAT USize = static_cast<FLOAT>(Beacon->USize);
+        const FLOAT VSize = static_cast<FLOAT>(Beacon->VSize);
+        X -= USize * 0.125f;
+        Y -= VSize * 0.125f;
+        Canvas->Style = 9;
+        Canvas->DrawTile(Beacon, X, Y, USize * 0.25f, VSize * 0.25f, 0.f, 0.f, USize, VSize, 0.f, FPlane(Color.X, Color.Y, Color.Z, Alpha), FPlane(0.f, 0.f, 0.f, 0.f));
+    }
+    if (!bTargeted && !bTactical && InfoDist <= Depth)
+        return;
+
+    struct { FString ReturnValue; } TextParms;
+    if (bTargeted)
+        ProcessEvent(FindFunctionChecked(FName(TEXT("GetHudDescription"), FNAME_Add)), &TextParms);
+    else if (bTactical)
+        ProcessEvent(FindFunctionChecked(FName(TEXT("GetHudNickname"), FNAME_Add)), &TextParms);
+    else if (PlayerReplicationInfo)
+        PlayerReplicationInfo->ProcessEvent(PlayerReplicationInfo->FindFunctionChecked(FName(TEXT("GetPlayerName"), FNAME_Add)), &TextParms);
+    FString Text = TextParms.ReturnValue;
+    if (!bTargeted && !bTactical && PawnTeam == LocalTeam)
+        Text += FString::Printf(TEXT(" (%d)"), static_cast<INT>(Health));
+
+    INT XL = 0, YL = 0;
+    Canvas->ClippedStrLen(Canvas->TinyFont, 1.f, 1.f, XL, YL, *Text);
+    FPlayerNameInfo Info;
+    Info.mInfo = Text;
+    Info.mColor = FColor(FPlane(Color.X, Color.Y, Color.Z, Alpha));
+    Info.mXPos = Beacon ? static_cast<FLOAT>(Beacon->USize) * 0.2750000059604645f + X : X;
+    Info.mYPos = static_cast<FLOAT>(YL) * 0.25f + Y;
+    PC->PlayerNameArray.AddItem(Info);
 }

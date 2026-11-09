@@ -5479,3 +5479,10 @@ void UKMeshProps::DrawDebug(FRenderInterface* RI, DWORD ShowFlags)
         DrawTable(GKWireBox, 12, FMatrix::Identity, Size, Center, MassColor);
     }
 }
+
+// the two memory stat sizes FEngineMemStats::Update reads from the karma globals
+void KGetMemStatSizes(INT& Size, INT& Size2)
+{
+    Size = KGData ? KGData->MemStat.Size : 0;
+    Size2 = KGData ? KGData->MemStat2.Size : 0;
+}

@@ -42,6 +42,268 @@ void FEngineMemStats::UpdateMemTotals()
     Unknown1B0 = Unknown198 - Unknown1AC - Unknown19C.Budget;
 }
 
+namespace
+{
+    // 0x00023b56. the xbox asks its allocator for each block's real size; here the requested size is all there is.
+    class FArchiveCountMem : public FArchive
+    {
+    public:
+        explicit FArchiveCountMem(UObject* Object = nullptr)
+        {
+            if (Object)
+                Object->Serialize(*this);
+        }
+
+        // 0x00023bb2
+        void CountBytes(void* Data, DWORD Max) override
+        {
+            if (Data)
+                Add(Total, FMemCount{ Max, Max, Max });
+        }
+
+        // 0x00023bdd
+        void CountBytes(char Category, const FMemCount& Count) override
+        {
+            Add(Category ? Find(Category) : Total, Count);
+        }
+
+        // 0x000235fb. overflow goes to a shared slot, as on the xbox.
+        FMemCount& Find(char Category)
+        {
+            for (INT i = 0; i < NumCategories; i++)
+                if (Categories[i] == Category)
+                    return Counts[i];
+            if (NumCategories < 6)
+            {
+                Categories[NumCategories] = Category;
+                return Counts[NumCategories++];
+            }
+            static FMemCount Overflow{};
+            return Overflow;
+        }
+
+        // 0x00169f20
+        void Merge(FArchiveCountMem& Other)
+        {
+            Add(Total, Other.Total);
+            for (INT i = 0; i < Other.NumCategories; i++)
+                Add(Find(Other.Categories[i]), Other.Counts[i]);
+        }
+
+        static void Add(FMemCount& To, const FMemCount& Count)
+        {
+            To.Num += Count.Num;
+            To.Max += Count.Max;
+            To.Slack += Count.Slack;
+        }
+
+        FMemCount Total{};
+        INT       NumCategories = 0;
+        char      Categories[6]{};
+        FMemCount Counts[6]{};
+    };
+
+    // 0x00169fa1
+    FMemBudget ObjectMem(FArchiveCountMem& Ar)
+    {
+        FMemBudget Mem = { static_cast<INT>(Ar.Total.Max), 0, static_cast<INT>(Ar.Total.Slack - Ar.Total.Max), 0 };
+        const FMemCount& R = Ar.Find('R');
+        Mem.Budget += R.Max;
+        Mem.Unknown8 += R.Slack - R.Max;
+        const FMemCount& M = Ar.Find('M');
+        Mem.Budget += M.Max;
+        Mem.Unknown8 += M.Slack - M.Max;
+        if (Ar.Find('U').Num != 0 && Ar.Find('R').Num == 0)
+            Mem.Unknown4 += Ar.Total.Max;
+        return Mem;
+    }
+
+    void AddMem(FMemBudget& To, const FMemBudget& Mem)
+    {
+        To.Budget += Mem.Budget;
+        To.Unknown4 += Mem.Unknown4;
+        To.Unknown8 += Mem.Unknown8;
+        To.UnknownC += Mem.UnknownC;
+    }
+}
+
+void KGetMemStatSizes(INT& Size, INT& Size2);
+
+// 0x0016a243. the free memory call (0x004595f8 slot 0x84), GMalloc's statistics (slot 0x48), the file
+// cache size and the counts of GEngineMem, GCache and 0x004595e8 have no counterpart here and read as 0.
+UBOOL FEngineMemStats::Update(UBOOL bForce)
+{
+    const DWORD Used = 0;
+    if (Used < static_cast<DWORD>(TotalMemory) + 0x40000)
+    {
+        const INT Old = Unknown1B4++;
+        INT Moved = static_cast<INT>(Used) - TotalMemory;
+        if (Moved < 0)
+            Moved = -Moved;
+        if ((Old < 0x20 || Moved < 0x80000) && !bForce)
+            return 0;
+    }
+
+    *this = FEngineMemStats{};
+    TotalMemory = Used;
+    FMemCount RenderMem = GEngine->GRenDev->ResourceMemTotal();
+    const INT RenderSlack = RenderMem.Slack - RenderMem.Max;
+    Unknown19C.UnknownC = RenderSlack;
+    Unknown19C.Unknown8 = Unknown4[2] - Unknown4[1];
+    Unknown19C.Budget = RenderSlack + Unknown19C.Unknown8;
+    Unknown1AC = Unknown4[5];
+    const INT MemStackMem = 0;
+
+    INT KarmaSize, KarmaSize2;
+    KGetMemStatSizes(KarmaSize, KarmaSize2);
+    Unknown118[EM_Karma] = { KarmaSize, 0, 0, 0 };
+    Unknown38[CM_StaticMeshKarma] = { KarmaSize2, 0, 0, 0 };
+    Unknown118[EM_File] = { 0, 0, 0, 0 };
+
+    FArchiveCountMem Objects;
+    FMemCount Linkers{};
+    FMemCount ResourceMem = GEngine->GRenDev->ResourceMem(nullptr, nullptr);
+
+    for (INT i = 0; i < GObjObjects.Num(); i++)
+        if (GObjObjects[i])
+            GObjObjects[i]->ClearFlags(RF_ErrorShutdown);
+
+    UClass* WindowBase = static_cast<UClass*>(UObject::StaticFindObject(UClass::StaticClass(), ANY_PACKAGE, TEXT("UWindowBase"), 0));
+    for (INT ObjectIndex = 0; ObjectIndex < GObjObjects.Num(); ObjectIndex++)
+    {
+        UObject* Object = GObjObjects[ObjectIndex];
+        if (!Object)
+            continue;
+        UClass* Class = Object->GetClass();
+        FArchiveCountMem Ar(Object);
+        Objects.Merge(Ar);
+        Unknown19C.Budget += Ar.Total.Slack - Ar.Total.Max;
+        if (Class->IsChildOf(UClass::StaticClass()))
+        {
+            Unknown118[EM_Script].Budget += Ar.Total.Max;
+            Unknown118[EM_Script].Unknown8 += Ar.Total.Slack - Ar.Total.Max;
+            Ar.Total.Max = 0;
+            Ar.Total.Slack = 0;
+        }
+        const auto Is = [&](UClass* Other) { return Other && Class->IsChildOf(Other); };
+        FMemBudget* Bucket;
+        if (Class->IsChildOf(UField::StaticClass()))
+            Bucket = &Unknown118[EM_Script];
+        else if (Class->IsChildOf(UParticleEmitter::StaticClass()) || Class->IsChildOf(AEmitter::StaticClass()) || Class->IsChildOf(UParticleMaterial::StaticClass()))
+            Bucket = &Unknown38[CM_Particle];
+        else if (Class->IsChildOf(UStaticMesh::StaticClass()))
+            Bucket = &Unknown38[CM_StaticMesh];
+        else if (Class->IsChildOf(UStaticMeshInstance::StaticClass()))
+            Bucket = &Unknown38[CM_StaticMeshInstance];
+        else if (Class->IsChildOf(ULodMesh::StaticClass()))
+            Bucket = &Unknown38[CM_SkeletalMesh];
+        else if (Class->IsChildOf(UMeshAnimation::StaticClass()))
+            Bucket = &Unknown38[CM_Animation];
+        else if (Class->IsChildOf(UModel::StaticClass()) || Class->IsChildOf(UPolys::StaticClass()))
+            Bucket = &Unknown38[CM_BSP];
+        else if (Class->IsChildOf(UTerrainSector::StaticClass()) || Class->IsChildOf(ATerrainInfo::StaticClass()))
+            Bucket = &Unknown38[CM_Terrain];
+        else if (Class->IsChildOf(ULinker::StaticClass()))
+        {
+            FArchiveCountMem::Add(Linkers, Ar.Total);
+            continue;
+        }
+        else if (Class->IsChildOf(URenderDevice::StaticClass()) || Class->IsChildOf(UProxyBitmapMaterial::StaticClass()) || Class->IsChildOf(UFrameFX::StaticClass()))
+            Bucket = &Unknown118[EM_Rendering];
+        else if (Class->IsChildOf(UAudioSubsystem::StaticClass()))
+            Bucket = &Unknown118[EM_Audio];
+        else if (Class->IsChildOf(UFont::StaticClass()) || Class->IsChildOf(UMovie::StaticClass()) || Class->IsChildOf(UMovieTexture::StaticClass()) || Class->IsChildOf(AMenu::StaticClass()) || Is(WindowBase))
+            Bucket = &Unknown38[CM_UI];
+        else if (Class->IsChildOf(UMaterial::StaticClass()) || Class->IsChildOf(UPalette::StaticClass()))
+            Bucket = &Unknown38[CM_Texture];
+        else if (Class->IsChildOf(USound::StaticClass()))
+        {
+            // the xbox tests UAudioSubsystem again here; it can never be true by now
+            AddMem(Unknown38[CM_Sound], ObjectMem(Ar));
+            const FMemCount& Audio = Ar.Find('A');
+            Unknown38[CM_Sound].Budget += Audio.Max;
+            Unknown38[CM_Sound].Unknown8 += Audio.Slack - Audio.Max;
+            continue;
+        }
+        else if (Class->IsChildOf(UPackageMap::StaticClass()) || Class->IsChildOf(UChannel::StaticClass()) || Class->IsChildOf(UNetConnection::StaticClass()) || Class->IsChildOf(UNetDriver::StaticClass()))
+            Bucket = &Unknown118[EM_Network];
+        else if (Class->IsChildOf(AActor::StaticClass()))
+            Bucket = static_cast<AActor*>(Object)->StaticMeshInstance ? &Unknown38[CM_StaticMeshInstance] : &Unknown38[CM_Actor];
+        else
+            Bucket = &Unknown38[CM_MiscObject];
+        AddMem(*Bucket, ObjectMem(Ar));
+    }
+
+    // 0x00092712 and 0x000253aa: the name table and the object arrays
+    FArchiveCountMem Tables;
+    GObjObjects.CountBytes(Tables);
+    GObjLoaded.CountBytes(Tables);
+    GObjLoaders.CountBytes(Tables);
+    GObjAvailable.CountBytes(Tables);
+    GObjRoot.CountBytes(Tables);
+    Unknown38[CM_MiscObject].Budget += Tables.Total.Max;
+    Unknown38[CM_MiscObject].Unknown8 += Tables.Total.Slack - Tables.Total.Max;
+    Unknown19C.Budget += Tables.Total.Slack - Tables.Total.Max;
+
+    const INT Rest = Unknown4[1] - static_cast<INT>(Objects.Find('R').Max) - Unknown118[EM_File].Budget - Unknown38[CM_StaticMeshKarma].Budget
+        - static_cast<INT>(Objects.Total.Slack) - Unknown118[EM_Karma].Budget - static_cast<INT>(Tables.Total.Slack) - MemStackMem + static_cast<INT>(RenderMem.Max);
+    Unknown118[EM_MiscEngine] = { Rest, 0, 0, 0 };
+    Unknown118[EM_Rendering].Budget += MemStackMem;
+    Unknown118[EM_File].Budget += ResourceMem.Max;
+    Unknown118[EM_File].Unknown8 += ResourceMem.Slack - ResourceMem.Max;
+    UpdateMemTotals();
+    return 1;
+}
+
+// 0x0016ae16
+void FEngineMemStats::SaveRow(FArchive& Ar) const
+{
+    const INT Values[] = {
+        TotalMemory, Unknown28.Budget,
+        Unknown38[CM_Texture].Budget, Unknown38[CM_StaticMesh].Budget, Unknown38[CM_StaticMeshInstance].Budget, Unknown38[CM_StaticMeshKarma].Budget,
+        Unknown38[CM_SkeletalMesh].Budget, Unknown38[CM_Animation].Budget, Unknown38[CM_BSP].Budget, Unknown38[CM_Terrain].Budget, Unknown38[CM_Particle].Budget,
+        Unknown38[CM_Sound].Budget, Unknown38[CM_Actor].Budget, Unknown38[CM_UI].Budget, Unknown38[CM_MiscObject].Budget,
+        Unknown108.Budget, Unknown118[EM_Executable].Budget, Unknown118[EM_Rendering].Budget, Unknown118[EM_Audio].Budget, Unknown118[EM_Script].Budget,
+        Unknown118[EM_Karma].Budget, Unknown118[EM_File].Budget, Unknown118[EM_Network].Budget, Unknown118[EM_MiscEngine].Budget,
+        Unknown198, Unknown1B0, Unknown19C.Budget, Unknown1AC,
+    };
+    FString Row;
+    for (INT Value : Values)
+        Row += FString::Printf(TEXT("%.3f,"), static_cast<DOUBLE>(static_cast<FLOAT>(Value) * 9.5367431640625e-07f));
+    Ar.SerializeText(Row);
+}
+
+// 0x0016bb81
+static void SaveMemReport(FEngineMemStats& Current, const FString& MapName, const FString& Label, const FEngineMemStats& Budget)
+{
+    const FString Filename = (GReplayDir * *MapName) + TEXT("_mem_") + FString::Printf(TEXT("%d"), ENGINE_BUILD) + TEXT(".csv");
+    const INT Size = GFileManager->FileSize(*Filename);
+    // 0x10 appends
+    FArchive* Ar = GFileManager->CreateFileWriter(*Filename, 0x10, GLogDetail);
+    if (!Ar)
+        return;
+    if (Size < 1)
+    {
+        GStats.SaveContextHeader(*Ar);
+        Ar->SerializeText(TEXT("TOTAL,CONTENT,Texture,StaticMesh,StaticMeshInst,StaticMeshKarma,SkeletalMesh,Animation,BSP,Terrain,Particle,Sound,Actor,UI,Misc Object,ENGINE,Executable,Rendering,Audio,Script,Karma,File,Net,Misc Engine,SYSTEM,Misc OS,Mem Overhead,Mem Freed"));
+        Ar->SerializeText(TEXT("\r\n"));
+        GStats.SaveContextData(*Ar, FString(TEXT("BUDGET")));
+        Budget.SaveRow(*Ar);
+        Ar->SerializeText(TEXT("\r\n"));
+    }
+    GStats.SaveContextData(*Ar, Label);
+    Current.SaveRow(*Ar);
+    Ar->SerializeText(TEXT("\r\n"));
+    delete Ar;
+}
+
+// 0x0016bd9d
+void FEngineStats::SaveMem(const FString& MapName, const FString& Label)
+{
+    CurrentMem.Update(1);
+    SaveMemReport(CurrentMem, MapName, Label, Unknown1598);
+}
+
 // ---------------------------------------------------------------------------------------------- feedback
 
 namespace
@@ -1041,8 +1303,7 @@ UBOOL UGameEngine::Exec(const TCHAR* Cmd, FOutputDevice& Ar)
     {
         const FString Label(*Cmd ? Cmd : TEXT("MANUAL"));
         const FString MapName(GLevel->GetOutermostPackage()->GetName());
-        // GEngineStats.SaveMem(MapName, Label)
-        NOT_DECOMPILED(0x0016bd9d);
+        GEngineStats.SaveMem(MapName, Label);
     }
     else if (GLevel && ParseCommand(&Cmd, TEXT("DUMPTIME")))
     {
@@ -1350,8 +1611,7 @@ ULevel* UGameEngine::LoadMap(const FURL& URL, UPendingLevel* Pending, const TMap
             {
                 const FString Label(TEXT("ENDLEVEL"));
                 const FString MapName(GLevel->GetOutermostPackage()->GetName());
-                // GEngineStats.SaveMem(MapName, Label)
-                NOT_DECOMPILED(0x0016bd9d);
+                GEngineStats.SaveMem(MapName, Label);
             }
             const FString Position(TEXT(",,,,"));
             const FString Label(TEXT("ENDLEVEL"));
@@ -2217,8 +2477,7 @@ void UGameEngine::Draw(UViewport* Viewport, UBOOL Blit, BYTE* HitData, INT* HitS
     {
         const FString Label(TEXT("Precached"));
         const FString MapName(GLevel->GetOutermostPackage()->GetName());
-        // GEngineStats.SaveMem(MapName, Label)
-        NOT_DECOMPILED(0x0016bd9d);
+        GEngineStats.SaveMem(MapName, Label);
     }
 }
 

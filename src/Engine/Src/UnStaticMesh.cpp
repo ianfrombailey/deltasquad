@@ -1,4 +1,6 @@
+#include <cmath>
 #include "EngineClasses.h"
+#include "UnEngineGlobals.h"
 #include "Karma.h"
 
 #define CPP_PROPERTY(Name) static_cast<INT>(reinterpret_cast<BYTE*>(&this->Name) - reinterpret_cast<BYTE*>(static_cast<UObject*>(this)))
@@ -188,10 +190,338 @@ void UConvexVolume::Serialize(FArchive& Ar)
     Ar << Faces << Edges << Unknown64;
 }
 
+// 0x00134fba. slab test of a box grown by Extent against the line. the start inside the box returns time 0, normal up.
+static UBOOL LineExtentBoxIntersection(const FBox& Box, const FVector& Start, const FVector& End, const FVector& Extent, FVector& HitLocation, FVector& HitNormal, FLOAT& HitTime)
+{
+    const FVector Lo = Box.Min - Extent;
+    const FVector Hi = Box.Max + Extent;
+    const FVector Dir = End - Start;
+    UBOOL bInside = 1;
+    FLOAT NormalX = 1.f, NormalY = 1.f, NormalZ = 1.f;
+    FLOAT TimeX = 0.f, TimeY = 0.f, TimeZ = 0.f;
+    if (Lo.X < Start.X || Lo.X == Start.X)
+    {
+        if (Hi.X < Start.X)
+        {
+            if (0.f <= Dir.X)
+                return 0;
+            bInside = 0;
+            TimeX = (Hi.X - Start.X) / Dir.X;
+        }
+    }
+    else
+    {
+        if (Dir.X <= 0.f)
+            return 0;
+        NormalX = -1.f;
+        bInside = 0;
+        TimeX = (Lo.X - Start.X) / Dir.X;
+    }
+    if (Lo.Y < Start.Y || Lo.Y == Start.Y)
+    {
+        if (Hi.Y < Start.Y)
+        {
+            if (0.f <= Dir.Y)
+                return 0;
+            bInside = 0;
+            TimeY = (Hi.Y - Start.Y) / Dir.Y;
+        }
+    }
+    else
+    {
+        if (Dir.Y <= 0.f)
+            return 0;
+        NormalY = -1.f;
+        bInside = 0;
+        TimeY = (Lo.Y - Start.Y) / Dir.Y;
+    }
+    if (Lo.Z < Start.Z || Lo.Z == Start.Z)
+    {
+        if (Hi.Z < Start.Z)
+        {
+            if (0.f <= Dir.Z)
+                return 0;
+            TimeZ = (Hi.Z - Start.Z) / Dir.Z;
+        }
+        else if (bInside)
+        {
+            HitLocation = Start;
+            HitNormal = FVector(0.f, 0.f, 1.f);
+            HitTime = 0.f;
+            return 1;
+        }
+    }
+    else
+    {
+        if (Dir.Z <= 0.f)
+            return 0;
+        NormalZ = -1.f;
+        TimeZ = (Lo.Z - Start.Z) / Dir.Z;
+    }
+    HitNormal.X = 0.f;
+    if (TimeY <= TimeZ)
+    {
+        HitTime = TimeZ;
+        HitNormal.Y = 0.f;
+        HitNormal.Z = NormalZ;
+    }
+    else
+    {
+        HitTime = TimeY;
+        HitNormal.Y = NormalY;
+        HitNormal.Z = 0.f;
+    }
+    if (HitTime < TimeX)
+    {
+        HitTime = TimeX;
+        HitNormal = FVector(NormalX, 0.f, 0.f);
+    }
+    if (HitTime < 0.f || 1.f < HitTime)
+        return 0;
+    HitLocation = Start + Dir * HitTime;
+    const FLOAT Slop = 0.1f;
+    return Lo.X - Slop < HitLocation.X && HitLocation.X < Hi.X + Slop && Lo.Y - Slop < HitLocation.Y && HitLocation.Y < Hi.Y + Slop && Lo.Z - Slop < HitLocation.Z && HitLocation.Z < Hi.Z + Slop;
+}
+
+UBOOL FluidCanSimulate(AFluidSurfaceInfo* Fluid);
+void FluidPlingVertex(AFluidSurfaceInfo* Fluid, INT X, INT Y, FLOAT Strength);
+void FluidPling(AFluidSurfaceInfo* Fluid, const FVector& Position, FLOAT Strength, FLOAT Radius);
+
+// 0x000a28dc
+void AFluidSurfaceInfo::RebuildBuffers()
+{
+    FluidXSize = Clamp(FluidXSize, 0, 255);
+    FluidYSize = Clamp(FluidYSize, 0, 255);
+    const INT Count = FluidXSize * FluidYSize;
+    if (Count != Verts0.Num())
+    {
+        if (Verts0.Num() > 0)
+        {
+            Verts0.Empty();
+            Verts1.Empty();
+            ClampBitmap.Empty();
+            VertAlpha.Empty();
+        }
+        Verts0.AddZeroed(Count);
+        Verts1.AddZeroed(Count);
+        VertAlpha.AddZeroed(Count);
+        ClampBitmap.AddZeroed(appCeil(static_cast<FLOAT>(static_cast<DWORD>(Count) >> 2)));
+        LatestVerts = 0;
+    }
+    const FLOAT HalfX = static_cast<FLOAT>(FluidXSize - 1) * FluidGridSpacing * 0.5f;
+    const FLOAT HalfY = FluidGridType == 1
+        ? static_cast<FLOAT>(FluidYSize - 1) * FluidGridSpacing * 0.8660249710083008f * 0.5f
+        : static_cast<FLOAT>(FluidYSize - 1) * FluidGridSpacing * 0.5f;
+    FluidOrigin = FVector(-HalfX, -HalfY, 0.f);
+    FBox Box;
+    Box += FVector(-HalfX, -HalfY, -5.f);
+    Box += FVector(HalfX, HalfY, 5.f);
+    FluidBoundingBox = Box;
+    if (ActorRenderData)
+        ClearRenderData();
+}
+
+// 0x000a33af
+void AFluidSurfaceInfo::UpdateOscillatorList()
+{
+    if (!XLevel)
+        return;
+    for (INT i = 0; i < XLevel->Actors.Num(); i++)
+    {
+        AFluidSurfaceOscillator* Oscillator = Cast<AFluidSurfaceOscillator>(XLevel->Actors[i]);
+        if (Oscillator && !Oscillator->bDeleteMe && Oscillator->FluidInfo == this)
+            Oscillators.AddItem(Oscillator);
+    }
+}
+
+// 0x000a2be4
+void AFluidSurfaceInfo::UpdateSimulation(FLOAT DeltaTime)
+{
+    if (!FluidCanSimulate(this))
+        return;
+    for (INT i = 0; i < Touching.Num(); i++)
+    {
+        AActor* Other = Touching[i];
+        if (Other && Other->bDisturbFluidSurface && !Other->bDeleteMe)
+        {
+            const FMatrix M = WorldToLocal();
+            const FVector V = Other->Velocity;
+            const FLOAT X = V.X * M.M[0][0] + V.Y * M.M[1][0] + V.Z * M.M[2][0];
+            const FLOAT Y = V.X * M.M[0][1] + V.Y * M.M[1][1] + V.Z * M.M[2][1];
+            const FLOAT Speed = appSqrt(X * X + Y * Y);
+            FluidPling(this, Other->Location, RippleVelocityFactor * Speed, Other->CollisionRadius);
+        }
+    }
+    const INT NoiseCount = static_cast<INT>(FluidNoiseFrequency * DeltaTime);
+    for (INT i = 0; i < NoiseCount; i++)
+    {
+        const INT NoiseX = appRand() % (FluidXSize - 2) + 1;
+        const INT NoiseY = appRand() % (FluidYSize - 2) + 1;
+        const INT Index = FluidXSize * NoiseY + NoiseX;
+        if (!(ClampBitmap[Index >> 5] & (1 << (Index & 31))))
+            FluidPlingVertex(this, NoiseX, NoiseY, FluidNoiseStrength.GetRand());
+    }
+    for (INT i = 0; i < Oscillators.Num(); i++)
+        if (Oscillators[i])
+            Oscillators[i]->UpdateOscillation(DeltaTime);
+
+    TArray<FLOAT>* Write;
+    TArray<FLOAT>* Read;
+    if (LatestVerts == 0)
+    {
+        LatestVerts = 1;
+        Write = &Verts0;
+        Read = &Verts1;
+    }
+    else
+    {
+        LatestVerts = 0;
+        Write = &Verts1;
+        Read = &Verts0;
+    }
+    const DWORD StartCycles = appCycles();
+    const FLOAT Damp = 1.f - FluidDamping * DeltaTime;
+    const FLOAT InvSpacingSq = 1.f / (FluidGridSpacing * FluidGridSpacing);
+    const FLOAT SpeedSq = FluidSpeed * DeltaTime * FluidSpeed * DeltaTime;
+    const auto StoreVertex = [&](INT Index, FLOAT Laplacian)
+    {
+        FLOAT& Out = (*Write)[Index];
+        Out = ((*Read)[Index] * 2.f + Laplacian * SpeedSq) - Out;
+        Out *= Damp;
+        INT Alpha = appRound(Out * AlphaHeightScale + AlphaCurveScale * Laplacian);
+        if (Alpha < 0)
+            Alpha = 0;
+        else if (Alpha >= AlphaMax)
+            Alpha = AlphaMax;
+        VertAlpha[Index] = static_cast<BYTE>(Alpha);
+    };
+    for (INT Y = 1; Y < FluidYSize - 1; Y++)
+    {
+        for (INT X = 1; X < FluidXSize - 1; X++)
+        {
+            const INT Index = X + Y * FluidXSize;
+            if (ClampBitmap[Index >> 5] & (1 << (Index & 31)))
+                continue;
+            const INT Up = Index - FluidXSize;
+            const INT Down = Index + FluidXSize;
+            const TArray<FLOAT>& V = *Read;
+            FLOAT Laplacian;
+            if (FluidGridType == 1)
+            {
+                const INT Side = (Y & 1) ? 1 : -1;
+                Laplacian = (V[Index - 1] + V[Index + 1] + V[Down + Side] + V[Up + Side] + V[Up] + V[Down] - V[Index] * 6.f) * InvSpacingSq;
+            }
+            else
+            {
+                Laplacian = (V[Up] + V[Down] + V[Index - 1] + V[Index + 1] - V[Index] * 4.f) * InvSpacingSq;
+            }
+            StoreVertex(Index, Laplacian);
+        }
+    }
+    GEngineStats.StatPhysics_Fluid_Simulate.Pad1 += appCycles() - StartCycles;
+}
+
+void AFluidSurfaceInfo::PostEditChange()
+{
+    Super::PostEditChange();
+    RebuildBuffers();
+}
+
+void AFluidSurfaceInfo::PostLoad()
+{
+    Super::PostLoad();
+    RebuildBuffers();
+}
+
+void AFluidSurfaceInfo::PostEditMove()
+{
+    Super::PostEditMove();
+    RebuildBuffers();
+}
+
+// 0x000a3914
+UBOOL AFluidSurfaceInfo::Tick(FLOAT DeltaTime, ELevelTick TickType)
+{
+    if (!AActor::Tick(DeltaTime, TickType))
+        return 0;
+    if (bDeleteMe || TickType == LEVELTICK_ViewportsOnly || !FluidCanSimulate(this))
+        return 1;
+    const FLOAT Step = 1.f / UpdateRate;
+    if (!bHasWarmedUp)
+    {
+        UpdateOscillatorList();
+        for (FLOAT Time = 0.f; Time < WarmUpTime; Time += Step)
+            UpdateSimulation(Step);
+        bHasWarmedUp = 1;
+    }
+    if (Level->TimeSeconds - LastRenderTime <= 1.f)
+    {
+        TimeRollover += DeltaTime;
+        while (Step < TimeRollover)
+        {
+            UpdateSimulation(Step);
+            TimeRollover -= Step;
+        }
+    }
+    return 1;
+}
+
+// 0x000a3384
+void AFluidSurfaceOscillator::Destroy()
+{
+    Super::Destroy();
+    if (FluidInfo)
+        FluidInfo->Oscillators.RemoveItem(this);
+}
+
+// 0x000a3a42
+void AFluidSurfaceOscillator::PostEditChange()
+{
+    if (!XLevel)
+        return;
+    for (INT i = 0; i < XLevel->Actors.Num(); i++)
+    {
+        AFluidSurfaceInfo* Info = Cast<AFluidSurfaceInfo>(XLevel->Actors[i]);
+        if (Info && !Info->bDeleteMe)
+            Info->Oscillators.RemoveItem(this);
+    }
+    if (FluidInfo)
+        FluidInfo->Oscillators.AddItem(this);
+}
+
+// 0x000a275e
+void AFluidSurfaceOscillator::UpdateOscillation(FLOAT DeltaTime)
+{
+    if (bDeleteMe || !FluidInfo || FluidInfo->bDeleteMe)
+        return;
+    OscTime += DeltaTime;
+    FLOAT Wave;
+    if (Frequency <= 9.999999747378752e-05f)
+        Wave = Strength;
+    else
+        Wave = sinf((static_cast<FLOAT>(Phase) * 0.003921568859368563f + fmodf(OscTime, 1.f / Frequency) * Frequency) * 6.2831854820251465f) * Strength;
+    FluidPling(FluidInfo, Location, Wave, Radius);
+}
+
 UBOOL UFluidSurfacePrimitive::PointCheck(FCheckResult& Result, AActor* Owner, const FVector& Location, const FVector& Extent, DWORD ExtraNodeFlags)
 {
-    NOT_DECOMPILED(0x000a220b);
-    return 1;
+    FBox World;
+    World.Min = Location - Extent;
+    World.Max = Location + Extent;
+    World.IsValid = 1;
+    const FMatrix ToLocal = Owner->WorldToLocal();
+    const FVector Corners[2] = { World.Min, World.Max };
+    FBox Local;
+    for (INT X = 0; X < 2; X++)
+        for (INT Y = 0; Y < 2; Y++)
+            for (INT Z = 0; Z < 2; Z++)
+                Local += ToLocal.TransformFVector(FVector(Corners[X].X, Corners[Y].Y, Corners[Z].Z));
+    if (!Info->FluidBoundingBox.Intersect(Local))
+        return 1;
+    Result.Actor = Info;
+    Result.Normal = FVector(0.f, 0.f, 1.f);
+    Result.Location = FVector(Location.X, Location.Y, Location.Z - Extent.Z);
+    return 0;
 }
 
 // the owner is assumed to be a projector; the xbox dereferences the failed cast too
@@ -789,8 +1119,29 @@ UBOOL UStaticMesh::LineCheck(FCheckResult& Result, AActor* Owner, const FVector&
 
 UBOOL UFluidSurfacePrimitive::LineCheck(FCheckResult& Result, AActor* Owner, const FVector& End, const FVector& Start, const FVector& Extent, DWORD ExtraNodeFlags, DWORD TraceFlags)
 {
-    NOT_DECOMPILED(0x000a1d81);
-    return 1;
+    const FMatrix ToLocal = Owner->WorldToLocal();
+    FVector LocalExtent(0.f, 0.f, 0.f);
+    if (Extent.X != 0.f || Extent.Y != 0.f || Extent.Z != 0.f)
+    {
+        const FVector Corners[2] = { FVector(-Extent.X, -Extent.Y, -Extent.Z), Extent };
+        FBox Box;
+        for (INT X = 0; X < 2; X++)
+            for (INT Y = 0; Y < 2; Y++)
+                for (INT Z = 0; Z < 2; Z++)
+                    Box += ToLocal.TransformFVector(FVector(Corners[X].X, Corners[Y].Y, Corners[Z].Z));
+        LocalExtent = (Box.Max - Box.Min) * 0.5f;
+    }
+    FVector HitLocation, HitNormal;
+    FLOAT HitTime;
+    if (!LineExtentBoxIntersection(Info->FluidBoundingBox, ToLocal.TransformFVector(Start), ToLocal.TransformFVector(End), LocalExtent, HitLocation, HitNormal, HitTime))
+        return 1;
+    Result.Actor = Info;
+    Result.Item = 0;
+    Result.Location = Owner->LocalToWorld().TransformFVector(HitLocation);
+    Result.Normal = HitNormal;
+    Result.Time = HitTime;
+    Result.Material = Info->Skins.Num() > 0 ? Info->Skins[0] : nullptr;
+    return 0;
 }
 
 UBOOL UProjectorPrimitive::LineCheck(FCheckResult& Result, AActor* Owner, const FVector& End, const FVector& Start, const FVector& Extent, DWORD ExtraNodeFlags, DWORD TraceFlags)

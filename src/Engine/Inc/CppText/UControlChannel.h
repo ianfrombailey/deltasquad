@@ -8,6 +8,8 @@
     };
     FControlOutput Output;
 
+    // 0x00053a23
+    void StaticConstructor();
     // 0x000529ee
     UControlChannel() { Output.Channel = this; }
     // 0x00053ae3

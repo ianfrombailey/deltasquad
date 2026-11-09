@@ -33,18 +33,30 @@
     FLOAT ScaleX = 1.f;         // 0x90, view space x per world unit
     FLOAT ScaleY = 1.f;         // 0x94
     INT FrameCount;             // 0x9c
+    INT Unknown118;             // 0x118, REND DESC
     INT Unknown11C;             // 0x11c, draws brush vertices as icons
     INT Unknown124;             // 0x124, draws emitter bounds
     INT Unknown128;             // 0x128, draws skeletal karma shapes
     INT Unknown12C;             // 0x12c, draws skeletons
     INT Unknown130;             // 0x130, hides skinned meshes
     INT Unknown134;             // 0x134, draws vertex normals
+    INT Unknown138;             // 0x138, REND ANIM
     INT Unknown13C;             // 0x13c, prints the lights on a skinned mesh
+    INT Unknown14C;             // 0x14c, cleared by REND DEFAULT
+    INT Unknown150;             // 0x150, set by REND DEFAULT
+    INT CinematicsMode;         // 0x158
+    FLOAT CinematicsRatio;      // 0x15c
+    UBOOL bRefRast;             // 0xcc
     DOUBLE LockTime;            // 0x170
     INT Unknown184;             // 0x184
     BYTE Unknown188;            // 0x188
     INT Unknown18C;             // 0x18c, leaves the camera's zone at 0
     UBOOL bHitTesting;          // 0x190
+
+    // 0x000afdf7. the debug console commands.
+    UBOOL Exec(const TCHAR* Cmd, FOutputDevice& Ar) override;
+    // 0x000af779. runs each line of a text buffer as a command.
+    void ExecMacro(const TCHAR* Filename, FOutputDevice& Ar);
 
     // 0x000af5bf, slot 0x80
     virtual UBOOL Lock(BYTE* HitData = nullptr, INT* HitSize = nullptr);

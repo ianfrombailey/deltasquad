@@ -1,5 +1,7 @@
     // 0x00034bae
     FString LowLevelGetRemoteAddress() override { return FString(TEXT("")); }
+    // 0x00053d64
+    FString LowLevelDescribe() override { return FString(TEXT("Demo recording driver connection")); }
 
     UDemoRecConnection() {}
     // 0x0005b761

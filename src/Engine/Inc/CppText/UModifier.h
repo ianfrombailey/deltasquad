@@ -4,3 +4,5 @@
     INT MaterialVSize() override { return Material ? Material->MaterialVSize() : 0; }
     // 0x0002c88c
     UBOOL RequiresSorting() override { return Material ? Material->RequiresSorting() : 0; }
+    // 0x0009fdaf
+    UBOOL CheckCircularReferences(TArray<UMaterial*>& History) override;

@@ -1807,7 +1807,21 @@ UBOOL ULevel::IsPaused()
     ALevelInfo* Info = GetLevelInfo();
     return Info->Pauser && Info->PauseDelay <= Info->TimeSeconds;
 }
-void ULevel::WelcomePlayer(UNetConnection* Connection, TCHAR* Optional) { NOT_DECOMPILED(0x000a6eea); }
+// 0x000a6eea. faithful bug: the xbox passes Acronym by value, so LONE= gets its length
+// and the optional %s gets bLonePlayer, which drops Optional.
+void ULevel::WelcomePlayer(UNetConnection* Connection, TCHAR* Optional)
+{
+    Connection->PackageMap->Copy(Connection->Driver->MasterMap);
+    Connection->SendPackageMap();
+    ALevelInfo* LevelInfo = GetLevelInfo();
+    FString& Acronym = LevelInfo->Game->Acronym;
+    const INT AcronymNum = Acronym.Len() ? Acronym.Len() + 1 : 0;
+    if (Optional[0])
+        Connection->Logf(TEXT("WELCOME LEVEL=%s GAMETYPE=%s LONE=%i %s"), GetOuter()->GetName(), *Acronym, AcronymNum, (const TCHAR*)(PTRINT)LevelInfo->bLonePlayer);
+    else
+        Connection->Logf(TEXT("WELCOME LEVEL=%s GAMETYPE=%s LONE=%i"), GetOuter()->GetName(), *Acronym, AcronymNum);
+    Connection->FlushNet();
+}
 // 0x000a7c6b. each zone's terrains.
 static void ListZoneTerrains(ULevel* Level)
 {
@@ -1952,10 +1966,231 @@ UBOOL ULevel::IsAudibleAt(const FVector& SourceLocation, const FVector& Listener
 
 FLOAT ULevel::CalculateRadiusMultiplier(INT Unknown1, INT Unknown2) { NOT_DECOMPILED(0x0027ab5a); return 0.f; }
 
-EAcceptConnection ULevel::NotifyAcceptingConnection() { NOT_DECOMPILED(0x000a6de2); return ACCEPTC_Reject; }
-void ULevel::NotifyAcceptedConnection(UNetConnection* Connection) { NOT_DECOMPILED(0x000a6e7e); }
-UBOOL ULevel::NotifyAcceptingChannel(UChannel* Channel) { NOT_DECOMPILED(0x000a5c53); return 0; }
-void ULevel::NotifyReceivedText(UNetConnection* Connection, const TCHAR* Text) { NOT_DECOMPILED(0x000a7d4b); }
+// 0x0011d772
+INT UGameEngine::ChallengeResponse(INT Challenge)
+{
+    return (Challenge >> 16) ^ (Challenge * 0xed) ^ (Challenge << 16) ^ static_cast<INT>(0x93fe92ce);
+}
+
+// 0x000a6de2
+EAcceptConnection ULevel::NotifyAcceptingConnection()
+{
+    if (NetDriver->ServerConnection)
+    {
+        GLog->Logf(NAME_DevNet, TEXT("NotifyAcceptingConnection: Client refused"));
+        return ACCEPTC_Reject;
+    }
+    if (GetLevelInfo()->NextURL != TEXT(""))
+    {
+        GLog->Logf(NAME_DevNet, TEXT("NotifyAcceptingConnection: Server %s refused"), GetOuter()->GetName());
+        return ACCEPTC_Ignore;
+    }
+    GLog->Logf(NAME_DevNet, TEXT("NotifyAcceptingConnection: Server %s accept"), GetOuter()->GetName());
+    return ACCEPTC_Accept;
+}
+
+// 0x000a6e7e
+void ULevel::NotifyAcceptedConnection(UNetConnection* Connection)
+{
+    GLog->Logf(static_cast<EName>(0x313), TEXT("Open %s %s %s"), GetOuter()->GetName(), appTimestamp(1, 1), *Connection->LowLevelGetRemoteAddress());
+}
+
+// 0x000a5c53
+UBOOL ULevel::NotifyAcceptingChannel(UChannel* Channel)
+{
+    if (Channel->Connection->Driver->ServerConnection)
+    {
+        if (Channel->ChType != 2)
+        {
+            GLog->Logf(NAME_DevNet, TEXT("Client refusing unwanted channel of type %i"), Channel->ChType);
+            return 0;
+        }
+        return 1;
+    }
+    if (Channel->ChIndex == 0 && Channel->ChType == 1)
+    {
+        GLog->Logf(NAME_DevNet, TEXT("NotifyAcceptingChannel Control %i server %s: Accepted"), Channel->ChIndex, *GetFullName());
+        return 1;
+    }
+    if (Channel->ChType == 3)
+    {
+        GLog->Logf(NAME_DevNet, TEXT("NotifyAcceptingChannel File %i server %s: Accepted"), Channel->ChIndex, *GetFullName());
+        return 1;
+    }
+    GLog->Logf(NAME_DevNet, TEXT("NotifyAcceptingChannel %i %i server %s: Refused"), Channel->ChType, Channel->ChIndex, *GetFullName());
+    return 0;
+}
+
+// 0x000a7b1f
+static void GameInfoPreLogin(AGameInfo* Game, const FString& Options, const FString& Address, FString& Error, FString& FailCode)
+{
+    struct { FString Options; FString Address; FString Error; FString FailCode; } Parms;
+    static FName NAME_PreLogin(TEXT("PreLogin"), FNAME_Intrinsic);
+    Parms.Options = Options;
+    Parms.Address = Address;
+    Game->ProcessEvent(Game->FindFunctionChecked(NAME_PreLogin), &Parms);
+    Error = Parms.Error;
+    FailCode = Parms.FailCode;
+}
+
+// 0x000a7d4b. FUN_0007d13c (the client's console pending check on FAILURE) is not written; treated as not pending.
+void ULevel::NotifyReceivedText(UNetConnection* Connection, const TCHAR* Text)
+{
+    if (ParseCommand(&Text, TEXT("USERFLAG")))
+    {
+        Connection->UserFlags = appAtoi(Text);
+        return;
+    }
+    if (NetDriver->ServerConnection)
+    {
+        GLog->Logf(NAME_DevNet, TEXT("Level client received: %s"), Text);
+        TCHAR URL[304];
+        const TCHAR* Travel;
+        if (ParseCommand(&Text, TEXT("FAILURE")))
+        {
+            appSprintf(URL, TEXT("?closed?MENU=XInterfaceCommon.MenuConnectionFailed?MENUARGS=%s"), Text);
+            Travel = URL;
+        }
+        else if (ParseCommand(&Text, TEXT("BRAWL")))
+        {
+            GLog->Logf(TEXT("The client has failed one of the MD5 tests"));
+            Travel = TEXT("?closed?MENU=XInterfaceCommon.MenuConnectionFailed");
+        }
+        else
+        {
+            return;
+        }
+        Engine->SetClientTravel(Engine->Client->Viewports[0], Travel, 0, 0);
+        return;
+    }
+
+    GLog->Logf(NAME_DevNet, TEXT("Level server received: %s"), Text);
+    if (ParseCommand(&Text, TEXT("GETMAPFILE")))
+    {
+        Connection->Logf(TEXT("MAPFILE FILE=%s"), GetOuter()->GetName());
+        Connection->FlushNet();
+        return;
+    }
+    if (ParseCommand(&Text, TEXT("MAPFILE")))
+    {
+        FString File;
+        Parse(Text, TEXT("FILE="), File);
+        Engine->Client->Exec(*FString::Printf(TEXT("XLIVE PROCESS_MAPFILE %s"), *File), *GLog);
+        return;
+    }
+    if (ParseCommand(&Text, TEXT("HELLO")))
+    {
+        INT MinVer = 0xdb;
+        INT Ver = 0xdb;
+        Parse(Text, TEXT("MINVER="), MinVer);
+        Parse(Text, TEXT("VER="), Ver);
+        if (Ver < ENGINE_MIN_NET_VERSION || MinVer > GEngineNegotiationVersion)
+        {
+            Connection->Logf(TEXT("UPGRADE MINVER=%i VER=%i"), ENGINE_MIN_NET_VERSION, GEngineNegotiationVersion);
+            Connection->FlushNet();
+            Connection->State = UNetConnection::USOCK_Closed;
+            return;
+        }
+        Connection->NegotiatedVer = Min<INT>(Ver, GEngineNegotiationVersion);
+        UGameEngine* GameEngine = CastChecked<UGameEngine>(Engine);
+        Connection->Challenge = static_cast<INT>(appCycles());
+        Connection->Logf(TEXT("CHALLENGE VER=%i CHALLENGE=%i STATS=%i SEC=%i"), Connection->NegotiatedVer, Connection->Challenge, GetLevelInfo()->Game->bEnableStatLogging ? 1 : 0, GameEngine->bCheatProtection ? 1 : 0);
+        Connection->FlushNet();
+        return;
+    }
+    if (ParseCommand(&Text, TEXT("NETSPEED")))
+    {
+        INT Speed = appAtoi(Text);
+        Speed = Speed < 1800 ? 1800 : Min(Speed, NetDriver->MaxClientRate);
+        Connection->CurrentNetSpeed = Speed;
+        GLog->Logf(TEXT("Client netspeed is %i"), Speed);
+        return;
+    }
+    if (ParseCommand(&Text, TEXT("HAVE")))
+    {
+        FGuid Guid{};
+        Parse(Text, TEXT("GUID="), Guid);
+        for (INT i = 0; i < Connection->PackageMap->List.Num(); i++)
+            if (Connection->PackageMap->List[i].Guid == Guid)
+                Parse(Text, TEXT("GEN="), Connection->PackageMap->List[i].RemoteGeneration);
+        return;
+    }
+    if (ParseCommand(&Text, TEXT("SKIP")))
+    {
+        FGuid Guid{};
+        Parse(Text, TEXT("GUID="), Guid);
+        if (Connection->PackageMap)
+        {
+            for (INT i = 0; i < Connection->PackageMap->List.Num(); i++)
+            {
+                if (Connection->PackageMap->List[i].Guid == Guid)
+                {
+                    GLog->Logf(TEXT("User skipped download of '%s'"), *Connection->PackageMap->List[i].URL);
+                    Connection->PackageMap->RemovePackage(i);
+                    return;
+                }
+            }
+        }
+        return;
+    }
+    if (ParseCommand(&Text, TEXT("LOGIN")))
+    {
+        INT Response = 0;
+        if (Parse(Text, TEXT("RESPONSE="), Response) && CastChecked<UGameEngine>(Engine)->ChallengeResponse(Connection->Challenge) == Response)
+        {
+            TCHAR Request[1024];
+            FString Error, FailCode;
+            Connection->UnknownF8 = 1;
+            Parse(Text, TEXT("URL="), Request, 1024);
+            Connection->RequestURL = Request;
+            GLog->Logf(NAME_DevNet, TEXT("Login request: %s"), *Connection->RequestURL);
+            const TCHAR* Options = Request;
+            while (*Options && *Options != '?')
+                Options++;
+            GameInfoPreLogin(GetLevelInfo()->Game, Options, Connection->LowLevelGetRemoteAddress(), Error, FailCode);
+            if (Error != TEXT(""))
+            {
+                GLog->Logf(NAME_DevNet, TEXT("PreLogin failure: %s (%s)"), *Error, *FailCode);
+                Connection->Logf(TEXT("FAILURE %s"), *Error);
+                if (*FailCode)
+                    Connection->Logf(TEXT("FAILCODE %s"), *FailCode);
+                Connection->FlushNet();
+                Connection->State = UNetConnection::USOCK_Closed;
+                return;
+            }
+            WelcomePlayer(Connection, const_cast<TCHAR*>(TEXT("")));
+            return;
+        }
+        GLog->Logf(NAME_DevNet, TEXT("Client %s failed CHALLENGE."), *Connection->LowLevelGetRemoteAddress());
+        Connection->Logf(TEXT("FAILURE CHALLENGE"));
+        Connection->FlushNet();
+        Connection->State = UNetConnection::USOCK_Closed;
+        return;
+    }
+    if (ParseCommand(&Text, TEXT("JOIN")) && !Connection->Actor)
+    {
+        Connection->Unknown3E74 = 1;
+        Connection->PackageMap->Compute();
+        FString Error;
+        GLog->Logf(NAME_DevNet, TEXT("Join request: %s"), *Connection->RequestURL);
+        Connection->Actor = SpawnPlayActor(Connection, 3, FURL(nullptr, *Connection->RequestURL, TRAVEL_Absolute), Error);
+        if (!Connection->Actor)
+        {
+            GLog->Logf(NAME_DevNet, TEXT("Join failure: %s"), *Error);
+            Connection->Logf(TEXT("FAILURE %s"), *Error);
+            Connection->FlushNet();
+            Connection->State = UNetConnection::USOCK_Closed;
+        }
+        else
+        {
+            GLog->Logf(NAME_DevNet, TEXT("Join succeeded: %s"), *Connection->Actor->PlayerReplicationInfo->PlayerName);
+        }
+        return;
+    }
+    if (ParseCommand(&Text, TEXT("BADBOY")))
+        GLog->Logf(TEXT("[POSSIBLE CHEAT] %s"), Text);
+}
+
 // 0x000a5d1b. only a server sends files.
 UBOOL ULevel::NotifySendingFile(UNetConnection* Connection, FGuid GUID)
 {

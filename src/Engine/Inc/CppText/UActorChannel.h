@@ -42,3 +42,6 @@
 
     // 0x00058cce
     FString Describe() override;
+
+    // 0x00053a3e
+    void StaticConstructor();

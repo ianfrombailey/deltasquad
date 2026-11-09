@@ -5,6 +5,91 @@
 #include "UnNetBunch.h"
 #include "FConfigCacheIni.h"
 
+static const DWORD MAX_NET_CHANNELS = 1023;
+
+// 0x000c1c37
+static UActorChannel* FindActorChannel(UNetConnection* Connection, AActor* Actor)
+{
+    UActorChannel** Found = Connection->ActorChannels.Find(Actor);
+    return Found ? *Found : nullptr;
+}
+
+// 0x000541b6
+UBOOL UPackageMapLevel::CanSerializeObject(UObject* Obj)
+{
+    AActor* Actor = Cast<AActor>(Obj);
+    if (Actor && !Actor->bStatic && !Actor->bNoDelete)
+        return FindActorChannel(Connection, Actor) != nullptr;
+    return 1;
+}
+
+// 0x00054203
+UBOOL UPackageMapLevel::SerializeObject(FArchive& Ar, UClass* Class, UObject*& Obj)
+{
+    DWORD Index = 0;
+    if (Ar.IsLoading())
+    {
+        Obj = nullptr;
+        BYTE bActor = 0;
+        Ar.SerializeBits(&bActor, 1);
+        if (bActor)
+        {
+            Ar.SerializeInt(Index, MAX_NET_CHANNELS);
+            if (!Index)
+            {
+                Obj = nullptr;
+                return 1;
+            }
+            if (!Ar.IsError() && Index < MAX_NET_CHANNELS)
+            {
+                UChannel* Channel = Connection->Channels[Index];
+                if (Channel && Channel->ChType == 2 && !Channel->Closing)
+                    Obj = ((UActorChannel*)Channel)->Actor;
+            }
+        }
+        else
+        {
+            Ar.SerializeInt(Index, ObjectsByIndex.Num());
+            if (!Ar.IsError())
+                Obj = IndexToObject(Index, 1);
+        }
+        if (Obj && Class && !Obj->IsA(Class))
+        {
+            GLog->Logf(TEXT("Forged object: got %s, expecting %s"), *Obj->GetFullName(), *Class->GetFullName());
+            Obj = nullptr;
+        }
+        return 1;
+    }
+
+    AActor* Actor = Cast<AActor>(Obj);
+    if (Actor && !Actor->bStatic && !Actor->bNoDelete)
+    {
+        BYTE bActor = 1;
+        Ar.SerializeBits(&bActor, 1);
+        UActorChannel* Channel = FindActorChannel(Connection, Actor);
+        UBOOL bMapped = 0;
+        if (Channel)
+        {
+            Index = Channel->ChIndex;
+            bMapped = Channel->OpenAcked;
+        }
+        Ar.SerializeInt(Index, MAX_NET_CHANNELS);
+        return bMapped;
+    }
+    if (Obj && (Index = ObjectToIndex(Obj)) != (DWORD)INDEX_NONE)
+    {
+        BYTE bActor = 0;
+        Ar.SerializeBits(&bActor, 1);
+        Ar.SerializeInt(Index, ObjectsByIndex.Num());
+        return 1;
+    }
+    // an unmapped object writes the failed index truncated to the channel range, as the xbox does
+    BYTE bActor = 1;
+    Ar.SerializeBits(&bActor, 1);
+    Ar.SerializeInt(Index, MAX_NET_CHANNELS);
+    return 1;
+}
+
 // 0x00058bdd
 FString UChannel::Describe()
 {
@@ -92,7 +177,7 @@ void AShadowProjector::execUpdateShadow(FFrame& Stack, RESULT_DECL)
     UpdateShadowProjector(this);
 }
 
-static UBOOL FluidCanSimulate(AFluidSurfaceInfo* Fluid)
+UBOOL FluidCanSimulate(AFluidSurfaceInfo* Fluid)
 {
     if (!Fluid->XLevel)
         return 1;
@@ -139,7 +224,7 @@ static void FluidGetNearestIndex(AFluidSurfaceInfo* Fluid, const FVector& Positi
 }
 
 // 0x000a235b. border vertices and clamped vertices do not move.
-static void FluidPlingVertex(AFluidSurfaceInfo* Fluid, INT X, INT Y, FLOAT Strength)
+void FluidPlingVertex(AFluidSurfaceInfo* Fluid, INT X, INT Y, FLOAT Strength)
 {
     if (!FluidCanSimulate(Fluid))
         return;
@@ -153,7 +238,7 @@ static void FluidPlingVertex(AFluidSurfaceInfo* Fluid, INT X, INT Y, FLOAT Stren
 }
 
 // 0x000a251a
-static void FluidPling(AFluidSurfaceInfo* Fluid, const FVector& Position, FLOAT Strength, FLOAT Radius)
+void FluidPling(AFluidSurfaceInfo* Fluid, const FVector& Position, FLOAT Strength, FLOAT Radius)
 {
     if (!FluidCanSimulate(Fluid))
         return;
@@ -396,26 +481,6 @@ static UBOOL ParseDword(const TCHAR* Stream, const TCHAR* Match, DWORD& Value)
     return Found != nullptr;
 }
 
-// 0x000354ed. a 32 digit hex guid; any other length leaves it zeroed.
-static UBOOL ParseGuid(const TCHAR* Stream, const TCHAR* Match, FGuid& Guid)
-{
-    TCHAR Temp[256];
-    if (!Parse(Stream, Match, Temp, 256))
-        return 0;
-    Guid.A = Guid.B = Guid.C = Guid.D = 0;
-    if (appStrlen(Temp) == 32)
-    {
-        Guid.D = strtoul(Temp + 24, nullptr, 16);
-        Temp[24] = 0;
-        Guid.C = strtoul(Temp + 16, nullptr, 16);
-        Temp[16] = 0;
-        Guid.B = strtoul(Temp + 8, nullptr, 16);
-        Temp[8] = 0;
-        Guid.A = strtoul(Temp, nullptr, 16);
-    }
-    return 1;
-}
-
 static void PendingClientMessage(APlayerController* Player, const FString& Message, FName Type);
 
 // 0x00058771
@@ -564,7 +629,7 @@ void UDemoPlayPendingLevel::NotifyReceivedText(UNetConnection* Connection, const
     {
         FPackageInfo& Info = Connection->PackageMap->AddNewPackage();
         TCHAR PackageName[NAME_SIZE] = TEXT("");
-        ParseGuid(Text, TEXT("GUID="), Info.Guid);
+        Parse(Text, TEXT("GUID="), Info.Guid);
         Parse(Text, TEXT("GEN="), Info.RemoteGeneration);
         Parse(Text, TEXT("SIZE="), Info.FileSize);
         Info.Unknown20 = Info.FileSize;
@@ -636,12 +701,6 @@ static void ClientSetMissingContent(APlayerController* Player, UBOOL bMissing, c
     Player->ProcessEvent(Player->FindFunctionChecked(NAME_ClientSetMissingContent), &Parms);
 }
 
-// 0x0011d772, stand-in for UEngine::ChallengeResponse (slot 0xc0), requested from main
-static INT EngineChallengeResponse(INT Challenge)
-{
-    return (Challenge >> 16) ^ (Challenge * 0xed) ^ (Challenge << 16) ^ (INT)0x93fe92ce;
-}
-
 // 0x0005a98f
 void UNetPendingLevel::NotifyReceivedText(UNetConnection* Connection, const TCHAR* Text)
 {
@@ -675,7 +734,7 @@ void UNetPendingLevel::NotifyReceivedText(UNetConnection* Connection, const TCHA
     {
         FPackageInfo& Info = Connection->PackageMap->AddNewPackage();
         TCHAR PackageName[NAME_SIZE] = TEXT("");
-        ParseGuid(Text, TEXT("GUID="), Info.Guid);
+        Parse(Text, TEXT("GUID="), Info.Guid);
         Parse(Text, TEXT("GEN="), Info.RemoteGeneration);
         Parse(Text, TEXT("SIZE="), Info.FileSize);
         Info.Unknown20 = Info.FileSize;
@@ -725,7 +784,7 @@ void UNetPendingLevel::NotifyReceivedText(UNetConnection* Connection, const TCHA
             PartialURL.AddOption(*FString::Printf(TEXT("CLASS=%s"), *Player->CustomizedClass));
 
         NetDriver->ServerConnection->Logf(TEXT("NETSPEED %i"), Connection->CurrentNetSpeed);
-        NetDriver->ServerConnection->Logf(TEXT("LOGIN RESPONSE=%i URL=%s"), EngineChallengeResponse(Connection->Challenge), *PartialURL.String());
+        NetDriver->ServerConnection->Logf(TEXT("LOGIN RESPONSE=%i URL=%s"), CastChecked<UGameEngine>(Engine)->ChallengeResponse(Connection->Challenge), *PartialURL.String());
         NetDriver->ServerConnection->FlushNet();
     }
     else if (ParseCommand(&Text, TEXT("MAPFILE")))
@@ -953,6 +1012,35 @@ UBOOL UChannel::ReceivedSequencedBunch(FInBunch& Bunch)
     return 1;
 }
 
+// 0x00052849
+void UChannel::AssertInSequenced()
+{
+    for (FInBunch* In = InRec; In; In = In->Next)
+    {
+    }
+}
+
+// 0x00053a23
+void UControlChannel::StaticConstructor()
+{
+    ChannelClasses[CHTYPE_Control] = GetClass();
+    ChType = CHTYPE_Control;
+}
+
+// 0x00053a3e
+void UActorChannel::StaticConstructor()
+{
+    ChannelClasses[CHTYPE_Actor] = GetClass();
+    ChType = CHTYPE_Actor;
+}
+
+// 0x00053a59
+void UFileChannel::StaticConstructor()
+{
+    ChannelClasses[CHTYPE_File] = GetClass();
+    ChType = CHTYPE_File;
+}
+
 // 0x00059033
 void UChannel::ReceivedRawBunch(FInBunch& Bunch)
 {
@@ -972,6 +1060,7 @@ void UChannel::ReceivedRawBunch(FInBunch& Bunch)
         Queued->Next = *Link;
         *Link = Queued;
         NumInRec++;
+        AssertInSequenced();
         return;
     }
 
@@ -987,6 +1076,7 @@ void UChannel::ReceivedRawBunch(FInBunch& Bunch)
         delete Release;
         if (bClosed)
             return;
+        AssertInSequenced();
     }
 }
 
@@ -1567,17 +1657,6 @@ void UActorChannel::SetChannelActor(AActor* InActor)
     }
 }
 
-// 0x00053983, FClassNetCache::GetFromIndex
-static FFieldNetCache* NetCacheFromIndex(FClassNetCache* Cache, INT Index)
-{
-    for (; Cache; Cache = Cache->Super)
-    {
-        if (Cache->FieldsBase <= Index && Index < Cache->FieldsBase + Cache->Fields.Num())
-            return &Cache->Fields[Index - Cache->FieldsBase];
-    }
-    return nullptr;
-}
-
 // the replicated fields as they were before a bunch. 0x47ec38 to 0x47ecc8.
 static FVector    SavedLocation;
 static FRotator   SavedRotation;
@@ -1857,7 +1936,7 @@ void UActorChannel::ReceivedBunch(FInBunch& Bunch)
     }
 
     INT RepIndex = Bunch.ReadInt(Cache->GetMaxIndex());
-    FFieldNetCache* FieldCache = Bunch.IsError() ? nullptr : NetCacheFromIndex(Cache, RepIndex);
+    FFieldNetCache* FieldCache = Bunch.IsError() ? nullptr : Cache->GetFromIndex(RepIndex);
     while (FieldCache)
     {
         Actor->PreNetReceive();
@@ -1917,7 +1996,7 @@ void UActorChannel::ReceivedBunch(FInBunch& Bunch)
             GLog->Logf(NAME_DevNetTraffic, TEXT("         %s"), *It->GetFName());
 
             RepIndex = Bunch.ReadInt(Cache->GetMaxIndex());
-            FieldCache = Bunch.IsError() ? nullptr : NetCacheFromIndex(Cache, RepIndex);
+            FieldCache = Bunch.IsError() ? nullptr : Cache->GetFromIndex(RepIndex);
             if (!FieldCache)
                 break;
         }
@@ -1977,7 +2056,7 @@ void UActorChannel::ReceivedBunch(FInBunch& Bunch)
         RepIndex = Bunch.ReadInt(Cache->GetMaxIndex());
         if (Bunch.IsError())
             break;
-        FieldCache = NetCacheFromIndex(Cache, RepIndex);
+        FieldCache = Cache->GetFromIndex(RepIndex);
     }
 
     if (Actor->bTearOff && Actor->Level->NetMode == 3)
@@ -2719,6 +2798,7 @@ void UActorChannel::ReplicateActor()
             else
                 Prop->CopyCompleteValue(Recent.GetData() + Offset, (BYTE*)Actor + Offset, nullptr);
         }
+        GEngineStats.StatNet_Reps.Count++;
     }
 
     if (Bunch.GetNumBits())
@@ -2816,13 +2896,22 @@ UBOOL UDemoRecDriver::InitConnect(FNetworkNotify* InNotify, FURL& ConnectURL, FS
     return 1;
 }
 
-// 0x000c1ba1, UPackageMap::Copy
-static void PackageMapCopy(UPackageMap* Map, UPackageMap* Other)
+// 0x000532ad
+void UDemoRecDriver::StaticConstructor()
 {
-    for (INT i = 0; i < Other->List.Num(); i++)
-        if (Other->List[i].Parent)
-            Map->AddPackage(Other->List[i]);
-    Map->Compute();
+    UClass* Class = GetClass();
+    new(Class, TEXT("DemoSpectatorClass"), RF_Public) UStrProperty(static_cast<INT>(reinterpret_cast<BYTE*>(&SpectatorClass) - reinterpret_cast<BYTE*>(static_cast<UObject*>(this))), TEXT("Client"), CPF_Config);
+}
+
+// 0x00052c51
+void UDemoRecDriver::LowLevelDestroy()
+{
+    GLog->Logf(TEXT("Closing down demo driver."));
+    if (FileAr)
+    {
+        delete FileAr;
+        FileAr = NULL;
+    }
 }
 
 // 0x0005b8c1
@@ -2847,7 +2936,7 @@ UBOOL UDemoRecDriver::InitListen(FNetworkNotify* InNotify, FURL& ListenURL, FStr
     UGameEngine* GameEngine = CastChecked<UGameEngine>(Level->Engine);
     const UBOOL bClient = Level->GetLevelInfo()->NetMode == 3;
     if (bClient)
-        PackageMapCopy(MasterMap, Level->NetDriver->ServerConnection->PackageMap);
+        MasterMap->CopyLinkers(Level->NetDriver->ServerConnection->PackageMap);
     else
         GameEngine->BuildServerMasterMap(this, Level);
     Connection->CreateChannel(1, 1, 0);
@@ -3373,10 +3462,505 @@ void UDownload::ReceiveData(BYTE* Data, INT Count)
     }
 }
 
-// 0x000561bd, 0x00056198, stand-in for the codec chain (RLE, BWT, MTF, Huffman), not written yet.
+// the package compression chain. the classes only exist in this file on the xbox too.
+class FCodec
+{
+public:
+    virtual ~FCodec() {}
+    virtual UBOOL Encode(FArchive& In, FArchive& Out) = 0;
+    virtual UBOOL Decode(FArchive& In, FArchive& Out) = 0;
+};
+
+// vtable 0x003ccd80
+class FBufferWriter : public FArchive
+{
+public:
+    // 0x00052a74
+    explicit FBufferWriter(TArray<BYTE>& InBytes) : Bytes(InBytes), Pos(0) { ArIsSaving = 1; }
+
+    // 0x000548e5
+    void Serialize(void* V, INT Length) override
+    {
+        if (Pos + Length > Bytes.Num())
+            Bytes.Add(Pos + Length - Bytes.Num());
+        memcpy(Bytes.GetData() + Pos, V, Length);
+        Pos += Length;
+    }
+    // 0x00052a97
+    INT Tell() override { return Pos; }
+    // 0x000531c4
+    INT TotalSize() override { return Bytes.Num(); }
+    // 0x00052a9b
+    void Seek(INT InPos) override { Pos = InPos; }
+
+    TArray<BYTE>& Bytes;
+    INT Pos;
+};
+
+// vtable 0x003ccde8
+class FBufferReader : public FArchive
+{
+public:
+    // 0x00052aa5
+    explicit FBufferReader(TArray<BYTE>& InBytes) : Bytes(InBytes), Pos(0)
+    {
+        ArIsLoading = 1;
+        ArIsPersistent = 1;
+    }
+
+    // 0x00053196
+    void Serialize(void* V, INT Length) override
+    {
+        memcpy(V, Bytes.GetData() + Pos, Length);
+        Pos += Length;
+    }
+    // 0x00052a97
+    INT Tell() override { return Pos; }
+    // 0x000531c4
+    INT TotalSize() override { return Bytes.Num(); }
+    // 0x000531d1
+    UBOOL AtEnd() override { return Pos >= Bytes.Num(); }
+    // 0x00052a9b
+    void Seek(INT InPos) override { Pos = InPos; }
+
+    TArray<BYTE>& Bytes;
+    INT Pos;
+};
+
+// vtable 0x003cd17c
+class FCodecRLE : public FCodec
+{
+public:
+    static void EmitRun(FArchive& Out, BYTE Char, BYTE Count);
+    UBOOL Encode(FArchive& In, FArchive& Out) override;
+    UBOOL Decode(FArchive& In, FArchive& Out) override;
+};
+
+// 0x000533f2
+void FCodecRLE::EmitRun(FArchive& Out, BYTE Char, BYTE Count)
+{
+    for (INT i = 0; i < Min<INT>(Count, 5); i++)
+        Out.Serialize(&Char, 1);
+    if (Count >= 5)
+        Out.Serialize(&Count, 1);
+}
+
+// 0x00053382
+UBOOL FCodecRLE::Encode(FArchive& In, FArchive& Out)
+{
+    BYTE PrevChar = 0, PrevCount = 0, B;
+    while (!In.AtEnd())
+    {
+        In.Serialize(&B, 1);
+        if (B != PrevChar || PrevCount == 255)
+        {
+            EmitRun(Out, PrevChar, PrevCount);
+            PrevChar = B;
+            PrevCount = 0;
+        }
+        PrevCount++;
+    }
+    EmitRun(Out, PrevChar, PrevCount);
+    return 0;
+}
+
+// 0x000532f2
+UBOOL FCodecRLE::Decode(FArchive& In, FArchive& Out)
+{
+    INT Count = 0;
+    BYTE PrevChar = 0, B, C;
+    while (!In.AtEnd())
+    {
+        In.Serialize(&B, 1);
+        Out.Serialize(&B, 1);
+        if (B != PrevChar)
+        {
+            PrevChar = B;
+            Count = 1;
+        }
+        else if (++Count == 5)
+        {
+            In.Serialize(&C, 1);
+            for (; C > 5; C--)
+                Out.Serialize(&B, 1);
+            Count = 0;
+        }
+    }
+    return 1;
+}
+
+static INT    GCompressLength;  // 0x0045fd60
+static BYTE*  GCompressBuffer;  // 0x0045fd64
+
+// 0x00055ce0
+static int CompareCompressPosition(const void* A, const void* B)
+{
+    const INT Left = *(const INT*)A;
+    const INT Right = *(const INT*)B;
+    const BYTE* P1 = GCompressBuffer + Left;
+    const BYTE* P2 = GCompressBuffer + Right;
+    for (INT Count = GCompressLength - Max(Left, Right); Count > 0; Count--, P1++, P2++)
+    {
+        if (*P1 < *P2)
+            return -1;
+        if (*P1 > *P2)
+            return 1;
+    }
+    return Left - Right;
+}
+
+// vtable 0x003cd184
+class FCodecBWT : public FCodec
+{
+public:
+    UBOOL Encode(FArchive& In, FArchive& Out) override;
+    UBOOL Decode(FArchive& In, FArchive& Out) override;
+};
+
+// 0x00055b83
+UBOOL FCodecBWT::Encode(FArchive& In, FArchive& Out)
+{
+    TArray<BYTE> Buffer;
+    Buffer.Add(0x40000);
+    TArray<INT> Position;
+    Position.Add(0x40001);
+    GCompressBuffer = Buffer.GetData();
+    INT First = 0, Last = 0;
+    while (!In.AtEnd())
+    {
+        GCompressLength = Min(In.TotalSize() - In.Tell(), 0x40000);
+        In.Serialize(GCompressBuffer, GCompressLength);
+        for (INT i = 0; i < GCompressLength + 1; i++)
+            Position[i] = i;
+        qsort(Position.GetData(), GCompressLength + 1, sizeof(INT), CompareCompressPosition);
+        for (INT i = 0; i < GCompressLength + 1; i++)
+        {
+            if (Position[i] == 1)
+                First = i;
+            else if (Position[i] == 0)
+                Last = i;
+        }
+        Out.Serialize(&GCompressLength, 4);
+        Out.Serialize(&First, 4);
+        Out.Serialize(&Last, 4);
+        for (INT i = 0; i < GCompressLength + 1; i++)
+            Out.Serialize(GCompressBuffer + (Position[i] ? Position[i] - 1 : 0), 1);
+    }
+    return 0;
+}
+
+// 0x00055d57
+UBOOL FCodecBWT::Decode(FArchive& In, FArchive& Out)
+{
+    TArray<BYTE> Buffer;
+    Buffer.Add(0x40001);
+    TArray<INT> Temp;
+    Temp.Add(0x40001);
+    INT Counts[257], Starts[257];
+    while (!In.AtEnd())
+    {
+        INT Length, First, Last;
+        In.Serialize(&Length, 4);
+        In.Serialize(&First, 4);
+        In.Serialize(&Last, 4);
+        Length++;
+        In.Serialize(Buffer.GetData(), Length);
+
+        for (INT i = 0; i < 257; i++)
+            Counts[i] = 0;
+        for (INT i = 0; i < Length; i++)
+            Counts[i == Last ? 256 : Buffer[i]]++;
+        INT Sum = 0;
+        for (INT i = 0; i < 257; i++)
+        {
+            Starts[i] = Sum;
+            Sum += Counts[i];
+            Counts[i] = 0;
+        }
+        for (INT i = 0; i < Length; i++)
+        {
+            const INT Index = i == Last ? 256 : Buffer[i];
+            Temp[Starts[Index] + Counts[Index]++] = i;
+        }
+        INT Pos = First;
+        for (INT i = 0; i < Length - 1; i++)
+        {
+            Out.Serialize(Buffer.GetData() + Pos, 1);
+            Pos = Temp[Pos];
+        }
+    }
+    return 0;
+}
+
+// vtable 0x003cd18c
+class FCodecMTF : public FCodec
+{
+public:
+    UBOOL Encode(FArchive& In, FArchive& Out) override;
+    UBOOL Decode(FArchive& In, FArchive& Out) override;
+};
+
+// 0x00053435
+UBOOL FCodecMTF::Encode(FArchive& In, FArchive& Out)
+{
+    BYTE List[256], B, C;
+    for (INT i = 0; i < 256; i++)
+        List[i] = (BYTE)i;
+    while (!In.AtEnd())
+    {
+        In.Serialize(&B, 1);
+        INT i = 0;
+        while (i < 256 && List[i] != B)
+            i++;
+        C = (BYTE)i;
+        Out.Serialize(&C, 1);
+        for (; i > 0; i--)
+            List[i] = List[i - 1];
+        List[0] = B;
+    }
+    return 0;
+}
+
+// 0x000534c9
+UBOOL FCodecMTF::Decode(FArchive& In, FArchive& Out)
+{
+    BYTE List[256], B, C;
+    for (INT i = 0; i < 256; i++)
+        List[i] = (BYTE)i;
+    while (!In.AtEnd())
+    {
+        In.Serialize(&B, 1);
+        C = List[B];
+        Out.Serialize(&C, 1);
+        for (INT i = B; i > 0; i--)
+            List[i] = List[i - 1];
+        List[0] = C;
+    }
+    return 0;
+}
+
+// 0x18 bytes on the xbox
+struct FHuffman
+{
+    INT             Ch;
+    INT             Count;
+    TArray<FHuffman*> Child;
+    TArray<BYTE>    Bits;
+
+    // 0x00055f95
+    explicit FHuffman(INT InCh) : Ch(InCh), Count(0) {}
+    // 0x00055fc2
+    ~FHuffman()
+    {
+        for (INT i = 0; i < Child.Num(); i++)
+            delete Child[i];
+    }
+    // 0x00056011
+    void ReadTable(FBitReader& Reader)
+    {
+        if (Reader.ReadBit())
+        {
+            Child.Add(2);
+            for (INT i = 0; i < Child.Num(); i++)
+            {
+                Child[i] = new FHuffman(-1);
+                Child[i]->ReadTable(Reader);
+            }
+        }
+        else
+        {
+            BYTE B;
+            Reader.Serialize(&B, 1);
+            Ch = B;
+        }
+    }
+    // 0x00058674
+    void WriteTable(FBitWriter& Writer)
+    {
+        Writer.WriteBit(Child.Num() != 0);
+        if (Child.Num())
+        {
+            for (INT i = 0; i < Child.Num(); i++)
+                Child[i]->WriteTable(Writer);
+        }
+        else
+        {
+            BYTE B = (BYTE)Ch;
+            Writer.Serialize(&B, 1);
+        }
+    }
+    // 0x000586d7
+    void PrependBit(BYTE B)
+    {
+        Bits.FArray::Insert(0, 1, sizeof(BYTE));
+        Bits[0] = B;
+        for (INT i = 0; i < Child.Num(); i++)
+            Child[i]->PrependBit(B);
+    }
+};
+
+// vtable 0x003cd194
+class FCodecHuffman : public FCodec
+{
+public:
+    UBOOL Encode(FArchive& In, FArchive& Out) override;
+    UBOOL Decode(FArchive& In, FArchive& Out) override;
+};
+
+// 0x00058369. the xbox never sorts the node list, so the tree is not optimal and only trailing
+// unused symbols are dropped. faithful.
+UBOOL FCodecHuffman::Encode(FArchive& In, FArchive& Out)
+{
+    const INT SavedPos = In.Tell();
+    INT Total = 0;
+    TArray<FHuffman*> Nodes;
+    Nodes.Add(256);
+    for (INT i = 0; i < 256; i++)
+        Nodes[i] = new FHuffman(i);
+    TArray<FHuffman*> Index(Nodes);
+
+    while (!In.AtEnd())
+    {
+        BYTE B;
+        In.Serialize(&B, 1);
+        Nodes[B]->Count++;
+        Total++;
+    }
+    In.Seek(SavedPos);
+    Out.Serialize(&Total, 4);
+
+    while (Nodes.Num() > 1 && Nodes.Last()->Count == 0)
+    {
+        delete Nodes.Last();
+        Nodes.Remove(Nodes.Num() - 1);
+    }
+
+    INT BitCount = Nodes.Num() * 9;
+    while (Nodes.Num() > 1)
+    {
+        FHuffman* Node = new FHuffman(-1);
+        Node->Child.Add(2);
+        Node->Child[0] = Node->Child[1] = nullptr;
+        for (INT i = 0; i < Node->Child.Num(); i++)
+        {
+            Node->Child[i] = Nodes.Last();
+            Nodes.Remove(Nodes.Num() - 1);
+            Node->Child[i]->PrependBit((BYTE)i);
+            Node->Count += Node->Child[i]->Count;
+        }
+        INT Where = 0;
+        while (Where < Nodes.Num() && Nodes[Where]->Count >= Node->Count)
+            Where++;
+        Nodes.FArray::Insert(Where, 1, sizeof(FHuffman*));
+        Nodes[Where] = Node;
+        BitCount++;
+    }
+
+    FHuffman* Root = Nodes.Last();
+    Nodes.Remove(Nodes.Num() - 1);
+    while (!In.AtEnd())
+    {
+        BYTE B;
+        In.Serialize(&B, 1);
+        BitCount += Index[B]->Bits.Num();
+    }
+    In.Seek(SavedPos);
+
+    FBitWriter Writer(BitCount);
+    Root->WriteTable(Writer);
+    while (!In.AtEnd())
+    {
+        BYTE B;
+        In.Serialize(&B, 1);
+        FHuffman* P = Index[B];
+        for (INT i = 0; i < P->Bits.Num(); i++)
+            Writer.WriteBit(P->Bits[i]);
+    }
+    Out.Serialize(Writer.GetData(), Writer.GetNumBytes());
+    delete Root;
+    return 0;
+}
+
+// 0x00055eb7
+UBOOL FCodecHuffman::Decode(FArchive& In, FArchive& Out)
+{
+    INT Total;
+    In.Serialize(&Total, 4);
+    TArray<BYTE> Bytes;
+    Bytes.Add(In.TotalSize() - In.Tell());
+    In.Serialize(Bytes.GetData(), Bytes.Num());
+    FBitReader Reader(Bytes.GetData(), Bytes.Num() * 8);
+    FHuffman Root(-1);
+    Root.ReadTable(Reader);
+    while (Total > 0)
+    {
+        Total--;
+        FHuffman* Node = &Root;
+        while (Node->Ch == -1)
+            Node = Node->Child[Reader.ReadBit()];
+        BYTE B = (BYTE)Node->Ch;
+        Out.Serialize(&B, 1);
+    }
+    return 0;
+}
+
+// vtable 0x003cd3c8
+class FCodecFull : public FCodec
+{
+public:
+    // 0x00053f5c
+    ~FCodecFull() override
+    {
+        for (INT i = 0; i < Codecs.Num(); i++)
+            delete Codecs[i];
+    }
+    // 0x000561bd
+    void AddCodec(FCodec* Codec) { Codecs.AddItem(Codec); }
+
+    // 0x00056179
+    UBOOL Encode(FArchive& In, FArchive& Out) override
+    {
+        Code(In, Out, 1, 0, &FCodec::Encode);
+        return 1;
+    }
+    // 0x00056198
+    UBOOL Decode(FArchive& In, FArchive& Out) override
+    {
+        Code(In, Out, -1, Codecs.Num() - 1, &FCodec::Decode);
+        return 1;
+    }
+
+private:
+    // 0x000560b8
+    void Code(FArchive& In, FArchive& Out, INT Step, INT First, UBOOL (FCodec::*Func)(FArchive&, FArchive&))
+    {
+        TArray<BYTE> InData, OutData;
+        for (INT i = 0; i < Codecs.Num(); i++)
+        {
+            FBufferReader Reader(InData);
+            FBufferWriter Writer(OutData);
+            (Codecs[i * Step + First]->*Func)(i == 0 ? In : Reader, i == Codecs.Num() - 1 ? Out : Writer);
+            if (i < Codecs.Num() - 1)
+            {
+                InData = OutData;
+                OutData.Empty();
+            }
+        }
+    }
+
+    TArray<FCodec*> Codecs;
+};
+
+// 0x0005be93's decode step: rle, bwt, mtf, rle, huffman
 static void DecodeCompressedPackage(FArchive* Reader, FArchive* Writer)
 {
-    NOT_DECOMPILED(0x00056198);
+    FCodecFull Codec;
+    Codec.AddCodec(new FCodecRLE);
+    Codec.AddCodec(new FCodecBWT);
+    Codec.AddCodec(new FCodecMTF);
+    Codec.AddCodec(new FCodecRLE);
+    Codec.AddCodec(new FCodecHuffman);
+    Codec.Decode(*Reader, *Writer);
 }
 
 // 0x0005be93

@@ -1,4 +1,6 @@
+#include <cmath>
 #include "EngineClasses.h"
+#include "UnRender.h"
 #include "UnProfile.h"
 #include "UnEngineGlobals.h"
 #include "UnMovie.h"
@@ -1258,6 +1260,595 @@ public:
 private:
     UCubemap* Cubemap;
 };
+
+// 0x00170363. the static lights touching Actor's zone, nearest first in no particular order; at most 256.
+struct FEnvLightNode
+{
+    AActor*        Light;
+    FEnvLightNode* Next;
+};
+
+static FEnvLightNode* GatherEnvLights(AActor* Actor, BYTE bSpecialLit)
+{
+    FEnvLightNode* List = nullptr;
+    INT Count = 0;
+    TTransArray<AActor*>& Actors = Actor->XLevel->Actors;
+    for (INT i = 0; i < Actors.Num(); i++)
+    {
+        AActor* Light = Actors[i];
+        if (!Light || Light->LightType != 1)
+            continue;
+        if (!Light->bStatic || !Light->bNoDelete || static_cast<BYTE>(Light->bSpecialLit) != bSpecialLit || Light->Region.ZoneNumber != Actor->Region.ZoneNumber || Light->LightEffect == 12)
+            continue;
+        const FVector Delta = Light->Location - Actor->Location;
+        const FLOAT Reach = Actor->ActorRenderData->BoundingSphere.W + Light->LightRadius;
+        if (Light->LightEffect != 0x13 && !(Delta.SizeSquared() <= Reach * Reach))
+            continue;
+        FEnvLightNode* Node = new FEnvLightNode;
+        Node->Light = Light;
+        Node->Next = List;
+        List = Node;
+        if (++Count > 0xff)
+            break;
+    }
+    return List;
+}
+
+// a face of a dynamic cubemap, computed from the actor's lights instead of stored
+class FDynamicCubemapFace : public FTexture
+{
+public:
+    FDynamicCubemapFace() = default;
+
+    // 0x0005ebdf
+    void Init(UEnvLightmap* InOwner, const FVector& InOrigin, const FVector& InUAxis, const FVector& InVAxis, INT InSize)
+    {
+        Revision = 1;
+        Origin = InOrigin;
+        UAxis = InUAxis;
+        VAxis = InVAxis;
+        Size = InSize;
+        Owner = InOwner;
+    }
+
+    INT GetWidth() override { return Size; }
+    INT GetHeight() override { return Size; }
+    INT GetFirstMip() override { return 0; }
+    INT GetNumMips() override { return 2; }
+    BYTE GetFormat() override { return 5; }
+    BYTE GetUClamp() override { return 1; }
+    BYTE GetVClamp() override { return 1; }
+    void* GetRawTextureData(INT MipIndex) override { return nullptr; }
+    // 0x0005f15b. the specular pass runs while the owner's cubemap is marked for it.
+    UBOOL GetTextureData(INT MipIndex, void* Dest, INT DestStride, BYTE DestFormat, UBOOL bColorCodeMips, UBOOL bUnload) override;
+    void UnloadRawTextureData(INT MipIndex) override {}
+    UTexture* GetUTexture() override { return nullptr; }
+
+    void RenderSpecular(INT MipIndex, DWORD* Dest, INT DestStride);
+    void RenderDiffuse(INT MipIndex, DWORD* Dest, INT DestStride);
+
+    FVector       Origin;
+    FVector       UAxis;
+    FVector       VAxis;
+    INT           Size = 0;
+    UEnvLightmap* Owner = nullptr;
+};
+
+static const FVector MakeUnit(FVector V)
+{
+    const FLOAT SizeSq = V.X * V.X + V.Y * V.Y + V.Z * V.Z;
+    if (SizeSq != 0.f)
+    {
+        const FLOAT Inv = 1.f / appSqrt(SizeSq);
+        V.X *= Inv;
+        V.Y *= Inv;
+        V.Z *= Inv;
+    }
+    return V;
+}
+
+// 0x0005db0f. faithful: a negative dot is mirrored instead of clamped.
+void FDynamicCubemapFace::RenderSpecular(INT MipIndex, DWORD* Dest, INT DestStride)
+{
+    const INT Dim = Size >> MipIndex;
+    const FLOAT Step = 1.f / static_cast<FLOAT>(Dim - 1) * 2.f;
+    const FLOAT Power = Owner->SpecularPower;
+    const FLOAT Brightness = static_cast<FLOAT>(Owner->SpecularBrightness);
+    for (INT Row = 0; Row < Dim; Row++, Dest += DestStride / 4)
+    {
+        FVector Texel = Origin + VAxis * (Step * static_cast<FLOAT>(Row));
+        for (INT Col = 0; Col < Dim; Col++)
+        {
+            const FVector N = MakeUnit(Texel);
+            FLOAT Dot = N.Z;
+            if (Dot < 0.f)
+                Dot = 0.f - Dot;
+            if (Power != 1.f)
+                Dot = static_cast<FLOAT>(pow(Dot, Power));
+            const DWORD Value = static_cast<BYTE>(static_cast<INT>(Brightness * Dot));
+            Dest[Col] = 0xff000000 | (Value << 16) | (Value << 8) | Value;
+            Texel = Texel + UAxis * Step;
+        }
+    }
+}
+
+// 0x0005e3e4. the 0x004310dc blend factor is never written on the xbox, so it is always 1 and the blend steps reduce away.
+void FDynamicCubemapFace::RenderDiffuse(INT MipIndex, DWORD* Dest, INT DestStride)
+{
+    const INT Dim = Size >> MipIndex;
+    if (!GCubemapManager)
+        return;
+    AActor* Actor = GCubemapManager->CurrentActor;
+    if (!Actor)
+    {
+        if (!GEngine)
+            return;
+        Actor = GEngine->Client->Viewports[0]->Actor;
+    }
+
+    ALevelInfo* Level = Actor->Level;
+    FPlane Ambient = FGetHSV(Level->AmbientHue, Level->AmbientSaturation, Level->AmbientBrightness);
+    Ambient.X *= 0.5f;
+    Ambient.Y *= 0.5f;
+    Ambient.Z *= 0.5f;
+    Ambient.W *= 0.5f;
+    FColor Base(Ambient);
+    const UBOOL bRemoveColor = Owner->RemoveLightColor;
+    if (bRemoveColor)
+    {
+        const BYTE Grey = static_cast<BYTE>((static_cast<DWORD>(Base.R) + Base.G + Base.B) / 3);
+        Base.R = Base.G = Base.B = Grey;
+    }
+    DWORD Fill = 0xff000000;
+    if (Owner->AddAmbientLight)
+        Fill |= (static_cast<DWORD>(Base.R) << 16) | (static_cast<DWORD>(Base.G) << 8) | Base.B;
+
+    if (Dim > 0)
+    {
+        DWORD* Row = Dest;
+        for (INT Y = 0; Y < Dim; Y++, Row += DestStride / 4)
+            for (INT X = 0; X < Dim; X++)
+                Row[X] = Fill;
+    }
+
+    FEnvLightNode* Lights = GatherEnvLights(Actor, static_cast<BYTE>(bRemoveColor));
+    const FLOAT Step = 1.f / static_cast<FLOAT>(Dim - 1) * 2.f;
+    const FVector UStep = UAxis * Step;
+    const FVector VStep = VAxis * Step;
+    const FLOAT Power = Owner->SpecularPower;
+    for (FEnvLightNode* Node = Lights; Node; Node = Node->Next)
+    {
+        AActor* Light = Node->Light;
+        FColor Color(FGetHSV(Light->LightHue, Light->LightSaturation, Owner->SpecularBrightness));
+        if (bRemoveColor)
+        {
+            const BYTE Grey = static_cast<BYTE>((static_cast<DWORD>(Color.R) + Color.G + Color.B) / 3);
+            Color.R = Color.G = Color.B = Grey;
+        }
+        const FVector LightDir = MakeUnit(Light->Location);
+        DWORD* Row = Dest;
+        for (INT Y = 0; Y < Dim; Y++, Row += DestStride / 4)
+        {
+            FVector Texel = Origin + VStep * static_cast<FLOAT>(Y);
+            for (INT X = 0; X < Dim; X++)
+            {
+                const FVector N = MakeUnit(Texel);
+                FLOAT Dot = N.X * LightDir.X + N.Z * LightDir.Z + N.Y * LightDir.Y;
+                if (Dot <= 0.f)
+                    Dot = 0.f;
+                if (Power != 1.f)
+                    Dot = static_cast<FLOAT>(pow(Dot, Power));
+                const DWORD Old = Row[X];
+                BYTE R = static_cast<BYTE>(static_cast<INT>(Dot * Color.R));
+                BYTE G = static_cast<BYTE>(static_cast<INT>(Dot * Color.G));
+                BYTE B = static_cast<BYTE>(static_cast<INT>(Dot * Color.B));
+                const BYTE OldR = static_cast<BYTE>(Old >> 16);
+                const BYTE OldG = static_cast<BYTE>(Old >> 8);
+                const BYTE OldB = static_cast<BYTE>(Old);
+                R = static_cast<BYTE>(R + (OldR - static_cast<BYTE>((R * OldR) >> 8)));
+                G = static_cast<BYTE>(G + (OldG - static_cast<BYTE>((G * OldG) >> 8)));
+                B = static_cast<BYTE>(B + (OldB - static_cast<BYTE>((B * OldB) >> 8)));
+                Row[X] = (static_cast<DWORD>(Color.A) << 24) | (static_cast<DWORD>(R) << 16) | (static_cast<DWORD>(G) << 8) | B;
+                Texel = Texel + UStep;
+            }
+        }
+    }
+    while (Lights)
+    {
+        FEnvLightNode* Next = Lights->Next;
+        delete Lights;
+        Lights = Next;
+    }
+}
+
+// a cubemap whose six faces are lit per actor. 0x184 bytes on the xbox.
+class FDynamicCubemap : public FCubemap
+{
+public:
+    // 0x0005ee7e
+    FDynamicCubemap(UEnvLightmap* Owner, INT InSize) : Size(InSize)
+    {
+        CacheId = MakeCacheId(RRT_Texture);
+        Revision = 1;
+        const FLOAT O = 1.f;
+        const FLOAT N = -1.f;
+        Faces[0].Init(Owner, FVector(O, O, O), FVector(0.f, 0.f, N), FVector(0.f, N, 0.f), InSize);
+        Faces[1].Init(Owner, FVector(N, O, N), FVector(0.f, 0.f, O), FVector(0.f, N, 0.f), InSize);
+        Faces[2].Init(Owner, FVector(N, O, N), FVector(O, 0.f, 0.f), FVector(0.f, 0.f, O), InSize);
+        Faces[3].Init(Owner, FVector(N, N, O), FVector(O, 0.f, 0.f), FVector(0.f, 0.f, N), InSize);
+        Faces[4].Init(Owner, FVector(N, O, O), FVector(O, 0.f, 0.f), FVector(0.f, N, 0.f), InSize);
+        Faces[5].Init(Owner, FVector(O, O, N), FVector(N, 0.f, 0.f), FVector(0.f, N, 0.f), InSize);
+    }
+
+    INT GetWidth() override { return Size; }
+    INT GetHeight() override { return Size; }
+    INT GetFirstMip() override { return 0; }
+    INT GetNumMips() override { return 2; }
+    BYTE GetFormat() override { return 5; }
+    BYTE GetUClamp() override { return 1; }
+    BYTE GetVClamp() override { return 1; }
+    // 0x0005c5e3
+    FBaseTexture* GetFace(INT Face) override { return (Face >= 0 && Face < 6) ? &Faces[Face] : nullptr; }
+
+    FDynamicCubemapFace Faces[6];
+    INT                 Size;
+    // 0x180 and 0x181. set around the specular pass by code not decompiled yet.
+    UBOOL               Unknown180 = 0;
+    UBOOL               bSpecularPass = 0;
+};
+
+UBOOL FDynamicCubemapFace::GetTextureData(INT MipIndex, void* Dest, INT DestStride, BYTE DestFormat, UBOOL bColorCodeMips, UBOOL bUnload)
+{
+    if (Owner->RenderTarget && Owner->RenderTarget->bSpecularPass)
+        RenderSpecular(MipIndex, static_cast<DWORD*>(Dest), DestStride);
+    else
+        RenderDiffuse(MipIndex, static_cast<DWORD*>(Dest), DestStride);
+    return 1;
+}
+
+// 0x0005f71d
+UDynamicCubemap::UDynamicCubemap()
+{
+    VSize = 0x100;
+    USize = 0x100;
+    RenderTarget = new FDynamicCubemap(this, USize);
+}
+
+static void ApplyPivot(UMaterial* Material, FMatrix& M, FLOAT UOffset, FLOAT VOffset);
+
+// 0x0009eaba. faithful: the jitter reset for V compares against LastSu.
+FMatrix* UTexOscillator::GetMatrix(FLOAT TimeSeconds)
+{
+    const FLOAT Su = UOscillationRate * TimeSeconds;
+    const FLOAT Sv = VOscillationRate * TimeSeconds;
+    const auto Frac = [](FLOAT V) { return V - static_cast<FLOAT>(static_cast<INT>(V)); };
+    M = FMatrix::Identity;
+    switch (UOscillationType)
+    {
+    case 0:
+        M.M[2][0] = sinf((Frac(Su) + UOscillationPhase) * 6.2831854820251465f) * UOscillationAmplitude;
+        break;
+    case 1:
+        M.M[0][0] = sinf((Frac(Su) + UOscillationPhase) * 6.2831854820251465f) * UOscillationAmplitude + 1.f;
+        break;
+    case 2:
+        M.M[0][0] = sinf(UOscillationPhase * 6.2831854820251465f + Frac(Su) * 1.5707963705062866f) * UOscillationAmplitude + 1.f;
+        break;
+    case 3:
+        if (LastSu < 1.f || Su + 1.f < LastSu)
+            LastSu = static_cast<FLOAT>(static_cast<INT>(Su)) + UOscillationPhase;
+        if (1.f < Su - LastSu)
+        {
+            CurrentUJitter = static_cast<FLOAT>(appRand()) * UOscillationAmplitude * 3.0518509447574615e-05f;
+            LastSu = static_cast<FLOAT>(static_cast<INT>(Su)) + UOscillationPhase;
+        }
+        M.M[2][0] = CurrentUJitter;
+        break;
+    }
+    switch (VOscillationType)
+    {
+    case 0:
+        M.M[2][1] = sinf((Frac(Sv) + VOscillationPhase) * 6.2831854820251465f) * VOscillationAmplitude;
+        break;
+    case 1:
+        M.M[1][1] = sinf((Frac(Sv) + VOscillationPhase) * 6.2831854820251465f) * VOscillationAmplitude + 1.f;
+        break;
+    case 2:
+        M.M[1][1] = sinf(VOscillationPhase * 6.2831854820251465f + Frac(Sv) * 1.5707963705062866f) * VOscillationAmplitude + 1.f;
+        break;
+    case 3:
+        if (LastSv < 1.f || Sv + 1.f < LastSu)
+            LastSv = static_cast<FLOAT>(static_cast<INT>(Sv)) + VOscillationPhase;
+        if (1.f < Sv - LastSv)
+        {
+            CurrentVJitter = static_cast<FLOAT>(appRand()) * VOscillationAmplitude * 3.0518509447574615e-05f;
+            LastSv = static_cast<FLOAT>(static_cast<INT>(Sv)) + VOscillationPhase;
+        }
+        M.M[2][1] = CurrentVJitter;
+        break;
+    }
+    ApplyPivot(this, M, UOffset, VOffset);
+    return &M;
+}
+
+static void ApplyPivot(UMaterial* Material, FMatrix& M, FLOAT UOffset, FLOAT VOffset)
+{
+    if (UOffset == 0.f && VOffset == 0.f)
+        return;
+    const FLOAT OffU = UOffset / static_cast<FLOAT>(Material->MaterialUSize());
+    const FLOAT OffV = VOffset / static_cast<FLOAT>(Material->MaterialVSize());
+    FMatrix ToOrigin = FMatrix::Identity;
+    ToOrigin.M[2][0] = -OffU;
+    ToOrigin.M[2][1] = -OffV;
+    FMatrix FromOrigin = FMatrix::Identity;
+    FromOrigin.M[2][0] = OffU;
+    FromOrigin.M[2][1] = OffV;
+    M = ToOrigin * M * FromOrigin;
+}
+
+// 0x0009e0a3. the phase is a rotator field added to the fraction unscaled, as on the xbox.
+FMatrix* UTexRotator::GetMatrix(FLOAT TimeSeconds)
+{
+    const auto Frac = [](FLOAT V) { return V - static_cast<FLOAT>(static_cast<INT>(V)); };
+    FRotator R = Rotation;
+    if (TexRotationType == 1)
+    {
+        R = FRotator(
+            static_cast<INT>(static_cast<FLOAT>(Rotation.Pitch) * TimeSeconds) & 0xffff,
+            static_cast<INT>(static_cast<FLOAT>(Rotation.Yaw) * TimeSeconds) & 0xffff,
+            static_cast<INT>(static_cast<FLOAT>(Rotation.Roll) * TimeSeconds) & 0xffff);
+    }
+    else if (TexRotationType == 2)
+    {
+        const FLOAT SP = static_cast<FLOAT>(OscillationRate.Pitch) * TimeSeconds * 1.5259021893143654e-05f;
+        const FLOAT SY = static_cast<FLOAT>(OscillationRate.Yaw) * TimeSeconds * 1.5259021893143654e-05f;
+        const FLOAT SR = static_cast<FLOAT>(OscillationRate.Roll) * TimeSeconds * 1.5259021893143654e-05f;
+        const FRotator Wave(
+            static_cast<INT>(sinf((Frac(SP) + static_cast<FLOAT>(OscillationPhase.Pitch)) * 6.2831854820251465f) * static_cast<FLOAT>(OscillationAmplitude.Pitch)),
+            static_cast<INT>(sinf((Frac(SY) + static_cast<FLOAT>(OscillationPhase.Yaw)) * 6.2831854820251465f) * static_cast<FLOAT>(OscillationAmplitude.Yaw)),
+            static_cast<INT>(sinf((Frac(SR) + static_cast<FLOAT>(OscillationPhase.Roll)) * 6.2831854820251465f) * static_cast<FLOAT>(OscillationAmplitude.Roll)));
+        R = Rotation + Wave;
+    }
+    M = FRotationTranslationMatrix(R, FVector(0.f, 0.f, 0.f));
+    ApplyPivot(this, M, UOffset, VOffset);
+    return &M;
+}
+
+// 0x0009dcff
+FMatrix* UTexPanner::GetMatrix(FLOAT TimeSeconds)
+{
+    const FVector Direction = PanDirection.Vector();
+    const FLOAT U = PanRate * Direction.X * TimeSeconds * 0.0009765625f;
+    const FLOAT V = PanRate * Direction.Y * TimeSeconds * 0.0009765625f;
+    M = FMatrix::Identity;
+    M.M[2][0] = (U - static_cast<FLOAT>(appFloor(U))) * 1024.f;
+    M.M[2][1] = (V - static_cast<FLOAT>(appFloor(V))) * 1024.f;
+    return &M;
+}
+
+// 0x0009de2f
+FMatrix* UTexPanner2D::GetMatrix(FLOAT TimeSeconds)
+{
+    const FLOAT StepU = (SpeedU / ClampedSizeU) * TimeSeconds;
+    const FLOAT StepV = (SpeedV / ClampedSizeV) * TimeSeconds;
+    FLOAT U = (StepU - static_cast<FLOAT>(appFloor(StepU))) * ClampedSizeU + OffsetU;
+    FLOAT V = (StepV - static_cast<FLOAT>(appFloor(StepV))) * ClampedSizeV + OffsetV;
+    if (1.f < ClampedSizeU && ClampedSizeU - 1.f < U)
+        U -= ClampedSizeU;
+    if (1.f < ClampedSizeV && ClampedSizeV - 1.f < V)
+        V -= ClampedSizeV;
+    M = FMatrix::Identity;
+    M.M[0][0] = ScaleU;
+    M.M[1][1] = ScaleV;
+    M.M[2][0] = U;
+    M.M[2][1] = V;
+    return &M;
+}
+
+// 0x0009df9e
+FMatrix* UTexScaler::GetMatrix(FLOAT TimeSeconds)
+{
+    M = FMatrix::Identity;
+    M.M[0][0] = 1.f / UScale;
+    M.M[1][1] = 1.f / VScale;
+    M.M[2][0] = UOffset / static_cast<FLOAT>(MaterialUSize());
+    M.M[2][1] = VOffset / static_cast<FLOAT>(MaterialVSize());
+    return &M;
+}
+
+// 0x0009fa51
+FMatrix* UTexOscillatorTriggered::GetMatrix(FLOAT TimeSeconds)
+{
+    FLOAT Time = 0.f;
+    if (TriggeredTime >= 0.f)
+    {
+        const FLOAT Length = StopAfterPeriod / Max(UOscillationRate, VOscillationRate);
+        if (!Reverse)
+            Time = Min(TimeSeconds - TriggeredTime, Length);
+        else
+        {
+            Time = Length - (TimeSeconds - TriggeredTime);
+            if (Time < 0.f)
+                Time = 0.f;
+        }
+    }
+    return UTexOscillator::GetMatrix(Time);
+}
+
+// 0x0009f9dc
+FMatrix* UTexPannerTriggered::GetMatrix(FLOAT TimeSeconds)
+{
+    FLOAT Time = 0.f;
+    if (TriggeredTime >= 0.f)
+    {
+        const FLOAT Length = StopAfterPeriod / PanRate;
+        if (!Reverse)
+            Time = Min(TimeSeconds - TriggeredTime, Length);
+        else
+        {
+            Time = Length - (TimeSeconds - TriggeredTime);
+            if (Time < 0.f)
+                Time = 0.f;
+        }
+    }
+    return UTexPanner::GetMatrix(Time);
+}
+
+// 0x0009d62d
+UMaterial* UMaterial::CheckFallback()
+{
+    if (FallbackMaterial && UseFallback)
+        if (UMaterial* Result = FallbackMaterial->CheckFallback())
+            return Result;
+    return this;
+}
+
+BYTE UShader::RequiredUVStreams()
+{
+    BYTE Result = 1;
+    UMaterial* Slots[] = { Diffuse, Opacity, Specular, SpecularityMask, SelfIllumination, SelfIlluminationMask, Detail };
+    for (UMaterial* Slot : Slots)
+        if (Slot)
+            Result |= Slot->RequiredUVStreams();
+    return Result;
+}
+
+UBOOL UShader::RequiresNormal()
+{
+    UMaterial* Slots[] = { Diffuse, Opacity, Specular, SpecularityMask, SelfIllumination, SelfIlluminationMask, Detail };
+    for (UMaterial* Slot : Slots)
+        if (Slot && Slot->RequiresNormal())
+            return 1;
+    return 0;
+}
+
+void UShader::PreSetMaterial(FLOAT TimeSeconds)
+{
+    UMaterial* Slots[] = { Diffuse, Opacity, Specular, SpecularityMask, SelfIllumination, SelfIlluminationMask, Detail };
+    for (UMaterial* Slot : Slots)
+        if (Slot)
+            Slot->CheckFallback()->PreSetMaterial(TimeSeconds);
+}
+
+// faithful: the mask is skipped when it is one of the two materials
+void UCombiner::PreSetMaterial(FLOAT TimeSeconds)
+{
+    if (Material1)
+        Material1->CheckFallback()->PreSetMaterial(TimeSeconds);
+    if (Material2)
+        Material2->CheckFallback()->PreSetMaterial(TimeSeconds);
+    if (Mask && Mask != Material1 && Mask != Material2)
+        Mask->CheckFallback()->PreSetMaterial(TimeSeconds);
+}
+
+UBOOL UShader::CheckCircularReferences(TArray<UMaterial*>& History)
+{
+    if (!UMaterial::CheckCircularReferences(History))
+        return 0;
+    const INT Index = History.AddItem(this);
+    UMaterial* Slots[] = { Diffuse, Opacity, Specular, SpecularityMask, SelfIllumination, SelfIlluminationMask, Detail };
+    for (UMaterial* Slot : Slots)
+        if (Slot && !Slot->CheckCircularReferences(History))
+            return 0;
+    History.Remove(Index);
+    return 1;
+}
+
+UBOOL UCombiner::CheckCircularReferences(TArray<UMaterial*>& History)
+{
+    if (!UMaterial::CheckCircularReferences(History))
+        return 0;
+    const INT Index = History.AddItem(this);
+    if ((Material1 && !Material1->CheckCircularReferences(History)) || (Material2 && !Material2->CheckCircularReferences(History)) || (Mask && !Mask->CheckCircularReferences(History)))
+        return 0;
+    History.Remove(Index);
+    return 1;
+}
+
+UBOOL UModifier::CheckCircularReferences(TArray<UMaterial*>& History)
+{
+    if (!UMaterial::CheckCircularReferences(History))
+        return 0;
+    const INT Index = History.AddItem(this);
+    if (Material && !Material->CheckCircularReferences(History))
+        return 0;
+    History.Remove(Index);
+    return 1;
+}
+
+UBOOL UMaterialSwitch::CheckCircularReferences(TArray<UMaterial*>& History)
+{
+    if (!UModifier::CheckCircularReferences(History))
+        return 0;
+    const INT Index = History.AddItem(this);
+    for (INT i = 0; i < Materials.Num(); i++)
+        if (Materials[i] && !Materials[i]->CheckCircularReferences(History))
+            return 0;
+    History.Remove(Index);
+    return 1;
+}
+
+UBOOL UMaterialSequence::CheckCircularReferences(TArray<UMaterial*>& History)
+{
+    if (!UModifier::CheckCircularReferences(History))
+        return 0;
+    const INT Index = History.AddItem(this);
+    for (INT i = 0; i < SequenceItems.Num(); i++)
+        if (SequenceItems[i].Material && !SequenceItems[i].Material->CheckCircularReferences(History))
+            return 0;
+    History.Remove(Index);
+    return 1;
+}
+
+void UMaterialSequence::PostEditChange()
+{
+    UModifier::PostEditChange();
+    CurrentTime = 0.f;
+    LastTime = 0.f;
+    TotalTime = 0.f;
+    for (INT i = 0; i < SequenceItems.Num(); i++)
+        TotalTime += SequenceItems[i].Time;
+}
+
+BYTE UTexModifier::RequiredUVStreams()
+{
+    const BYTE Base = Material ? Material->RequiredUVStreams() : 1;
+    return TexCoordSource < 8 ? static_cast<BYTE>((1 << TexCoordSource) | Base) : Base;
+}
+
+FMatrix* UTexEnvMap::GetMatrix(FLOAT TimeSeconds)
+{
+    static const BYTE Sources[8] = { 10, 11, 14, 15, 16, 17, 18, 19 };
+    if (EnvMapType < 8)
+        TexCoordSource = Sources[EnvMapType];
+    return nullptr;
+}
+
+// 0x0009f793
+FColor UFadeColor::GetColor(FLOAT TimeSeconds)
+{
+    const FLOAT T = (FadePhase + TimeSeconds) / FadePeriod;
+    FLOAT Blend;
+    if (ColorFadeType == 1)
+        Blend = static_cast<FLOAT>((cos(T * 1.5707963705062866f) + 1.0) * 0.5);
+    else if (ColorFadeType == 0)
+    {
+        const INT Whole = static_cast<INT>(T);
+        Blend = T - static_cast<FLOAT>(Whole);
+        if (Whole % 2 == 0)
+            Blend = 1.f - Blend;
+    }
+    else
+        return Color1;
+    const FLOAT Other = 1.f - Blend;
+    const FLOAT Scale = 0.003921568859368563f;
+    FPlane Result;
+    Result.X = static_cast<FLOAT>(Color1.R) * Scale * Blend + static_cast<FLOAT>(Color2.R) * Scale * Other;
+    Result.Y = static_cast<FLOAT>(Color1.G) * Scale * Blend + static_cast<FLOAT>(Color2.G) * Scale * Other;
+    Result.Z = static_cast<FLOAT>(Color1.B) * Scale * Blend + static_cast<FLOAT>(Color2.B) * Scale * Other;
+    Result.W = static_cast<FLOAT>(Color1.A) * Scale * Blend + static_cast<FLOAT>(Color2.A) * Scale * Other;
+    return FColor(Result);
+}
 
 UCubemap::UCubemap()
 {

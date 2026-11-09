@@ -122,6 +122,7 @@ UBOOL Parse(const TCHAR* Stream, const TCHAR* Match, INT& Value);
 UBOOL Parse(const TCHAR* Stream, const TCHAR* Match, FLOAT& Value);
 // 0x0003537d
 UBOOL Parse(const TCHAR* Stream, const TCHAR* Match, class FName& Name);
+UBOOL Parse(const TCHAR* Stream, const TCHAR* Match, struct FGuid& Guid);
 // 0x0003547d. the parsed word is true when it is On, True, the localized True, or 1 (name invented).
 UBOOL ParseBool(const TCHAR* Stream, const TCHAR* Match, UBOOL& Value);
 // the next word, or quoted string, of Str; moves Str past it. false if there was none.

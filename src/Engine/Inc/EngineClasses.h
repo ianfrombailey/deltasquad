@@ -2894,6 +2894,8 @@ class UConstantMaterial : public URenderedMaterial
 {
     DECLARE_CLASS(UConstantMaterial, URenderedMaterial, 0x0, UObject)
 public:
+
+#include "CppText/UConstantMaterial.h"
 };
 
 class UConstantColor : public UConstantMaterial
@@ -3094,7 +3096,7 @@ public:
     BYTE SpecularBrightness;
     FColor ColorAdd;
     FColor ColorMultiplyX2;
-    INT RenderTarget;
+    class FDynamicCubemap* RenderTarget;
 };
 
 class UDynamicCubemap : public UEnvLightmap
@@ -3102,6 +3104,8 @@ class UDynamicCubemap : public UEnvLightmap
     DECLARE_CLASS(UDynamicCubemap, UEnvLightmap, 0x40, UObject)
 public:
     INT CubemapRenderInterface;
+
+#include "CppText/UDynamicCubemap.h"
 };
 
 class ALight : public AActor
@@ -3248,6 +3252,8 @@ public:
     FLOAT FadePeriod;
     FLOAT FadePhase;
     BYTE ColorFadeType;
+
+#include "CppText/UFadeColor.h"
 };
 
 class AInfo : public AActor
@@ -3369,6 +3375,8 @@ public:
     FLOAT Strength;
     FLOAT Radius;
     FLOAT OscTime;
+
+#include "CppText/AFluidSurfaceOscillator.h"
 };
 
 class AFlyPoint : public ANavigationPoint
@@ -4662,6 +4670,8 @@ public:
     FLOAT CurrentTime;
     FLOAT LastTime;
     FLOAT TotalTime;
+
+#include "CppText/UMaterialSequence.h"
 };
 
 class UMaterialSwitch : public UModifier
@@ -4670,6 +4680,8 @@ class UMaterialSwitch : public UModifier
 public:
     INT Current;
     TArrayNoInit<UMaterial*> Materials;
+
+#include "CppText/UMaterialSwitch.h"
 };
 
 class AMenu : public AActor
@@ -6271,6 +6283,8 @@ public:
     BYTE VClampMode;
     BITFIELD : 0;
     BITFIELD TexCoordProjected : 1;
+
+#include "CppText/UTexModifier.h"
 };
 
 class UTexCoordSource : public UTexModifier
@@ -6285,6 +6299,8 @@ class UTexEnvMap : public UTexModifier
     DECLARE_CLASS(UTexEnvMap, UTexModifier, 0x0, UObject)
 public:
     alignas(4) BYTE EnvMapType;
+
+#include "CppText/UTexEnvMap.h"
 };
 
 class UTexMatrix : public UTexModifier
@@ -6313,6 +6329,8 @@ public:
     FLOAT LastSv;
     FLOAT CurrentUJitter;
     FLOAT CurrentVJitter;
+
+#include "CppText/UTexOscillator.h"
 };
 
 class UTexOscillatorTriggered : public UTexOscillator
@@ -6324,6 +6342,8 @@ public:
     FLOAT TriggeredTime;
     BITFIELD Reverse : 1;
     BITFIELD Triggered : 1;
+
+#include "CppText/UTexOscillatorTriggered.h"
 };
 
 class UTexPanner : public UTexModifier
@@ -6333,6 +6353,8 @@ public:
     FRotator PanDirection;
     FLOAT PanRate;
     FMatrix M;
+
+#include "CppText/UTexPanner.h"
 };
 
 class UTexPanner2D : public UTexModifier
@@ -6348,6 +6370,8 @@ public:
     FLOAT ClampedSizeU;
     FLOAT ClampedSizeV;
     FMatrix M;
+
+#include "CppText/UTexPanner2D.h"
 };
 
 class UTexPannerTriggered : public UTexPanner
@@ -6359,6 +6383,8 @@ public:
     FLOAT TriggeredTime;
     BITFIELD Reverse : 1;
     BITFIELD Triggered : 1;
+
+#include "CppText/UTexPannerTriggered.h"
 };
 
 class UTexRotator : public UTexModifier
@@ -6374,6 +6400,8 @@ public:
     FRotator OscillationRate;
     FRotator OscillationAmplitude;
     FRotator OscillationPhase;
+
+#include "CppText/UTexRotator.h"
 };
 
 class UTexScaler : public UTexModifier
@@ -6385,6 +6413,8 @@ public:
     FLOAT VScale;
     FLOAT UOffset;
     FLOAT VOffset;
+
+#include "CppText/UTexScaler.h"
 };
 
 class UTrailEmitter : public UParticleEmitter

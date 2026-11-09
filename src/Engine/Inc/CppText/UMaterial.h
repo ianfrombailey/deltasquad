@@ -17,3 +17,9 @@
     virtual UBOOL IsTransparent() { return 0; }
     // the texture coordinate streams it needs, one bit each
     virtual BYTE RequiredUVStreams() { return 1; }
+    // slot 0xa0
+    virtual UBOOL RequiresNormal() { return 0; }
+    // 0x0009d62d, slot 0xa4
+    virtual UMaterial* CheckFallback();
+    // 0x0002b6b0, slot 0xa8
+    virtual UBOOL HasFallback() { return FallbackMaterial != nullptr; }

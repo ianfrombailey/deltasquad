@@ -111,6 +111,10 @@ struct FEngineMemStats
     void InitMemBudgets();
     // 0x00168a57
     void UpdateMemTotals();
+    // 0x0016a243. recounts when memory moved enough or when forced; returns whether it did.
+    UBOOL Update(UBOOL bForce);
+    // 0x0016ae16. one csv row, in megabytes.
+    void SaveRow(FArchive& Ar) const;
 
     INT        TotalMemory;
     INT        Unknown4[9];
@@ -122,7 +126,14 @@ struct FEngineMemStats
     FMemBudget Unknown19C;
     INT        Unknown1AC;
     INT        Unknown1B0;
+    // frames since the last recount
+    INT        Unknown1B4;
 };
+
+// order of FEngineMemStats::Unknown38, from the labels in the stat table
+enum EContentMem { CM_Texture, CM_SkeletalMesh, CM_Animation, CM_StaticMesh, CM_StaticMeshInstance, CM_StaticMeshKarma, CM_BSP, CM_Terrain, CM_Particle, CM_Sound, CM_Actor, CM_UI, CM_MiscObject };
+// order of FEngineMemStats::Unknown118
+enum EEngineMem { EM_Rendering, EM_Audio, EM_Karma, EM_File, EM_Network, EM_Executable, EM_Script, EM_MiscEngine };
 
 // memory and frame stats for the on-screen display
 class FEngineStats
@@ -132,6 +143,8 @@ public:
     void Render(UViewport* Viewport, class UEngine* Engine);
     // 0x00169cb3
     void Init() { Unknown1598.InitMemBudgets(); }
+    // 0x0016bd9d
+    void SaveMem(const FString& MapName, const FString& Label);
 
     // shown stats, toggled by STAT MEM, MAIN, FPS, PAWNS, HIGH and NET
     BYTE            Unknown0;
@@ -281,7 +294,15 @@ public:
     FStatRecord StatNet_RPC;
     FStatRecord StatNet_PV;
     FEngineMemStats Unknown1598;
+    // 0x004a9198 and 0x004a9350 on the xbox
+    FEngineMemStats CurrentMem;
+    FEngineMemStats PeakMem;
+    // 0x004a9188. set while the memory table is off, which forces a recount when it comes back.
+    BYTE            bMemTableWasOff = 0;
 };
+
+// 0x0045a798. where replays and memory reports are written.
+extern FString GReplayDir;
 
 // a light's corona: its fade and when it was last traced. 0x18 bytes on the xbox.
 struct FCoronaEntry

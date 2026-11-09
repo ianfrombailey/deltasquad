@@ -212,3 +212,5 @@
         struct { FName AttackBone; FVector BoneOffset; } Parms{AttackBone, BoneOffset};
         ProcessEvent(FindFunctionChecked(NAME_DoMeleeAttack), &Parms);
     }
+    // 0x000f3015. the team beacon and name above a pawn on another player's screen (name invented).
+    void DrawTeamBeacon(class FSceneNode* Node);

@@ -428,3 +428,23 @@ FString FFileStats::Describe() const
     return FString::Printf(TEXT("Opens %i, Seeks %i, Skips %i, Reads %i KB / %i, Serialize %i KB / %i"), Opens, Seeks, Skips,
         ReadBytes / 1024, Reads, SerializeBytes / 1024, Serializes);
 }
+
+// 0x000354ed
+UBOOL Parse(const TCHAR* Stream, const TCHAR* Match, FGuid& Guid)
+{
+    TCHAR Temp[256];
+    if (!Parse(Stream, Match, Temp, 256))
+        return 0;
+    Guid.A = Guid.B = Guid.C = Guid.D = 0;
+    if (appStrlen(Temp) == 32)
+    {
+        Guid.D = strtoul(Temp + 24, nullptr, 16);
+        Temp[24] = 0;
+        Guid.C = strtoul(Temp + 16, nullptr, 16);
+        Temp[16] = 0;
+        Guid.B = strtoul(Temp + 8, nullptr, 16);
+        Temp[8] = 0;
+        Guid.A = strtoul(Temp, nullptr, 16);
+    }
+    return 1;
+}

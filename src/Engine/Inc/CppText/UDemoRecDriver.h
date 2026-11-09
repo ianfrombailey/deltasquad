@@ -16,6 +16,13 @@
     // 0x00053d7b. true when this tick should run. while playing it reads the next frame's time from the file.
     UBOOL UpdateDemoTime(FLOAT* DeltaTime);
 
+    // 0x000532ad
+    void StaticConstructor();
+    // 0x00052c51
+    void LowLevelDestroy() override;
+    // 0x00034bae
+    FString LowLevelGetNetworkNumber() override { return FString(TEXT("")); }
+
     // 0x00055b53
     UBOOL InitBase(UBOOL bConnect, FNetworkNotify* InNotify, FURL& URL, FString& Error);
     // 0x0005b79f

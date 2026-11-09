@@ -7072,7 +7072,64 @@ void FEngineStats::Render(UViewport* Viewport, UEngine* Engine)
 
     DrawStatTree(&FStatRecord::Main(), 0, Unknown4 ? FStatRecord::Main().Pad1 >> 7 : 0, Viewport);
     if (Unknown0)
-        NOT_DECOMPILED(0x0016a243);
+    {
+        CurrentMem.Update(bMemTableWasOff);
+        if (PeakMem.TotalMemory < CurrentMem.TotalMemory)
+            PeakMem = CurrentMem;
+        Canvas->CurY += 10.f;
+        Canvas->CurY += 4.f;
+        Canvas->DrawColor = ArgbColor(0xff00ffff);
+        const UBOOL bShowPeak = CurrentMem.TotalMemory < PeakMem.TotalMemory;
+        const FString Title(bShowPeak ? TEXT(" Memory      Budget  Current  Peak") : TEXT(" Memory      Budget  Current"));
+        Wrap();
+        Print(Canvas->TinyFont, 0, *Title);
+        Canvas->DrawColor = ArgbColor(0xff00ff00);
+        // 0x0016acd7
+        const auto MemRow = [&](const TCHAR* Label, INT Budget, INT Current, INT Peak)
+        {
+            Wrap();
+            const FLOAT BudgetF = static_cast<FLOAT>(Budget);
+            Canvas->DrawColor = StatRangeColor(static_cast<FLOAT>(Peak), BudgetF, BudgetF - 1048576.f, BudgetF + 1048576.f);
+            FString Text = FString::Printf(TEXT("%s%2.0f  %6.2f"), Label, static_cast<DOUBLE>(BudgetF * 9.5367431640625e-07f), static_cast<DOUBLE>(static_cast<FLOAT>(Current) * 9.5367431640625e-07f));
+            if (bShowPeak)
+                Text += FString::Printf(TEXT("  %6.2f"), static_cast<DOUBLE>(static_cast<FLOAT>(Peak) * 9.5367431640625e-07f));
+            Print(Canvas->TinyFont, 0, *Text);
+        };
+        const FEngineMemStats& B = Unknown1598;
+        const FEngineMemStats& C = CurrentMem;
+        const FEngineMemStats& P = PeakMem;
+        const auto Content = [&](const TCHAR* Label, INT Index) { MemRow(Label, B.Unknown38[Index].Budget, C.Unknown38[Index].Budget, P.Unknown38[Index].Budget); };
+        const auto EngineRow = [&](const TCHAR* Label, INT Index) { MemRow(Label, B.Unknown118[Index].Budget, C.Unknown118[Index].Budget, P.Unknown118[Index].Budget); };
+        MemRow(TEXT(" TOTAL           "), B.TotalMemory, C.TotalMemory, P.TotalMemory);
+        MemRow(TEXT("  CONTENT        "), B.Unknown28.Budget, C.Unknown28.Budget, P.Unknown28.Budget);
+        Content(TEXT("    Texture      "), CM_Texture);
+        Content(TEXT("    StaticMesh   "), CM_StaticMesh);
+        Content(TEXT("      Instance   "), CM_StaticMeshInstance);
+        Content(TEXT("      Karma      "), CM_StaticMeshKarma);
+        Content(TEXT("    Animation    "), CM_Animation);
+        Content(TEXT("    SkeletalMesh "), CM_SkeletalMesh);
+        Content(TEXT("    BSP          "), CM_BSP);
+        Content(TEXT("    Terrain      "), CM_Terrain);
+        Content(TEXT("    Particle     "), CM_Particle);
+        Content(TEXT("    Sound        "), CM_Sound);
+        Content(TEXT("    Actor        "), CM_Actor);
+        Content(TEXT("    UI           "), CM_UI);
+        Content(TEXT("    Misc Object  "), CM_MiscObject);
+        MemRow(TEXT("  ENGINE         "), B.Unknown108.Budget, C.Unknown108.Budget, P.Unknown108.Budget);
+        EngineRow(TEXT("    Executable   "), EM_Executable);
+        EngineRow(TEXT("    Rendering    "), EM_Rendering);
+        EngineRow(TEXT("    Audio        "), EM_Audio);
+        EngineRow(TEXT("    Script       "), EM_Script);
+        EngineRow(TEXT("    Karma        "), EM_Karma);
+        EngineRow(TEXT("    File, Loader "), EM_File);
+        EngineRow(TEXT("    Network      "), EM_Network);
+        EngineRow(TEXT("    Misc Engine  "), EM_MiscEngine);
+        MemRow(TEXT("  SYSTEM         "), B.Unknown198, C.Unknown198, P.Unknown198);
+        MemRow(TEXT("    Misc OS      "), B.Unknown1B0, C.Unknown1B0, P.Unknown1B0);
+        MemRow(TEXT("    Mem Overhead "), B.Unknown19C.Budget, C.Unknown19C.Budget, P.Unknown19C.Budget);
+        MemRow(TEXT("    Mem Freed    "), B.Unknown1AC, C.Unknown1AC, P.Unknown1AC);
+    }
+    bMemTableWasOff = !Unknown0;
 
     if (Unknown5 && GameEngine->GLevel && GameEngine->GLevel->NetDriver)
     {

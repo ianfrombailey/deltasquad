@@ -4,6 +4,8 @@
 
     // the other side's address as text; xbox slot 0x80
     virtual FString LowLevelGetRemoteAddress() = 0;
+    // slot 0x88
+    virtual FString LowLevelDescribe() = 0;
 
     enum EConnectionState { USOCK_Invalid = 0, USOCK_Closed = 1, USOCK_Pending = 2, USOCK_Open = 3 };
 
@@ -26,6 +28,9 @@
     INT         Challenge;        // 0xac
     INT         NegotiatedVer;    // 0xb0
     INT         UserFlags;        // 0xb4
+    FString     RequestURL;       // 0xb8, the login request
+    INT         UnknownF8;        // 0xf8, set by the first LOGIN
+    INT         Unknown3E74;      // 0x3e74, set by JOIN
     DOUBLE      LastReceiveTime;  // 0xd0
     DOUBLE      LastSendTime;     // 0xd8
     DOUBLE      LastTickTime;     // 0xe0

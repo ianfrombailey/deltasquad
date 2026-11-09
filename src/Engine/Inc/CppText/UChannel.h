@@ -51,3 +51,5 @@
     void ReceivedAcks();
 
     static UClass* ChannelClasses[8];   // 0x0045fd68
+    // 0x00052849. walks the queue, checks nothing in this build.
+    void AssertInSequenced();

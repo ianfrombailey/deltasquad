@@ -1,6 +1,7 @@
 #include <cfloat>
 
 #include "EngineClasses.h"
+#include "UnRender.h"
 #include "Karma.h"
 #include "UnEngineGlobals.h"
 
@@ -262,6 +263,79 @@ namespace
 
 // ---------------------------------------------------------------------------------------------- mesh data
 
+// 0x001675b5. the lazy array at 0x13c on the xbox is also loaded here; the repo does not declare it.
+void USkeletalMesh::ConvertLegacyData()
+{
+    Points.Load();
+    RawFaces.Load();
+    RawWedges.Load();
+    RawInfluences.Load();
+    Unknown18C.Load();
+    Unknown1A0.Load();
+    Points.Empty();
+    RawFaces.Empty();
+    RawWedges.Empty();
+    RawInfluences.Empty();
+    Unknown18C.Empty();
+    Unknown1A0.Empty();
+
+    const INT NumLevels = Min(Unknown1D8.Num(), 7);
+    for (INT Level = 0; Level < NumLevels; Level++)
+    {
+        FSkeletalMeshUnknown1D8& Entry = Unknown1D8[Level];
+        INT Source = Entry.Unknown8;
+        for (INT Point = 0; Point < Entry.Unknown0.Num(); Point++)
+        {
+            for (INT Influence = 0; Influence <= Level; Influence++)
+            {
+                const FSkeletalMeshUnknown1E0& From = Unknown1E0[Source++];
+                FVertInfluence Out;
+                Out.PointIndex = Entry.Unknown0[Point];
+                Out.BoneIndex = From.Unknown2;
+                Out.Weight = Level == 0 ? 1.f : static_cast<FLOAT>(From.Unknown0) * 1.5259021893143654e-05f;
+                if (Out.BoneIndex >= RefSkeleton.Num())
+                {
+                    if (Level == 0)
+                        GLog->Logf(TEXT("Spurious bone index on single influence bone: %i weight %f "), Out.BoneIndex, 1.0);
+                    else
+                        GLog->Logf(TEXT("Spurious bone index on %i th influence bone: %i weight %f "), Point, Out.BoneIndex, static_cast<DOUBLE>(Out.Weight));
+                    Out.BoneIndex = 0;
+                    Out.Weight = 0.f;
+                }
+                RawInfluences.AddItem(Out);
+            }
+        }
+    }
+
+    for (INT i = 0; i < Faces.Num(); i++)
+    {
+        FSkelMeshFace Face;
+        Face.Wedges[0] = Faces[i].Wedges[0];
+        Face.Wedges[1] = Faces[i].Wedges[1];
+        Face.Wedges[2] = Faces[i].Wedges[2];
+        Face.MaterialIndex = static_cast<BYTE>(Faces[i].MaterialIndex);
+        Face.Unknown7 = 0;
+        Face.SmoothingGroups = 1;
+        RawFaces.AddItem(Face);
+    }
+    for (INT i = 0; i < Wedges.Num(); i++)
+        RawWedges.AddItem(Wedges[i]);
+    for (INT i = 0; i < Unknown1D0.Num(); i++)
+        Points.AddItem(Unknown1D0[i]);
+    for (INT i = 0; i < UnknownA4.Num(); i++)
+        Unknown18C.AddItem(UnknownA4[i]);
+    for (INT i = 0; i < Unknown94.Num(); i++)
+        Unknown1A0.AddItem(Unknown94[i]);
+
+    Faces.Empty();
+    Wedges.Empty();
+    Unknown1D0.Empty();
+    UnknownA4.Empty();
+    Unknown1D8.Empty();
+    Unknown1E0.Empty();
+    Unknown288.Empty();
+}
+
 // 0x00041bfd
 FArchive& operator<<(FArchive& Ar, FSkelMeshSection& S)
 {
@@ -508,7 +582,7 @@ void USkeletalMesh::PostLoad()
         }
     }
     if (LodMeshVersion < 2)
-        NOT_DECOMPILED(0x00051b38);
+        ConvertLegacyData();
     if (!LODModels.Num())
     {
         GLog->Logf(TEXT("Postload-generating LOD models for mesh [%s]"), GetName());
@@ -1530,8 +1604,25 @@ void USkeletalMeshInstance::ApplyAnimation(const AActor* Owner, UBOOL bRootOnly)
     BoundingSphere.Z = Center.Z;
     BoundingSphere.W = Extent.Size() * 0.5f;
 
-    if (Owner->ActorRenderData)
-        NOT_DECOMPILED(0x0004bd5b); // the render data's world box and sphere, from the box above
+    if (FActorRenderData* Data = Owner->ActorRenderData)
+    {
+        const FMatrix& M = Data->LocalToWorld;
+        const FVector Corners[2] = { BoundingBox.Min, BoundingBox.Max };
+        FBox WorldBox;
+        for (INT X = 0; X < 2; X++)
+            for (INT Y = 0; Y < 2; Y++)
+                for (INT Z = 0; Z < 2; Z++)
+                    WorldBox += M.TransformFVector(FVector(Corners[X].X, Corners[Y].Y, Corners[Z].Z));
+        Data->BoundingBox = WorldBox;
+        const FVector WorldCenter = M.TransformFVector(FVector(BoundingSphere.X, BoundingSphere.Y, BoundingSphere.Z));
+        FLOAT MaxScale = M.M[2][0] * M.M[2][0] + M.M[2][1] * M.M[2][1] + M.M[2][2] * M.M[2][2];
+        MaxScale = Max(MaxScale, M.M[1][0] * M.M[1][0] + M.M[1][1] * M.M[1][1] + M.M[1][2] * M.M[1][2]);
+        MaxScale = Max(MaxScale, M.M[0][0] * M.M[0][0] + M.M[0][1] * M.M[0][1] + M.M[0][2] * M.M[0][2]);
+        Data->BoundingSphere.X = WorldCenter.X;
+        Data->BoundingSphere.Y = WorldCenter.Y;
+        Data->BoundingSphere.Z = WorldCenter.Z;
+        Data->BoundingSphere.W = BoundingSphere.W * appSqrt(MaxScale);
+    }
 
     bTween = 1;
     Unknown61 = 1;
@@ -1716,8 +1807,7 @@ UBOOL UMeshInstance::LineCheck(FCheckResult& Result, AActor* Owner, const FVecto
 
 FBox UMeshInstance::GetCollisionBoundingBox(const AActor* Owner) const
 {
-    NOT_DECOMPILED(0x00038369);
-    return FBox{};
+    return Mesh->GetCollisionBoundingBox(Owner);
 }
 
 // ---------------------------------------------------------------------------------------------- mesh animations

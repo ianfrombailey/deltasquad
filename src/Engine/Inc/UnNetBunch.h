@@ -8,6 +8,9 @@ enum
     MAX_CHSEQUENCE = 1024,
     MAX_BUNCH_HEADER_BITS = 81, // header bits a bunch can need on top of its data
     RELIABLE_BUFFER = 128,
+    CHTYPE_Control = 1,
+    CHTYPE_Actor = 2,
+    CHTYPE_File = 3,
     CHTYPE_MAX = 8,
 };
 

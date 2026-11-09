@@ -26,6 +26,8 @@
     void ShowLoadingMenu(const FURL& URL, UPendingLevel* Pending);
     // slot 0x114. pc name.
     virtual void NotifyLevelChange();
+    // 0x0011d772, slot 0xc0
+    virtual INT ChallengeResponse(INT Challenge);
     // slot 0x104. pc name; the xbox takes a string.
     virtual void SaveGame(const TCHAR* Name);
     // 0x0011e5aa. the master map holds the level's package and the server packages.
