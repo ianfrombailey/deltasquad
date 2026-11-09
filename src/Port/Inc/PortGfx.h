@@ -15,14 +15,37 @@ struct Vertex
     uint32_t Color; // BGRA
     float U, V;
     float U2, V2;
+    float RX, RY, RZ; // world space reflection, read only when a cubemap is bound
 };
 
 struct DrawState
 {
     float Matrix[16]; // row vectors, local to clip
     float Tint[4];
+    float UV[6];      // three rows of two: [u v 1] times these gives the first coordinates
     void* Texture;    // null for vertex colour alone
     void* Lightmap;   // sampled with the second coordinates
+    void* Texture2;   // combined with Texture when CombineOp is not negative
+    void* MaskTexture;
+    float UV2[6];
+    float MaskUV[6];
+    int CombineOp;    // negative for Texture alone, otherwise the combiner's colour operation
+    int AlphaOp;
+    bool InvertMask;
+    float CombineScale;
+    void* Emissive;   // replaces the lit colour by the mask's alpha, or wholly with no mask
+    void* EmissiveMask;
+    float EmissiveUV[6];
+    float EmissiveMaskUV[6];
+    void* Cube;       // added by reflection, scaled by the mask's alpha
+    void* CubeMask;
+    float CubeMaskUV[6];
+    // compare and op values use the engine's numbering, which is D3D's
+    int StencilTest, StencilFail, StencilZFail, StencilPass;
+    unsigned StencilRef, StencilMask, StencilWriteMask;
+    bool Fog;
+    float FogStart, FogEnd;
+    float FogColor[3];
     bool Modulate2X;
     bool ClampU, ClampV;
     Blend BlendMode;
@@ -35,10 +58,12 @@ struct DrawState
 void Open(int width, int height);
 void BeginFrame();
 void SetViewport(int x, int y, int width, int height);
-void Clear(bool color, float r, float g, float b, float a, bool depth, float z);
+void Clear(bool color, float r, float g, float b, float a, bool depth, float z, bool stencil, unsigned stencilValue);
 void* CreateTexture(Format format, int width, int height, int mips);
 void UploadTexture(void* texture, int mip, int width, int height, const void* data, int bytesPerRow);
 void DestroyTexture(void* texture);
+void* CreateCubeTexture(Format format, int size);
+void UploadCubeFace(void* texture, int face, int size, const void* data, int bytesPerRow);
 // a render target owns a colour texture and a depth buffer. null names the window.
 void* CreateRenderTarget(int width, int height);
 void SetRenderTarget(void* target);

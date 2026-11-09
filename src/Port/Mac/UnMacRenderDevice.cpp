@@ -30,7 +30,50 @@ struct FFlatMaterial
     bool bIgnoreVertexColor = false;
     float AlphaRef = -1.f;
     float Tint[4] = {1.f, 1.f, 1.f, 1.f};
+    float UV[6] = {1.f, 0.f, 0.f, 1.f, 0.f, 0.f};
+    FBaseTexture* Texture2 = nullptr;
+    FBaseTexture* MaskTexture = nullptr;
+    float UV2[6] = {1.f, 0.f, 0.f, 1.f, 0.f, 0.f};
+    float MaskUV[6] = {1.f, 0.f, 0.f, 1.f, 0.f, 0.f};
+    int CombineOp = -1;
+    int AlphaOp = 0;
+    bool InvertMask = false;
+    float CombineScale = 1.f;
+    FBaseTexture* Emissive = nullptr;
+    FBaseTexture* EmissiveMask = nullptr;
+    float EmissiveUV[6] = {1.f, 0.f, 0.f, 1.f, 0.f, 0.f};
+    float EmissiveMaskUV[6] = {1.f, 0.f, 0.f, 1.f, 0.f, 0.f};
+    FBaseTexture* Cube = nullptr;
+    FBaseTexture* CubeMask = nullptr;
+    float CubeMaskUV[6] = {1.f, 0.f, 0.f, 1.f, 0.f, 0.f};
 };
+
+// level time for the texture modifiers of the material being flattened
+FLOAT GFlattenTime = 0.f;
+
+FLOAT CurrentLevelTime()
+{
+    UClient* Client = UTexture::__Client;
+    if (!Client || !Client->Viewports.Num())
+        return 0.f;
+    UViewport* Viewport = Client->Viewports[0];
+    return Viewport && Viewport->Actor && Viewport->Actor->Level ? Viewport->Actor->Level->TimeSeconds : 0.f;
+}
+
+// a modifier nearer the texture applies after the ones outside it
+void ApplyUVMatrix(FFlatMaterial& Out, const FMatrix& M)
+{
+    float Result[6];
+    for (INT Row = 0; Row < 3; Row++)
+    {
+        const float U = Out.UV[Row * 2];
+        const float V = Out.UV[Row * 2 + 1];
+        const float W = Row == 2 ? 1.f : 0.f;
+        Result[Row * 2] = U * M.M[0][0] + V * M.M[1][0] + W * M.M[2][0];
+        Result[Row * 2 + 1] = U * M.M[0][1] + V * M.M[1][1] + W * M.M[2][1];
+    }
+    memcpy(Out.UV, Result, sizeof(Out.UV));
+}
 
 Blend FinalBlendMode(BYTE Mode, bool& DepthWrite)
 {
@@ -72,6 +115,13 @@ void Flatten(UMaterial* Material, FFlatMaterial& Out, INT Depth = 0)
     }
     else if (UModifier* Modifier = Cast<UModifier>(Material))
     {
+        // env maps need generated coordinates, which the backend does not have yet
+        UTexModifier* TexModifier = Cast<UTexModifier>(Modifier);
+        if (TexModifier && !Cast<UTexEnvMap>(TexModifier))
+        {
+            if (FMatrix* Matrix = TexModifier->GetMatrix(GFlattenTime))
+                ApplyUVMatrix(Out, *Matrix);
+        }
         Flatten(Modifier->Material, Out, Depth + 1);
     }
     else if (UShader* Shader = Cast<UShader>(Material))
@@ -98,11 +148,71 @@ void Flatten(UMaterial* Material, FFlatMaterial& Out, INT Depth = 0)
                 break;
             }
         }
+        FFlatMaterial Emissive, EmissiveMask;
+        memcpy(Emissive.UV, Out.UV, sizeof(Out.UV));
+        memcpy(EmissiveMask.UV, Out.UV, sizeof(Out.UV));
+        FFlatMaterial SpecularMask;
+        memcpy(SpecularMask.UV, Out.UV, sizeof(Out.UV));
         Flatten(Shader->Diffuse, Out, Depth + 1);
+        if (Shader->Specular)
+        {
+            FFlatMaterial Specular;
+            Flatten(Shader->Specular, Specular, Depth + 1);
+            if (Specular.Texture && Specular.Texture->GetCubemapInterface())
+            {
+                Flatten(Shader->SpecularityMask, SpecularMask, Depth + 1);
+                Out.Cube = Specular.Texture;
+                Out.CubeMask = SpecularMask.Texture;
+                memcpy(Out.CubeMaskUV, SpecularMask.UV, sizeof(Out.CubeMaskUV));
+            }
+        }
+        if (Shader->SelfIllumination)
+        {
+            Flatten(Shader->SelfIllumination, Emissive, Depth + 1);
+            Flatten(Shader->SelfIlluminationMask, EmissiveMask, Depth + 1);
+            Out.Emissive = Emissive.Texture;
+            Out.EmissiveMask = EmissiveMask.Texture;
+            memcpy(Out.EmissiveUV, Emissive.UV, sizeof(Out.EmissiveUV));
+            memcpy(Out.EmissiveMaskUV, EmissiveMask.UV, sizeof(Out.EmissiveMaskUV));
+        }
     }
     else if (UCombiner* Combiner = Cast<UCombiner>(Material))
     {
+        // inputs inherit any modifier outside the combiner, so copy it before Material1 adds its own
+        FFlatMaterial Second, Mask;
+        memcpy(Second.UV, Out.UV, sizeof(Out.UV));
+        memcpy(Mask.UV, Out.UV, sizeof(Out.UV));
         Flatten(Combiner->Material1 ? Combiner->Material1 : Combiner->Material2, Out, Depth + 1);
+        if (Combiner->Material1 && Combiner->Material2)
+        {
+            Flatten(Combiner->Material2, Second, Depth + 1);
+            Flatten(Combiner->Mask, Mask, Depth + 1);
+            Out.Texture2 = Second.Texture;
+            Out.MaskTexture = Mask.Texture;
+            memcpy(Out.UV2, Second.UV, sizeof(Out.UV2));
+            memcpy(Out.MaskUV, Mask.UV, sizeof(Out.MaskUV));
+            Out.CombineOp = Combiner->CombineOperation;
+            Out.AlphaOp = Combiner->AlphaOperation;
+            Out.InvertMask = Combiner->InvertMask != 0;
+            Out.CombineScale = Combiner->Modulate4X ? 4.f : Combiner->Modulate2X ? 2.f : 1.f;
+        }
+    }
+    else if (UParticleMaterial* Particle = Cast<UParticleMaterial>(Material))
+    {
+        Out.bHasBlend = true;
+        Out.TwoSided = Particle->RenderTwoSided != 0;
+        Out.DepthTest = Particle->ZTest != 0;
+        Out.DepthWrite = Particle->ZWrite != 0;
+        if (Particle->AlphaTest)
+            Out.AlphaRef = Particle->AlphaRef / 255.f;
+        switch (Particle->ParticleBlending)
+        {
+        case 1: case 4: Out.BlendMode = Blend::Alpha; break;
+        case 2: case 5: Out.BlendMode = Blend::Modulate; break;
+        case 3: case 6: Out.BlendMode = Blend::Add; break;
+        default: Out.BlendMode = Blend::Opaque; break;
+        }
+        Flatten(Particle->BitmapMaterial, Out, Depth + 1);
     }
     else if (UConstantColor* Constant = Cast<UConstantColor>(Material))
     {
@@ -240,25 +350,42 @@ public:
     }
     void Clear(UBOOL UseColor, FColor Color, UBOOL UseDepth, FLOAT Depth, UBOOL UseStencil, DWORD Stencil) override
     {
-        port::gfx::Clear(UseColor != 0, Color.R / 255.f, Color.G / 255.f, Color.B / 255.f, Color.A / 255.f, UseDepth != 0, Depth);
+        port::gfx::Clear(UseColor != 0, Color.R / 255.f, Color.G / 255.f, Color.B / 255.f, Color.A / 255.f, UseDepth != 0, Depth, UseStencil != 0, Stencil);
     }
     void SetCullMode(ECullMode CullMode) override { State.Cull = CullMode; }
-    void SetAmbientLight(FColor Color) override {}
+    void SetAmbientLight(FColor Color) override { State.Ambient = Color; }
     void EnableLighting(UBOOL UseDynamic, UBOOL UseStatic, UBOOL Modulate2X, FBaseTexture* Lightmap, UBOOL LightingOnly,
         const FSphere& LitSphere, INT Unknown) override
     {
         State.bStaticLight = UseStatic != 0;
+        State.bDynamicLight = UseDynamic != 0;
+        State.NumLights = 0;
         State.bModulate2X = Modulate2X != 0;
         State.Lightmap = Lightmap;
     }
-    void SetLight(INT LightIndex, FDynamicLight* Light, FLOAT Scale) override {}
-    void SetDistanceFog(UBOOL Enable, FLOAT FogStart, FLOAT FogEnd, FColor Color) override {}
+    void SetLight(INT LightIndex, FDynamicLight* Light, FLOAT Scale) override
+    {
+        if (LightIndex < 0 || LightIndex >= MaxLights)
+            return;
+        State.Lights[LightIndex] = Light;
+        State.LightScales[LightIndex] = Scale;
+        State.NumLights = Max(State.NumLights, LightIndex + 1);
+    }
+    void SetShaderLight(INT LightIndex, FDynamicLight* Light, FLOAT Scale) override { SetLight(LightIndex, Light, Scale); }
+    void SetDistanceFog(UBOOL Enable, FLOAT FogStart, FLOAT FogEnd, FColor Color) override
+    {
+        State.bFog = Enable != 0;
+        State.FogStart = FogStart;
+        State.FogEnd = FogEnd;
+        State.FogColor = Color;
+    }
     void SetGlobalColor(FColor Color) override {}
     void SetTransform(ETransformType Type, const FMatrix& Matrix) override { State.Transforms[Type] = Matrix; }
     FMatrix GetTransform(ETransformType Type) const override { return State.Transforms[Type]; }
     void SetMaterial(UMaterial* Material, FString* ErrorString, UMaterial** ErrorMaterial, INT* NumPasses) override
     {
         State.Material = FFlatMaterial();
+        GFlattenTime = CurrentLevelTime();
         Flatten(Material, State.Material);
         if (Logging() && Material)
         {
@@ -274,11 +401,26 @@ public:
         {
             bool ClampU, ClampV;
             ResolveTexture(State.Material.Texture, ClampU, ClampV);
+            ResolveTexture(State.Material.Texture2, ClampU, ClampV);
+            ResolveTexture(State.Material.MaskTexture, ClampU, ClampV);
+            ResolveTexture(State.Material.Emissive, ClampU, ClampV);
+            ResolveTexture(State.Material.EmissiveMask, ClampU, ClampV);
+            ResolveCubemap(State.Material.Cube);
+            ResolveTexture(State.Material.CubeMask, ClampU, ClampV);
         }
         if (NumPasses)
             *NumPasses = 1;
     }
-    void SetStencilOp(INT Test, DWORD Ref, DWORD Mask, INT FailOp, INT ZFailOp, INT PassOp, DWORD WriteMask) override {}
+    void SetStencilOp(INT Test, DWORD Ref, DWORD Mask, INT FailOp, INT ZFailOp, INT PassOp, DWORD WriteMask) override
+    {
+        State.StencilTest = Test;
+        State.StencilFail = FailOp;
+        State.StencilZFail = ZFailOp;
+        State.StencilPass = PassOp;
+        State.StencilRef = Ref;
+        State.StencilMask = Mask;
+        State.StencilWriteMask = WriteMask;
+    }
     void EnableStencil(UBOOL Enable) override {}
     void EnableDepth(UBOOL Enable) override { State.bDepth = Enable != 0; }
     void SetPrecacheMode(INT PrecacheMode) override { bPrecaching = PrecacheMode != 0; }
@@ -290,8 +432,11 @@ public:
     void DrawPrimitive(EPrimitiveType PrimitiveType, INT FirstIndex, INT NumPrimitives, INT MinIndex, INT MaxIndex) override;
     INT SetUserStream(EVertexShader Shader, FVertexStream* Stream) override;
     UBOOL DrawPrimitiveUP(INT NumPrimitives, INT Stride, void* Data, EPrimitiveType PrimitiveType) override;
+    DWORD* BeginPush(DWORD Size, UBOOL SetupMaterial, UBOOL ResetTexCoords) override;
+    void EndPush(DWORD* Push) override;
 
     void Reset();
+    static constexpr INT MaxLights = 16;
     bool Logging()
     {
         static const char* LogFrame = getenv("DELTASQUAD_GPU_LOG");
@@ -307,6 +452,17 @@ private:
     {
         FMatrix Transforms[3];
         FFlatMaterial Material;
+        INT StencilTest = 8, StencilFail = 1, StencilZFail = 1, StencilPass = 1;
+        DWORD StencilRef = 0, StencilMask = 0xff, StencilWriteMask = 0xff;
+        static constexpr INT MaxLightsInState = 16;
+        bool bDynamicLight = false;
+        INT NumLights = 0;
+        FDynamicLight* Lights[MaxLightsInState] = {};
+        FLOAT LightScales[MaxLightsInState] = {};
+        FColor Ambient = FColor(0, 0, 0, 255);
+        bool bFog = false;
+        FLOAT FogStart = 0.f, FogEnd = 0.f;
+        FColor FogColor = FColor(0, 0, 0, 255);
         INT ViewX = 0, ViewY = 0, ViewW = 0, ViewH = 0;
         INT Cull = CM_None;
         bool bDepth = true;
@@ -322,6 +478,7 @@ private:
     void* ResolveTexture(FBaseTexture* Base, bool& ClampU, bool& ClampV);
     void* TargetHandle(FBaseTexture* Target);
     void* ResolveComposite(FBaseTexture* Base, FCompositeTexture* Composite);
+    void* ResolveCubemap(FBaseTexture* Base);
     const BYTE* CachedStream(FVertexStream* Stream);
 
     UMacRenderDevice* Device;
@@ -342,6 +499,9 @@ private:
 
     std::vector<Vertex> Vertices;
     std::vector<uint32_t> Remapped;
+    std::vector<DWORD> PushWords;
+    std::vector<BYTE> PushVertices;
+    std::vector<uint32_t> PushIndices;
 
     friend class UMacRenderDevice;
 };
@@ -504,6 +664,64 @@ INT FMacRenderInterface::SetDynamicStream(EVertexShader Shader, FVertexStream* S
     return 0;
 }
 
+// particles write nv2a words: decode them back into vertices and draw through the normal path
+DWORD* FMacRenderInterface::BeginPush(DWORD Size, UBOOL SetupMaterial, UBOOL ResetTexCoords)
+{
+    PushWords.resize(Size / sizeof(DWORD) + 16);
+    return PushWords.data();
+}
+
+void FMacRenderInterface::EndPush(DWORD* Push)
+{
+    if (Views.empty() || Views[0].Stride <= 0)
+        return;
+    const DWORD* Word = PushWords.data();
+    DWORD Mode = 0;
+    PushVertices.clear();
+    while (Word < Push)
+    {
+        const DWORD Header = *Word++;
+        if (Header == 0x417fc)
+        {
+            const DWORD Value = *Word++;
+            if (Value)
+            {
+                Mode = Value;
+                continue;
+            }
+            const INT Count = static_cast<INT>(PushVertices.size()) / Views[0].Stride;
+            PushIndices.clear();
+            if (Mode == 8)
+            {
+                for (INT Quad = 0; Quad + 4 <= Count; Quad += 4)
+                    for (INT Offset : {0, 1, 2, 0, 2, 3})
+                        PushIndices.push_back(Quad + Offset);
+            }
+            else if (Mode == 9)
+            {
+                for (INT Pair = 0; Pair + 4 <= Count; Pair += 2)
+                    for (INT Offset : {0, 1, 3, 0, 3, 2})
+                        PushIndices.push_back(Pair + Offset);
+            }
+            if (!PushIndices.empty())
+            {
+                Views[0].Data = PushVertices.data();
+                BuildVertices(0, Count);
+                Submit(PT_TriangleList, static_cast<INT>(PushIndices.size()) / 3, PushIndices.data());
+                Views[0].Data = nullptr;
+            }
+            PushVertices.clear();
+        }
+        else if ((Header & 0xffff) == 0x1818)
+        {
+            const DWORD Count = (Header >> 18) & 0x7ff;
+            const BYTE* Bytes = reinterpret_cast<const BYTE*>(Word);
+            PushVertices.insert(PushVertices.end(), Bytes, Bytes + Count * sizeof(DWORD));
+            Word += Count;
+        }
+    }
+}
+
 INT FMacRenderInterface::SetUserStream(EVertexShader Shader, FVertexStream* Stream)
 {
     Views.clear();
@@ -547,14 +765,21 @@ INT FMacRenderInterface::SetDynamicIndexBuffer(FIndexBuffer* IndexBuffer, INT Ba
 void FMacRenderInterface::BuildVertices(INT First, INT Count)
 {
     Vertices.resize(Count);
+    FVector Eye(0.f, 0.f, 0.f);
+    if (State.Material.Cube)
+    {
+        const FMatrix CameraToWorld = State.Transforms[TT_WorldToCamera].Inverse();
+        Eye = FVector(CameraToWorld.M[3][0], CameraToWorld.M[3][1], CameraToWorld.M[3][2]);
+    }
     for (INT i = 0; i < Count; i++)
     {
         Vertex& Out = Vertices[i];
         Out.X = Out.Y = Out.Z = 0.f;
         Out.U = Out.V = 0.f;
         Out.U2 = Out.V2 = 0.f;
-        bool bHasDiffuse = false, bHasSpecular = false;
+        bool bHasDiffuse = false, bHasSpecular = false, bHasNormal = false;
         DWORD Diffuse = 0xffffffff, Specular = 0xffffffff;
+        FVector Normal(0.f, 0.f, 1.f);
         const INT Index = First + i;
         for (const FStreamView& View : Views)
         {
@@ -563,6 +788,11 @@ void FMacRenderInterface::BuildVertices(INT First, INT Count)
             const BYTE* Base = View.Data + Index * View.Stride;
             if (View.Offsets[FVF_Position] != -1)
                 memcpy(&Out.X, Base + View.Offsets[FVF_Position], 12);
+            if (View.Offsets[FVF_Normal] != -1 && View.Types[FVF_Normal] == CT_Float3)
+            {
+                memcpy(&Normal, Base + View.Offsets[FVF_Normal], 12);
+                bHasNormal = true;
+            }
             if (View.Offsets[FVF_TexCoord0] != -1)
                 memcpy(&Out.U, Base + View.Offsets[FVF_TexCoord0], 8);
             if (View.Offsets[FVF_TexCoord1] != -1)
@@ -580,6 +810,49 @@ void FMacRenderInterface::BuildVertices(INT First, INT Count)
         }
         Out.Color = State.Material.bIgnoreVertexColor ? 0xffffffff
             : bHasDiffuse ? Diffuse : (bHasSpecular && State.bStaticLight) ? (Specular | 0xff000000) : 0xffffffff;
+
+        if (State.Material.Cube && bHasNormal)
+        {
+            const FMatrix& LocalToWorld = State.Transforms[TT_LocalToWorld];
+            const FVector ToVertex = (LocalToWorld.TransformFVector(FVector(Out.X, Out.Y, Out.Z)) - Eye).SafeNormal();
+            const FVector WorldNormal = LocalToWorld.TransformNormal(Normal).SafeNormal();
+            const FVector Reflected = ToVertex - WorldNormal * (2.f * (ToVertex | WorldNormal));
+            Out.RX = Reflected.X;
+            Out.RY = Reflected.Y;
+            Out.RZ = Reflected.Z;
+        }
+
+        if (State.bDynamicLight && bHasNormal && !State.Material.bIgnoreVertexColor)
+        {
+            const FMatrix& LocalToWorld = State.Transforms[TT_LocalToWorld];
+            const FVector World = LocalToWorld.TransformFVector(FVector(Out.X, Out.Y, Out.Z));
+            const FVector WorldNormal = LocalToWorld.TransformNormal(Normal).SafeNormal();
+            FLOAT R = State.Ambient.R / 255.f, G = State.Ambient.G / 255.f, B = State.Ambient.B / 255.f;
+            if (State.bStaticLight && (bHasDiffuse || bHasSpecular))
+            {
+                FColor Static;
+                memcpy(&Static, &Out.Color, 4);
+                R += Static.R / 255.f;
+                G += Static.G / 255.f;
+                B += Static.B / 255.f;
+            }
+            for (INT Light = 0; Light < State.NumLights; Light++)
+            {
+                const FDynamicLight* Source = State.Lights[Light];
+                if (!Source)
+                    continue;
+                const FLOAT Intensity = Source->SampleIntensity(World, WorldNormal, 0) * State.LightScales[Light];
+                R += Source->Color.X * Intensity;
+                G += Source->Color.Y * Intensity;
+                B += Source->Color.Z * Intensity;
+            }
+            FColor Lit;
+            memcpy(&Lit, &Out.Color, 4);
+            Lit.R = static_cast<BYTE>(Min(R, 1.f) * 255.f);
+            Lit.G = static_cast<BYTE>(Min(G, 1.f) * 255.f);
+            Lit.B = static_cast<BYTE>(Min(B, 1.f) * 255.f);
+            memcpy(&Out.Color, &Lit, 4);
+        }
     }
 }
 
@@ -619,15 +892,42 @@ void* FMacRenderInterface::ResolveTexture(FBaseTexture* Base, bool& ClampU, bool
     else if (SourceFormat == 8) { Target = Format::DXT5; BlockBytes = 16; }
     else if (SourceFormat != 0 && SourceFormat != 5) return nullptr;
 
-    const INT First = Base->GetFirstMip();
-    const INT Levels = Base->GetNumMips() - First;
+    std::vector<BYTE> Buffer;
+    const auto MipHasData = [&](INT Mip)
+    {
+        const INT W = Max(Base->GetWidth() >> Mip, 1);
+        const INT H = Max(Base->GetHeight() >> Mip, 1);
+        const INT Row = BlockBytes ? (Max(W, 4) / 4) * BlockBytes : W * 4;
+        Buffer.resize(Row * (BlockBytes ? Max(H, 4) / 4 : H));
+        return Source->GetTextureData(Mip, Buffer.data(), Row, BlockBytes ? SourceFormat : 5, 0, 0) != 0;
+    };
+
+    // cooked packages keep only some mips, so start at the nearest one the engine's choice can use
+    const INT NumMips = Base->GetNumMips();
+    const INT Wanted = Base->GetFirstMip();
+    INT First = INDEX_NONE;
+    for (INT Mip = Wanted; Mip < NumMips && First == INDEX_NONE; Mip++)
+    {
+        if (MipHasData(Mip))
+            First = Mip;
+    }
+    for (INT Mip = Wanted - 1; Mip >= 0 && First == INDEX_NONE; Mip--)
+    {
+        if (MipHasData(Mip))
+            First = Mip;
+    }
+    if (First == INDEX_NONE)
+        return nullptr;
+    INT Levels = 1;
+    while (First + Levels < NumMips && MipHasData(First + Levels))
+        Levels++;
+
     const INT Width = Base->GetWidth() >> First;
     const INT Height = Base->GetHeight() >> First;
-    if (Levels <= 0 || Width <= 0 || Height <= 0)
+    if (Width <= 0 || Height <= 0)
         return nullptr;
 
     Cached.Handle = CreateTexture(Target, Width, Height, Levels);
-    std::vector<BYTE> Buffer;
     for (INT Level = 0; Level < Levels; Level++)
     {
         const INT W = Max(Width >> Level, 1);
@@ -662,6 +962,65 @@ void* FMacRenderInterface::ResolveTexture(FBaseTexture* Base, bool& ClampU, bool
     return Cached.Handle;
 }
 
+// one mip of six static faces. faces rendered at runtime have no texels to read and leave it unbound.
+void* FMacRenderInterface::ResolveCubemap(FBaseTexture* Base)
+{
+    FCubemap* Cube = Base ? Base->GetCubemapInterface() : nullptr;
+    if (!Cube)
+        return nullptr;
+    FCachedTexture& Cached = TextureCache[Base->GetCacheId()];
+    if (Cached.Revision == Base->GetRevision())
+        return Cached.Handle;
+    if (Cached.Handle)
+    {
+        DestroyTexture(Cached.Handle);
+        Cached.Handle = nullptr;
+    }
+    Cached.Revision = Base->GetRevision();
+
+    FBaseTexture* First = Cube->GetFace(0);
+    FTexture* FirstSource = First ? First->GetTextureInterface() : nullptr;
+    if (!FirstSource)
+        return nullptr;
+    const BYTE SourceFormat = First->GetFormat();
+    Format Target = Format::BGRA8;
+    INT BlockBytes = 0;
+    if (SourceFormat == 3) { Target = Format::DXT1; BlockBytes = 8; }
+    else if (SourceFormat == 7) { Target = Format::DXT3; BlockBytes = 16; }
+    else if (SourceFormat == 8) { Target = Format::DXT5; BlockBytes = 16; }
+    else if (SourceFormat != 0 && SourceFormat != 5) return nullptr;
+
+    std::vector<BYTE> Buffer;
+    const auto ReadFace = [&](FTexture* Source, INT Mip, INT Size, INT& Row)
+    {
+        Row = BlockBytes ? (Max(Size, 4) / 4) * BlockBytes : Size * 4;
+        Buffer.resize(Row * (BlockBytes ? Max(Size, 4) / 4 : Size));
+        return Source->GetTextureData(Mip, Buffer.data(), Row, BlockBytes ? SourceFormat : 5, 0, 0) != 0;
+    };
+
+    INT Mip = First->GetFirstMip();
+    INT Row = 0;
+    while (Mip < First->GetNumMips() && !ReadFace(FirstSource, Mip, Max(First->GetWidth() >> Mip, 1), Row))
+        Mip++;
+    if (Mip >= First->GetNumMips())
+        return nullptr;
+    const INT Size = Max(First->GetWidth() >> Mip, 1);
+    void* Handle = CreateCubeTexture(Target, Size);
+    for (INT Face = 0; Face < 6; Face++)
+    {
+        FBaseTexture* FaceBase = Cube->GetFace(Face);
+        FTexture* Source = FaceBase ? FaceBase->GetTextureInterface() : nullptr;
+        if (!Source || !ReadFace(Source, Mip, Size, Row))
+        {
+            DestroyTexture(Handle);
+            return nullptr;
+        }
+        UploadCubeFace(Handle, Face, Size, Buffer.data(), Row);
+    }
+    Cached.Handle = Handle;
+    return Handle;
+}
+
 // a composite is a lightmap atlas: its children are pasted into one texture
 void* FMacRenderInterface::ResolveComposite(FBaseTexture* Base, FCompositeTexture* Composite)
 {
@@ -694,6 +1053,40 @@ void FMacRenderInterface::Submit(EPrimitiveType Type, INT NumPrimitives, const u
     const FMatrix Combined = State.Transforms[TT_LocalToWorld] * State.Transforms[TT_WorldToCamera] * State.Transforms[TT_CameraToScreen];
     memcpy(Draw.Matrix, &Combined, sizeof(Draw.Matrix));
     memcpy(Draw.Tint, State.Material.Tint, sizeof(Draw.Tint));
+    memcpy(Draw.UV, State.Material.UV, sizeof(Draw.UV));
+    memcpy(Draw.UV2, State.Material.UV2, sizeof(Draw.UV2));
+    memcpy(Draw.MaskUV, State.Material.MaskUV, sizeof(Draw.MaskUV));
+    bool CombineClampU, CombineClampV;
+    Draw.Texture2 = ResolveTexture(State.Material.Texture2, CombineClampU, CombineClampV);
+    Draw.MaskTexture = ResolveTexture(State.Material.MaskTexture, CombineClampU, CombineClampV);
+    Draw.CombineOp = State.Material.CombineOp;
+    Draw.AlphaOp = State.Material.AlphaOp;
+    Draw.InvertMask = State.Material.InvertMask;
+    Draw.CombineScale = State.Material.CombineScale;
+    memcpy(Draw.EmissiveUV, State.Material.EmissiveUV, sizeof(Draw.EmissiveUV));
+    memcpy(Draw.EmissiveMaskUV, State.Material.EmissiveMaskUV, sizeof(Draw.EmissiveMaskUV));
+    Draw.Emissive = ResolveTexture(State.Material.Emissive, CombineClampU, CombineClampV);
+    Draw.EmissiveMask = ResolveTexture(State.Material.EmissiveMask, CombineClampU, CombineClampV);
+
+    // additive surfaces fade to black and modulated ones to white, so fog does not brighten them
+    const bool bFogBlack = State.Material.BlendMode == Blend::Add;
+    const bool bFogWhite = State.Material.BlendMode == Blend::Modulate;
+    Draw.Cube = ResolveCubemap(State.Material.Cube);
+    Draw.CubeMask = ResolveTexture(State.Material.CubeMask, CombineClampU, CombineClampV);
+    memcpy(Draw.CubeMaskUV, State.Material.CubeMaskUV, sizeof(Draw.CubeMaskUV));
+    Draw.StencilTest = State.StencilTest;
+    Draw.StencilFail = State.StencilFail;
+    Draw.StencilZFail = State.StencilZFail;
+    Draw.StencilPass = State.StencilPass;
+    Draw.StencilRef = State.StencilRef;
+    Draw.StencilMask = State.StencilMask;
+    Draw.StencilWriteMask = State.StencilWriteMask;
+    Draw.Fog = State.bFog;
+    Draw.FogStart = State.FogStart;
+    Draw.FogEnd = State.FogEnd;
+    Draw.FogColor[0] = bFogBlack ? 0.f : bFogWhite ? 1.f : State.FogColor.R / 255.f;
+    Draw.FogColor[1] = bFogBlack ? 0.f : bFogWhite ? 1.f : State.FogColor.G / 255.f;
+    Draw.FogColor[2] = bFogBlack ? 0.f : bFogWhite ? 1.f : State.FogColor.B / 255.f;
     Draw.Texture = ResolveTexture(State.Material.Texture, Draw.ClampU, Draw.ClampV);
     bool LightClampU, LightClampV;
     Draw.Lightmap = ResolveTexture(State.Lightmap, LightClampU, LightClampV);

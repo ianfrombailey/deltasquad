@@ -30,6 +30,9 @@ done = set()
 for line in data.splitlines(keepends=True):
     body = line.rstrip("\r\n")
     ending = line[len(body):]
+    # the client reads its config under its own class name
+    if section_of(body) == "xboxdrv.xboxclient":
+        body = "[MacDrv.MacClient]"
     if section_of(body) is not None:
         section = section_of(body)
     elif "=" in body and not body.startswith(";"):

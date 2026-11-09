@@ -43,4 +43,7 @@ struct PadState
 
 void ReadPad(PadState* state);
 
+// true once the host has asked the app to quit. the game thread polls it and shuts down the normal way.
+bool QuitRequested();
+
 }

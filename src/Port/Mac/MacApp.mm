@@ -1,6 +1,7 @@
 #import <Cocoa/Cocoa.h>
 #import <GameController/GameController.h>
 #include <pthread.h>
+#include <atomic>
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -16,6 +17,7 @@ int GArgc;
 char** GArgv;
 NSDate* GStartTime;
 volatile bool GKeys[128];
+std::atomic<bool> GQuitRequested{false};
 
 void* GameThread(void*)
 {
@@ -103,6 +105,23 @@ int16_t StickValue(float Value)
 
 }
 
+// appkit's own terminate would run static destructors under the running game thread
+@interface FAppDelegate : NSObject <NSApplicationDelegate>
+@end
+
+@implementation FAppDelegate
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication*)Sender
+{
+    GQuitRequested = true;
+    return NSTerminateCancel;
+}
+@end
+
+bool port::QuitRequested()
+{
+    return GQuitRequested;
+}
+
 int port::RunApp(int (*game)(int, char**), int argc, char** argv)
 {
     GGame = game;
@@ -112,6 +131,8 @@ int port::RunApp(int (*game)(int, char**), int argc, char** argv)
 
     [NSApplication sharedApplication];
     [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+    static FAppDelegate* Delegate = [[FAppDelegate alloc] init];
+    NSApp.delegate = Delegate;
     InstallKeyMonitor();
 
     pthread_attr_t Attr;

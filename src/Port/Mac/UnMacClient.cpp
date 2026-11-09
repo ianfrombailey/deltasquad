@@ -4,6 +4,10 @@
 #include "UnEngineGlobals.h"
 #include "PortApp.h"
 #include <cmath>
+#include <cstdlib>
+#include <string>
+#include <utility>
+#include <vector>
 
 class UMacClient : public UClient
 {
@@ -22,6 +26,16 @@ public:
     void Init(UEngine* InEngine) override
     {
         Engine = InEngine;
+
+        // textures loaded before any client existed left all their mips lazy, and Draw's ResetLoaders would drop them
+        for (INT i = 0; i < GObjObjects.Num(); i++)
+        {
+            UTexture* Texture = Cast<UTexture>(GObjObjects[i]);
+            if (!Texture || Texture->bParametric)
+                continue;
+            for (INT Mip = Texture->DefaultLOD(); Mip < Texture->Mips.Num(); Mip++)
+                Texture->Mips[Mip].DataArray.Load();
+        }
     }
     void ShowViewportWindows(DWORD ShowFlags, INT DoShow) override {}
     void EnableViewportWindows(DWORD ShowFlags, INT DoEnable) override {}
@@ -65,14 +79,45 @@ public:
 IMPLEMENT_CLASS(UMacClient, MacDrv)
 IMPLEMENT_CLASS(UMacViewport, MacDrv)
 
+// dev aid: DELTASQUAD_EXEC_SEQ="SAVEGAME a@20,OPEN ?load=a@40" runs console commands at times in seconds
+static void RunExecSequence(UEngine* Engine)
+{
+    static const std::vector<std::pair<double, std::string>> Items = [] {
+        std::vector<std::pair<double, std::string>> Out;
+        const char* Text = getenv("DELTASQUAD_EXEC_SEQ");
+        std::string Rest = Text ? Text : "";
+        while (!Rest.empty())
+        {
+            const size_t Comma = Rest.find(',');
+            const std::string Item = Rest.substr(0, Comma);
+            Rest = Comma == std::string::npos ? "" : Rest.substr(Comma + 1);
+            const size_t At = Item.rfind('@');
+            if (At != std::string::npos)
+                Out.emplace_back(atof(Item.c_str() + At + 1), Item.substr(0, At));
+        }
+        return Out;
+    }();
+    static const double Start = appSeconds();
+    static size_t Next = 0;
+    while (Next < Items.size() && appSeconds() - Start >= Items[Next].first)
+    {
+        GLog->Logf(TEXT("ExecSeq: %s"), Items[Next].second.c_str());
+        Engine->Exec(Items[Next].second.c_str(), *GLog);
+        Next++;
+    }
+}
+
 void UMacClient::Tick()
 {
+    if (port::QuitRequested() && !GIsRequestingExit)
+        appRequestExit(0);
     for (INT i = 0; i < Viewports.Num(); i++)
     {
         UViewport* Viewport = Viewports[i];
         if (Viewport->Actor && Viewport->SizeX && Viewport->SizeY)
             Engine->Draw(Viewport, 1, nullptr, nullptr);
     }
+    RunExecSequence(Engine);
 }
 
 UViewport* UMacClient::NewViewport(const FName Name)

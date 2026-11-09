@@ -14,8 +14,9 @@ using namespace port::gfx;
 @implementation PortWindowDelegate
 - (BOOL)windowShouldClose:(NSWindow*)sender
 {
-    exit(0);
-    return YES;
+    // the app delegate turns this into a request the game thread acts on
+    [NSApp terminate:nil];
+    return NO;
 }
 @end
 
@@ -24,37 +25,102 @@ namespace {
 const char* const GShaderSource = R"(
 #include <metal_stdlib>
 using namespace metal;
-struct VIn { float3 pos [[attribute(0)]]; float4 color [[attribute(1)]]; float2 uv [[attribute(2)]]; float2 uv2 [[attribute(3)]]; };
-struct VOut { float4 pos [[position]]; float4 color; float2 uv; float2 uv2; };
-struct VU { float4x4 m; float4 tint; };
-struct FU { float alphaRef; int hasTex; int hasLightmap; int modulate2x; };
+struct VIn { float3 pos [[attribute(0)]]; float4 color [[attribute(1)]]; float2 uv [[attribute(2)]]; float2 uv2 [[attribute(3)]]; float3 refl [[attribute(4)]]; };
+struct VOut { float4 pos [[position]]; float4 color; float2 uv; float2 uv2; float2 uvB; float2 uvM; float2 uvE; float2 uvEM; float2 uvCM; float3 refl; float viewW; };
+struct VU { float4x4 m; float4 tint; float4 uvU; float4 uvV; float4 bU; float4 bV; float4 mU; float4 mV; float4 eU; float4 eV; float4 emU; float4 emV; float4 cmU; float4 cmV; };
+struct FU { float alphaRef; int hasTex; int hasLightmap; int modulate2x; int combineOp; int alphaOp; int invertMask; int hasMask; float combineScale;
+    float fogStart; float fogEnd; int useFog; float4 fogColor; int hasEmissive; int hasEmissiveMask; int hasCube; int hasCubeMask; };
 vertex VOut vs(VIn i [[stage_in]], constant VU& u [[buffer(1)]])
 {
     VOut o;
     o.pos = u.m * float4(i.pos, 1.0);
     o.color = i.color * u.tint;
-    o.uv = i.uv;
+    const float3 t = float3(i.uv, 1.0);
+    o.uv = float2(dot(t, u.uvU.xyz), dot(t, u.uvV.xyz));
+    o.uvB = float2(dot(t, u.bU.xyz), dot(t, u.bV.xyz));
+    o.uvM = float2(dot(t, u.mU.xyz), dot(t, u.mV.xyz));
+    o.uvE = float2(dot(t, u.eU.xyz), dot(t, u.eV.xyz));
+    o.uvEM = float2(dot(t, u.emU.xyz), dot(t, u.emV.xyz));
+    o.uvCM = float2(dot(t, u.cmU.xyz), dot(t, u.cmV.xyz));
+    o.refl = i.refl;
+    o.viewW = o.pos.w;
     o.uv2 = i.uv2;
     return o;
 }
 fragment float4 fs(VOut i [[stage_in]], constant FU& u [[buffer(0)]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]],
-    texture2d<float> lm [[texture(1)]], sampler ls [[sampler(1)]])
+    texture2d<float> lm [[texture(1)]], sampler ls [[sampler(1)]],
+    texture2d<float> t2 [[texture(2)]], sampler s2 [[sampler(2)]],
+    texture2d<float> mt [[texture(3)]], sampler ms [[sampler(3)]],
+    texture2d<float> et [[texture(4)]], sampler es [[sampler(4)]],
+    texture2d<float> emt [[texture(5)]], sampler ems [[sampler(5)]],
+    texturecube<float> ct [[texture(6)]], sampler cs [[sampler(6)]],
+    texture2d<float> cmt [[texture(7)]], sampler cms [[sampler(7)]])
 {
     float4 c = i.color;
     if (u.hasTex)
-        c *= t.sample(s, i.uv);
+    {
+        float4 a = t.sample(s, i.uv);
+        if (u.combineOp >= 0)
+        {
+            const float4 b = t2.sample(s2, i.uvB);
+            float4 m = u.hasMask ? mt.sample(ms, i.uvM) : float4(1.0);
+            if (u.invertMask)
+                m = 1.0 - m;
+            float3 rgb = a.rgb;
+            switch (u.combineOp)
+            {
+            case 1: rgb = b.rgb; break;
+            case 2: rgb = a.rgb * b.rgb; break;
+            case 3: rgb = a.rgb + b.rgb; break;
+            case 4: rgb = a.rgb - b.rgb; break;
+            case 5: rgb = mix(b.rgb, a.rgb, m.a); break;
+            case 6: rgb = a.rgb + b.rgb * m.a; break;
+            case 7: rgb = m.rgb; break;
+            default: break;
+            }
+            float alpha = m.a;
+            switch (u.alphaOp)
+            {
+            case 1: alpha = a.a * b.a; break;
+            case 2: alpha = a.a + b.a; break;
+            case 3: alpha = a.a; break;
+            case 4: alpha = b.a; break;
+            case 5: alpha = mix(b.a, a.a, m.a); break;
+            default: break;
+            }
+            a = float4(rgb * u.combineScale, alpha);
+        }
+        c *= a;
+    }
     if (u.hasLightmap)
         c.rgb *= lm.sample(ls, i.uv2).rgb;
     if (u.modulate2x)
         c.rgb *= 2.0;
+    if (u.hasEmissive)
+    {
+        const float amount = u.hasEmissiveMask ? emt.sample(ems, i.uvEM).a : 1.0;
+        c.rgb = mix(c.rgb, et.sample(es, i.uvE).rgb, amount);
+    }
+    if (u.hasCube)
+        c.rgb += ct.sample(cs, i.refl).rgb * (u.hasCubeMask ? cmt.sample(cms, i.uvCM).a : 1.0);
+    if (u.useFog)
+        c.rgb = mix(u.fogColor.rgb, c.rgb, clamp((u.fogEnd - i.viewW) / max(u.fogEnd - u.fogStart, 0.001), 0.0, 1.0));
     if (u.alphaRef >= 0.0 && c.a < u.alphaRef)
         discard_fragment();
     return c;
 }
 )";
 
-struct VertexUniforms { float Matrix[16]; float Tint[4]; };
-struct FragmentUniforms { float AlphaRef; int HasTexture; int HasLightmap; int Modulate2X; };
+struct VertexUniforms { float Matrix[16]; float Tint[4]; float UVU[4]; float UVV[4]; float BU[4]; float BV[4]; float MU[4]; float MV[4]; float EU[4]; float EV[4]; float EMU[4]; float EMV[4]; float CMU[4]; float CMV[4]; };
+struct FragmentUniforms { float AlphaRef; int HasTexture; int HasLightmap; int Modulate2X; int CombineOp; int AlphaOp; int InvertMask; int HasMask; float CombineScale;
+    float FogStart; float FogEnd; int UseFog; float FogColor[4]; int HasEmissive; int HasEmissiveMask; int HasCube; int HasCubeMask; };
+
+// the shader wants a coordinate's u and v rows of the three by two matrix
+void SplitUV(const float UV[6], float U[4], float V[4])
+{
+    U[0] = UV[0]; U[1] = UV[2]; U[2] = UV[4]; U[3] = 0.f;
+    V[0] = UV[1]; V[1] = UV[3]; V[2] = UV[5]; V[3] = 0.f;
+}
 
 id<MTLDevice> GMetalDevice;
 id<MTLCommandQueue> GQueue;
@@ -63,7 +129,7 @@ NSWindow* GWindow;
 PortWindowDelegate* GDelegate;
 
 id<MTLRenderPipelineState> GPipelines[6];
-std::map<int, id<MTLDepthStencilState>> GDepthStates;
+std::map<uint64_t, id<MTLDepthStencilState>> GDepthStates;
 id<MTLSamplerState> GSamplers[4];
 id<MTLTexture> GDepthTexture;
 id<MTLTexture> GOffscreen;
@@ -85,7 +151,8 @@ id<MTLRenderCommandEncoder> GEncoder;
 
 int GTargetWidth, GTargetHeight;
 int GViewportX, GViewportY, GViewportW, GViewportH;
-bool GClearColor, GClearDepth;
+bool GClearColor, GClearDepth, GClearStencil;
+unsigned GClearStencilValue;
 MTLClearColor GClearColorValue;
 double GClearDepthValue;
 
@@ -106,13 +173,16 @@ id<MTLRenderPipelineState> MakePipeline(id<MTLLibrary> Library, Blend Mode)
     Vertices.attributes[2].offset = offsetof(Vertex, U);
     Vertices.attributes[3].format = MTLVertexFormatFloat2;
     Vertices.attributes[3].offset = offsetof(Vertex, U2);
+    Vertices.attributes[4].format = MTLVertexFormatFloat3;
+    Vertices.attributes[4].offset = offsetof(Vertex, RX);
     Vertices.layouts[0].stride = sizeof(Vertex);
 
     MTLRenderPipelineDescriptor* Desc = [MTLRenderPipelineDescriptor new];
     Desc.vertexFunction = [Library newFunctionWithName:@"vs"];
     Desc.fragmentFunction = [Library newFunctionWithName:@"fs"];
     Desc.vertexDescriptor = Vertices;
-    Desc.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+    Desc.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float_Stencil8;
+    Desc.stencilAttachmentPixelFormat = MTLPixelFormatDepth32Float_Stencil8;
     MTLRenderPipelineColorAttachmentDescriptor* Color = Desc.colorAttachments[0];
     Color.pixelFormat = MTLPixelFormatBGRA8Unorm;
     Color.blendingEnabled = Mode != Blend::Opaque;
@@ -148,15 +218,57 @@ id<MTLRenderPipelineState> MakePipeline(id<MTLLibrary> Library, Blend Mode)
     return Result;
 }
 
-id<MTLDepthStencilState> DepthState(bool Test, bool Write)
+MTLCompareFunction StencilCompare(int Value)
 {
-    const int Key = (Test ? 1 : 0) | (Write ? 2 : 0);
+    switch (Value)
+    {
+    case 1: return MTLCompareFunctionNever;
+    case 2: return MTLCompareFunctionLess;
+    case 3: return MTLCompareFunctionEqual;
+    case 4: return MTLCompareFunctionLessEqual;
+    case 5: return MTLCompareFunctionGreater;
+    case 6: return MTLCompareFunctionNotEqual;
+    case 7: return MTLCompareFunctionGreaterEqual;
+    default: return MTLCompareFunctionAlways;
+    }
+}
+
+MTLStencilOperation StencilOperation(int Value)
+{
+    switch (Value)
+    {
+    case 2: return MTLStencilOperationZero;
+    case 3: return MTLStencilOperationReplace;
+    case 4: return MTLStencilOperationIncrementClamp;
+    case 5: return MTLStencilOperationDecrementClamp;
+    case 6: return MTLStencilOperationInvert;
+    case 7: return MTLStencilOperationIncrementWrap;
+    case 8: return MTLStencilOperationDecrementWrap;
+    default: return MTLStencilOperationKeep;
+    }
+}
+
+id<MTLDepthStencilState> DepthState(const port::gfx::DrawState& S)
+{
+    const uint64_t Key = (S.DepthTest ? 1ull : 0ull) | (S.DepthWrite ? 2ull : 0ull)
+        | (static_cast<uint64_t>(S.StencilTest & 15) << 2) | (static_cast<uint64_t>(S.StencilFail & 15) << 6)
+        | (static_cast<uint64_t>(S.StencilZFail & 15) << 10) | (static_cast<uint64_t>(S.StencilPass & 15) << 14)
+        | (static_cast<uint64_t>(S.StencilMask & 0xff) << 18) | (static_cast<uint64_t>(S.StencilWriteMask & 0xff) << 26);
     auto Found = GDepthStates.find(Key);
     if (Found != GDepthStates.end())
         return Found->second;
     MTLDepthStencilDescriptor* Desc = [MTLDepthStencilDescriptor new];
-    Desc.depthCompareFunction = Test ? MTLCompareFunctionLessEqual : MTLCompareFunctionAlways;
-    Desc.depthWriteEnabled = Write;
+    Desc.depthCompareFunction = S.DepthTest ? MTLCompareFunctionLessEqual : MTLCompareFunctionAlways;
+    Desc.depthWriteEnabled = S.DepthWrite;
+    MTLStencilDescriptor* Stencil = [MTLStencilDescriptor new];
+    Stencil.stencilCompareFunction = StencilCompare(S.StencilTest);
+    Stencil.stencilFailureOperation = StencilOperation(S.StencilFail);
+    Stencil.depthFailureOperation = StencilOperation(S.StencilZFail);
+    Stencil.depthStencilPassOperation = StencilOperation(S.StencilPass);
+    Stencil.readMask = S.StencilMask & 0xff;
+    Stencil.writeMask = S.StencilWriteMask & 0xff;
+    Desc.frontFaceStencil = Stencil;
+    Desc.backFaceStencil = Stencil;
     id<MTLDepthStencilState> State = [GMetalDevice newDepthStencilStateWithDescriptor:Desc];
     GDepthStates[Key] = State;
     return State;
@@ -184,7 +296,11 @@ void EnsureEncoder()
     Pass.depthAttachment.loadAction = GClearDepth ? MTLLoadActionClear : MTLLoadActionLoad;
     Pass.depthAttachment.storeAction = MTLStoreActionStore;
     Pass.depthAttachment.clearDepth = GClearDepthValue;
-    GClearColor = GClearDepth = false;
+    Pass.stencilAttachment.texture = GCurrentDepth;
+    Pass.stencilAttachment.loadAction = GClearStencil ? MTLLoadActionClear : MTLLoadActionLoad;
+    Pass.stencilAttachment.storeAction = MTLStoreActionStore;
+    Pass.stencilAttachment.clearStencil = GClearStencilValue & 0xff;
+    GClearColor = GClearDepth = GClearStencil = false;
     GEncoder = [GCommands renderCommandEncoderWithDescriptor:Pass];
 }
 
@@ -248,7 +364,7 @@ void port::gfx::Open(int width, int height)
             GSamplers[i] = [GMetalDevice newSamplerStateWithDescriptor:Desc];
         }
 
-        MTLTextureDescriptor* Depth = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float width:width height:height mipmapped:NO];
+        MTLTextureDescriptor* Depth = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float_Stencil8 width:width height:height mipmapped:NO];
         Depth.usage = MTLTextureUsageRenderTarget;
         Depth.storageMode = MTLStorageModePrivate;
         GDepthTexture = [GMetalDevice newTextureWithDescriptor:Depth];
@@ -312,7 +428,7 @@ void* port::gfx::CreateRenderTarget(int width, int height)
     MTLTextureDescriptor* Color = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:width height:height mipmapped:NO];
     Color.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
     Target->Color = [GMetalDevice newTextureWithDescriptor:Color];
-    MTLTextureDescriptor* Depth = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float width:width height:height mipmapped:NO];
+    MTLTextureDescriptor* Depth = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float_Stencil8 width:width height:height mipmapped:NO];
     Depth.usage = MTLTextureUsageRenderTarget;
     Depth.storageMode = MTLStorageModePrivate;
     Target->Depth = [GMetalDevice newTextureWithDescriptor:Depth];
@@ -325,7 +441,7 @@ void port::gfx::SetRenderTarget(void* target)
     if (Target == GCurrentTarget)
         return;
     // a clear still pending belongs to the target being left
-    if (GClearColor || GClearDepth)
+    if (GClearColor || GClearDepth || GClearStencil)
         EnsureEncoder();
     EndEncoder();
     GCurrentTarget = Target;
@@ -347,8 +463,13 @@ void port::gfx::SetViewport(int x, int y, int width, int height)
     GViewportH = height;
 }
 
-void port::gfx::Clear(bool color, float r, float g, float b, float a, bool depth, float z)
+void port::gfx::Clear(bool color, float r, float g, float b, float a, bool depth, float z, bool stencil, unsigned stencilValue)
 {
+    if (stencil)
+    {
+        GClearStencil = true;
+        GClearStencilValue = stencilValue;
+    }
     EndEncoder();
     if (color)
     {
@@ -384,6 +505,27 @@ void port::gfx::UploadTexture(void* texture, int mip, int width, int height, con
     [Texture replaceRegion:MTLRegionMake2D(0, 0, width, height) mipmapLevel:mip withBytes:data bytesPerRow:bytesPerRow];
 }
 
+void* port::gfx::CreateCubeTexture(Format format, int size)
+{
+    MTLPixelFormat Pixel = MTLPixelFormatBGRA8Unorm;
+    if (format == Format::DXT1)
+        Pixel = MTLPixelFormatBC1_RGBA;
+    else if (format == Format::DXT3)
+        Pixel = MTLPixelFormatBC2_RGBA;
+    else if (format == Format::DXT5)
+        Pixel = MTLPixelFormatBC3_RGBA;
+    MTLTextureDescriptor* Desc = [MTLTextureDescriptor textureCubeDescriptorWithPixelFormat:Pixel size:size mipmapped:NO];
+    Desc.usage = MTLTextureUsageShaderRead;
+    id<MTLTexture> Texture = [GMetalDevice newTextureWithDescriptor:Desc];
+    return (__bridge_retained void*)Texture;
+}
+
+void port::gfx::UploadCubeFace(void* texture, int face, int size, const void* data, int bytesPerRow)
+{
+    id<MTLTexture> Texture = (__bridge id<MTLTexture>)texture;
+    [Texture replaceRegion:MTLRegionMake2D(0, 0, size, size) mipmapLevel:0 slice:face withBytes:data bytesPerRow:bytesPerRow bytesPerImage:0];
+}
+
 void port::gfx::DestroyTexture(void* texture)
 {
     id<MTLTexture> Texture = (__bridge_transfer id<MTLTexture>)texture;
@@ -409,15 +551,27 @@ void port::gfx::Draw(const DrawState& state, Prim prim, const Vertex* vertices, 
     MTLViewport Viewport = {(double)GViewportX, (double)GViewportY, (double)GViewportW, (double)GViewportH, 0.0, 1.0};
     [GEncoder setViewport:Viewport];
     [GEncoder setRenderPipelineState:GPipelines[static_cast<int>(state.BlendMode)]];
-    [GEncoder setDepthStencilState:DepthState(state.DepthTest, state.DepthWrite)];
+    [GEncoder setDepthStencilState:DepthState(state)];
+    [GEncoder setStencilReferenceValue:state.StencilRef & 0xff];
     [GEncoder setCullMode:state.Cull == 0 ? MTLCullModeNone : MTLCullModeBack];
     [GEncoder setFrontFacingWinding:state.Cull == 2 ? MTLWindingClockwise : MTLWindingCounterClockwise];
 
     VertexUniforms VU;
     memcpy(VU.Matrix, state.Matrix, sizeof(VU.Matrix));
     memcpy(VU.Tint, state.Tint, sizeof(VU.Tint));
+    SplitUV(state.UV, VU.UVU, VU.UVV);
+    SplitUV(state.UV2, VU.BU, VU.BV);
+    SplitUV(state.MaskUV, VU.MU, VU.MV);
+    SplitUV(state.EmissiveUV, VU.EU, VU.EV);
+    SplitUV(state.EmissiveMaskUV, VU.EMU, VU.EMV);
+    SplitUV(state.CubeMaskUV, VU.CMU, VU.CMV);
     [GEncoder setVertexBytes:&VU length:sizeof(VU) atIndex:1];
-    FragmentUniforms FU = {state.AlphaRef, state.Texture != nullptr, state.Lightmap != nullptr, state.Modulate2X};
+    // a combiner whose second input did not resolve falls back to its first
+    const int CombineOp = state.Texture2 ? state.CombineOp : -1;
+    FragmentUniforms FU = {state.AlphaRef, state.Texture != nullptr, state.Lightmap != nullptr, state.Modulate2X,
+        CombineOp, state.AlphaOp, state.InvertMask, state.MaskTexture != nullptr, state.CombineScale,
+        state.FogStart, state.FogEnd, state.Fog, {state.FogColor[0], state.FogColor[1], state.FogColor[2], 1.f},
+        state.Emissive != nullptr, state.EmissiveMask != nullptr, state.Cube != nullptr, state.CubeMask != nullptr};
     [GEncoder setFragmentBytes:&FU length:sizeof(FU) atIndex:0];
     if (state.Texture)
     {
@@ -428,6 +582,36 @@ void port::gfx::Draw(const DrawState& state, Prim prim, const Vertex* vertices, 
     {
         [GEncoder setFragmentTexture:(__bridge id<MTLTexture>)state.Lightmap atIndex:1];
         [GEncoder setFragmentSamplerState:GSamplers[3] atIndex:1];
+    }
+    if (state.Texture2)
+    {
+        [GEncoder setFragmentTexture:(__bridge id<MTLTexture>)state.Texture2 atIndex:2];
+        [GEncoder setFragmentSamplerState:GSamplers[0] atIndex:2];
+    }
+    if (state.MaskTexture)
+    {
+        [GEncoder setFragmentTexture:(__bridge id<MTLTexture>)state.MaskTexture atIndex:3];
+        [GEncoder setFragmentSamplerState:GSamplers[0] atIndex:3];
+    }
+    if (state.Emissive)
+    {
+        [GEncoder setFragmentTexture:(__bridge id<MTLTexture>)state.Emissive atIndex:4];
+        [GEncoder setFragmentSamplerState:GSamplers[0] atIndex:4];
+    }
+    if (state.EmissiveMask)
+    {
+        [GEncoder setFragmentTexture:(__bridge id<MTLTexture>)state.EmissiveMask atIndex:5];
+        [GEncoder setFragmentSamplerState:GSamplers[0] atIndex:5];
+    }
+    if (state.Cube)
+    {
+        [GEncoder setFragmentTexture:(__bridge id<MTLTexture>)state.Cube atIndex:6];
+        [GEncoder setFragmentSamplerState:GSamplers[3] atIndex:6];
+    }
+    if (state.CubeMask)
+    {
+        [GEncoder setFragmentTexture:(__bridge id<MTLTexture>)state.CubeMask atIndex:7];
+        [GEncoder setFragmentSamplerState:GSamplers[0] atIndex:7];
     }
 
     id<MTLBuffer> VertexBuffer = [GMetalDevice newBufferWithBytes:vertices length:vertexCount * sizeof(Vertex) options:MTLResourceStorageModeShared];
@@ -448,7 +632,7 @@ void port::gfx::EndFrame()
     if (!GCommands)
         return;
     // a clear with nothing drawn after it still has to happen
-    if (GClearColor || GClearDepth)
+    if (GClearColor || GClearDepth || GClearStencil)
         EnsureEncoder();
     EndEncoder();
     DumpFrame();
