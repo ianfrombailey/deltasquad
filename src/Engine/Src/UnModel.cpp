@@ -394,12 +394,113 @@ void UModel::Serialize(FArchive& Ar)
         Ar << LightMapTextures;
 }
 
+// 0x000aece3
+UModel::UModel()
+{
+    Nodes.Owner = this;
+    Verts.Owner = this;
+    Vectors.Owner = this;
+    Points.Owner = this;
+    Surfs.Owner = this;
+    RootOutside = 1;
+    EmptyModel(1, 0);
+}
+
+// 0x000ae9c5. CT's name.
+void UModel::EmptyModel(INT EmptySurfInfo, INT EmptyPolys)
+{
+    for (INT n = 0; n < Nodes.Num(); n++)
+    {
+        FBspNode& Node = Nodes[n];
+        for (INT i = Node.Projectors.Num(); i > 0; i = Node.Projectors.Num())
+        {
+            FStaticMeshProjectorRenderInfo* Entry = Node.Projectors[i - 1];
+            if (--Entry->RenderInfo->ReferenceCount == 0)
+                delete Entry->RenderInfo;
+            delete Entry;
+            Node.Projectors.Remove(i - 1);
+        }
+    }
+
+    Nodes.Empty();
+    Unknown94.Empty();
+    LeafHulls.Empty();
+    UnknownA4.Empty();
+    Verts.Empty();
+    UnknownAC.Empty();
+    LightMaps.Empty();
+    UnknownCC.Empty();
+    LightMapTextures.Empty();
+    Sections.Empty();
+
+    if (EmptySurfInfo)
+    {
+        Vectors.Empty();
+        Points.Empty();
+        Surfs.Empty();
+    }
+    if (EmptyPolys)
+        Polys = new (GetOuter(), NAME_None, RF_Transactional) UPolys;
+
+    UnknownE0 = 4;
+    NumZones = 0;
+    for (INT i = 0; i < 64; i++)
+    {
+        Zones[i].ZoneActor = nullptr;
+        Zones[i].Connectivity = static_cast<QWORD>(1) << i;
+        Zones[i].Unknown10 = ~static_cast<QWORD>(0);
+    }
+}
+
+// 0x000ac0ea. CT's name. the empty case leaves the sphere as it was.
+void UModel::BuildBound()
+{
+    if (!Polys || Polys->Polys.Num() == 0)
+    {
+        BoundingBox = FBox(nullptr, 0);
+        return;
+    }
+    TArray<FVector> Pts;
+    for (INT i = 0; i < Polys->Polys.Num(); i++)
+        for (INT j = 0; j < Polys->Polys[i].Vertices.Num(); j++)
+            Pts.AddItem(Polys->Polys[i].Vertices[j]);
+    BoundingBox = FBox(Pts.GetData(), Pts.Num());
+    BoundingSphere = FSphere(Pts.GetData(), Pts.Num());
+}
+
+// 0x000abfe7. each surface lists the nodes built from it.
+void UModel::PostLoad()
+{
+    for (INT i = 0; i < Nodes.Num(); i++)
+        Surfs[Nodes[i].iSurf].Unknown20.AddItem(i);
+    Super::PostLoad();
+}
+
+// 0x000ac054
+void UModel::Destroy()
+{
+    for (INT n = 0; n < Nodes.Num(); n++)
+    {
+        FBspNode& Node = Nodes[n];
+        for (INT i = Node.Projectors.Num(); i > 0; i = Node.Projectors.Num())
+        {
+            FStaticMeshProjectorRenderInfo* Entry = Node.Projectors[i - 1];
+            if (--Entry->RenderInfo->ReferenceCount == 0)
+                delete Entry->RenderInfo;
+            delete Entry;
+            Node.Projectors.Remove(i - 1);
+        }
+    }
+    Super::Destroy();
+}
+
 void UModel::ClearRenderData(URenderDevice* RenDev)
 {
     if (Sections.Num() == 0)
         return;
     if (RenDev)
-        NOT_DECOMPILED(0x000ae025);
+        for (INT i = 0; i < Sections.Num(); i++)
+            RenDev->FlushResource(Sections[i].VertexStream.CacheId);
     for (INT i = 0; i < Nodes.Num(); i++)
     {
         Nodes[i].iSection = INDEX_NONE;
@@ -1169,4 +1270,38 @@ INT FBspVertexStream::GetComponents(FVertexComponent* Components)
 void FBspVertexStream::GetStreamData(void* Dest)
 {
     memcpy(Dest, Vertices.GetData(), Vertices.Num() * sizeof(FBspVertex));
+}
+
+// 0x000ab858
+void UModel::Rename(const TCHAR* NewName, UObject* NewOuter)
+{
+    if (NewOuter && Polys && Polys->GetOuter() == GetOuter())
+        Polys->Rename(*Polys->GetFName(), NewOuter);
+    Super::Rename(NewName, NewOuter);
+}
+
+// 0x0002df5e
+FCoords AActor::ToLocal() const
+{
+    FCoords Result = GMath.UnitCoords / Rotation;
+    Result.Origin = Result.Origin + Location;
+    return Result;
+}
+
+// 0x000300af
+FCoords ABrush::ToLocal() const
+{
+    FCoords Result = GMath.UnitCoords;
+    Result.Origin = Result.Origin - PrePivot;
+    Result = Result / Rotation;
+    Result.Origin = Result.Origin + Location;
+    return Result;
+}
+
+// 0x0003099f
+FCoords ABrush::ToWorld() const
+{
+    FCoords Result = AActor::ToWorld();
+    Result.Origin = Result.Origin + PrePivot;
+    return Result;
 }

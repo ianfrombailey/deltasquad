@@ -421,3 +421,6 @@ public:
 FString GetCDKeyResponse(const TCHAR* Challenge);
 // 0x0007d441
 FString GetCDKeyHash();
+
+// 0x000a7c6b
+void ListZoneTerrains(class ULevel* Level);

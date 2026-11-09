@@ -4196,3 +4196,101 @@ void AWarpZoneMarker::addReachSpecs(APawn* Scout, UBOOL bOnlyChanged)
     }
     ANavigationPoint::addReachSpecs(Scout, bOnlyChanged);
 }
+
+// 0x000f475d. an auto door gets one door marker at the scout's spot; the rest is the actor's.
+INT AMover::AddMyMarker(AActor* Scout)
+{
+    static FName NAME_Locked(TEXT("Locked"), FNAME_Intrinsic);
+    if (!bAutoDoor)
+        return AActor::AddMyMarker(Scout);
+
+    AScout* S = Cast<AScout>(Scout);
+    if (!S)
+        return 0;
+
+    FVector Spot(Location.X, Location.Y, Location.Z + 32.f);
+    FLOAT Height = 0.f;
+    UBOOL bFound = S->findStart(Spot);
+    if (bFound)
+    {
+        Height = S->Location.Z - Location.Z;
+        if (Height < 0.f)
+            Height = -Height;
+    }
+    if (!bFound || !(Height <= S->CollisionHeight))
+    {
+        Spot = FVector(Location.X, Location.Y, Location.Z + 50.f);
+        XLevel->FarMoveActor(S, Spot, 1, 1, 0);
+    }
+
+    UClass* AutoDoorClass = (UClass*)UObject::StaticFindObjectChecked(UClass::StaticClass(), ANY_PACKAGE, TEXT("AutoDoor"), 0);
+    if (!MyMarker || MyMarker->bDeleteMe)
+    {
+        ADoor* Door = Cast<ADoor>(XLevel->SpawnActor(AutoDoorClass, NAME_None, S->Location));
+        MyMarker = Door;
+        Door->bRemoveMeOnRebuild = 0;
+        Door->MyDoor = this;
+    }
+    else
+    {
+        MyMarker->Location = S->Location;
+        MyMarker->bRemoveMeOnRebuild = 0;
+    }
+    if (MyMarker && InitialState == NAME_Locked)
+        MyMarker->bBlocked = 1;
+    return AActor::AddMyMarker(Scout) + 1;
+}
+
+// 0x000f6630
+void ADoor::InitForPathFinding()
+{
+    if (!MyDoor)
+        GWarn->MapCheck_Add(1, this, TEXT("No Mover attached to this Door node"));
+}
+
+// 0x000f6b30
+UBOOL ADoor::IsIdentifiedAs(FName InName)
+{
+    return InName == GetFName() || (MyDoor && InName == MyDoor->GetFName());
+}
+
+// 0x000fb7d6
+void ASceneManager::CheckForErrors()
+{
+    for (INT i = 0; i < Actions.Num(); i++)
+    {
+        if (!Actions[i]->IntPoint)
+            GWarn->MapCheck_Add(0, this, TEXT("Action found with NULL InterpolationPoint"));
+    }
+}
+
+// 0x000f3db4. a warp zone gets one marker where the scout can stand inside it.
+INT AWarpZoneInfo::AddMyMarker(AActor* Scout)
+{
+    AScout* S = Cast<AScout>(Scout);
+    if (!S)
+        return 0;
+
+    if (!S->findStart(Location) || S->Region.Zone != Region.Zone)
+    {
+        S->SetCollisionSize(50.f, S->CollisionHeight);
+        if (!S->findStart(Location) || S->Region.Zone != Region.Zone)
+            XLevel->FarMoveActor(S, Location, 1, 1, 0);
+        S->SetCollisionSize(48.f, S->CollisionHeight);
+    }
+
+    if (!MyMarker || MyMarker->bDeleteMe)
+    {
+        UClass* MarkerClass = (UClass*)UObject::StaticFindObjectChecked(UClass::StaticClass(), ANY_PACKAGE, TEXT("WarpZoneMarker"), 0);
+        AWarpZoneMarker* Marker = Cast<AWarpZoneMarker>(XLevel->SpawnActor(MarkerClass, NAME_None, S->Location));
+        MyMarker = Marker;
+        Marker->bRemoveMeOnRebuild = 0;
+        Marker->markedWarpZone = this;
+    }
+    else
+    {
+        MyMarker->Location = S->Location;
+        MyMarker->bRemoveMeOnRebuild = 0;
+    }
+    return 1;
+}

@@ -143,7 +143,11 @@ CPP_CLASS_NAMES = {'Object': 'UObject', 'Class': 'UClass', 'Field': 'UField', 'S
 
 # C++-only members whose real type script can't express, by (class, member). the type replaces the script
 # placeholder's array size too.
-CPP_MEMBER_TYPES = {('InternetLink', 'PrivateResolveInfo'): 'class FResolveInfo*', ('MasterServerLink', 'LinkPtr'): 'class FInternetLink*',
+# entries that stay arrays; the others replace the script's array size too
+CPP_MEMBER_KEEP_DIM = {('MotionBlur', 'RenderTargets')}
+CPP_MEMBER_TYPES = {('MotionBlur', 'RenderTargets'): 'class FAuxRenderTarget*',
+                    ('ShadowBitmapMaterial', 'TextureInterfaces'): 'class FAuxRenderTarget*',
+                    ('InternetLink', 'PrivateResolveInfo'): 'class FResolveInfo*', ('MasterServerLink', 'LinkPtr'): 'class FInternetLink*',
                     ('MasterServerClient', 'MSLinkPtr'): 'class FInternetLink*',
                     ('Texture', 'Mips'): 'TArrayNoInit<FMipmap>', ('Texture', 'RenderInterface'): 'class FStaticTexture*', ('Cubemap', 'CubemapRenderInterface'): 'class FStaticCubemap*', ('EnvLightmap', 'RenderTarget'): 'class FDynamicCubemap*', ('Sound', 'Data'): 'TLazyArray<BYTE>',
                     ('Actor', 'OctreeNodes'): 'TArrayNoInit<FOctreeNode*>',
@@ -269,7 +273,7 @@ class Generator:
             else:
                 dim = f'[{p["arrayDim"]}]' if p['arrayDim'] > 1 else ''
                 if (s['name'], p['name']) in CPP_MEMBER_TYPES:
-                    t, dim = CPP_MEMBER_TYPES[(s['name'], p['name'])], ''
+                    t, dim = CPP_MEMBER_TYPES[(s['name'], p['name'])], dim if (s['name'], p['name']) in CPP_MEMBER_KEEP_DIM else ''
                 note = '  // C++ only' if p['flags'] & CPF_NATIVE else ''
                 overridden = (s['name'], p['name']) in CPP_MEMBER_TYPES
                 pin = 'alignas(4) ' if self.layouts.element(p)[1] < 4 and prev in (None, 'BITFIELD') and not overridden else ''

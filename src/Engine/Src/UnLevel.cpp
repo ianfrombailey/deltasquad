@@ -2388,7 +2388,7 @@ void ULevel::WelcomePlayer(UNetConnection* Connection, TCHAR* Optional)
     Connection->FlushNet();
 }
 // 0x000a7c6b. each zone's terrains.
-static void ListZoneTerrains(ULevel* Level)
+void ListZoneTerrains(ULevel* Level)
 {
     UModel* Model = Level->Model;
     if (!Model)
@@ -2529,7 +2529,12 @@ UBOOL ULevel::IsAudibleAt(const FVector& SourceLocation, const FVector& Listener
     return 1;
 }
 
-FLOAT ULevel::CalculateRadiusMultiplier(INT Unknown1, INT Unknown2) { NOT_DECOMPILED(0x0027ab5a); return 0.f; }
+// sound carries 0.85 as far per portal squared between the zones.
+FLOAT ULevel::CalculateRadiusMultiplier(INT Unknown1, INT Unknown2)
+{
+    const INT Distance = ZoneDist[Unknown1][Unknown2];
+    return (FLOAT)pow(0.85, (DOUBLE)(Distance * Distance));
+}
 
 // 0x0011d772
 INT UGameEngine::ChallengeResponse(INT Challenge)

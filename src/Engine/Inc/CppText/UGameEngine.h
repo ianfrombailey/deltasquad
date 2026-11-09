@@ -86,3 +86,15 @@
 
     // 0x0011e4d7. pauses the level for the local player and starts the client's movie.
     void PlayMovie(const TCHAR* Name, UBOOL bLoop, UBOOL bInterruptable, UBOOL bPauseMusic, UBOOL bPauseSound, UBOOL bDisassociatePads) override;
+    // 0x0011d884, slot 0x9c
+    UBOOL Key(UViewport* Viewport, BYTE iKey, TCHAR Unicode) override;
+    // 0x0011d93a, slot 0xa0
+    UBOOL InputEvent(UViewport* Viewport, INT iKey, INT State, FLOAT Delta) override;
+    // 0x0011d8cc, slot 0xac
+    void MousePosition(UViewport* Viewport, DWORD Buttons, FLOAT X, FLOAT Y) override;
+    // 0x0011de3a, slot 0xcc (name invented).
+    void DrawDiscReadError(const TCHAR* Message) override;
+    // 0x0011e0f5
+    void Serialize(FArchive& Ar) override;
+    // 0x0011ddb8, slot 0xd4 (name invented).
+    void UpdateMouseCapture(UBOOL bForce) override;

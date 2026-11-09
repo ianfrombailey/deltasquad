@@ -1658,7 +1658,7 @@ void UActorChannel::SetChannelActor(AActor* InActor)
 }
 
 // the replicated fields as they were before a bunch. 0x47ec38 to 0x47ecc8.
-static FVector    SavedLocation;
+FVector    SavedLocation;
 static FRotator   SavedRotation;
 static FVector    SavedRelativeLocation;
 static FRotator   SavedRelativeRotation;
@@ -1691,6 +1691,25 @@ void AActor::PreNetReceive()
     SavedRepSkin = RepSkin;
     if (bCollideActors)
         XLevel->Hash->RemoveActor(this);
+}
+
+static FName                SavedAnimAction;
+static FCompressedPosition  SavedPawnPosition;
+static FVector              SavedSimInterpolate;
+
+// 0x00109249
+void APawn::PreNetReceive()
+{
+    SavedPawnPosition = PawnPosition;
+    SavedAnimAction = AnimAction;
+    Super::PreNetReceive();
+}
+
+// 0x00109272
+void AMover::PreNetReceive()
+{
+    SavedSimInterpolate = SimInterpolate;
+    Super::PreNetReceive();
 }
 
 // 0x0010929e
@@ -1810,6 +1829,58 @@ void AActor::PostNetReceive()
     }
     if (bNetNotify)
         eventPostNetworkReceive();
+}
+
+// 0x0010acfd
+void APawn::eventSetAnimAction(FName NewAction)
+{
+    struct { FName NewAction; } Parms;
+    Parms.NewAction = NewAction;
+    ProcessEvent(FindFunctionChecked(FName(TEXT("SetAnimAction"), FNAME_Add)), &Parms);
+}
+
+// 0x0010fd2b. a replicated position is applied before the base class compares it against the saved one.
+void APawn::PostNetReceive()
+{
+    if (!(SavedPawnPosition.Location == PawnPosition.Location
+          && !(SavedPawnPosition.Rotation != PawnPosition.Rotation)
+          && SavedPawnPosition.Velocity == PawnPosition.Velocity))
+    {
+        Location = PawnPosition.Location;
+        Rotation = PawnPosition.Rotation;
+        Velocity = PawnPosition.Velocity;
+    }
+    Super::PostNetReceive();
+
+    if (SavedAnimAction != AnimAction && AnimAction != NAME_None)
+        eventSetAnimAction(AnimAction);
+
+    bRotateToDesired = 1;
+    // pitch is left alone
+    if (DesiredRotation.Roll != Rotation.Roll || DesiredRotation.Yaw != Rotation.Yaw)
+    {
+        DesiredRotation.Roll = Rotation.Roll;
+        DesiredRotation.Yaw = Rotation.Yaw;
+    }
+}
+
+// 0x0010fe3b. SimInterpolate packs alpha and rate times 100, and both key numbers in Z.
+void AMover::PostNetReceive()
+{
+    Super::PostNetReceive();
+
+    if (!(SavedSimInterpolate == SimInterpolate))
+    {
+        OldRot = FRotator(SimOldRotPitch, SimOldRotYaw, SimOldRotRoll);
+        OldPos = SimOldPos;
+        PhysAlpha = SimInterpolate.X * 0.01f;
+        const INT Keys = (INT)SimInterpolate.Z;
+        KeyNum = (BYTE)Keys;
+        PrevKeyNum = (BYTE)(Keys >> 8);
+        PhysRate = SimInterpolate.Y * 0.01f;
+        setPhysics(8, nullptr, FVector(0.f, 0.f, 1.f));
+        bInterpolating = 1;
+    }
 }
 // 0x00052ee9
 static void ActorEventTornOff(AActor* Actor)
@@ -2077,7 +2148,7 @@ void UActorChannel::ReceivedBunch(FInBunch& Bunch)
 }
 
 // 0x001051d9. an object the client can't map counts as null and marks the channel.
-static UBOOL NetObjectChanged(UObject* Obj, UObject* RecentObj, UPackageMap* Map, UActorChannel* Channel)
+UBOOL NetObjectChanged(UObject* Obj, UObject* RecentObj, UPackageMap* Map, UActorChannel* Channel)
 {
     if (Map->CanSerializeObject(Obj))
         return Obj != RecentObj;
@@ -2085,14 +2156,6 @@ static UBOOL NetObjectChanged(UObject* Obj, UObject* RecentObj, UPackageMap* Map
     return RecentObj != nullptr;
 }
 
-#define REP_PROP(Cls, Name, Index) \
-    { \
-        static UProperty* Prop = (UProperty*)UObject::StaticFindObjectChecked(UProperty::StaticClass(), \
-            Cls::StaticClass(), TEXT(#Name), 0); \
-        *Ptr++ = Prop->RepIndex + (Index); \
-    }
-#define DOREP(Cls, Name) if (Name != ((Cls*)Recent)->Name) REP_PROP(Cls, Name, 0)
-#define DOREPO(Cls, Name) if (NetObjectChanged(Name, ((Cls*)Recent)->Name, Map, Channel)) REP_PROP(Cls, Name, 0)
 
 // 0x00105896
 INT* AActor::GetOptimizedRepList(BYTE* Recent, void* Retire, INT* Ptr, UPackageMap* Map, UActorChannel* Channel)
@@ -2263,7 +2326,6 @@ static void CallEventByName(UObject* Obj, const TCHAR* Name)
     Obj->ProcessEvent(Obj->FindFunctionChecked(FName(Name, FNAME_Add)), nullptr);
 }
 
-#define NATIVE_REP(Cls) (Cls::StaticClass()->ClassFlags & CLASS_NativeReplication)
 
 // 0x00106c02
 INT* APawn::GetOptimizedRepList(BYTE* Recent, void* Retire, INT* Ptr, UPackageMap* Map, UActorChannel* Channel)
@@ -4438,4 +4500,38 @@ void UNetConnection::Tick()
 
     if (Download)
         Download->Tick();
+}
+
+// 0x000aeffa
+UBOOL UPackageCheckInfo::VerifyID(FString ID)
+{
+    for (INT i = 0; i < Unknown30.Num(); i++)
+    {
+        if (Unknown30[i] == ID)
+            return 1;
+    }
+    return 0;
+}
+
+// 0x000af043
+void UPackageCheckInfo::Serialize(FArchive& Ar)
+{
+    Super::Serialize(Ar);
+    if (Ar.IsLoading())
+    {
+        Ar << Unknown28 << Unknown30;
+        if (Ar.Ver() > 0x78)
+        {
+            Ar << Unknown38 << Unknown3C;
+        }
+        else
+        {
+            Unknown38 = 0;
+            Unknown3C = 0;
+        }
+    }
+    else if (Ar.IsSaving())
+    {
+        Ar << Unknown28 << Unknown30 << Unknown38 << Unknown3C;
+    }
 }

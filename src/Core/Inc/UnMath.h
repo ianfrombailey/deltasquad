@@ -300,6 +300,8 @@ struct FCoords
     FCoords operator/(const FRotator& Rot) const;
     // the inverse of the axes, with the origin moved to match (inlined on the xbox)
     FCoords Transpose() const;
+    // 0x00133b0a. the inverse of the axes by cofactors; the origin is only turned by the axes, as on the xbox.
+    FCoords Inverse() const;
     // 0x001354bc. the rotation of orthogonal axes.
     FRotator OrthoRotation() const;
 };

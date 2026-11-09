@@ -70,3 +70,17 @@ public:
     BYTE            bClose = 0;       // 0x49
     BYTE            bReliable = 0;    // 0x4a
 };
+
+extern FVector SavedLocation;
+
+UBOOL NetObjectChanged(UObject* Obj, UObject* RecentObj, UPackageMap* Map, UActorChannel* Channel);
+
+#define REP_PROP(Cls, Name, Index) \
+    { \
+        static UProperty* Prop = (UProperty*)UObject::StaticFindObjectChecked(UProperty::StaticClass(), \
+            Cls::StaticClass(), TEXT(#Name), 0); \
+        *Ptr++ = Prop->RepIndex + (Index); \
+    }
+#define DOREP(Cls, Name) if (Name != ((Cls*)Recent)->Name) REP_PROP(Cls, Name, 0)
+#define DOREPO(Cls, Name) if (NetObjectChanged(Name, ((Cls*)Recent)->Name, Map, Channel)) REP_PROP(Cls, Name, 0)
+#define NATIVE_REP(Cls) (Cls::StaticClass()->ClassFlags & CLASS_NativeReplication)

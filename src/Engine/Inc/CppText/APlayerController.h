@@ -126,3 +126,7 @@
     }
     // 0x00107b02, slot 0x7c.
     INT* GetOptimizedRepList(BYTE* Recent, void* Retire, INT* Ptr, UPackageMap* Map, UActorChannel* Channel) override;
+    // 0x000dfe45 (name invented).
+    UBOOL CanHearSound(const FVector& ListenerLocation, AActor* Source, FLOAT Radius);
+    // 0x000e526f
+    void eventClientHearSound(AActor* Actor, USound* Sound, const FVector& SoundLocation, INT Flags);

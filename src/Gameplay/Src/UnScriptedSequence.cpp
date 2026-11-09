@@ -4,9 +4,9 @@
 #include "GameplayClasses.h"
 
 // 0x00223d7a
-void AScriptedSequence::RenderEditorInfo(FLevelSceneNode* SceneNode, FRenderInterface* RI, FActorRenderData* Data)
+void AScriptedSequence::RenderEditorSelected(FLevelSceneNode* SceneNode, FRenderInterface* RI, FActorRenderData* Data)
 {
-    Super::RenderEditorInfo(SceneNode, RI, Data);
+    Super::RenderEditorSelected(SceneNode, RI, Data);
     if (!bDrawLinks)
         return;
     FLineBatcher Lines(RI, 0);
@@ -34,4 +34,15 @@ void AScriptedSequence::RenderEditorInfo(FLevelSceneNode* SceneNode, FRenderInte
             }
         }
     }
+}
+
+// 0x00223f0c
+FString UScriptedAction::GetDescription() const
+{
+    FString Result;
+    if (bDisabled)
+        Result = TEXT("// ");
+    const TCHAR* ClassName = GetClass()->GetName();
+    Result += appStrnicmp(ClassName, TEXT("ACTION_"), 7) == 0 ? ClassName + 7 : ClassName;
+    return Result;
 }

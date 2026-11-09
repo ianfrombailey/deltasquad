@@ -2717,6 +2717,8 @@ class ACamera : public APlayerController
 {
     DECLARE_CLASS(ACamera, APlayerController, 0x4, UObject)
 public:
+
+#include "CppText/ACamera.h"
 };
 
 class UCameraEffect : public UObject
@@ -3412,6 +3414,8 @@ public:
     TArrayNoInit<UHardwareShader*> ActorShaderFX;
     BITFIELD DrawRegularWorld : 1;
     INT FSAA;
+
+#include "CppText/UFrameFX.h"
 };
 
 class UGameEngine : public UEngine
@@ -4228,6 +4232,8 @@ class AInterpolationPoint : public AKeypoint
 {
     DECLARE_CLASS(AInterpolationPoint, AKeypoint, 0x0, UObject)
 public:
+
+#include "CppText/AInterpolationPoint.h"
 };
 
 class AInventoryAttachment : public AActor
@@ -4261,6 +4267,8 @@ public:
     FLOAT LastImpactTime;
     FLOAT ImpactDamageMultiplier;
     FLOAT ImpactDamageMinVelocity;
+
+#include "CppText/AKActor.h"
 };
 
 class AKConstraint : public AKActor
@@ -4637,6 +4645,8 @@ public:
     FLOAT RequiredViewDir;
     BITFIELD bRequiresHeadlamp : 1;
     FStringNoInit Message;
+
+#include "CppText/ALineOfSightTrigger.h"
 };
 
 class ALookTarget : public AKeypoint
@@ -4771,7 +4781,7 @@ class UMotionBlur : public UCameraEffect
     DECLARE_CLASS(UMotionBlur, UCameraEffect, 0x0, UObject)
 public:
     alignas(4) BYTE BlurAlpha;
-    INT RenderTargets[2];
+    class FAuxRenderTarget* RenderTargets[2];
     FLOAT LastFrameTime;
 };
 
@@ -4904,6 +4914,8 @@ class ANote : public AActor
     DECLARE_CLASS(ANote, AActor, 0x0, UObject)
 public:
     FStringNoInit Text;
+
+#include "CppText/ANote.h"
 };
 
 class UOpacityModifier : public UModifier
@@ -5774,7 +5786,7 @@ class UShadowBitmapMaterial : public UBitmapMaterial
 {
     DECLARE_CLASS(UShadowBitmapMaterial, UBitmapMaterial, 0x0, UObject)
 public:
-    INT TextureInterfaces;
+    class FAuxRenderTarget* TextureInterfaces;
     AActor* ShadowActor;
     FVector LightDirection;
     FLOAT LightDistance;
@@ -5789,6 +5801,8 @@ public:
     FLOAT LastUpdateTime;
     UBitmapMaterial* BlobShadow;
     UHardwareShader* HSMip;
+
+#include "CppText/UShadowBitmapMaterial.h"
 };
 
 class AShadowProjector : public AProjector
@@ -6053,6 +6067,8 @@ class ASquadMarkerSpot : public ANavigationPoint
     DECLARE_CLASS(ASquadMarkerSpot, ANavigationPoint, 0x0, UObject)
 public:
     AActor* MyAnchor;
+
+#include "CppText/ASquadMarkerSpot.h"
 };
 
 class USquadStance : public UObject
@@ -6678,6 +6694,8 @@ public:
 
     DECLARE_FUNCTION(execWarp)
     DECLARE_FUNCTION(execUnWarp)
+
+#include "CppText/AWarpZoneInfo.h"
 };
 
 class AWarpZoneMarker : public ANavigationPoint
@@ -7138,6 +7156,8 @@ class UNullRenderDevice : public URenderDevice
 class UPackageCheckInfo : public UObject
 {
     DECLARE_CLASS(UPackageCheckInfo, UObject, 0x0, UObject)
+public:
+#include "CppText/UPackageCheckInfo.h"
 };
 
 // 112 bytes on the xbox

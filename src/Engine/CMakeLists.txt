@@ -11,6 +11,9 @@ add_library(Engine STATIC
     Src/UnActorNet.cpp
     Src/UnMatinee.cpp
     Src/UnRoQ.cpp
+    Src/UnShadowBitmap.cpp
+    Src/UnMover.cpp
+    Src/UnCubemap.cpp
     Src/UnAudio.cpp
     Src/UnGame.cpp
     Src/UnIMuse.cpp

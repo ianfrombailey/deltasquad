@@ -2537,9 +2537,202 @@ UBOOL UPlayer::Exec(const TCHAR* Cmd, FOutputDevice& Ar)
             return 1;
         if (ParseCommand(&Cmd, TEXT("LISTANIMS")))
         {
-            NOT_DECOMPILED(0x000a912f);
+            while (*Cmd == TEXT(' '))
+                Cmd++;
+            UMesh* Mesh = Pawn->Mesh;
+            if (*Cmd)
+            {
+                Mesh = static_cast<UMesh*>(UObject::StaticFindObject(UMesh::StaticClass(), ANY_PACKAGE, Cmd));
+                if (!Mesh)
+                {
+                    Ar.Logf(TEXT("Mesh '%s' not found"), Cmd);
+                    return 1;
+                }
+            }
+            else if (!Mesh)
+            {
+                return 1;
+            }
+            const INT Count = Mesh->NumAnimSeqs();
+            Ar.Logf(TEXT("%d anims for %s:"), Count, Mesh->GetFullName());
+            for (INT i = 0; i < Count; i++)
+                Ar.Logf(TEXT(" %s"), *Mesh->GetAnimSeq(i)->Name);
             return 1;
         }
     }
     return XLevel->Engine->Exec(Cmd, Ar);
+}
+
+// 0x0011d747. writes one input event to the replay being recorded.
+static void RecordInputEvent(UInput::FInputReplay& Replay, INT State, INT Key, FLOAT Delta)
+{
+    INT Event[3];
+    Event[0] = State;
+    Event[1] = Key;
+    *reinterpret_cast<FLOAT*>(&Event[2]) = Delta;
+    Replay.ReadEvent(Event, 0);
+}
+
+// 0x0011d884
+UBOOL UGameEngine::Key(UViewport* Viewport, BYTE iKey, TCHAR Unicode)
+{
+    if (!UEngine::Key(Viewport, iKey, Unicode))
+        return 0;
+    UInput::FInputReplay& Replay = Viewport->Input->Replay;
+    if (Replay.Ar && Replay.bRecording)
+        RecordInputEvent(Replay, 9, iKey, 0.f);
+    return 1;
+}
+
+// 0x0011d8cc
+void UGameEngine::MousePosition(UViewport* Viewport, DWORD Buttons, FLOAT X, FLOAT Y)
+{
+    UInput::FInputReplay& Replay = Viewport->Input->Replay;
+    if (Replay.Ar && !Replay.bRecording && !Replay.bHasEvent)
+        return;
+    Viewport->WindowsMouseX = X;
+    Viewport->WindowsMouseY = Y;
+    if (Replay.Ar && Replay.bRecording)
+    {
+        RecordInputEvent(Replay, 9, 0xe4, X);
+        RecordInputEvent(Replay, 9, 0xe5, Y);
+    }
+}
+
+// 0x0011d93a. a playing movie takes the press; replays record or drive the rest.
+UBOOL UGameEngine::InputEvent(UViewport* Viewport, INT iKey, INT State, FLOAT Delta)
+{
+    if (State != 0)
+    {
+        const UBOOL bMoviePlaying = Client && Client->IsMoviePlaying();
+        if (bMoviePlaying && (State == 8 || State == 5))
+            return 1;
+        ElapsedInactiveTime = 0.f;
+        ElapsedExitTime = 0.f;
+        ElapsedAutoPauseTime = 0.f;
+        ElapsedInactiveAttractTime = 0.f;
+        if (bMoviePlaying)
+        {
+            if (!bMovieInterruptable)
+                return 1;
+            Client->StopMovie();
+            if (bMovieDisassociatePads)
+                Client->DisassociateViewportPads();
+            return 1;
+        }
+    }
+
+    UInput* Input = Viewport->Input;
+    UInput::FInputReplay& Replay = Input->Replay;
+    if (Replay.Ar)
+    {
+        if (!Replay.bRecording && !Replay.bHasEvent)
+        {
+            if (State != 1)
+                return 1;
+            if (iKey == 0x1b)
+            {
+                Replay.Stop();
+                return 1;
+            }
+            if (iKey == 0x13)
+            {
+                // pause toggles; a paused single step resumes as paused.
+                const UBOOL bWasPaused = Replay.bPaused && !Replay.Unknown18;
+                Replay.bPaused = !bWasPaused;
+                Replay.Unknown18 = 0;
+                return 1;
+            }
+            if (iKey == 0x91 && Replay.bPaused && !Replay.Unknown18)
+            {
+                Replay.bPaused = 1;
+                Replay.Unknown18 = 1;
+            }
+            return 1;
+        }
+        if (Replay.bRecording && State == 1 && iKey == 0xdc)
+        {
+            Replay.Stop();
+            return 1;
+        }
+        if (Replay.bRecording)
+            RecordInputEvent(Replay, State, iKey, Delta);
+    }
+
+    if (Replay.Ar && !Replay.bRecording && State == 9)
+    {
+        if (iKey == 0xe4)
+            Viewport->WindowsMouseX = Delta;
+        else if (iKey == 0xe5)
+            Viewport->WindowsMouseY = Delta;
+        else
+            Key(Viewport, (BYTE)iKey, (TCHAR)iKey);
+        return 1;
+    }
+    return UEngine::InputEvent(Viewport, iKey, State, Delta);
+}
+
+// 0x0011de3a. a full screen message drawn outside the normal frame.
+void UGameEngine::DrawDiscReadError(const TCHAR* Message)
+{
+    static UBOOL bDrawing = 0;
+    if (!Client || !Client->Viewports.Num())
+        return;
+    UViewport* Viewport = Client->Viewports[0];
+    UCanvas* Canvas = Viewport->Canvas;
+    if (!Viewport->RenDev || !Viewport->RI || !Canvas || bDrawing)
+        return;
+
+    bDrawing = 1;
+    if (Viewport->Lock(nullptr, nullptr))
+    {
+        Viewport->RI->Clear(1, FColor(0, 0, 0, 255), 1, 1.f, 1, 0);
+        Canvas->Update();
+
+        const INT SavedX = Viewport->Unknown88;
+        const INT SavedY = Viewport->Unknown8C;
+        Viewport->Unknown88 = 0;
+        Viewport->Unknown8C = 0;
+        Viewport->SizeX = Client->FullscreenViewportX;
+        Viewport->SizeY = Client->FullscreenViewportY;
+        Canvas->CurX = 0.f;
+        Canvas->CurY = 100.f;
+        Canvas->DrawColor = FColor(0x78, 0xc8, 0xff, 0xff);
+        Canvas->WrappedPrintf(Canvas->MedFont, 1, Message ? Message : *DiscReadError);
+        Canvas->Flush();
+
+        Viewport->Unknown88 = SavedX;
+        Viewport->Unknown8C = SavedY;
+        Canvas->Update();
+        Viewport->Unlock();
+        Viewport->Present();
+    }
+    bDrawing = 0;
+}
+
+// 0x0011e0f5
+void UGameEngine::Serialize(FArchive& Ar)
+{
+    UEngine::Serialize(Ar);
+    Ar << GLevel << GEntry << GPendingLevel;
+}
+
+// 0x0011ddb8. paused games and a visible windows mouse free the mouse unless forced.
+void UGameEngine::UpdateMouseCapture(UBOOL bForce)
+{
+    UViewport* Viewport = Client ? Client->Viewports[0] : nullptr;
+    if (!Viewport || !GLevel)
+        return;
+    const UBOOL bFree = GLevel->IsPaused() || Viewport->bShowWindowsMouse;
+    if (!bForce)
+    {
+        if (bFree)
+        {
+            Viewport->SetMouseCapture(0, 0, 0);
+            return;
+        }
+        if (!Client->CaptureMouse)
+            return;
+    }
+    Viewport->SetMouseCapture(1, 1, 1);
 }

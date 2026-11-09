@@ -38,6 +38,8 @@
 
     void StaticConstructor();
     void Serialize(FArchive& Ar) override;
+    // 0x000987d9
+    void PostLoad() override;
     void Destroy() override;
     // 0x001937f7
     FBox GetCollisionBoundingBox(const AActor* Owner) const override;

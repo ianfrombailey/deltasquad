@@ -48,7 +48,7 @@
     FLOAT CinematicsRatio;      // 0x15c
     UBOOL bRefRast;             // 0xcc
     DOUBLE LockTime;            // 0x170
-    INT Unknown184;             // 0x184
+    PTRINT Unknown184;             // 0x184
     BYTE Unknown188;            // 0x188
     INT Unknown18C;             // 0x18c, leaves the camera's zone at 0
     UBOOL bHitTesting;          // 0x190

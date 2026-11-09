@@ -1672,7 +1672,7 @@ BYTE UGOAL_HealOther::UpdateSelf(FLOAT DeltaTime)
             Marker->GotoState(NAME_Executed);
         // a player is faced by the camera bone
         const UBOOL bPlayer = Other->Controller && Other->Controller->bIsPlayer;
-        const FVector Spot = GetBoneLocation(Other, bPlayer ? NAME_DeathCamera : NAME_root, 0);
+        const FVector Spot = Other->GetBoneLocation(bPlayer ? NAME_DeathCamera : NAME_root, 0);
         AddGoal(new(GetOuter()) UGOAL_TurnTo(Spot, 1));
         AddGoal(new(GetOuter()) UGOAL_PlayAnim(NAME_HealImmobileStart, NAME_Fire, 0, 1e10f, 0, 3));
         // faithful: a marker that is not a revive marker is read through null

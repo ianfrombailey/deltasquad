@@ -209,6 +209,8 @@
     virtual void FixupSubObjectPointers() {}
     // 0x00070cad. the pawn when a player controls it.
     virtual APawn* GetPlayerPawn() const { return nullptr; }
+    // 0x001279f2, slot 0x1b4. the editor map check.
+    virtual void CheckForErrors();
     // xbox slot 0x1cc. name invented. volumes say yes.
     virtual UBOOL IsVolumeBrush() const { return 0; }
     // 0x00109ea9. whether a trace with these flags from SourceActor can hit this actor.
@@ -223,8 +225,10 @@
     virtual UBOOL HasAssociatedLevelGeometry(AActor* Other) { return bWorldGeometry && Other == this; }
     // 0x00070cad, the class overrides return 1
     virtual UBOOL IsABrush() { return 0; }
-    // 0x0012e48e, slot 0x12c. the debug lines drawn over this actor.
+    // 0x0012fea5, slot 0x128. CT's name. labels and icons the editor's show flags ask for.
     virtual void RenderEditorInfo(FLevelSceneNode* SceneNode, FRenderInterface* RI, FActorRenderData* Data);
+    // 0x0012e48e, slot 0x12c. CT's name. the debug lines drawn over this actor.
+    virtual void RenderEditorSelected(FLevelSceneNode* SceneNode, FRenderInterface* RI, FActorRenderData* Data);
     virtual UBOOL IsAMover() { return 0; }
     virtual UBOOL IsAVolume() { return 0; }
     virtual UBOOL IsAPlayerController() { return 0; }
@@ -236,6 +240,8 @@
     virtual FMatrix LocalToWorld() const;
     // 0x000eed67. the launch velocity that lands on Dest from Start.
     FVector SuggestFallVelocity(const FVector& Dest, const FVector& Start, FLOAT XYSpeed, FLOAT BaseZ, FLOAT JumpZ, FLOAT MaxXYSpeed);
+    // 0x0002df5e. slot 0xdc. coordinates that move a world point into local space.
+    virtual FCoords ToLocal() const;
     // 0x0002e7e1. coordinates that move a local point into the world: UnitCoords * Location * Rotation.
     virtual FCoords ToWorld() const;
     // 0x0002f358. the inverse of LocalToWorld.
@@ -554,3 +560,24 @@
     UBOOL TestCanSeeMe(APlayerController* Player);
     // 0x0010a788. CT's name. raises the speed in steps of 1.5 until the shot is in an arc, up to four times.
     FVector CalcTrajectoryVelocity(const FVector& Start, const FVector& Target, FLOAT Speed, UBOOL bAllowFlat);
+    // 0x0010b7f5
+    void PostLoad() override;
+    // 0x0010c127
+    void PostEditChange() override;
+    // 0x0010ddf8
+    FString GetDescription() const override;
+    // 0x00105668
+    void DebugOutputSelf(FOutputDevice& Ar) override;
+    // 0x00105644
+    void DebugOutput(FOutputDevice& Ar) override;
+    // 0x001092dc
+    void PreEditUndo() override;
+    // 0x0010bea4
+    void PostEditUndo() override;
+    // slots 0xb4 and 0xb8. CT's names. do nothing on actors.
+    virtual void PreRaytrace() {}
+    virtual void PostRaytrace() {}
+    // 0x001090e2, slot 0xa4. CT's name.
+    virtual FLOAT GetNetPriority(FVector& ViewPos, FVector& ViewDir, AActor* Sent, FLOAT Time, FLOAT Lag);
+    // 0x001055e5 (name invented). a skeletal mesh bone's position, else zero.
+    FVector GetBoneLocation(FName Bone, INT Space);

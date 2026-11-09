@@ -415,3 +415,152 @@ void APawn::TickSimulated(FLOAT DeltaSeconds)
     }
     eventTick(DeltaSeconds);
 }
+
+// 0x00132f90
+void ALineOfSightTrigger::TickAuthoritative(FLOAT DeltaSeconds)
+{
+    AActor::TickAuthoritative(DeltaSeconds);
+    if (bEnabled && !bTriggered && SeenActor && SeenActor->LastRenderTime >= OldTickTime)
+    {
+        for (AController* C = Level->ControllerList; C; C = C->nextController)
+        {
+            if (!C->LocalPlayerController())
+                continue;
+            APlayerController* PC = Cast<APlayerController>(C);
+            if (bRequiresHeadlamp && !(PC->Pawn && PC->Pawn->Flashlight && PC->Pawn->Flashlight->bIsOn))
+                continue;
+
+            FVector Dir = SeenActor->Location - PC->ViewTarget->Location;
+            FLOAT DistSq = Dir.SizeSquared();
+            if (!(MaxViewDist * MaxViewDist > DistSq))
+                continue;
+
+            // only the first local player in range is tested.
+            Dir = Dir * (1.f / appSqrt(DistSq));
+            if ((PC->Rotation.Vector() | Dir) > RequiredViewDir)
+            {
+                FCheckResult Hit(1.f);
+                FVector ViewPoint(0.f, 0.f, 0.f);
+                if (APawn* ViewPawn = Cast<APawn>(PC->ViewTarget))
+                    ViewPoint = ViewPawn->eventEyePosition();
+                ViewPoint = ViewPoint + PC->ViewTarget->Location;
+                XLevel->SingleLineCheck(Hit, this, SeenActor->Location, ViewPoint, 0x286, FVector(0.f, 0.f, 0.f));
+                if (!Hit.Actor || Hit.Actor == SeenActor)
+                    eventPlayerSeesMe(PC);
+            }
+            break;
+        }
+    }
+    OldTickTime = Level->TimeSeconds;
+}
+
+// 0x001051b9. bitwise compare of three ints, used for vectors and rotators.
+static UBOOL NetTripleChanged(const void* A, const void* B)
+{
+    const INT* X = (const INT*)A;
+    const INT* Y = (const INT*)B;
+    return X[0] != Y[0] || X[1] != Y[1] || X[2] != Y[2];
+}
+
+#define DOREP3(Cls, Name) if (NetTripleChanged(&Name, &((Cls*)Recent)->Name)) REP_PROP(Cls, Name, 0)
+
+// 0x00107ce6
+INT* AMover::GetOptimizedRepList(BYTE* Recent, void* Retire, INT* Ptr, UPackageMap* Map, UActorChannel* Channel)
+{
+    Ptr = AActor::GetOptimizedRepList(Recent, Retire, Ptr, Map, Channel);
+    if (NATIVE_REP(AMover) && Role == 4)
+    {
+        DOREP3(AMover, SimOldPos)
+        DOREP(AMover, SimOldRotPitch)
+        DOREP(AMover, SimOldRotYaw)
+        DOREP(AMover, SimOldRotRoll)
+        DOREP3(AMover, SimInterpolate)
+        DOREP3(AMover, RealPosition)
+        DOREP3(AMover, RealRotation)
+        DOREP3(AActor, Velocity)
+    }
+    return Ptr;
+}
+
+// 0x00108267
+INT* ALevelInfo::GetOptimizedRepList(BYTE* Recent, void* Retire, INT* Ptr, UPackageMap* Map, UActorChannel* Channel)
+{
+    Ptr = AActor::GetOptimizedRepList(Recent, Retire, Ptr, Map, Channel);
+    if (NATIVE_REP(ALevelInfo) && Role == 4)
+    {
+        if (bNetDirty)
+        {
+            DOREPO(ALevelInfo, Pauser)
+            DOREP(ALevelInfo, TimeDilation)
+            DOREP(ALevelInfo, DefaultGravity)
+        }
+        if (Role == 4 && bNetInitial)
+        {
+            DOREP(ALevelInfo, KarmaTimeScale)
+            DOREP(ALevelInfo, RagdollTimeScale)
+            DOREP(ALevelInfo, KarmaGravScale)
+            DOREPO(ALevelInfo, GRI)
+        }
+    }
+    return Ptr;
+}
+
+// 0x0010ad6d
+void APawn::PostNetReceiveLocation()
+{
+    if (Role != 2)
+    {
+        AActor::PostNetReceiveLocation();
+        return;
+    }
+
+    FCheckResult Hit(1.f);
+    FVector Extent(CollisionRadius, CollisionRadius, CollisionHeight);
+    UBOOL bSimGravity = 0;
+    if (XLevel->EncroachingWorldGeometry(Hit, SavedLocation, Extent, 0, Level))
+    {
+        AActor* Default = (AActor*)GetClass()->GetDefaultObject();
+        if (CollisionRadius == Default->CollisionRadius)
+            SetCollisionSize(CollisionRadius - 1.f, CollisionHeight - 1.f);
+    }
+    else if (Velocity.X != 0.f || Velocity.Y != 0.f || Velocity.Z != 0.f)
+    {
+        SavedLocation.Z += 2.f;
+        bSimGravity = 1;
+    }
+    bSimGravityDisabled = !bSimGravity;
+
+    FVector OldLocation = Location;
+    XLevel->FarMoveActor(this, SavedLocation, 0, 1, 1);
+    if (!bSimGravityDisabled)
+    {
+        FVector Delta = OldLocation - Location;
+        FLOAT DistSq = Delta.SizeSquared();
+        FLOAT Dist = appSqrt(DistSq);
+        if (Dist > 4.f)
+        {
+            FLOAT Move = Dist * 0.5f;
+            if (CollisionRadius < Move)
+                Move = CollisionRadius;
+            if (DistSq != 0.f)
+                Delta = Delta * (1.f / Dist);
+            moveSmooth(Delta * Move);
+        }
+    }
+}
+
+// 0x00132aba
+UBOOL APawn::Tick(FLOAT DeltaTime, ELevelTick TickType)
+{
+    if (Controller && !Controller->bDeleteMe && Controller->bTicked != (DWORD)Controller->XLevel->Ticked)
+        Controller->Tick(DeltaTime, TickType);
+    return AActor::Tick(DeltaTime, TickType);
+}
+
+// 0x001090e2
+FLOAT AActor::GetNetPriority(FVector& ViewPos, FVector& ViewDir, AActor* Sent, FLOAT Time, FLOAT Lag)
+{
+    if (!bAlwaysRelevant)
+        return Time * NetPriority;
+    return Min(NetUpdateFrequency * 0.1f, 1.f) * NetPriority * Time;
+}

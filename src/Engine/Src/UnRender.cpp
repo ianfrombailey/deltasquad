@@ -801,7 +801,7 @@ void FLevelSceneNode::Render(FRenderInterface* RI)
 {
     UFinalBlend* StencilBlend = GetStencilBlend();
     RI->PushState(0x8000000e);
-    const UBOOL bStencilChild = StencilMask && Viewport->RenDev->Unknown54;
+    const UBOOL bStencilChild = StencilMask && Viewport->RenDev->UseStencil;
     if (bStencilChild)
     {
         RI->SetStencilOp(6, StencilMask, StencilMask, 1, 1, 7, (Viewport->Actor && Viewport->Actor->RendMap == 8) ? 15 : 0);
@@ -5928,6 +5928,7 @@ void FPlayerSceneNode::Render(FRenderInterface* RI)
     RI->Clear(1, Actor->CurrentDistanceFogColor, 1, 1.f, 0, 0);
     if (Actor->RendMap == 8)
         RI->SetStencilOp(8, 0, 0, 1, 1, 7, 15);
+    ResetShadowBitmaps();
     FLevelSceneNode::Render(RI);
     if (Actor->myHUD && !bNoHUD && !NoHUDArms)
     {
@@ -5984,7 +5985,7 @@ void FPlayerSceneNode::Render(FRenderInterface* RI)
     Viewport->EndRenderEvent();
 
     Viewport->BeginRenderEvent(TEXT("Render Shadows"), 0xff, 0xff, 0, 0xff);
-    // the shadow list stays empty until the shadow projectors are written (0x0011c89f)
+    RenderShadowBitmaps(Viewport);
     Viewport->EndRenderEvent();
     if (FSAA)
         RI->SetAntiAliasing(0);
@@ -7228,4 +7229,78 @@ void FEngineStats::Render(UViewport* Viewport, UEngine* Engine)
     }
     if (Viewport->Canvas->pCanvasUtil)
         Viewport->Canvas->pCanvasUtil->Flush();
+}
+
+#define CPP_PROPERTY(Name) static_cast<INT>(reinterpret_cast<BYTE*>(&this->Name) - reinterpret_cast<BYTE*>(static_cast<UObject*>(this)))
+
+// 0x000af264
+void URenderDevice::StaticConstructor()
+{
+    UClass* Class = GetClass();
+    new(Class, TEXT("HighDetailActors"), RF_Public) UBoolProperty(CPP_PROPERTY(HighDetailActors), TEXT("Client"), CPF_Config);
+    new(Class, TEXT("SuperHighDetailActors"), RF_Public) UBoolProperty(CPP_PROPERTY(SuperHighDetailActors), TEXT("Client"), CPF_Config);
+    new(Class, TEXT("DetailTextures"), RF_Public) UBoolProperty(CPP_PROPERTY(DetailTextures), TEXT("Client"), CPF_Config);
+    new(Class, TEXT("UseCompressedLightmaps"), RF_Public) UBoolProperty(CPP_PROPERTY(UseCompressedLightmaps), TEXT("Client"), CPF_Config);
+    new(Class, TEXT("UseStencil"), RF_Public) UBoolProperty(CPP_PROPERTY(UseStencil), TEXT("Client"), CPF_Config);
+    new(Class, TEXT("Use16bit"), RF_Public) UBoolProperty(CPP_PROPERTY(Use16bit), TEXT("Client"), CPF_Config);
+    new(Class, TEXT("Use16bitTextures"), RF_Public) UBoolProperty(CPP_PROPERTY(Use16bitTextures), TEXT("Client"), CPF_Config);
+    new(Class, TEXT("LowQualityTerrain"), RF_Public) UBoolProperty(CPP_PROPERTY(LowQualityTerrain), TEXT("Client"), CPF_Config);
+    new(Class, TEXT("SkyboxHack"), RF_Public) UBoolProperty(CPP_PROPERTY(SkyboxHack), TEXT("Client"), CPF_Config);
+    new(Class, TEXT("TerrainLOD"), RF_Public) UIntProperty(CPP_PROPERTY(TerrainLOD), TEXT("Client"), CPF_Config);
+    Unknown2C = 0;
+}
+
+// 0x00143f35. only archives that count render resources reach the targets.
+void UFrameFX::Serialize(FArchive& Ar)
+{
+    Super::Serialize(Ar);
+    if (!Ar.GetResourceObject())
+        return;
+    for (INT i = 0; i < 6; i++)
+    {
+        if (GFrameGlow[i])
+            GFrameGlow[i]->FRenderResource::Serialize(Ar);
+    }
+    // the xbox hands these non objects to the object overload; counting archives only look at the pointer.
+    if (GFrameScene)
+        Ar << *reinterpret_cast<UObject**>(&GFrameScene);
+    if (GFrameWork)
+        Ar << *reinterpret_cast<UObject**>(&GFrameWork);
+    if (GFrameSceneAA)
+        Ar << *reinterpret_cast<UObject**>(&GFrameSceneAA);
+}
+
+// 0x00144201. proxies that still show a frame target are cleared before the targets go.
+static void ReleaseFrameTargets()
+{
+    for (INT Index = 0; Index < GObjObjects.Num(); Index++)
+    {
+        UProxyBitmapMaterial* Proxy = Cast<UProxyBitmapMaterial>(GObjObjects[Index]);
+        if (!Proxy)
+            continue;
+        FBaseTexture* Texture = Proxy->GetRenderInterface();
+        UBOOL bFrameTarget = Texture == GFrameScene || Texture == GFrameSceneAA || Texture == GFrameWork;
+        for (INT i = 0; i < 6 && !bFrameTarget; i++)
+            bFrameTarget = Texture == GFrameGlow[i];
+        if (bFrameTarget)
+            Proxy->SetTextureInterface(nullptr);
+    }
+    delete GFrameScene;
+    GFrameScene = nullptr;
+    delete GFrameWork;
+    GFrameWork = nullptr;
+    delete GFrameSceneAA;
+    GFrameSceneAA = nullptr;
+    for (INT i = 0; i < 6; i++)
+    {
+        delete GFrameGlow[i];
+        GFrameGlow[i] = nullptr;
+    }
+}
+
+// 0x00145e63
+void UFrameFX::Destroy()
+{
+    Super::Destroy();
+    ReleaseFrameTargets();
 }

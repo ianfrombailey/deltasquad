@@ -241,3 +241,8 @@ public:
     BYTE GetUClamp() override { return 1; }
     BYTE GetVClamp() override { return 1; }
 };
+
+// 0x0011c89f
+void RenderShadowBitmaps(UViewport* Viewport);
+// 0x0011bc5f
+void ResetShadowBitmaps();

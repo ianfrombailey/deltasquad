@@ -31,7 +31,12 @@
     FVector                         BoundsMaxPad;
 
     void Serialize(FArchive& Ar) override;
+    void Destroy() override;
     void AddSkelAnim(UMeshAnimation* Anim, INT Flag);
+    // 0x000eb5e9
+    FLOAT GetAnimTranslationSpeed(FName Name);
+    // 0x000eb615
+    FLOAT GetAnimRotationSpeed(FName Name);
     // 0x00051a68
     void PostLoad() override;
     // 0x000516b7
@@ -58,3 +63,7 @@
     UBOOL PointCheck(FCheckResult& Result, AActor* Owner, const FVector& Location, const FVector& Extent, DWORD ExtraNodeFlags) override;
     // 0x001680e8. a ragdoll answers with its karma parts.
     UBOOL LineCheck(FCheckResult& Result, AActor* Owner, const FVector& End, const FVector& Start, const FVector& Extent, DWORD ExtraNodeFlags, DWORD TraceFlags) override;
+    // 0x0004352e
+    INT NumAnimSeqs() override;
+    // 0x00043567
+    const FMeshAnimSeq* GetAnimSeq(INT Index) override;

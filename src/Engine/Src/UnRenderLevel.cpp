@@ -4747,7 +4747,7 @@ namespace
         {
             FLightMapTexture& Texture = Model->LightMapTextures[Section.iLightMapTexture];
             LightMap = &Texture;
-            if (Viewport->RenDev->Unknown50 && Texture.StaticTexture.Revision == Texture.Revision)
+            if (Viewport->RenDev->UseCompressedLightmaps && Texture.StaticTexture.Revision == Texture.Revision)
                 LightMap = &Texture.StaticTexture;
         }
 
@@ -5363,7 +5363,7 @@ namespace
             GTerrainWireColor->Color = GEngine->C_TerrainWire;
             DrawSolid(GTerrainWireShader);
         }
-        else if (Terrain->CollapsedLayers && Viewport->RenDev->Unknown68)
+        else if (Terrain->CollapsedLayers && Viewport->RenDev->LowQualityTerrain)
             DrawSolid(Terrain->CollapsedLayers);
         else
         {
@@ -6256,7 +6256,7 @@ void RenderLevel(FLevelSceneNode* SceneNode, FRenderInterface* RI)
 
     URenderDevice* RenDev = Viewport->RenDev;
     // the first clause tests the never set 0x0045a77c, so it always passes
-    if (!RenDev->Unknown54 && State->ChildNodes)
+    if (!RenDev->UseStencil && State->ChildNodes)
     {
         RenderChildNodes(State, RI);
         UFrameFX* FrameFX = FindFrameFX(Viewport->Actor);
@@ -6282,7 +6282,7 @@ void RenderLevel(FLevelSceneNode* SceneNode, FRenderInterface* RI)
     FlushProjectedShadows(SceneNode, RI);
     RI->PopState(0);
 
-    if (RenDev->Unknown54)
+    if (RenDev->UseStencil)
     {
         for (TMemLink<FBspStencilDrawList*>* Link = State->StencilDrawLists; Link; Link = Link->Next)
             RenderBspStencilList(Link->Value, SceneNode, RI);
@@ -8105,7 +8105,7 @@ void AProjector::Attach()
 }
 
 // 0x0012e48e
-void AActor::RenderEditorInfo(FLevelSceneNode* SceneNode, FRenderInterface* RI, FActorRenderData* Data)
+void AActor::RenderEditorSelected(FLevelSceneNode* SceneNode, FRenderInterface* RI, FActorRenderData* Data)
 {
     FLineBatcher Lines(RI, 1);
     UEngine* Engine = static_cast<UClient*>(SceneNode->Viewport->GetOuter())->Engine;
@@ -8128,5 +8128,62 @@ void AActor::RenderEditorInfo(FLevelSceneNode* SceneNode, FRenderInterface* RI, 
             if (Other && Other->Tag == Event)
                 Lines.DrawLine(Location, Other->Location, Color);
         }
+    }
+}
+
+// 0x0012fea5
+void AActor::RenderEditorInfo(FLevelSceneNode* SceneNode, FRenderInterface* RI, FActorRenderData* Data)
+{
+    if (bSelected)
+        RenderEditorSelected(SceneNode, RI, Data);
+
+    UViewport* Viewport = SceneNode->Viewport;
+    if (DrawType == 11 && AntiPortal && !(Viewport->Actor->ShowFlags & 0x800))
+    {
+        FLineBatcher Lines(RI, 0);
+        const FColor Color = bSelected ? FColor(0xff, 0x80, 0x00, 0xff) : FColor(0x80, 0x40, 0x00, 0xff);
+        RI->SetTransform(TT_LocalToWorld, Data->LocalToWorld);
+        for (INT i = 0; i < AntiPortal->Faces.Num(); i++)
+        {
+            UConvexVolume::FFace& Face = AntiPortal->Faces[i];
+            for (INT j = 0; j < Face.Vertices.Num(); j++)
+                Lines.DrawLine(Face.Vertices[j], Face.Vertices[(j + 1) % Face.Vertices.Num()], Color);
+        }
+    }
+
+    if ((Viewport->Actor->ShowFlags & 0x4000000) && DrawType == 1)
+    {
+        FCanvasUtil Util(&Viewport->RenderTarget, Viewport->RI);
+        const FLOAT Size = (FLOAT)Texture->MaterialUSize();
+        const FVector Top(Location.X + Size * DrawScale3D.X * DrawScale * 0.5f,
+            Location.Y + Size * DrawScale3D.Y * DrawScale * -0.5f,
+            Location.Z + Size * DrawScale3D.Z * DrawScale * 0.5f);
+        const FPlane Screen = SceneNode->Project(Top);
+        const FVector Label = Util.ScreenToCanvas.TransformFVector(FVector(Screen.X, Screen.Y, Screen.Z));
+
+        UCanvas* Canvas = Viewport->Canvas;
+        INT XL = 0, YL = 0;
+        Canvas->WrappedStrLenf(Canvas->SmallFont, XL, YL, TEXT("M"));
+        Canvas->DrawColor = bSelected ? FColor(0x80, 0xe6, 0x80, 0xff) : FColor(0xff, 0xff, 0xff, 0xff);
+
+        Canvas->SetClip((INT)Label.X, (INT)Label.Y, (INT)((FLOAT)Viewport->SizeX - Label.X), (INT)((FLOAT)Viewport->SizeY - Label.Y));
+        Canvas->WrappedPrintf(Canvas->SmallFont, 0, GetName());
+        Canvas->SetClip((INT)Label.X, (INT)((FLOAT)YL + Label.Y), (INT)((FLOAT)Viewport->SizeX - Label.X), (INT)((FLOAT)Viewport->SizeY - Label.Y));
+        Canvas->WrappedPrintf(Canvas->SmallFont, 0, *FString::Printf(TEXT("E:%s"), *Event));
+        Canvas->SetClip((INT)Label.X, (INT)((FLOAT)YL * 2.f + Label.Y), (INT)((FLOAT)Viewport->SizeX - Label.X), (INT)((FLOAT)Viewport->SizeY - Label.Y));
+        Canvas->WrappedPrintf(Canvas->SmallFont, 0, *FString::Printf(TEXT("T:%s"), *Tag));
+    }
+
+    if (Viewport->Actor->ShowFlags & 0x20)
+    {
+        static UTexture* ActorIcon = Cast<UTexture>(UObject::StaticFindObject(UTexture::StaticClass(), ANY_PACKAGE, TEXT("Engine.S_Actor")));
+        FCanvasUtil Util(&Viewport->RenderTarget, Viewport->RI);
+        const FPlane Screen = SceneNode->Project(Location);
+        const FVector Pos = Util.ScreenToCanvas.TransformFVector(FVector(Screen.X, Screen.Y, Screen.Z));
+        const FColor Color = bSelected ? FColor(0x80, 0xe6, 0x80, 0xff) : FColor(0xff, 0xff, 0xff, 0xff);
+        const FLOAT HalfV = (FLOAT)(ActorIcon->VSize / 2);
+        const FLOAT HalfU = (FLOAT)(ActorIcon->USize / 2);
+        Util.DrawTile(Pos.X - HalfU, Pos.Y - HalfV, Pos.X + HalfU, Pos.Y + HalfV, 0.f, 0.f, (FLOAT)ActorIcon->UClamp, (FLOAT)ActorIcon->VClamp,
+            Pos.Z, ActorIcon, Color);
     }
 }

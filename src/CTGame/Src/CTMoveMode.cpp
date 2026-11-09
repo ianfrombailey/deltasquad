@@ -35,7 +35,7 @@ namespace
         if (!Node->bUseGrenades || !Bot->bAutoGrenade || Node->bThrownGrenade || !Bot->Enemy || Bot->Situation->EnemiesICanDetect <= 1)
             return;
         // the squad near the enemy keeps the grenade back
-        if (Bot->Pawn->Squad && !SquadClearOfPoint(Bot->Pawn->Squad, Bot->Enemy->Location))
+        if (Bot->Pawn->Squad && !Bot->Pawn->Squad->IsClearOfPoint(Bot->Enemy->Location))
             return;
         Node->bThrownGrenade = 1;
         State->AddGoal(new(Bot->GetOuter()) UGOAL_TurnTo(Bot->Enemy, 0));
@@ -289,7 +289,7 @@ public:
         if (!Node)
             State->ForceMoveModeDecision = 1;
         INT Role;
-        if (!P->Squad || (Role = GetCombatRole(P->Squad, P)) == 2)
+        if (!P->Squad || (Role = P->Squad->GetCombatRole(P)) == 2)
         {
             Bot->Crouch(1);
         }
@@ -304,7 +304,7 @@ public:
             else if (Role == 3)
             {
                 Bot->Crouch(0);
-                APawn* Leader = GetMemberWithCombatRole(P->Squad, 2);
+                APawn* Leader = P->Squad->GetMemberWithCombatRole(2);
                 Node = Bot->GetReservedCombatNode();
                 if (Leader)
                 {
@@ -322,10 +322,10 @@ public:
         ACTBot* Bot = State->Bot;
         Bot->EnableTurning(1, 1, 0);
         Bot->Run(0);
-        if (!Bot->Pawn->Squad || GetCombatRole(Bot->Pawn->Squad, Bot->Pawn) != 3)
+        if (!Bot->Pawn->Squad || Bot->Pawn->Squad->GetCombatRole(Bot->Pawn) != 3)
             return;
         Bot->Crouch(0);
-        if (APawn* Leader = GetMemberWithCombatRole(Bot->Pawn->Squad, 2))
+        if (APawn* Leader = Bot->Pawn->Squad->GetMemberWithCombatRole(2))
         {
             // faithful: the node's direction is taken from the leader here, as the Xbox does
             State->MoveModePosition = Leader->Location - Leader->Rotation.Vector() * (Leader->CollisionRadius * 2.3f);
@@ -842,7 +842,7 @@ BYTE ACTBot::PickCombatRole()
 {
     if (!Pawn->Squad)
         return 0;
-    APawn* Holder = GetMemberWithCombatRole(Pawn->Squad, 2);
+    APawn* Holder = Pawn->Squad->GetMemberWithCombatRole(2);
     if (Holder && Holder->Controller)
     {
         // the member already on this node gets the stack's front; this bot lines up behind

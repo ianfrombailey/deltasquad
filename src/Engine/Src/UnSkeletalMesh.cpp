@@ -2927,3 +2927,150 @@ void USkeletalMesh::GenerateLodModel(INT Index, FLOAT Rate, FLOAT ScreenSize, IN
     Model.TrimUnused();
     Model.BuildSkinData(this);
 }
+
+// 0x00042fa6
+void USkeletalMesh::Destroy()
+{
+    for (INT Pass = 0; Pass < 2; Pass++)
+    {
+        for (INT i = 0; i < LODModels.Num(); i++)
+        {
+            TArray<FSkelMeshSection>& List = Pass == 0 ? LODModels[i].Sections : LODModels[i].Sections2;
+            for (INT j = 0; j < List.Num(); j++)
+            {
+                // the xbox deletes this object through its vtable; its type is unknown and it stays null here
+                if (List[j].Unknown1C)
+                    NOT_DECOMPILED(0x00042fa6);
+                List[j].Unknown1C = nullptr;
+            }
+        }
+    }
+    if (!GExitPurge && KarmaProps)
+    {
+        delete KarmaProps;
+        KarmaProps = nullptr;
+    }
+    Super::Destroy();
+}
+
+// 0x00049515. the cue is stored by name so enum changes keep the same cue.
+void UAnimNotify_SoundCue::PostLoad()
+{
+    Super::PostLoad();
+    UByteProperty* Prop = Cast<UByteProperty>(FindField<UProperty>(GetClass(), TEXT("Cue")));
+    if (!Prop)
+        return;
+    INT Index = INDEX_NONE;
+    if (Prop->Enum->Names.FindItem(EnumName, Index))
+        Cue = static_cast<BYTE>(Index);
+    else if (Cue < Prop->Enum->Names.Num())
+        EnumName = Prop->Enum->Names[Cue];
+}
+
+// 0x00046d56
+void USkeletalMeshInstance::DebugAnim(FOutputDevice& Out)
+{
+    ULodMeshInstance::DebugAnim(Out);
+    for (INT i = 0; i < Directors.Num(); i++)
+    {
+        const FBoneDirectorTrack& Director = Directors[i];
+        if (Director.MaxAngle >= 0.f)
+        {
+            const INT Bone = static_cast<INT>(Director.Bone.Value << 1) >> 1;
+            const FName BoneName = Mesh ? static_cast<USkeletalMesh*>(Mesh)->RefSkeleton[Bone].Name : FName(NAME_None);
+            Out.Logf(TEXT("BoneDirector: %s Angle: %.2f AngleLimit: %.2f\n"), *BoneName,
+                static_cast<DOUBLE>(Director.LastQuat.RotationAngleFast() * 57.295776f),
+                static_cast<DOUBLE>(Director.MaxAngle * 57.295776f));
+        }
+    }
+}
+
+// 0x00049591
+void UAnimNotify_SoundCue::PostEditChange()
+{
+    Revision++;
+    UByteProperty* Prop = Cast<UByteProperty>(FindField<UProperty>(GetClass(), TEXT("Cue")));
+    if (Prop)
+        EnumName = Prop->Enum->Names[Cue];
+}
+
+// 0x0004c097. CT's name for the class: loads the level's custom animation sets into their meshes.
+void ALevelInfo::PostLoad()
+{
+    Super::PostLoad();
+    for (INT i = 0; i < CustomMeshSets.Num(); i++)
+    {
+        USkeletalMesh* Mesh = Cast<USkeletalMesh>(CustomMeshSets[i].Mesh);
+        if (Mesh)
+            Mesh->AddSkelAnim(CustomMeshSets[i].Set, 0);
+    }
+}
+
+// 0x000eb4eb. FSkelAnimSeq::TranslationSpeed: the root's travel per second.
+static FLOAT TranslationSpeed(const FSkelAnimSeq& Seq)
+{
+    if (Seq.NumFrames < 2)
+        return 0.f;
+    return Seq.Rate / static_cast<FLOAT>(Seq.NumFrames - 1) * Seq.RootTranslation.Size();
+}
+
+// 0x000eb5b5. FSkelAnimSeq::RotationSpeed: the root's turn per second.
+static FLOAT RotationSpeed(const FSkelAnimSeq& Seq)
+{
+    if (Seq.NumFrames < 2)
+        return 0.f;
+    return Seq.Rate / static_cast<FLOAT>(Seq.NumFrames - 1) * Seq.RootRotation.RotationAngle();
+}
+
+// 0x000eb5e9
+FLOAT USkeletalMesh::GetAnimTranslationSpeed(FName Name)
+{
+    const FMeshAnimSeq* Seq = GetAnimNamed(Name, 0);
+    return Seq ? TranslationSpeed(*static_cast<const FSkelAnimSeq*>(Seq)) : 0.f;
+}
+
+// 0x000eb615
+FLOAT USkeletalMesh::GetAnimRotationSpeed(FName Name)
+{
+    const FMeshAnimSeq* Seq = GetAnimNamed(Name, 0);
+    return Seq ? RotationSpeed(*static_cast<const FSkelAnimSeq*>(Seq)) : 0.f;
+}
+
+// 0x0004306c. the radius is a float kept in the INT field UnknownBC, as on the xbox.
+void USkeletalMeshInstance::SetScale(const FVector& NewScale)
+{
+    if (!Mesh)
+        return;
+    ULodMesh* LodMesh = static_cast<ULodMesh*>(Mesh);
+    LodMesh->Scale = NewScale;
+    const FLOAT Largest = Max(Abs(LodMesh->Scale.X), Max(Abs(LodMesh->Scale.Y), Abs(LodMesh->Scale.Z)));
+    *reinterpret_cast<FLOAT*>(&LodMesh->UnknownBC) = LodMesh->BoundingSphere.W * Largest * 0.0390625f;
+    Unknown61 = 0;
+}
+
+// 0x0004abd8
+void USkeletalMeshInstance::GetMeshVerts(AActor* Owner, FVector* Verts, INT Size, INT& Count)
+{
+    USkeletalMesh* SkelMesh = static_cast<USkeletalMesh*>(Mesh);
+    if (SkelMesh->LODModels.Num() == 0)
+    {
+        Count = 0;
+        GLog->Logf(TEXT("Error - no prepared LOD model data available to extract vertices from."));
+        return;
+    }
+    const INT NumVerts = SkelMesh->LODModels[0].Unknown14;
+    TArray<FUntransformedVertex> Data;
+    Data.AddZeroed(NumVerts);
+    INT LODRequest = 0;
+    GetFrame(Owner, nullptr, nullptr, 0, LODRequest, 1);
+    if (Count > NumVerts)
+        Count = NumVerts;
+    CurrentLOD = 0;
+    SkinVertices(Data.GetData());
+    BYTE* Dest = reinterpret_cast<BYTE*>(Verts);
+    for (INT i = 0; i < Count; i++)
+    {
+        *reinterpret_cast<FVector*>(Dest) = Data[i].Position;
+        Dest += Size;
+    }
+}

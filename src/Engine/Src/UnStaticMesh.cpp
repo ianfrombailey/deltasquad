@@ -701,6 +701,248 @@ namespace
 // ---------------------------------------------------------------------------------------------- mesh data
 
 // 0x00095312
+void KCacheDefaultStaticMeshGeometry(UStaticMesh* Mesh);
+
+namespace
+{
+    // poly flags stored by packages before InternalVersion 7
+    enum
+    {
+        LegacyPF_Masked       = 0x00000002,
+        LegacyPF_Translucent  = 0x00000004,
+        LegacyPF_Modulated    = 0x00000040,
+        LegacyPF_TwoSided     = 0x00000100,
+        LegacyPF_AlphaTexture = 0x00001000,
+        LegacyPF_Unlit        = 0x00400000,
+    };
+
+    const DWORD ShaderObjectFlags = 0x80004;
+
+    UShader* FindShader(const FString& Name)
+    {
+        return static_cast<UShader*>(UObject::StaticFindObject(UShader::StaticClass(), ANY_PACKAGE, *Name, 0));
+    }
+
+    UShader* MakeShader(UObject* Outer, const FString& Name)
+    {
+        return static_cast<UShader*>(UObject::StaticConstructObject(UShader::StaticClass(), Outer, FName(*Name, FNAME_Add), ShaderObjectFlags));
+    }
+
+    // 0x000a03e9. name invented. the shader that stands for a material and poly flags from an old package.
+    UObject* ConvertLegacyMaterial(UObject* Material, DWORD PolyFlags)
+    {
+        const UBOOL bTwoSided = (PolyFlags & LegacyPF_TwoSided) != 0;
+        const TCHAR* TwoSidedText = bTwoSided ? TEXT("TwoSided") : TEXT("");
+
+        UTexture* Texture = Cast<UTexture>(Material);
+        if (Texture && Texture->EnvironmentMap)
+        {
+            const UBOOL bAlpha = (PolyFlags & LegacyPF_AlphaTexture) != 0;
+            const FString MakeName = FString::Printf(TEXT("%s_%sShiny"), Texture->GetName(), bAlpha ? TEXT("Const") : TEXT(""));
+            FString FindName = MakeName;
+            if (bAlpha)
+                FindName += TEXT("_Alpha");
+            if (UShader* Found = FindShader(FindName))
+                return Found;
+
+            const FString CoordsName = FString::Printf(TEXT("%s_EnvMapCoords"), Texture->EnvironmentMap->GetName());
+            UTexEnvMap* Coords = static_cast<UTexEnvMap*>(UObject::StaticFindObject(UTexEnvMap::StaticClass(), ANY_PACKAGE, *CoordsName, 0));
+            if (!Coords)
+            {
+                Coords = static_cast<UTexEnvMap*>(UObject::StaticConstructObject(UTexEnvMap::StaticClass(), Texture->EnvironmentMap->GetOuter(), FName(*CoordsName, FNAME_Add), ShaderObjectFlags));
+                if (Texture->EnvMapTransformType == 0)
+                    Coords->EnvMapType = 5;
+                else if (Texture->EnvMapTransformType == 1)
+                    Coords->EnvMapType = 4;
+                Coords->Material = Texture->EnvironmentMap;
+            }
+
+            // faithful: the alpha shader is looked up with the _Alpha suffix but made without it
+            UShader* Shader = MakeShader(Texture->GetOuter(), MakeName);
+            Shader->Diffuse = Texture;
+            Shader->Specular = Coords;
+            if (bAlpha)
+                Shader->Opacity = Texture;
+            else
+                Shader->SpecularityMask = Texture;
+            return Shader;
+        }
+
+        const TCHAR* Format;
+        if (PolyFlags & LegacyPF_Unlit)
+            Format = TEXT("%s_Unlit%s");
+        else if (PolyFlags & LegacyPF_AlphaTexture)
+            Format = TEXT("%s_Alpha%s");
+        else if (PolyFlags & LegacyPF_Masked)
+            Format = TEXT("%s_Masked%s");
+        else if (PolyFlags & LegacyPF_Modulated)
+            Format = TEXT("%s_Modulated%s");
+        else if (PolyFlags & LegacyPF_Translucent)
+            Format = TEXT("%s_Translucent%s");
+        else if (bTwoSided)
+            Format = TEXT("%s_TwoTwoSided%s"); // faithful: the Xbox name really says TwoTwoSided
+        else
+            return Material;
+
+        const FString Name = FString::Printf(Format, Material->GetName(), (PolyFlags & (LegacyPF_Unlit | LegacyPF_AlphaTexture | LegacyPF_Masked | LegacyPF_Modulated | LegacyPF_Translucent)) ? TwoSidedText : TEXT(""));
+        if (UShader* Found = FindShader(Name))
+            return Found;
+
+        UShader* Shader = MakeShader(Material->GetOuter(), Name);
+        UMaterial* AsMaterial = static_cast<UMaterial*>(Material);
+        if (PolyFlags & LegacyPF_Unlit)
+            Shader->SelfIllumination = AsMaterial;
+        else
+        {
+            if (PolyFlags & LegacyPF_AlphaTexture)
+                Shader->Opacity = AsMaterial;
+            else if (PolyFlags & LegacyPF_Masked)
+            {
+                Shader->Opacity = AsMaterial;
+                Shader->OutputBlending = 1;
+            }
+            else if (PolyFlags & LegacyPF_Modulated)
+                Shader->OutputBlending = 2;
+            else if (PolyFlags & LegacyPF_Translucent)
+                Shader->OutputBlending = 3;
+            Shader->Diffuse = AsMaterial;
+        }
+        Shader->TwoSided = bTwoSided;
+        return Shader;
+    }
+
+    // the old vertex and index objects hold 0x2c byte vertices at +0x38 and WORD indices at +0x2c.
+    // their classes are unknown; only packages before version 81 reach this and the shipped ones are all 133 or later.
+    const BYTE* LegacyVertexData(UObject*)
+    {
+        NOT_DECOMPILED(0x000987d9);
+        return nullptr;
+    }
+
+    const _WORD* LegacyIndexData(UObject*)
+    {
+        NOT_DECOMPILED(0x000987d9);
+        return nullptr;
+    }
+
+    void AddLegacyTriangle(UStaticMesh* Mesh, const BYTE* Vertices, const FStaticMeshSection& Section, const INT* Indices)
+    {
+        FStaticMeshTriangle& Triangle = Mesh->RawTriangles[Mesh->RawTriangles.AddZeroed()];
+        new(&Triangle) FStaticMeshTriangle();
+        Triangle.SmoothingMask = 0;
+        Triangle.NumUVs = 1;
+        Triangle.LegacyMaterial = reinterpret_cast<UObject*>(static_cast<PTRINT>(Section.Unknown0));
+        for (INT i = 0; i < 3; i++)
+        {
+            const BYTE* Vertex = Vertices + Indices[i] * 0x2c;
+            Triangle.Vertices[i] = *reinterpret_cast<const FVector*>(Vertex);
+            Triangle.UVs[i][0].U = *reinterpret_cast<const FLOAT*>(Vertex + 0x1c);
+            Triangle.UVs[i][0].V = *reinterpret_cast<const FLOAT*>(Vertex + 0x20);
+            Triangle.Colors[i] = FColor(255, 255, 255, 255);
+        }
+    }
+}
+
+void UStaticMesh::PostLoad()
+{
+    Super::PostLoad();
+    ShaderUsage = 0;
+
+    if (InternalVersion == -1)
+    {
+        if (RawTriangles.Num() == 0)
+            RawTriangles.Load();
+        for (INT s = 0; s < Sections.Num(); s++)
+        {
+            const FStaticMeshSection& Section = Sections[s];
+            const BYTE* Vertices = LegacyVertexData(Unknown188);
+            const _WORD* Index = LegacyIndexData(Unknown18C);
+            if (!Section.IsStrip)
+            {
+                for (INT t = 0; t < Section.NumTriangles; t++)
+                {
+                    const INT First = Section.FirstIndex + t * 3;
+                    const INT Indices[3] = { Index[First], Index[First + 1], Index[First + 2] };
+                    AddLegacyTriangle(this, Vertices, Section, Indices);
+                }
+            }
+            else
+            {
+                for (INT t = 0; t < Section.NumPrimitives; t++)
+                {
+                    const INT First = Section.FirstIndex + t;
+                    const INT Indices[3] =
+                    {
+                        (t & 1) ? Index[First + 1] : Index[First],
+                        (t & 1) ? Index[First] : Index[First + 1],
+                        Index[First + 2],
+                    };
+                    if (Indices[0] != Indices[1] && Indices[1] != Indices[2] && Indices[0] != Indices[2])
+                        AddLegacyTriangle(this, Vertices, Section, Indices);
+                }
+            }
+        }
+    }
+
+    Unknown188 = nullptr;
+    Unknown18C = nullptr;
+    Unknown190 = nullptr;
+
+    if (InternalVersion < 7 && InternalVersion != -1)
+    {
+        if (RawTriangles.Num() == 0)
+            RawTriangles.Load();
+        UObject* LastMaterial = nullptr;
+        DWORD LastFlags = 0;
+        UObject* Converted = nullptr;
+        for (INT i = 0; i < RawTriangles.Num(); i++)
+        {
+            FStaticMeshTriangle& Triangle = RawTriangles[i];
+            if (!Triangle.LegacyMaterial)
+                continue;
+            if (Triangle.LegacyMaterial != LastMaterial || Triangle.LegacyPolyFlags != LastFlags)
+            {
+                Converted = ConvertLegacyMaterial(Triangle.LegacyMaterial, Triangle.LegacyPolyFlags);
+                LastMaterial = Triangle.LegacyMaterial;
+                LastFlags = Triangle.LegacyPolyFlags;
+            }
+            if (LastMaterial != Converted)
+            {
+                Triangle.LegacyPolyFlags = 0;
+                Triangle.LegacyMaterial = Converted;
+            }
+        }
+    }
+
+    if (InternalVersion < 8)
+    {
+        if (RawTriangles.Num() == 0)
+            RawTriangles.Load();
+        INT MaterialIndex = -1;
+        for (INT i = 0; i < RawTriangles.Num(); i++)
+        {
+            FStaticMeshTriangle& Triangle = RawTriangles[i];
+            if (MaterialIndex == -1 || Triangle.LegacyMaterial != Materials[MaterialIndex].Material)
+            {
+                MaterialIndex = Materials.Add();
+                Materials[MaterialIndex].Material = static_cast<UMaterial*>(Triangle.LegacyMaterial);
+                Materials[MaterialIndex].EnableCollision = 0;
+            }
+            Triangle.MaterialIndex = MaterialIndex;
+            Triangle.LegacyMaterial = nullptr;
+        }
+    }
+
+    // InternalVersion < 9 called an empty function here (0x00052bf0)
+
+    // the Xbox fills Unknown14 with a compiled push buffer (0x0025e74c) when NumPrimitives is not 0.
+    // that waits on the push buffer decision, so it stays null, which the draw code already handles.
+    for (INT i = 0; i < Sections.Num(); i++)
+        Sections[i].Unknown14 = nullptr;
+
+    KCacheDefaultStaticMeshGeometry(this);
+}
+
 FArchive& operator<<(FArchive& Ar, FStaticMeshSection& S)
 {
     Ar << S.IsStrip << S.FirstIndex << S.MinVertexIndex << S.MaxVertexIndex << S.NumTriangles << S.NumPrimitives;

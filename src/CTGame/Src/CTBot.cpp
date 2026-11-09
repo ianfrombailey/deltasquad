@@ -713,7 +713,7 @@ ANavigationPoint* ACTBot::FindSquadCoverOrCombat(const FVector& Focus, const FVe
     ANavigationPoint* Start = Pawn->GetAnchor();
     if (!Start)
         return nullptr;
-    const UBOOL bHasStacker = Pawn->Squad && GetMemberWithCombatRole(Pawn->Squad, 3);
+    const UBOOL bHasStacker = Pawn->Squad && Pawn->Squad->GetMemberWithCombatRole(3);
     const FLOAT RadiusSq = Radius * Radius;
     const FLOAT PawnToFocusSq = (Pawn->Location - Focus).SizeSquared();
     FLOAT BestScore = 1e10f;

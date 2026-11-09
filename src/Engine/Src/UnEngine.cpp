@@ -65,8 +65,8 @@ UBOOL UEngine::Exec(const TCHAR* Cmd, FOutputDevice& Ar)
     if (GExec && GExec->Exec(Cmd, Ar))
         return 1;
     // the client's commands
-    if (Client)
-        NOT_DECOMPILED(0x000a42b5);
+    if (Client && Client->Exec(Cmd, Ar))
+        return 1;
     if (Audio && Audio->Exec(Cmd, Ar))
         return 1;
     if (GStatGraph && GStatGraph->Exec(Cmd, Ar))

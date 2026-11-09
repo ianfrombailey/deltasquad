@@ -5486,3 +5486,168 @@ void KGetMemStatSizes(INT& Size, INT& Size2)
     Size = KGData ? KGData->MemStat.Size : 0;
     Size2 = KGData ? KGData->MemStat2.Size : 0;
 }
+
+// 0x0007f342. both constraint actors tick before the constraint, once each per level tick.
+UBOOL AKConstraint::Tick(FLOAT DeltaTime, ELevelTick TickType)
+{
+    if (KConstraintActor1 && !KConstraintActor1->bDeleteMe && KConstraintActor1->bTicked != (DWORD)XLevel->Ticked)
+        KConstraintActor1->Tick(DeltaTime, TickType);
+    if (KConstraintActor2 && !KConstraintActor2->bDeleteMe && KConstraintActor2->bTicked != (DWORD)XLevel->Ticked)
+        KConstraintActor2->Tick(DeltaTime, TickType);
+    return Super::Tick(DeltaTime, TickType);
+}
+
+// 0x00082b7b
+void AKActor::Spawned()
+{
+    if (!KParams && !IsA(AKConstraint::StaticClass()))
+    {
+        UKarmaParams* Params = static_cast<UKarmaParams*>(StaticConstructObject(UKarmaParams::StaticClass(), GetOuter(), NAME_None, 0, nullptr, GError));
+        KParams = Params;
+        Params->bHighDetailOnly = 0;
+    }
+}
+
+// the tail of UStaticMesh::PostLoad 0x000987d9, here because KGData is private to this file. name invented.
+void KCacheDefaultStaticMeshGeometry(UStaticMesh* Mesh)
+{
+    if (!Mesh->KarmaProps || !KAggregateGeomCount(Mesh->KarmaProps->AggGeom) || !KGData || !KGData->Framework || Mesh->KarmaGeometries.Num() != 0)
+        return;
+    const FVector Scale(1.f, 1.f, 1.f);
+    McdGeometry* Geometry = KAggregateGeomInstance(&Mesh->KarmaProps->AggGeom, Scale, KGData->AssetFactory, Mesh->GetName());
+    if (!Geometry)
+        return;
+    Mesh->KarmaScales.AddItem(Scale);
+    Mesh->KarmaGeometries.AddItem(Geometry);
+    McdGeometryIncrementReferenceCount(Geometry);
+}
+
+namespace
+{
+    typedef void (*FKDrawLineFn)(const FVector& Start, const FVector& End, FLOAT R, FLOAT G, FLOAT B);
+
+    FVector KConstraintPos(MdtConstraint* C, INT Body)
+    {
+        FVector Out;
+        MdtConvertPositionVector(C->Body[Body], C->Frame[Body].Pos, nullptr, &Out.X);
+        return Out;
+    }
+
+    FVector KConstraintPrimary(MdtConstraint* C, INT Body)
+    {
+        FVector Out;
+        MdtConvertVector(C->Body[Body], C->Frame[Body].Primary, nullptr, &Out.X);
+        return Out;
+    }
+
+    FVector KConstraintOrthogonal(MdtConstraint* C, INT Body)
+    {
+        FVector Out;
+        MdtConvertVector(C->Body[Body], C->Frame[Body].Orthogonal, nullptr, &Out.X);
+        return Out;
+    }
+
+    FVector KRotateAbout(const FVector& V, const FVector& Axis, FLOAT Angle)
+    {
+        const FLOAT S = sinf(Angle * 0.5f);
+        const FLOAT C = cosf(Angle * 0.5f);
+        const FVector Q(Axis.X * S, Axis.Y * S, Axis.Z * S);
+        const FLOAT Scale = C * C - (Q.X * Q.X + Q.Y * Q.Y + Q.Z * Q.Z);
+        const FLOAT Dot = (Q.Z * V.Z + Q.Y * V.Y + Q.X * V.X) * 2.f;
+        const FLOAT C2 = C * 2.f;
+        return FVector(
+            Q.X * Dot + Scale * V.X + (Q.Y * V.Z - Q.Z * V.Y) * C2,
+            Q.Y * Dot + Scale * V.Y + (Q.Z * V.X - Q.X * V.Z) * C2,
+            Q.Z * Dot + Scale * V.Z + (Q.X * V.Y - Q.Y * V.X) * C2);
+    }
+
+    // 0x0008140c. name invented. Flags are KGData->Unknown15020.
+    void KDrawConstraint(MdtConstraint* Constraint, DWORD Flags, FKDrawLineFn Draw)
+    {
+        if (MdtConstraintDCastBSJoint(Constraint) && (Flags & 0x10))
+        {
+            for (INT Body = 1; Body >= 0; Body--)
+            {
+                const FVector P = KConstraintPos(Constraint, Body);
+                const FLOAT R = Body ? 1.f : 0.5f;
+                Draw(FVector(P.X + 0.25f, P.Y, P.Z), FVector(P.X - 0.25f, P.Y, P.Z), R, R, 1.f);
+                Draw(FVector(P.X, P.Y, P.Z + 0.25f), FVector(P.X, P.Y, P.Z - 0.25f), R, R, 1.f);
+            }
+        }
+
+        if (MdtHinge* Hinge = MdtConstraintDCastHinge(Constraint))
+        {
+            FVector Pos;
+            MdtConstraintGetPosition(Constraint, &Pos.X);
+            const FVector Axis = KConstraintPrimary(Constraint, 1);
+            if (Flags & 0x10)
+            {
+                Draw(FVector(Axis.X * 0.25f + Pos.X, Axis.Y * 0.25f + Pos.Y, Axis.Z * 0.25f + Pos.Z),
+                     FVector(Pos.X - Axis.X * 0.25f, Pos.Y - Axis.Y * 0.25f, Pos.Z - Axis.Z * 0.25f), 1.f, 1.f, 1.f);
+            }
+            MdtLimit* Limit = MdtHingeGetLimit(Hinge);
+            if ((Flags & 0x20) && Limit->Limited)
+            {
+                const FVector Ortho1 = KConstraintOrthogonal(Constraint, 1) * 0.5f;
+                const FVector Ortho0 = KConstraintOrthogonal(Constraint, 0) * 0.5f;
+                Draw(Pos, FVector(Ortho0.X + Pos.X, Ortho0.Y + Pos.Y, Ortho0.Z + Pos.Z), 1.f, 0.f, 1.f);
+                const FLOAT Upper = MdtSingleLimitGetStop(MdtLimitGetUpperLimit(Limit));
+                Draw(Pos, KRotateAbout(Ortho1, Axis, Upper) + Pos, 1.f, 0.f, 0.f);
+                const FLOAT Lower = MdtSingleLimitGetStop(MdtLimitGetLowerLimit(Limit));
+                Draw(Pos, KRotateAbout(Ortho1, Axis, Lower) + Pos, 0.f, 0.f, 1.f);
+            }
+        }
+
+        if (MdtConstraint* Group = MdtConstraintDCastContactGroup(Constraint))
+        {
+            if (Flags & 0x100)
+            {
+                MdtContactGroup* ContactGroup = reinterpret_cast<MdtContactGroup*>(Group);
+                for (MdtContact* C = MdtContactGroupGetFirstContact(ContactGroup); C; C = MdtContactGroupGetNextContact(ContactGroup, C))
+                    KDrawConstraint(&C->Base, Flags, Draw);
+            }
+        }
+
+        if (MdtConstraint* AsContact = MdtConstraintDCastContact(Constraint))
+        {
+            if (Flags & 0x100)
+            {
+                MdtContact* Contact = reinterpret_cast<MdtContact*>(AsContact);
+                const FVector P(Contact->Position[0], Contact->Position[1], Contact->Position[2]);
+                const FLOAT Length = Contact->Penetration * 40.f;
+                Draw(P, FVector(Contact->Normal[0] * Length + P.X, Contact->Normal[1] * Length + P.Y, Contact->Normal[2] * Length + P.Z), 1.f, 0.f, 0.f);
+                if (Contact->Params.Options & 1)
+                    Draw(FVector(Contact->Direction[0] * 0.5f + P.X, Contact->Direction[1] * 0.5f + P.Y, Contact->Direction[2] * 0.5f + P.Z), P, 1.f, 1.f, 0.f);
+            }
+        }
+
+        if (MdtConeLimit* Cone = MdtConstraintDCastConeLimit(Constraint))
+        {
+            if (Flags & 0x20)
+            {
+                const FVector Primary = KConstraintPrimary(Constraint, 1);
+                const FVector Ortho = KConstraintOrthogonal(Constraint, 1);
+                const FVector Third(Primary.Y * Ortho.Z - Primary.Z * Ortho.Y, Primary.Z * Ortho.X - Primary.X * Ortho.Z, Primary.X * Ortho.Y - Primary.Y * Ortho.X);
+                FVector Pos;
+                MdtConstraintGetPosition(Constraint, &Pos.X);
+                const FVector Body0 = KConstraintPrimary(Constraint, 0);
+                Draw(Pos, FVector(Body0.X + Pos.X, Body0.Y + Pos.Y, Body0.Z + Pos.Z), 1.f, 0.f, 1.f);
+
+                const FLOAT SinAngle = sinf(Cone->ConeAngle);
+                FVector Last(0.f, 0.f, 0.f);
+                for (INT i = 0; i < 0x3e; i += 2)
+                {
+                    const FLOAT A = cosf(i * 0.10471967f) * SinAngle * 0.5f;
+                    const FLOAT B = sinf(i * 0.10471967f) * SinAngle * 0.5f;
+                    const FVector Ring(Third.X * B + Ortho.X * A + Primary.X * 0.5f + Pos.X,
+                                       Third.Y * B + Ortho.Y * A + Primary.Y * 0.5f + Pos.Y,
+                                       Third.Z * B + Ortho.Z * A + Primary.Z * 0.5f + Pos.Z);
+                    Draw(Pos, Ring, 0.f, 1.f, 1.f);
+                    if (i != 0)
+                        Draw(Last, Ring, 0.f, 1.f, 1.f);
+                    Last = Ring;
+                }
+            }
+        }
+    }
+}

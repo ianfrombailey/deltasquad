@@ -271,7 +271,7 @@ void UStateTether::Plan()
     {
         if (!Bot->bLeapFrog || Bot->TetherPawn)
         {
-            UGOAL_SquadFollow* Follow = new(GetOuter()) UGOAL_SquadFollow(GetMemberWithCombatRole(Squad, 3), 128.f, 384.f);
+            UGOAL_SquadFollow* Follow = new(GetOuter()) UGOAL_SquadFollow(Squad->GetMemberWithCombatRole(3), 128.f, 384.f);
             AddGoal(Follow);
             Follow->FollowOffsetForward = -192.f;
             Bot->SetGestureSuite(2);

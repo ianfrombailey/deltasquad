@@ -23,6 +23,11 @@
     FZoneProperties              Zones[64];
 
     void Serialize(FArchive& Ar) override;
+    UModel();
+    void PostLoad() override;
+    void EmptyModel(INT EmptySurfInfo, INT EmptyPolys);
+    void BuildBound();
+    void Destroy() override;
 
     // 0x000ae025. the render device's copies are only flushed when one is given.
     void ClearRenderData(URenderDevice* RenDev);
@@ -56,3 +61,5 @@
     FVector GetEncroachCenter(AActor* Owner) override { return GetCollisionBoundingBox(Owner).GetCenter(); }
     // 0x00070cb0
     UBOOL UseCylinderCollision(const AActor* Owner) override { return 0; }
+    // 0x000ab858
+    void Rename(const TCHAR* NewName = nullptr, UObject* NewOuter = nullptr) override;

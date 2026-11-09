@@ -26,7 +26,7 @@
     // 0x0005c8e1
     void Update(DOUBLE Time);
     // 0x0005f587. the frame to draw at this time.
-    virtual UTexture* Get(DOUBLE Time, UViewport* Viewport);
+    UTexture* Get(DOUBLE Time, UViewport* Viewport) override;
     // 0x0005cad3
     virtual void Clear(DWORD Color);
     // 0x0005fa2e. makes one blank mip.

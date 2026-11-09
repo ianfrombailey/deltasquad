@@ -6,3 +6,7 @@
     UBOOL HasAssociatedLevelGeometry(AActor* Other) override;
     // 0x000f6b67. every link in and out of a door is marked as a door link.
     void PostaddReachSpecs(APawn* Scout) override;
+    // 0x000f6630, slot 0x1f0
+    void InitForPathFinding() override;
+    // 0x000f6b30
+    UBOOL IsIdentifiedAs(FName InName) override;

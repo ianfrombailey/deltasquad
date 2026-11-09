@@ -48,9 +48,9 @@ namespace
 }
 
 // 0x0021010d
-void AFactory::RenderEditorInfo(FLevelSceneNode* SceneNode, FRenderInterface* RI, FActorRenderData* Data)
+void AFactory::RenderEditorSelected(FLevelSceneNode* SceneNode, FRenderInterface* RI, FActorRenderData* Data)
 {
-    Super::RenderEditorInfo(SceneNode, RI, Data);
+    Super::RenderEditorSelected(SceneNode, RI, Data);
     if (!bDrawLinks)
         return;
 
@@ -86,9 +86,9 @@ void AFactory::RenderEditorInfo(FLevelSceneNode* SceneNode, FRenderInterface* RI
 }
 
 // 0x002102f4
-void APawnFactory::RenderEditorInfo(FLevelSceneNode* SceneNode, FRenderInterface* RI, FActorRenderData* Data)
+void APawnFactory::RenderEditorSelected(FLevelSceneNode* SceneNode, FRenderInterface* RI, FActorRenderData* Data)
 {
-    AFactory::RenderEditorInfo(SceneNode, RI, Data);
+    AFactory::RenderEditorSelected(SceneNode, RI, Data);
     if (!bDrawLinks)
         return;
 
@@ -100,9 +100,9 @@ void APawnFactory::RenderEditorInfo(FLevelSceneNode* SceneNode, FRenderInterface
 }
 
 // 0x0021053a
-void ASpawnPoint::RenderEditorInfo(FLevelSceneNode* SceneNode, FRenderInterface* RI, FActorRenderData* Data)
+void ASpawnPoint::RenderEditorSelected(FLevelSceneNode* SceneNode, FRenderInterface* RI, FActorRenderData* Data)
 {
-    Super::RenderEditorInfo(SceneNode, RI, Data);
+    Super::RenderEditorSelected(SceneNode, RI, Data);
     if (!bDrawLinks)
         return;
 

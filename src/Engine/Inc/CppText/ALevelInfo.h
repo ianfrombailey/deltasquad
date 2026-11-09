@@ -42,3 +42,7 @@
     }
     // 0x000a860c. CT's name. every node's DistanceToNextObjective for a new objective.
     void CalculateCostsToGoal(ANavigationPoint* Goal);
+    // 0x00108267
+    INT* GetOptimizedRepList(BYTE* Recent, void* Retire, INT* Ptr, UPackageMap* Map, UActorChannel* Channel) override;
+    // 0x0004c097
+    void PostLoad() override;

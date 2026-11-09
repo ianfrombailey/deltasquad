@@ -29,6 +29,8 @@ public:
     BITFIELD bDisabled : 1;
     alignas(4) FColor ActionColor;
     FStringNoInit Comment;
+
+#include "CppText/UScriptedAction.h"
 };
 
 class UACTION_EnableAIVoice : public UScriptedAction

@@ -110,8 +110,21 @@ void AActor::Serialize(FArchive& Ar)
     const FLOAT OldLightRadius = LightRadius;
     if (Ar.IsLoading())
         LightRadius = -1.f;
-    if (Ar.IsSaving() && Cast<ULodMeshInstance>(MeshInstance))
-        NOT_DECOMPILED(0x00108ef0); // stores the mesh instance's animation channels in SimAnim
+    if (Ar.IsSaving())
+    {
+        if (ULodMeshInstance* LodInstance = Cast<ULodMeshInstance>(MeshInstance))
+        {
+            // playing channels go into SimAnim in order; the slots left over are cleared.
+            INT Used = 0;
+            for (INT Channel = 0; Channel < LodInstance->Channels.Num(); Channel++)
+            {
+                if (LodInstance->Channels[Channel].Sequence != NAME_None)
+                    ReplicateAnim(Used++, Channel, LodInstance->Channels[Channel], 0);
+            }
+            for (; Used < 6; Used++)
+                SimAnim[Used].AnimSequence = NAME_None;
+        }
+    }
     Super::Serialize(Ar);
     if (!Ar.IsLoading())
     {
@@ -753,9 +766,9 @@ USound* APawn::GetSoundFromCue(BYTE Cue, FLOAT MinInterval, UBOOL bMarkPlayed)
     const FLOAT Time = Level->TimeSeconds;
     if (Time < MinInterval + UPawnAudioTable::LastCueTimes[Cue] || !GAudioSubsystem)
         return nullptr;
-    // while the xbox audio subsystem's +0x100 is set only the first 8 cues play
-    if (Cue > 7)
-        NOT_DECOMPILED(0x000ed5c3);
+    // while voice cues are disabled only the first 8 play
+    if (Cue > 7 && GAudioSubsystem->bVoiceCuesDisabled)
+        return nullptr;
     if (!AudioTable)
         return nullptr;
     UPawnAudioTable* Table = static_cast<UPawnAudioTable*>(AudioTable->GetDefaultObject());
@@ -1191,9 +1204,7 @@ UBOOL ALevelInfo::IsSplitScreen() const
     // port: a dedicated server has no client; the xbox reads it unchecked
     if (!GameEngine->Client)
         return 0;
-    // the client's viewport count
-    NOT_DECOMPILED(0x000a69cb);
-    return 0;
+    return GameEngine->Client->Viewports.Num() > 1;
 }
 
 UBOOL ALevelInfo::IsSystemLink()
@@ -1735,6 +1746,9 @@ void AActor::performPhysics(FLOAT DeltaSeconds)
         break;
     case 6:
         physProjectile(DeltaSeconds, 0);
+        break;
+    case 8:
+        static_cast<AMover*>(this)->physMovingBrush(DeltaSeconds);
         break;
     case 10:
         physTrailer(DeltaSeconds);
@@ -4635,9 +4649,60 @@ UBOOL APawn::IsLocallyControlled() const
     return Controller && Controller->LocalPlayerController();
 }
 
+// 0x000dfe45. distance test, shortened by the zones between when the source is not audible directly.
+UBOOL APlayerController::CanHearSound(const FVector& ListenerLocation, AActor* Source, FLOAT Radius)
+{
+    FVector SourceLocation = Source->Location;
+    if (Source->IsA(AWeapon::StaticClass()) && Source->Instigator)
+        SourceLocation = Source->Instigator->Location;
+    if (!XLevel->IsAudibleAt(SourceLocation, ListenerLocation, Source))
+    {
+        const FPointRegion ListenerRegion = XLevel->Model->PointRegion(Level, ListenerLocation);
+        const FPointRegion SourceRegion = XLevel->Model->PointRegion(Level, SourceLocation);
+        Radius *= XLevel->CalculateRadiusMultiplier(ListenerRegion.ZoneNumber, SourceRegion.ZoneNumber);
+    }
+    // the xbox reads the 100 from a global that nothing writes.
+    return (SourceLocation - ListenerLocation).SizeSquared() < 100.f * Radius * 100.f * Radius;
+}
+
+// 0x000e526f
+void APlayerController::eventClientHearSound(AActor* Actor, USound* Sound, const FVector& SoundLocation, INT Flags)
+{
+    struct { AActor* Actor; USound* Sound; FVector SoundLocation; INT Flags; } Parms{Actor, Sound, SoundLocation, Flags};
+    ProcessEvent(FindFunctionChecked(FName(TEXT("ClientHearSound"), FNAME_Intrinsic)), &Parms);
+}
+
 void APlayerController::CheckHearSound(AActor* SoundMaker, USound* Sound, INT Flags)
 {
-    NOT_DECOMPILED(0x000e903b);
+    UAudioParams* Params = Sound->GetParams();
+    AActor* Source = SoundMaker;
+    if (Params->ActorTag != NAME_None && SoundMaker)
+    {
+        Source = UAudioSubsystem::FindActorByTag(Params->ActorTag, SoundMaker);
+        if (!Source)
+        {
+            GLog->Logf(TEXT("Error! Unable to find actor tag %s to anchor floating sound %s"), *Params->ActorTag, Sound->GetName());
+            Source = SoundMaker;
+        }
+        // category 1 sounds die with a pawn.
+        if (Params->Category == 1)
+        {
+            if (APawn* Pawn = Cast<APawn>(Source))
+            {
+                if (Pawn->eventIsDeadOrIncapacitated())
+                    return;
+            }
+        }
+    }
+
+    FVector SoundLocation = Source->Location;
+    if (Source->Instigator && Source->IsA(AWeapon::StaticClass()))
+        SoundLocation = Source->Instigator->Location;
+
+    GetViewTarget();
+    if (!Params->NonPositional && !CanHearSound(ViewTarget->Location, Source, Sound->GetRadius()))
+        return;
+    eventClientHearSound(Source, Sound, SoundLocation, Flags);
 }
 
 // 0x000dfc87
@@ -7720,4 +7785,641 @@ void APawn::DrawTeamBeacon(FSceneNode* Node)
     Info.mXPos = Beacon ? static_cast<FLOAT>(Beacon->USize) * 0.2750000059604645f + X : X;
     Info.mYPos = static_cast<FLOAT>(YL) * 0.25f + Y;
     PC->PlayerNameArray.AddItem(Info);
+}
+
+// 0x0008452b. karma setup mistakes the map check reports.
+static void CheckKarmaErrors(AActor* Actor)
+{
+    AKConstraint* Constraint = Cast<AKConstraint>(Actor);
+    if (Constraint && Constraint->KConstraintActor2 && !Constraint->KConstraintActor1)
+        GWarn->MapCheck_Add(0, Actor, TEXT("Constraints to World must have second ConstraintActor as NULL."));
+    if (Actor->Physics == 13 && !Actor->KParams && !Actor->IsA(AKConstraint::StaticClass()))
+        GWarn->MapCheck_Add(0, Actor, TEXT("Actor using PHYS_Karma has no KParams."));
+    if (Actor->Physics == 14 && !(Actor->KParams && Actor->KParams->IsA(UKarmaParamsSkel::StaticClass())))
+        GWarn->MapCheck_Add(0, Actor, TEXT("Actor using PHYS_KarmaRagDoll has no KParams of type KarmaParamsSkel."));
+}
+
+// 0x001279f2
+void AActor::CheckForErrors()
+{
+    AActor* Default = (AActor*)GetClass()->GetDefaultObject();
+    if (Default->bStatic && !bStatic)
+        GWarn->Logf(*FString::Printf(TEXT("%s bStatic false, but is bStatic by default - map will fail in netplay"), GetName()));
+    if (Default->bNoDelete && !bNoDelete)
+        GWarn->MapCheck_Add(1, this, *FString::Printf(TEXT("%s bNoDelete false, but is bNoDelete by default - map will fail in netplay"), GetName()));
+
+    if (Event != NAME_None)
+    {
+        UBOOL bFound = 0;
+        for (INT i = 0; i < XLevel->Actors.Num() && !bFound; i++)
+        {
+            AActor* Other = XLevel->Actors[i];
+            bFound = Other && !Other->bDeleteMe && Other->Tag == Event;
+        }
+        if (!bFound)
+            GWarn->Logf(TEXT("No Actor with Tag corresponding to this Actor's Event"));
+    }
+
+    if (AttachTag != NAME_None)
+    {
+        UBOOL bFound = 0;
+        for (INT i = 0; i < XLevel->Actors.Num() && !bFound; i++)
+        {
+            AActor* Other = XLevel->Actors[i];
+            bFound = Other && !Other->bDeleteMe && (Other->Tag == AttachTag || Other->GetFName() == AttachTag);
+        }
+        if (!bFound)
+            GWarn->MapCheck_Add(0, this, TEXT("No Actor with Tag or Name corresponding to this Actor's AttachTag"));
+    }
+
+    if (GetClass()->ClassFlags & 0x200)
+    {
+        for (INT i = 0; i < XLevel->Actors.Num(); i++)
+        {
+            AActor* Other = XLevel->Actors[i];
+            if (!Other || Other == this || (Other->Location - Location).SizeSquared() >= 1.f || Other->GetClass() != GetClass())
+                continue;
+            if (Rotation == Other->Rotation && Other->DrawType == DrawType && Other->DrawScale3D.X == DrawScale3D.X
+                && Other->DrawScale3D.Y == DrawScale3D.Y && Other->DrawScale3D.Z == DrawScale3D.Z
+                && (DrawType != 8 || StaticMesh == Other->StaticMesh))
+            {
+                GWarn->MapCheck_Add(1, this, *FString::Printf(TEXT("%s in same location as %s"), GetName(), Other->GetName()));
+            }
+        }
+    }
+
+    if (!bStatic && Mass == 0.f)
+        GWarn->MapCheck_Add(1, this, *FString::Printf(TEXT("%s mass must be greater than zero!"), GetName()));
+    if (DrawType == 8 && !StaticMesh)
+        GWarn->MapCheck_Add(1, this, *FString::Printf(TEXT("%s : NULL static mesh reference (DT_StaticMesh)"), GetName()));
+    if (DrawType == 1 && !Texture)
+        GWarn->MapCheck_Add(1, this, *FString::Printf(TEXT("%s : NULL texture reference (DT_Sprite)"), GetName()));
+    if (DrawType == 2 && !Mesh)
+        GWarn->MapCheck_Add(1, this, *FString::Printf(TEXT("%s : NULL mesh reference (DT_Mesh)"), GetName()));
+    if (DrawType == 11 && !AntiPortal)
+        GWarn->MapCheck_Add(0, this, TEXT("This antiportal has no convex volume. Delete and rebuild the antiportal."));
+    if (LightEffect == 3 || LightEffect == 2 || LightEffect == 1 || LightEffect == 7)
+        GWarn->MapCheck_Add(1, this, *FString::Printf(TEXT("%s : Obsolete LightEffect"), GetName()));
+
+    CheckKarmaErrors(this);
+}
+
+// 0x00127f1e
+void ANote::CheckForErrors()
+{
+    GWarn->MapCheck_Add(2, this, *Text);
+    AActor::CheckForErrors();
+}
+
+// 0x0012791e. the level's builder brush, always the second actor.
+static ABrush* LevelBuilderBrush(ULevel* Level)
+{
+    if (Level->Actors.Num() > 1 && Level->Actors[1] && Level->Actors[1]->Brush)
+        return Cast<ABrush>(Level->Actors[1]);
+    return nullptr;
+}
+
+// 0x00127f50
+void ABrush::CheckForErrors()
+{
+    if (Brush && this != LevelBuilderBrush(XLevel) && !IsVolumeBrush())
+    {
+        for (INT i = 0; i < Brush->Polys->Polys.Num(); i++)
+        {
+            if (!Brush->Polys->Polys[i].Unknown40)
+            {
+                GWarn->MapCheck_Add(1, this, *FString::Printf(TEXT("%s : Brush has NULL material reference(s)"), GetName()));
+                break;
+            }
+        }
+    }
+    AActor::CheckForErrors();
+}
+
+// 0x001281df
+void ANavigationPoint::CheckForErrors()
+{
+    AActor::CheckForErrors();
+    if (!((ALevelInfo*)XLevel->Actors[0])->bHasPathNodes)
+        return;
+    if (!PathList.Num() && !IsA(APerch::StaticClass()) && !IsA(AFlyPoint::StaticClass()))
+        GWarn->MapCheck_Add(1, this, *FString::Printf(TEXT("No paths from %s"), GetName()));
+    if (ExtraCost < 0)
+    {
+        GWarn->MapCheck_Add(0, this, TEXT("Extra Cost cannot be less than zero! Has been changed to zero."));
+        ExtraCost = 0;
+    }
+}
+
+// 0x001282a6
+void APickup::CheckForErrors()
+{
+    AActor::CheckForErrors();
+    ANavigationPoint* Anchor = GetAnchor();
+    if (!Anchor)
+    {
+        if (bAddToNav)
+            GWarn->MapCheck_Add(0, this, TEXT("Navigation point not built for this pickup!"));
+        return;
+    }
+
+    FCheckResult Hit(1.f);
+    XLevel->SingleLineCheck(Hit, this, Anchor->Location, Location, 0x286, FVector(0.f, 0.f, 0.f));
+    if (!Hit.Actor)
+    {
+        XLevel->SingleLineCheck(Hit, this, Location, Anchor->Location, 0x286, FVector(2.f, 2.f, 2.f));
+        if (!Hit.Actor)
+            return;
+    }
+    GWarn->MapCheck_Add(0, this, TEXT("Pickup anchor embedded in collision geometry!"));
+}
+
+// 0x0010b7f5
+void AActor::PostLoad()
+{
+    for (UClass* Cls = GetClass(); Cls; Cls = Cls->GetSuperClass())
+    {
+        if (Cls == AActivateItem::StaticClass())
+        {
+            SetFlags(RF_PerObjectLocalized);
+            GetClass()->ClassFlags |= CLASS_Localized;
+            break;
+        }
+    }
+
+    Super::PostLoad();
+    bSelected = 0;
+    if (GetClass()->ClassFlags & CLASS_Localized)
+        LoadLocalized();
+    if (Brush)
+        Brush->SetFlags(RF_Transactional);
+    if (Brush && Brush->Polys)
+        Brush->Polys->SetFlags(RF_Transactional);
+
+    const FLOAT X = DrawScale3D.X * DrawScale;
+    const FLOAT Y = DrawScale3D.Y * DrawScale;
+    const FLOAT Z = DrawScale3D.Z * DrawScale;
+    if (Abs(X) < 0.0001f && Abs(Y) < 0.0001f && Abs(Z) < 0.0001f)
+        GLog->Logf(TEXT("%s is has a scale of Zero! Fix Immediately."), GetFullName());
+
+    for (INT i = 0; i < Attached.Num(); i++)
+    {
+        if (!Attached[i] || Attached[i]->Base != this)
+            Attached.Remove(i--, 1);
+    }
+    KInitActorKarma(this);
+}
+
+// 0x0010c127
+void AActor::PostEditChange()
+{
+    Super::PostEditChange();
+    for (INT i = 0; i < NavPts.Num(); i++)
+    {
+        if (!NavPts[i] && i < NavPtLocs.Num())
+            NavPts.Remove(i--, 1);
+    }
+    for (INT i = 0; i < Attached.Num(); i++)
+    {
+        if (!Attached[i])
+            Attached.Remove(i--, 1);
+    }
+    ClearRenderData();
+}
+
+// 0x0009a96d. whether Name is this class's name followed by digits, as automatic names are.
+static UBOOL IsAutoName(UClass* Class, const TCHAR* Name)
+{
+    const TCHAR* Digit = Name + appStrlen(Name) - 1;
+    while (Digit > Name && *Digit >= TEXT('0') && *Digit <= TEXT('9'))
+        Digit--;
+    Digit++;
+    if (!*Digit)
+        return 0;
+    const INT Length = (INT)(Digit - Name);
+    return Length == appStrlen(Class->GetName()) && appStrnicmp(Name, Class->GetName(), Length) == 0;
+}
+
+// 0x0010ddf8
+FString AActor::GetDescription() const
+{
+    FString Result;
+    if (IsAutoName(GetClass(), GetName()))
+    {
+        Result = GetName();
+    }
+    else
+    {
+        Result = GetClass()->GetName();
+        if (GetFName() != NAME_None)
+        {
+            Result += TEXT(" Name=");
+            Result += GetName();
+        }
+    }
+    if (Tag != NAME_None && Tag != GetClass()->GetFName())
+    {
+        Result += TEXT(" Tag=");
+        Result += *Tag;
+    }
+    if (Event != NAME_None)
+    {
+        Result += TEXT(" Event=");
+        Result += *Event;
+    }
+    if (StaticMesh)
+    {
+        Result += TEXT(" Mesh=");
+        Result += StaticMesh->GetName();
+    }
+    return Result;
+}
+
+// 0x00105668
+void AActor::DebugOutputSelf(FOutputDevice& Ar)
+{
+    if (GetStateFrame() && GetStateFrame()->StateNode)
+        Ar.Logf(TEXT("Unreal State: %s\n"), GetStateFrame()->StateNode->GetFullName());
+}
+
+// 0x00105644
+void AActor::DebugOutput(FOutputDevice& Ar)
+{
+    DebugOutputSelf(Ar);
+    if (SquadMarker)
+        SquadMarker->DebugOutput(Ar);
+}
+
+// 0x001092dc
+void AActor::PreEditUndo()
+{
+    if (bCollideActors && XLevel && XLevel->Hash)
+        XLevel->Hash->RemoveActor(this);
+}
+
+// 0x0010b937
+static void ClearOctreeNodes(AActor* Actor)
+{
+    Actor->OctreeNodes.Empty();
+}
+
+// 0x0010bea4
+void AActor::PostEditUndo()
+{
+    ClearOctreeNodes(this);
+    if (bCollideActors && XLevel && XLevel->Hash)
+        XLevel->Hash->AddActor(this);
+}
+
+// 0x0011b0f7. keeps the mover at the edited key; its base is rebuilt from where it now sits.
+void AMover::PostEditChange()
+{
+    Super::PostEditChange();
+    if (KeyNum > 0x16)
+        KeyNum = 0x17;
+    const INT Key = KeyNum;
+
+    BasePos = Location - OldPos;
+    BaseRot = Rotation - OldRot;
+    OldPos = KeyPos[Key];
+    OldRot = KeyRot[Key];
+    Location = OldPos + BasePos;
+    Rotation = BaseRot + OldRot;
+    PostEditMove();
+}
+
+// 0x0011af50. dragging key 0 moves the base; any other key is stored relative to key 0.
+void AMover::PostEditMove()
+{
+    Super::PostEditMove();
+    if (KeyNum == 0)
+    {
+        BasePos = Location - OldPos;
+        BaseRot = Rotation - OldRot;
+    }
+    else
+    {
+        KeyPos[KeyNum] = Location - (KeyPos[0] + BasePos);
+        KeyRot[KeyNum] = Rotation - (BaseRot + KeyRot[0]);
+        OldPos = KeyPos[KeyNum];
+        OldRot = KeyRot[KeyNum];
+    }
+    Location = BasePos + KeyPos[KeyNum];
+}
+
+// 0x0012800c. alpha textures must come last, and alpha maps need a single mip.
+void ATerrainInfo::CheckForErrors()
+{
+    UBOOL bAlphaBelow = 0;
+    for (INT i = 0; i < 32; i++)
+    {
+        UTexture* Tex = Cast<UTexture>(Layers[i].Texture);
+        if (bAlphaBelow && Tex && !Tex->bAlphaTexture)
+            GWarn->MapCheck_Add(1, this, *FString::Printf(TEXT("Terrain layer %d (%s) is not an alpha texture, but a layer below it is.  Alpha textures must be last in the layer list."), i, Layers[i].Texture->GetPathName()));
+        if (Tex && Tex->bAlphaTexture)
+            bAlphaBelow = 1;
+        if (Layers[i].AlphaMap && Layers[i].AlphaMap->Mips.Num() > 1)
+            GWarn->MapCheck_Add(1, this, *FString::Printf(TEXT("Terrain alpha map %s has more than one mip level.  This will cause visual artifacts."), Layers[i].AlphaMap->GetPathName()));
+    }
+}
+
+// the mover at one of its keys, with the collision hash kept in step.
+static void MoveToKey(AMover* Mover, INT Key)
+{
+    if (Mover->bCollideActors && Mover->XLevel->Hash)
+        Mover->XLevel->Hash->RemoveActor(Mover);
+    Mover->Location = Mover->BasePos + Mover->KeyPos[Key];
+    Mover->Rotation = Mover->BaseRot + Mover->KeyRot[Key];
+    if (Mover->bCollideActors && Mover->XLevel->Hash)
+        Mover->XLevel->Hash->AddActor(Mover);
+}
+
+// 0x0011b225
+void AMover::PreRaytrace()
+{
+    SavedPos = FVector(0.f, 0.f, 0.f);
+    SavedRot = FRotator(0, 0, 0);
+    SetWorldRaytraceKey();
+}
+
+// 0x0011b424
+void AMover::PostRaytrace()
+{
+    MoveToKey(this, KeyNum);
+    SavedPos = FVector(0.f, 0.f, 0.f);
+    SavedRot = FRotator(0, 0, 0);
+}
+
+// 0x0011b26e. 0xff means no key is chosen for lighting.
+void AMover::SetWorldRaytraceKey()
+{
+    if (WorldRaytraceKey == 0xff)
+        return;
+    if (WorldRaytraceKey > 0x16)
+        WorldRaytraceKey = 0x17;
+    MoveToKey(this, WorldRaytraceKey);
+}
+
+// 0x0011b34e
+void AMover::SetBrushRaytraceKey()
+{
+    if (BrushRaytraceKey > 0x16)
+        BrushRaytraceKey = 0x17;
+    MoveToKey(this, BrushRaytraceKey);
+}
+
+// 0x0011b5a1
+void UShadowBitmapMaterial::Destroy()
+{
+    if (TextureInterfaces)
+    {
+        delete TextureInterfaces;
+        TextureInterfaces = nullptr;
+    }
+    Super::Destroy();
+}
+
+// the world position of a constraint's end: the bone when one is named, else the actor.
+static FVector ConstraintEnd(AActor* Actor, FName Bone)
+{
+    if (Bone != NAME_None && Actor->MeshInstance)
+    {
+        if (USkeletalMeshInstance* Inst = Cast<USkeletalMeshInstance>(Actor->MeshInstance))
+        {
+            const INT Index = Inst->MatchRefBone(Bone, nullptr);
+            if (Index != INDEX_NONE)
+            {
+                const FMatrix Coords = Inst->GetBoneCoords(Index, 0);
+                return FVector(Coords.M[3][0], Coords.M[3][1], Coords.M[3][2]);
+            }
+        }
+    }
+    return Actor->Location;
+}
+
+// 0x0012e5e9. a line from the constraint to each actor it joins.
+void AKConstraint::RenderEditorSelected(FLevelSceneNode* SceneNode, FRenderInterface* RI, FActorRenderData* Data)
+{
+    if (SceneNode->Viewport->Actor->ShowFlags & 0x10000)
+    {
+        UEngine* Engine = static_cast<UClient*>(SceneNode->Viewport->GetOuter())->Engine;
+        FLineBatcher Lines(RI, 1);
+        if (KConstraintActor1)
+            Lines.DrawLine(Location, ConstraintEnd(KConstraintActor1, KConstraintBone1), Engine->C_ConstraintLine);
+        if (KConstraintActor2)
+            Lines.DrawLine(Location, ConstraintEnd(KConstraintActor2, KConstraintBone2), Engine->C_ConstraintLine);
+    }
+    AActor::RenderEditorSelected(SceneNode, RI, Data);
+}
+
+// 0x0012fdf6. links a pawn to its AI script.
+void APawn::RenderEditorSelected(FLevelSceneNode* SceneNode, FRenderInterface* RI, FActorRenderData* Data)
+{
+    AActor::RenderEditorSelected(SceneNode, RI, Data);
+    if (AIScriptTag != NAME_None && !bHiddenEd && !bHiddenEdGroup)
+    {
+        FLineBatcher Lines(RI, 0);
+        for (INT i = 0; i < XLevel->Actors.Num(); i++)
+        {
+            AActor* Other = XLevel->Actors[i];
+            if (Other && Other->Tag == AIScriptTag)
+                Lines.DrawLine(Location, Other->Location, FColor(0x00, 0x00, 0xff, 0xff));
+        }
+    }
+}
+
+// 0x0011aeac. the saved transform starts as an impossible value so the first raytrace key differs.
+void AMover::PostLoad()
+{
+    Super::PostLoad();
+    SavedPos = FVector(-12345.0f, -12345.0f, -12345.0f);
+    SavedRot = FRotator(0x7b, 0x1c8, 0x315);
+    if (Brush && Brush->Polys)
+    {
+        for (INT i = 0; i < Brush->Polys->Polys.Num(); i++)
+            Brush->Polys->Polys[i].Unknown48 = i;
+    }
+}
+
+// 0x00128160
+void APawn::CheckForErrors()
+{
+    AActor::CheckForErrors();
+    if (AIScriptTag == NAME_None)
+        return;
+    for (INT i = 0; i < XLevel->Actors.Num(); i++)
+    {
+        AAIScript* Script = Cast<AAIScript>(XLevel->Actors[i]);
+        if (Script && !Script->bDeleteMe && Script->Tag == AIScriptTag)
+            return;
+    }
+    GWarn->MapCheck_Add(1, this, TEXT("No AIScript with Tag corresponding to this Pawn's AIScriptTag"));
+}
+
+// 0x000f8889
+BYTE ASquad::GetCombatRole(const APawn* Member) const
+{
+    for (INT i = 0; i < SquadMembers.Num(); i++)
+    {
+        if (SquadMembers[i].Pawn == Member)
+            return SquadMembers[i].CombatRole;
+    }
+    return 0;
+}
+
+// 0x000f18af
+void APawn::DebugOutputSelf(FOutputDevice& Ar)
+{
+    AActor::DebugOutputSelf(Ar);
+
+    static UProperty* CueProp = FindField<UProperty>(GetClass(), TEXT("MostRecentCue"));
+    FName Cue = NAME_None;
+    if (UByteProperty* Prop = Cast<UByteProperty>(CueProp))
+        Cue = Prop->Enum->Names[MostRecentCue];
+    Ar.Logf(TEXT("Recent cue: %s\n"), *Cue);
+
+    if (Anchor)
+        Ar.Logf(TEXT("Anchor: %s Occupant: %s\n"), Anchor->GetName(), Anchor->MostRecentOccupant ? Anchor->MostRecentOccupant->GetName() : TEXT("None"));
+    Ar.Logf(TEXT("Physics: %d bAim: %d  bTurn: %d bRotToDes: %d\n"), Physics, bEnableAim, bEnableTurn, bRotateToDesired);
+    if (Squad)
+        Ar.Logf(TEXT("Squad Mvmt Role: %d, Combat role: %d\n"), Squad->GetMovementRole(this), Squad->GetCombatRole(this));
+    Ar.Logf(TEXT("CurrentIdleState: %d\n"), CurrentIdleState);
+}
+
+// 0x00130522
+void ACamera::RenderEditorInfo(FLevelSceneNode* SceneNode, FRenderInterface* RI, FActorRenderData* Data)
+{
+    AActor::RenderEditorInfo(SceneNode, RI, Data);
+    UViewport* Viewport = SceneNode->Viewport;
+    const INT Map = Viewport->Actor ? Viewport->Actor->RendMap : 0;
+    if (Map == 13 || Map == 14 || Map == 15 || Map == 0x22)
+    {
+        RI->SetTransform(TT_LocalToWorld, FMatrix::Identity);
+        FLineBatcher Lines(RI, 1);
+        UEngine* Engine = static_cast<UClient*>(Viewport->GetOuter())->Engine;
+        Lines.DrawDirectionalArrow(Location, Rotation, Engine->C_ActorArrow, DrawScale);
+    }
+}
+
+// 0x0016659b. doubles the box about its centre, except the bottom, which only moves out by a tenth.
+void USkeletalMeshInstance::MeshBuildBounds()
+{
+    USkeletalMesh* SkelMesh = static_cast<USkeletalMesh*>(Mesh);
+    GWarn->StatusUpdatef(0, 0, TEXT("Bounding skeletal mesh"));
+    SkelMesh->Points.Load();
+
+    TArray<FVector> Verts;
+    for (INT i = 0; i < SkelMesh->Points.Num(); i++)
+        Verts.AddItem(SkelMesh->Points[i]);
+
+    SkelMesh->BoundingBox = FBox(Verts.GetData(), Verts.Num());
+    SkelMesh->BoundingSphere = FSphere(Verts.GetData(), Verts.Num());
+
+    const FVector Min = SkelMesh->BoundingBox.Min;
+    const FVector Max = SkelMesh->BoundingBox.Max;
+    const FVector Center = (Min + Max) * 0.5f;
+    SkelMesh->BoundingBox.Min = FVector(Min.X * 2.f - Center.X, Min.Y * 2.f - Center.Y, Min.Z + (Min.Z - Center.Z) * 0.1f);
+    SkelMesh->BoundingBox.Max = FVector(Max.X * 2.f - Center.X, Max.Y * 2.f - Center.Y, Max.Z * 2.f - Center.Z);
+    SkelMesh->BoundingSphere.W *= 1.4f;
+}
+
+// 0x0010534a
+void ABrush::InitPosRotScale()
+{
+    MainScale = GMath.UnitScale;
+    PostScale = GMath.UnitScale;
+    Location = FVector(0.f, 0.f, 0.f);
+    Rotation = FRotator(0, 0, 0);
+    PrePivot = FVector(0.f, 0.f, 0.f);
+}
+
+// 0x001053c7. the receiver's own model is rebounded after the copy.
+void ABrush::CopyPosRotScaleFrom(ABrush* Other)
+{
+    Location = Other->Location;
+    Rotation = Other->Rotation;
+    PrePivot = Other->PrePivot;
+    MainScale = Other->MainScale;
+    PostScale = Other->PostScale;
+    Brush->BuildBound();
+}
+
+// 0x000fcb78
+void AEmitter::PostScriptDestroyed()
+{
+    for (INT i = 0; i < Emitters.Num(); i++)
+    {
+        delete Emitters[i];
+        Emitters[i] = nullptr;
+    }
+    delete ParticleMaterial;
+    ParticleMaterial = nullptr;
+}
+
+// 0x001055e5
+FVector AActor::GetBoneLocation(FName Bone, INT Space)
+{
+    if (Mesh && Mesh->IsA(USkeletalMesh::StaticClass()))
+        return static_cast<USkeletalMeshInstance*>(Mesh->MeshGetInstance(this))->GetBonePosition(Bone, Space);
+    return FVector(0.f, 0.f, 0.f);
+}
+
+// 0x0010ac68
+UBOOL ATurret::IsTargetInYawRange(const FVector& Target)
+{
+    const FRotator Delta = (Target - GetBoneLocation(YawJoint, 0)).Rotation() - Rotation;
+    INT Yaw = Delta.Yaw & 0xffff;
+    if (Yaw > 0x8000)
+        Yaw -= 0x10000;
+    return Yaw <= MaxYaw && Yaw >= MinYaw;
+}
+
+// 0x000f879f
+UBOOL ASquad::IsClearOfPoint(const FVector& Point) const
+{
+    for (INT i = 0; i < SquadMembers.Num(); i++)
+    {
+        APawn* Member = SquadMembers[i].Pawn;
+        if (Member && (Member->Location - Point).SizeSquared() < 589824.f)
+            return 0;
+    }
+    return 1;
+}
+
+// 0x000f8459
+APawn* ASquad::GetMemberWithCombatRole(BYTE Role) const
+{
+    for (INT i = 0; i < SquadMembers.Num(); i++)
+    {
+        if (SquadMembers[i].CombatRole == Role)
+            return SquadMembers[i].Pawn;
+    }
+    return nullptr;
+}
+
+// 0x0004352e
+INT USkeletalMesh::NumAnimSeqs()
+{
+    INT Count = 0;
+    for (INT i = 0; i < AnimLinkups.Num(); i++)
+    {
+        if (AnimLinkups[i].Anim)
+            Count += AnimLinkups[i].Anim->Moves.Num();
+    }
+    return Count;
+}
+
+// 0x00043567
+const FMeshAnimSeq* USkeletalMesh::GetAnimSeq(INT Index)
+{
+    for (INT i = 0; i < AnimLinkups.Num(); i++)
+    {
+        UMeshAnimation* Anim = AnimLinkups[i].Anim;
+        if (!Anim)
+            continue;
+        if (Index < Anim->Moves.Num())
+            return &Anim->Moves[Index];
+        Index -= Anim->Moves.Num();
+    }
+    return nullptr;
 }

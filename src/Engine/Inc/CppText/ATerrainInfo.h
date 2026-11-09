@@ -25,6 +25,17 @@
     // 0x00070064
     UPrimitive* GetPrimitive() override;
     void Serialize(FArchive& Ar) override;
+    void PostLoad() override;
+    // 0x0006c7d4
+    void SetupSectors();
+    // 0x00062350. CT's name. builds ToWorld and ToHeightmap from TerrainScale and Location.
+    void CalcCoords();
+    // 0x0006ff9a
+    ATerrainInfo();
+    // 0x00061a96
+    void Destroy() override;
+    // 0x00070194
+    void PostEditChange() override;
     // 0x0006832d. 0 on a hit. hidden quads are skipped unless bHiddenQuads (name invented).
     UBOOL LineCheck(FCheckResult& Result, const FVector& End, const FVector& Start, const FVector& Extent, DWORD TraceFlags, UBOOL bHiddenQuads);
     // 0x00069135. 0 on a hit: a line down through the box's height, with Location raised back by the half height.
@@ -47,3 +58,5 @@
     UMaterial* GetQuadDomMaterialBitmap(INT X, INT Y);
     // 0x000625e2. heightmap point (X, Y) in its sector's vertex stream.
     FTerrainVertex* GetVertexFromStreamData(INT X, INT Y);
+    // 0x0012800c
+    void CheckForErrors() override;

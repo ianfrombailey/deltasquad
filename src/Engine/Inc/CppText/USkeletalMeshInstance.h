@@ -99,5 +99,13 @@
     bool SetBonePlace(const FBoneDirector& Director);
     // 0x00045d17. places the director's bone in SpaceBases.
     void ApplyDirector(FBoneDirectorTrack& Track);
+    // 0x00046d56
+    void DebugAnim(FOutputDevice& Out) override;
+    // 0x0004306c. CT's name. sets the mesh's scale and its largest scaled radius.
+    void SetScale(const FVector& NewScale);
+    // 0x0004abd8. CT's name. poses the mesh and copies up to Count vertex positions, Size bytes apart, into Verts.
+    void GetMeshVerts(AActor* Owner, FVector* Verts, INT Size, INT& Count);
     // 0x000456f9. blends a channel's pose into the shared pose; false when it has no tracks.
     UBOOL ApplyAnimChannel(INT Channel);
+    // 0x0016659b, slot 0xf4 (name invented).
+    void MeshBuildBounds() override;

@@ -1,4 +1,7 @@
+#include <cstring>
+
 #include "EngineClasses.h"
+#include "UnEngineGlobals.h"
 #include "UnRender.h"
 #include "UnRenderUtil.h"
 
@@ -76,6 +79,25 @@ void UTerrainSector::Serialize(FArchive& Ar)
         Ar << Unknown88 << UnknownA0 << UnknownA4 << UnknownA8 << UnknownAC;
         Ar << Projectors << Unknown28 << Unknown80;
     }
+}
+
+// 0x0006a0e1. faithful: the array keeps the freed entries.
+void UTerrainSector::Destroy()
+{
+    Super::Destroy();
+    for (INT i = 0; i < Projectors.Num(); i++)
+    {
+        FStaticMeshProjectorRenderInfo* Entry = Projectors[i];
+        if (--Entry->RenderInfo->ReferenceCount == 0)
+            delete Entry->RenderInfo;
+        delete Entry;
+    }
+}
+
+// 0x0006b65d
+UTerrainSector::UTerrainSector(ATerrainInfo* InInfo, INT InOffsetX, INT InOffsetY, INT InQuadsX, INT InQuadsY)
+    : Info(InInfo), Unknown58(InQuadsX), Unknown5C(InQuadsY), Unknown60(InOffsetX), Unknown64(InOffsetY), Unknown80(-1)
+{
 }
 
 void ATerrainInfo::PrecacheLayerWeights()
@@ -1025,6 +1047,155 @@ void UTerrainSector::PostLoad()
 
 // ---------------------------------------------------------------------------------------------- terrain info
 
+// 0x0006a259
+void ATerrainInfo::PostLoad()
+{
+    Super::PostLoad();
+
+    const FVector Centre(HeightmapX / 2, HeightmapY / 2, 32767.f);
+    const FVector Origin = HeightmapToWorld(Centre);
+    if ((Location - Origin).SizeSquared() > 5.f)
+    {
+        GWarn->Logf(TEXT("Terrain origin is incorrect"));
+        GWarn->Logf(TEXT("Resetting terrain origin to (%f, %f, %f)"), Origin.X, Origin.Y, Origin.Z);
+        Location = Origin;
+    }
+
+    if (OldHeightmap.Num() != 0)
+    {
+        const FName MapName(*FString::Printf(TEXT("%sHeightMap"), GetName()), FNAME_Add);
+        TerrainMap = CastChecked<UTexture>(UObject::StaticConstructObject(UTexture::StaticClass(), Level->GetOuter(), MapName));
+        TerrainMap->Format = 10;
+        TerrainMap->Init(HeightmapX, HeightmapY);
+        TerrainMap->PostLoad();
+        memcpy(TerrainMap->Mips[0].DataArray.GetData(), OldHeightmap.GetData(), HeightmapX * HeightmapY * sizeof(_WORD));
+        OldHeightmap.Empty();
+    }
+
+    // faithful: X * Y / 32 words with no rounding up
+    const INT BitmapWords = HeightmapX * HeightmapY / 32;
+    if (QuadVisibilityBitmap.Num() != BitmapWords)
+    {
+        QuadVisibilityBitmap.Empty();
+        QuadVisibilityBitmap.AddZeroed(BitmapWords);
+        memset(QuadVisibilityBitmap.GetData(), 0xff, BitmapWords * sizeof(INT));
+    }
+    if (EdgeTurnBitmap.Num() != BitmapWords)
+    {
+        EdgeTurnBitmap.Empty();
+        EdgeTurnBitmap.AddZeroed(BitmapWords);
+    }
+
+    JustLoaded = 1;
+
+    if (QuadDomMaterialBitmap.Num() != 0)
+    {
+        GWarn->Logf(TEXT("DomMaterialBitmap not empty."));
+        QuadDomMaterialBitmap.Empty();
+    }
+    QuadDomMaterialBitmap.AddZeroed(HeightmapX * HeightmapY);
+
+    INT NumLayers = 0;
+    while (NumLayers < 32 && Layers[NumLayers].Texture && Layers[NumLayers].AlphaMap)
+        NumLayers++;
+
+    for (INT Y = 0; Y < HeightmapY - 1; Y++)
+    {
+        for (INT X = 0; X < HeightmapX - 1; X++)
+        {
+            BYTE Alpha[4][32];
+            Alpha[0][0] = Alpha[1][0] = Alpha[2][0] = Alpha[3][0] = 1;
+            for (INT i = 1; i < NumLayers; i++)
+            {
+                Alpha[0][i] = GetLayerAlpha(X, Y, i, nullptr);
+                Alpha[1][i] = GetLayerAlpha(X + 1, Y, i, nullptr);
+                Alpha[2][i] = GetLayerAlpha(X, Y + 1, i, nullptr);
+                Alpha[3][i] = GetLayerAlpha(X + 1, Y + 1, i, nullptr);
+                // each layer hides the ones under it, in byte arithmetic
+                for (INT j = 0; j < i; j++)
+                    for (INT k = 0; k < 4; k++)
+                        Alpha[k][j] = static_cast<BYTE>((1 - Alpha[k][i]) * Alpha[k][j]);
+            }
+
+            UMaterial* Dominant = nullptr;
+            DWORD Best = 0;
+            for (INT i = 0; i < NumLayers; i++)
+            {
+                const DWORD Sum = Alpha[0][i] + Alpha[1][i] + Alpha[2][i] + Alpha[3][i];
+                if (Best < Sum)
+                {
+                    Best = Sum;
+                    Dominant = Layers[i].Texture;
+                }
+            }
+            QuadDomMaterialBitmap[X + HeightmapX * Y] = Dominant;
+        }
+    }
+}
+
+// 0x0006c7d4. CT's name.
+void ATerrainInfo::SetupSectors()
+{
+    if (!TerrainMap)
+    {
+        HeightmapX = 0;
+        HeightmapY = 0;
+        SectorsX = 0;
+        SectorsY = 0;
+    }
+    else
+    {
+        const UBOOL bFirstSetup = HeightmapX == 0 && HeightmapY == 0;
+        HeightmapX = TerrainMap->USize;
+        HeightmapY = TerrainMap->VSize;
+        SectorsX = HeightmapX / Clamp(TerrainSectorSize, 2, 256);
+        SectorsY = HeightmapY / Clamp(TerrainSectorSize, 2, 256);
+
+        if (bFirstSetup)
+        {
+            const INT BitmapWords = HeightmapX * HeightmapY / 32;
+            if (QuadVisibilityBitmap.Num() < BitmapWords)
+            {
+                const INT Extra = BitmapWords - QuadVisibilityBitmap.Num();
+                const INT First = QuadVisibilityBitmap.AddZeroed(Extra);
+                memset(&QuadVisibilityBitmap[First], 0xff, Extra * sizeof(INT));
+            }
+            if (EdgeTurnBitmap.Num() < BitmapWords)
+                EdgeTurnBitmap.AddZeroed(BitmapWords - EdgeTurnBitmap.Num());
+        }
+    }
+
+    if (Sectors.Num() == SectorsX * SectorsY)
+        return;
+
+    const INT BitmapWords = HeightmapX * HeightmapY / 32;
+    if (QuadVisibilityBitmap.Num() != BitmapWords)
+    {
+        QuadVisibilityBitmap.Empty();
+        QuadVisibilityBitmap.AddZeroed(BitmapWords);
+        memset(QuadVisibilityBitmap.GetData(), 0xff, BitmapWords * sizeof(INT));
+    }
+    if (EdgeTurnBitmap.Num() != BitmapWords)
+    {
+        EdgeTurnBitmap.Empty();
+        EdgeTurnBitmap.AddZeroed(BitmapWords);
+    }
+
+    Sectors.Empty();
+    VertexStreams.Empty();
+    RenderCombinations.Empty();
+
+    for (INT Y = 0; Y < SectorsY; Y++)
+    {
+        for (INT X = 0; X < SectorsX; X++)
+        {
+            const INT QuadsX = X < SectorsX - 1 ? TerrainSectorSize : TerrainSectorSize - 1;
+            const INT QuadsY = Y < SectorsY - 1 ? TerrainSectorSize : TerrainSectorSize - 1;
+            Sectors.AddItem(new (this) UTerrainSector(this, TerrainSectorSize * X, TerrainSectorSize * Y, QuadsX, QuadsY));
+        }
+    }
+}
+
 // 0x000701eb
 void ATerrainInfo::Serialize(FArchive& Ar)
 {
@@ -1362,4 +1533,78 @@ UBOOL ATerrainInfo::PointCheck(FCheckResult& Result, const FVector& Location, co
     if (!bMissed)
         Result.Location.Z += Extent.Z;
     return bMissed;
+}
+
+// 0x00062350
+void ATerrainInfo::CalcCoords()
+{
+    const FLOAT ScaleZ = TerrainScale.Z * (1.f / 256.f);
+    const FVector Start(0.f - Location.X / TerrainScale.X,
+                        (-1.f / TerrainScale.Y) * Location.Y,
+                        (Location.Z / TerrainScale.Z) * -256.f);
+
+    ToWorld[0] = Start;
+    ToWorld[1] = FVector(TerrainScale.X, 0.f, 0.f);
+    ToWorld[2] = FVector(0.f, TerrainScale.Y, 0.f);
+    ToWorld[3] = FVector(0.f, 0.f, ScaleZ);
+
+    if (TerrainMap)
+    {
+        ToWorld[0].X += static_cast<FLOAT>(HeightmapX / 2);
+        ToWorld[0].Y += static_cast<FLOAT>(HeightmapY / 2);
+        ToWorld[0].Z += 32767.f;
+    }
+
+    const FCoords Coords(ToWorld[0], ToWorld[1], ToWorld[2], ToWorld[3]);
+    const FCoords Inverse = Coords.Inverse();
+    ToHeightmap[0] = Inverse.Origin;
+    ToHeightmap[1] = Inverse.XAxis;
+    ToHeightmap[2] = Inverse.YAxis;
+    ToHeightmap[3] = Inverse.ZAxis;
+}
+
+template <class T>
+static void ClearArray(T& Array)
+{
+    std::memset(static_cast<void*>(&Array), 0, sizeof(Array));
+}
+
+// 0x0006ff9a. the script arrays are zeroed as their xbox TArray constructors did.
+ATerrainInfo::ATerrainInfo()
+{
+    ClearArray(DecoLayers);
+    ClearArray(DecoLayerData);
+    ClearArray(Sectors);
+    ClearArray(Vertices);
+    ClearArray(FaceNormals);
+    ClearArray(SelectedVertices);
+    ClearArray(QuadVisibilityBitmap);
+    ClearArray(EdgeTurnBitmap);
+    ClearArray(QuadDomMaterialBitmap);
+    ClearArray(RenderCombinations);
+    ClearArray(VertexStreams);
+    ClearArray(VertexColors);
+    ClearArray(PaintedColor);
+    ClearArray(OldHeightmap);
+    CalcCoords();
+}
+
+// 0x00061a96
+void ATerrainInfo::Destroy()
+{
+    if (Level && Level->XLevel)
+        ListZoneTerrains(Level->XLevel);
+    Super::Destroy();
+}
+
+// 0x00070194
+void ATerrainInfo::PostEditChange()
+{
+    Super::PostEditChange();
+    ListZoneTerrains(Level->XLevel);
+    DecoLayerData.Empty();
+    RenderCombinations.Empty();
+    SetupSectors();
+    CalcCoords();
+    Update(0.f, 0, 0, 0, 0, 0);
 }

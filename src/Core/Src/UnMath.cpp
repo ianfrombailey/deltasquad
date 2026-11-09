@@ -21,6 +21,30 @@ FGlobalMath::FGlobalMath()
         SqrtFLOAT[i] = appSqrt(i * (1.f / 16384.f));
 }
 
+// 0x00133b0a
+FCoords FCoords::Inverse() const
+{
+    FLOAT Det = (ZAxis.Y * YAxis.X - YAxis.Y * ZAxis.X) * XAxis.Z
+              + (ZAxis.X * YAxis.Z - YAxis.X * ZAxis.Z) * XAxis.Y
+              + (YAxis.Y * ZAxis.Z - ZAxis.Y * YAxis.Z) * XAxis.X;
+    if (Det == 0.f)
+        Det = 1.f;
+    const FLOAT Scale = 1.f / Det;
+
+    FCoords Result;
+    Result.Origin = FVector(0.f - (Origin | XAxis), 0.f - (Origin | YAxis), 0.f - (Origin | ZAxis));
+    Result.XAxis = FVector((ZAxis.Z * YAxis.Y - ZAxis.Y * YAxis.Z) * Scale,
+                           (XAxis.Z * ZAxis.Y - ZAxis.Z * XAxis.Y) * Scale,
+                           (YAxis.Z * XAxis.Y - XAxis.Z * YAxis.Y) * Scale);
+    Result.YAxis = FVector((ZAxis.X * YAxis.Z - YAxis.X * ZAxis.Z) * Scale,
+                           (XAxis.X * ZAxis.Z - XAxis.Z * ZAxis.X) * Scale,
+                           (XAxis.Z * YAxis.X - XAxis.X * YAxis.Z) * Scale);
+    Result.ZAxis = FVector((ZAxis.Y * YAxis.X - ZAxis.X * YAxis.Y) * Scale,
+                           (ZAxis.X * XAxis.Y - ZAxis.Y * XAxis.X) * Scale,
+                           (XAxis.X * YAxis.Y - YAxis.X * XAxis.Y) * Scale);
+    return Result;
+}
+
 // 0x001354bc. truncates.
 FRotator FCoords::OrthoRotation() const
 {

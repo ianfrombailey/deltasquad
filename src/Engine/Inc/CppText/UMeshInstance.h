@@ -50,3 +50,5 @@
     // slot 0xec on the xbox
     virtual void Render(FActorRenderData* Data, FLevelSceneNode* SceneNode, TMemLink<FDynamicLight*>* Lights, TMemLink<FProjectorRenderInfo*>* Projectors, FRenderInterface* RI) {}
     virtual FAnimChannel* GetChannel(const FPlayAnim& Anim) { return nullptr; }
+    // slot 0xf4 (name invented).
+    virtual void MeshBuildBounds() {}

@@ -255,3 +255,24 @@
     void DrawTeamBeacon(class FSceneNode* Node);
     // 0x001323a6. a pawn another machine controls: moves smoothly and falls on its own.
     void TickSimulated(FLOAT DeltaSeconds) override;
+    // 0x00130e87
+    FVector eventEyePosition()
+    {
+        struct { FVector ReturnValue; } Parms;
+        Parms.ReturnValue = FVector(0.f, 0.f, 0.f);
+        ProcessEvent(FindFunctionChecked(FName(TEXT("EyePosition"), FNAME_Add)), &Parms);
+        return Parms.ReturnValue;
+    }
+    // 0x0010ad6d. a simulated pawn nudged up out of the world if needed, then smoothed toward its new spot.
+    void PostNetReceiveLocation() override;
+    void PreNetReceive() override;
+    void PostNetReceive() override;
+    void eventSetAnimAction(FName NewAction);
+    // 0x0012fdf6. CT's name.
+    void RenderEditorSelected(class FLevelSceneNode* SceneNode, class FRenderInterface* RI, struct FActorRenderData* Data) override;
+    // 0x00128160
+    void CheckForErrors() override;
+    // 0x000f18af
+    void DebugOutputSelf(FOutputDevice& Ar) override;
+    // 0x00132aba, slot 0x78. a pawn ticks its controller first.
+    UBOOL Tick(FLOAT DeltaTime, ELevelTick TickType) override;

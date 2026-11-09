@@ -15,40 +15,6 @@ namespace CTGame
         Squad->SquadMembers[Squad->GetMemberIndex(Member)].CombatRole = Role;
     }
 
-    // ASquad 0x000f879f (name invented): no member within 768 units of Point.
-    inline UBOOL SquadClearOfPoint(ASquad* Squad, const FVector& Point)
-    {
-        for (INT i = 0; i < Squad->SquadMembers.Num(); i++)
-        {
-            APawn* Member = Squad->SquadMembers[i].Pawn;
-            if (Member && (Member->Location - Point).SizeSquared() < 589824.f)
-                return 0;
-        }
-        return 1;
-    }
-
-    // ASquad 0x000f8889 (name invented).
-    inline BYTE GetCombatRole(const ASquad* Squad, const APawn* Member)
-    {
-        for (INT i = 0; i < Squad->SquadMembers.Num(); i++)
-        {
-            if (Squad->SquadMembers[i].Pawn == Member)
-                return Squad->SquadMembers[i].CombatRole;
-        }
-        return 0;
-    }
-
-    // ASquad 0x000f8459 (name invented).
-    inline APawn* GetMemberWithCombatRole(const ASquad* Squad, BYTE Role)
-    {
-        for (INT i = 0; i < Squad->SquadMembers.Num(); i++)
-        {
-            if (Squad->SquadMembers[i].CombatRole == Role)
-                return Squad->SquadMembers[i].Pawn;
-        }
-        return nullptr;
-    }
-
     // APawn::GetWeaponRotation 0x002081ce, the script event.
     inline FRotator PawnWeaponRotation(APawn* P)
     {
@@ -285,14 +251,6 @@ namespace CTGame
         static FName NAME_ReserveFor(TEXT("ReserveFor"), FNAME_Intrinsic);
         struct { APawn* P; } Parms{P};
         Actor->ProcessEvent(Actor->FindFunctionChecked(NAME_ReserveFor), &Parms);
-    }
-
-    // AActor::GetBoneLocation 0x001055e5 (name invented): a skeletal mesh bone's position, else zero.
-    inline FVector GetBoneLocation(AActor* Actor, FName Bone, INT Space)
-    {
-        if (Actor->Mesh && Actor->Mesh->IsA(USkeletalMesh::StaticClass()))
-            return static_cast<USkeletalMeshInstance*>(Actor->Mesh->MeshGetInstance(Actor))->GetBonePosition(Bone, Space);
-        return FVector(0.f, 0.f, 0.f);
     }
 
     // AActor::SpawnAttachment event, a CTGame copy at 0x00214a5f.

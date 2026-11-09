@@ -700,3 +700,36 @@ FString USubActionTrigger::GetStatString()
     Result += *FString::Printf(TEXT(", Event : %s\n"), *EventName);
     return Result;
 }
+
+// 0x0012e7a6. a wire camera shape showing where the point looks.
+void AInterpolationPoint::RenderEditorSelected(FLevelSceneNode* SceneNode, FRenderInterface* RI, FActorRenderData* Data)
+{
+    FLineBatcher Lines(RI, 1);
+    const FCoords Axes = GMath.UnitCoords / Rotation;
+    const FVector Up = Axes.YAxis;
+    const FVector Side = Axes.ZAxis;
+    const FVector Dirs[4] =
+    {
+        (Side - Up).SafeNormal(),
+        (Side + Up).SafeNormal(),
+        (FVector(0.f, 0.f, 0.f) - Side + Up).SafeNormal(),
+        (FVector(0.f, 0.f, 0.f) - Side - Up).SafeNormal(),
+    };
+
+    FVector Near[4], Far[4];
+    for (INT i = 0; i < 4; i++)
+    {
+        Near[i] = Location + Axes.XAxis * 24.f + Dirs[i] * 32.f;
+        Far[i] = Location + Axes.XAxis * 128.f + Dirs[i] * 64.f;
+    }
+
+    const FColor White(0xff, 0xff, 0xff, 0xff);
+    for (INT i = 0; i < 4; i++)
+        Lines.DrawLine(Near[i], Near[(i + 1) % 4], White);
+    for (INT i = 0; i < 4; i++)
+        Lines.DrawLine(Far[i], Far[(i + 1) % 4], White);
+    for (INT i = 0; i < 4; i++)
+        Lines.DrawLine(Near[i], Far[i], White);
+
+    AActor::RenderEditorSelected(SceneNode, RI, Data);
+}

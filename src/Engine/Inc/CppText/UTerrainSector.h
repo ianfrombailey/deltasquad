@@ -20,6 +20,10 @@
     INT                                     UnknownA8;
     INT                                     UnknownAC;
 
+    UTerrainSector() {}
+    // 0x0006b65d
+    UTerrainSector(ATerrainInfo* InInfo, INT InOffsetX, INT InOffsetY, INT InQuadsX, INT InQuadsY);
+
     // 0x0006f0f1
     void AttachProjector(AProjector* Projector, struct FProjectorRenderInfo* Info, INT MinX, INT MinY, INT MaxX, INT MaxY);
     // 0x000617b4. a point of this sector in the heightmap.
@@ -34,3 +38,4 @@
     void StaticLight(UBOOL bForce);
     void Serialize(FArchive& Ar) override;
     void PostLoad() override;
+    void Destroy() override;

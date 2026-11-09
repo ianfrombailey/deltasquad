@@ -56,6 +56,8 @@
     virtual void addReachSpecTo(ANavigationPoint* Nav, APawn* Scout);
     // 0x0005ec28
     virtual void PostaddReachSpecs(APawn* Scout) {}
+    // slot 0x1f0. CT's name.
+    virtual void InitForPathFinding() {}
     // 0x0003ed42
     virtual void SetupForcedPath(APawn* Scout, UReachSpec* Path) {}
     // 0x000f7754
@@ -90,3 +92,5 @@
     void PostEditMove() override;
     // 0x0019d61c (name invented). 1 if the radius could shrink.
     UBOOL ReduceRadius(FLOAT Amount);
+    // 0x001281df
+    void CheckForErrors() override;

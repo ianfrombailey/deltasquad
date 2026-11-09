@@ -31,3 +31,5 @@
     void PostBeginPlay() override;
     // 0x000fc5fc
     UBOOL Tick(FLOAT DeltaTime, ELevelTick TickType) override;
+    // 0x000fb7d6
+    void CheckForErrors() override;
