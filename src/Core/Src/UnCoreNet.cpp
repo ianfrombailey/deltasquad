@@ -306,3 +306,24 @@ FPackageInfo& UPackageMap::AddNewPackage()
 {
     return *new (&List[List.Add()]) FPackageInfo(nullptr);
 }
+
+// 0x000c308a
+void UPackageMap::Copy(UPackageMap* Other)
+{
+    Unknown30 = Other;
+    List = Other->List;
+    LinkerMap.Empty();
+    ClassFieldIndices.Empty();
+    NameIndices.Empty();
+    NamesByIndex.Empty();
+    ObjectsByIndex.Empty();
+}
+
+// 0x000c1ba1
+void UPackageMap::CopyLinkers(UPackageMap* Other)
+{
+    for (INT i = 0; i < Other->List.Num(); i++)
+        if (Other->List[i].Parent)
+            AddPackage(Other->List[i]);
+    Compute();
+}

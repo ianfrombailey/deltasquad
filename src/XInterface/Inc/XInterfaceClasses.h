@@ -5,6 +5,7 @@
 #include "Core.h"
 #include "UnMath.h"
 #include "EngineClasses.h"
+#include "XGameClasses.h"
 
 // the classes members point at, declared ahead
 class UFont;

@@ -1,6 +1,8 @@
 #include <cfloat>
 
 #include "EngineClasses.h"
+#include "UnPushBuffer.h"
+#include "UnRender.h"
 #include "Karma.h"
 #include "UnEngineGlobals.h"
 
@@ -262,14 +264,86 @@ namespace
 
 // ---------------------------------------------------------------------------------------------- mesh data
 
+// 0x001675b5. the lazy array at 0x13c on the xbox is also loaded here; the repo does not declare it.
+void USkeletalMesh::ConvertLegacyData()
+{
+    Points.Load();
+    RawFaces.Load();
+    RawWedges.Load();
+    RawInfluences.Load();
+    Unknown18C.Load();
+    Unknown1A0.Load();
+    Points.Empty();
+    RawFaces.Empty();
+    RawWedges.Empty();
+    RawInfluences.Empty();
+    Unknown18C.Empty();
+    Unknown1A0.Empty();
+
+    const INT NumLevels = Min(Unknown1D8.Num(), 7);
+    for (INT Level = 0; Level < NumLevels; Level++)
+    {
+        FSkeletalMeshUnknown1D8& Entry = Unknown1D8[Level];
+        INT Source = Entry.Unknown8;
+        for (INT Point = 0; Point < Entry.Unknown0.Num(); Point++)
+        {
+            for (INT Influence = 0; Influence <= Level; Influence++)
+            {
+                const FSkeletalMeshUnknown1E0& From = Unknown1E0[Source++];
+                FVertInfluence Out;
+                Out.PointIndex = Entry.Unknown0[Point];
+                Out.BoneIndex = From.Unknown2;
+                Out.Weight = Level == 0 ? 1.f : static_cast<FLOAT>(From.Unknown0) * 1.5259021893143654e-05f;
+                if (Out.BoneIndex >= RefSkeleton.Num())
+                {
+                    if (Level == 0)
+                        GLog->Logf(TEXT("Spurious bone index on single influence bone: %i weight %f "), Out.BoneIndex, 1.0);
+                    else
+                        GLog->Logf(TEXT("Spurious bone index on %i th influence bone: %i weight %f "), Point, Out.BoneIndex, static_cast<DOUBLE>(Out.Weight));
+                    Out.BoneIndex = 0;
+                    Out.Weight = 0.f;
+                }
+                RawInfluences.AddItem(Out);
+            }
+        }
+    }
+
+    for (INT i = 0; i < Faces.Num(); i++)
+    {
+        FSkelMeshFace Face;
+        Face.Wedges[0] = Faces[i].Wedges[0];
+        Face.Wedges[1] = Faces[i].Wedges[1];
+        Face.Wedges[2] = Faces[i].Wedges[2];
+        Face.MaterialIndex = static_cast<BYTE>(Faces[i].MaterialIndex);
+        Face.Unknown7 = 0;
+        Face.SmoothingGroups = 1;
+        RawFaces.AddItem(Face);
+    }
+    for (INT i = 0; i < Wedges.Num(); i++)
+        RawWedges.AddItem(Wedges[i]);
+    for (INT i = 0; i < Unknown1D0.Num(); i++)
+        Points.AddItem(Unknown1D0[i]);
+    for (INT i = 0; i < UnknownA4.Num(); i++)
+        Unknown18C.AddItem(UnknownA4[i]);
+    for (INT i = 0; i < Unknown94.Num(); i++)
+        Unknown1A0.AddItem(Unknown94[i]);
+
+    Faces.Empty();
+    Wedges.Empty();
+    Unknown1D0.Empty();
+    UnknownA4.Empty();
+    Unknown1D8.Empty();
+    Unknown1E0.Empty();
+    Unknown288.Empty();
+}
+
 // 0x00041bfd
 FArchive& operator<<(FArchive& Ar, FSkelMeshSection& S)
 {
     Ar << S.MaterialIndex << S.Unknown2 << S.Unknown4 << S.Unknown6 << S.Unknown8;
     Ar << S.UnknownC << S.UnknownE << S.Unknown10 << S.Unknown12;
-    // calls vtable slot 0x18 of the object with the archive
     if (S.Unknown1C)
-        NOT_DECOMPILED(0x00041bfd);
+        static_cast<FCompiledPushBuffer*>(S.Unknown1C)->Serialize(Ar);
     return Ar;
 }
 
@@ -508,12 +582,23 @@ void USkeletalMesh::PostLoad()
         }
     }
     if (LodMeshVersion < 2)
-        NOT_DECOMPILED(0x00051b38);
+        ConvertLegacyData();
     if (!LODModels.Num())
-        NOT_DECOMPILED(0x00051b4d);
+    {
+        GLog->Logf(TEXT("Postload-generating LOD models for mesh [%s]"), GetName());
+        GenerateLodModel(0, 1.f, 1.f, 4, 0);
+        GenerateLodModel(1, 0.699999988079071f, 0.5f, 1, 0);
+        GenerateLodModel(2, 0.3499999940395355f, 0.30000001192092896f, 1, 0);
+        GenerateLodModel(3, 0.10000000149011612f, 0.17000000178813934f, 1, 0);
+    }
     // the client's skeletal detail setting drops the finest lod models
-    if (GEngine && GEngine->Client)
-        NOT_DECOMPILED(0x00051bfc);
+    if (GEngine && GEngine->Client && Unknown1C4 < GEngine->Client->DropLODBy && LODModels.Num() > 1)
+    {
+        const INT Drop = Min(GEngine->Client->DropLODBy - Unknown1C4, LODModels.Num() - 1);
+        if (Drop > 0)
+            LODModels.Remove(0, Drop);
+        Unknown1C4 += Drop;
+    }
     // the rest makes xbox push buffers for each lod model's sections
 }
 
@@ -1071,6 +1156,23 @@ USkeletalMeshInstance::USkeletalMeshInstance()
 {
 }
 
+// 0x00160478, in UnRenderLevel.cpp
+extern void SerializeDynamicVertexBuffers(FArchive& Ar);
+
+// 0x00047ede
+void USkeletalMeshInstance::Serialize(FArchive& Ar)
+{
+    UPrimitive::Serialize(Ar);
+    if (!Ar.IsPersistent())
+    {
+        Ar.Serialize(&UnknownE8, 4);
+        Ar.Serialize(&UnknownEC, 4);
+        Ar << CachedQuats << CachedPositions << Unknown108 << SpaceBases;
+    }
+    if (Ar.GetResourceObject())
+        SerializeDynamicVertexBuffers(Ar);
+}
+
 // 0x0004aa9c
 void USkeletalMeshInstance::SetMesh(UMesh* InMesh)
 {
@@ -1078,7 +1180,8 @@ void USkeletalMeshInstance::SetMesh(UMesh* InMesh)
     if (Mesh == NewMesh)
         return;
     Mesh = NewMesh;
-    // the arrays at +0xf8 and +0x100 are emptied here too, once they are in the port
+    CachedQuats.Empty();
+    CachedPositions.Empty();
     SpaceBases.Empty();
     Directors.Empty();
     NewMesh->ActualizeAnimLinkups();
@@ -1519,8 +1622,25 @@ void USkeletalMeshInstance::ApplyAnimation(const AActor* Owner, UBOOL bRootOnly)
     BoundingSphere.Z = Center.Z;
     BoundingSphere.W = Extent.Size() * 0.5f;
 
-    if (Owner->ActorRenderData)
-        NOT_DECOMPILED(0x0004bd5b); // the render data's world box and sphere, from the box above
+    if (FActorRenderData* Data = Owner->ActorRenderData)
+    {
+        const FMatrix& M = Data->LocalToWorld;
+        const FVector Corners[2] = { BoundingBox.Min, BoundingBox.Max };
+        FBox WorldBox;
+        for (INT X = 0; X < 2; X++)
+            for (INT Y = 0; Y < 2; Y++)
+                for (INT Z = 0; Z < 2; Z++)
+                    WorldBox += M.TransformFVector(FVector(Corners[X].X, Corners[Y].Y, Corners[Z].Z));
+        Data->BoundingBox = WorldBox;
+        const FVector WorldCenter = M.TransformFVector(FVector(BoundingSphere.X, BoundingSphere.Y, BoundingSphere.Z));
+        FLOAT MaxScale = M.M[2][0] * M.M[2][0] + M.M[2][1] * M.M[2][1] + M.M[2][2] * M.M[2][2];
+        MaxScale = Max(MaxScale, M.M[1][0] * M.M[1][0] + M.M[1][1] * M.M[1][1] + M.M[1][2] * M.M[1][2]);
+        MaxScale = Max(MaxScale, M.M[0][0] * M.M[0][0] + M.M[0][1] * M.M[0][1] + M.M[0][2] * M.M[0][2]);
+        Data->BoundingSphere.X = WorldCenter.X;
+        Data->BoundingSphere.Y = WorldCenter.Y;
+        Data->BoundingSphere.Z = WorldCenter.Z;
+        Data->BoundingSphere.W = BoundingSphere.W * appSqrt(MaxScale);
+    }
 
     bTween = 1;
     Unknown61 = 1;
@@ -1705,8 +1825,7 @@ UBOOL UMeshInstance::LineCheck(FCheckResult& Result, AActor* Owner, const FVecto
 
 FBox UMeshInstance::GetCollisionBoundingBox(const AActor* Owner) const
 {
-    NOT_DECOMPILED(0x00038369);
-    return FBox{};
+    return Mesh->GetCollisionBoundingBox(Owner);
 }
 
 // ---------------------------------------------------------------------------------------------- mesh animations
@@ -2415,5 +2534,559 @@ void USkeletalMeshInstance::ForceBoneRefresh()
     {
         INT LODRequest;
         GetFrame(Owner, nullptr, nullptr, 0, LODRequest, 2);
+    }
+}
+
+INT FSkinnedVertexStream::GetSize()
+{
+    return (bFromInstance ? Owner->GetSkinnedVertexCount() : Vertices.Num()) * sizeof(FUntransformedVertex);
+}
+
+void FSkinnedVertexStream::GetStreamData(void* Dest)
+{
+    if (bFromInstance && Owner)
+        Owner->SkinVertices(static_cast<FUntransformedVertex*>(Dest));
+    else
+        memcpy(Dest, Vertices.GetData(), Vertices.Num() * sizeof(FUntransformedVertex));
+}
+
+void FStaticLODModel::CalcPointNormals()
+{
+    if (Faces.Num() == 0)
+        return;
+    TArray<FVector> Normals;
+    Normals.AddZeroed(SkinPoints.Num());
+    for (INT FaceIndex = 0; FaceIndex < Faces.Num(); FaceIndex++)
+    {
+        const FMeshFace& Face = Faces[FaceIndex];
+        const INT Index0 = Wedges[Face.Wedges[0]].VertexIndex;
+        const INT Index1 = Wedges[Face.Wedges[1]].VertexIndex;
+        const INT Index2 = Wedges[Face.Wedges[2]].VertexIndex;
+        const FVector& P0 = SkinPoints[Index0].Point;
+        const FVector& P1 = SkinPoints[Index1].Point;
+        const FVector& P2 = SkinPoints[Index2].Point;
+        const FVector Normal((P0.Y - P1.Y) * (P2.Z - P0.Z) - (P0.Z - P1.Z) * (P2.Y - P0.Y),
+            (P0.Z - P1.Z) * (P2.X - P0.X) - (P2.Z - P0.Z) * (P0.X - P1.X),
+            (P2.Y - P0.Y) * (P0.X - P1.X) - (P0.Y - P1.Y) * (P2.X - P0.X));
+        Normals[Index0] = Normals[Index0] + Normal;
+        Normals[Index1] = Normals[Index1] + Normal;
+        Normals[Index2] = Normals[Index2] + Normal;
+    }
+    for (INT Index = 0; Index < Normals.Num(); Index++)
+    {
+        FVector& Normal = Normals[Index];
+        const FLOAT Size = appSqrt(Normal.X * Normal.X + Normal.Y * Normal.Y + Normal.Z * Normal.Z + 9.999999747378752e-05f);
+        Normal = Normal * (1.f / Size);
+        const INT X = appRound((Normal.X + 1.f) * 511.f);
+        const INT Y = appRound((Normal.Y + 1.f) * 511.f);
+        const INT Z = appRound((Normal.Z + 1.f) * 511.f);
+        SkinPoints[Index].Unknown0C = static_cast<DWORD>(X & 0x3ff) | static_cast<DWORD>(Y & 0x3ff) << 10 | static_cast<DWORD>(Z & 0x3ff) << 20;
+    }
+}
+
+void FStaticLODModel::OptimizeFaceOrder()
+{
+    TArray<INT> WedgeUsed;
+    WedgeUsed.AddZeroed(Wedges.Num());
+    TArray<INT> FaceUsed;
+    FaceUsed.AddZeroed(Faces.Num());
+    TArray<INT> Order;
+    Order.AddItem(0);
+    INT Current = 0;
+    for (INT Step = 0; Step < Faces.Num() - 1; Step++)
+    {
+        FaceUsed[Current] = 1;
+        const FMeshFace& Last = Faces[Current];
+        INT Previous[3];
+        for (INT Corner = 0; Corner < 3; Corner++)
+        {
+            Previous[Corner] = Last.Wedges[Corner];
+            WedgeUsed[Previous[Corner]] = 1;
+        }
+        INT Best = -1;
+        INT BestScore = -1;
+        for (INT Candidate = 0; Candidate < Faces.Num(); Candidate++)
+        {
+            if (FaceUsed[Candidate])
+                continue;
+            const FMeshFace& Face = Faces[Candidate];
+            INT Score = 0;
+            for (INT Corner = 0; Corner < 3; Corner++)
+            {
+                const INT Used = WedgeUsed[Face.Wedges[Corner]];
+                for (INT Other = 0; Other < 3; Other++)
+                {
+                    if (Previous[Other] == Face.Wedges[Corner])
+                        Score += 0x10;
+                    Score += Used;
+                }
+            }
+            if (Face.MaterialIndex != Last.MaterialIndex)
+                Score = 0;
+            if (BestScore < Score || Best == -1)
+            {
+                Best = Candidate;
+                BestScore = Score;
+            }
+        }
+        Order.AddItem(Best);
+        Current = Best;
+    }
+    TArray<FMeshFace> Sorted;
+    for (INT Index = 0; Index < Faces.Num(); Index++)
+        Sorted.AddItem(Faces[Order[Index]]);
+    for (INT Index = 0; Index < Faces.Num(); Index++)
+        Faces[Index] = Sorted[Index];
+}
+
+// 0x0016619b. by point, heaviest first, then by bone.
+static int CompareInfluences(const void* A, const void* B)
+{
+    const FVertInfluence& X = *static_cast<const FVertInfluence*>(A);
+    const FVertInfluence& Y = *static_cast<const FVertInfluence*>(B);
+    if (X.PointIndex != Y.PointIndex)
+        return X.PointIndex < Y.PointIndex ? -1 : 1;
+    if (X.Weight != Y.Weight)
+        return Y.Weight < X.Weight ? -1 : 1;
+    return X.BoneIndex < Y.BoneIndex ? -1 : (X.BoneIndex > Y.BoneIndex ? 1 : 0);
+}
+
+void FStaticLODModel::TrimUnused()
+{
+    TArray<INT> PointRemap;
+    PointRemap.AddZeroed(Points.Num());
+    TArray<INT> WedgeRemap;
+    WedgeRemap.AddZeroed(Wedges.Num());
+    TArray<FMeshWedge> NewWedges;
+    TArray<FVector> NewPoints;
+    INT NumWedges = 0;
+    INT NumPoints = 0;
+    for (INT FaceIndex = 0; FaceIndex < Faces.Num(); FaceIndex++)
+    {
+        FMeshFace& Face = Faces[FaceIndex];
+        for (INT Corner = 0; Corner < 3; Corner++)
+        {
+            const INT Wedge = Face.Wedges[Corner];
+            if (WedgeRemap[Wedge] == 0)
+            {
+                WedgeRemap[Wedge] = ++NumWedges;
+                const INT Point = Wedges[Wedge].VertexIndex;
+                if (PointRemap[Point] == 0)
+                {
+                    PointRemap[Point] = ++NumPoints;
+                    NewPoints.AddItem(Points[Point]);
+                }
+                FMeshWedge Remapped = Wedges[Wedge];
+                Remapped.VertexIndex = static_cast<_WORD>(PointRemap[Point] - 1);
+                NewWedges.AddItem(Remapped);
+            }
+            Face.Wedges[Corner] = static_cast<_WORD>(WedgeRemap[Wedge] - 1);
+        }
+    }
+    Wedges.Empty();
+    for (INT Index = 0; Index < NewWedges.Num(); Index++)
+        Wedges.AddItem(NewWedges[Index]);
+    Points.Empty();
+    for (INT Index = 0; Index < NewPoints.Num(); Index++)
+        Points.AddItem(NewPoints[Index]);
+
+    for (INT Index = 0; Index < Influences.Num(); Index++)
+        Influences[Index].PointIndex = static_cast<_WORD>(PointRemap[Influences[Index].PointIndex] - 1);
+    qsort(&Influences[0], Influences.Num(), sizeof(FVertInfluence), CompareInfluences);
+
+    INT LastPoint = -1;
+    INT InPoint = 0;
+    for (INT Index = 0; Index < Influences.Num(); Index++)
+    {
+        FVertInfluence& Influence = Influences[Index];
+        if (LastPoint != Influence.PointIndex)
+            InPoint = 0;
+        InPoint++;
+        if (UnknownD4 < InPoint || Points.Num() <= Influence.PointIndex)
+            Influence.Weight = 0.f;
+        LastPoint = Influence.PointIndex;
+    }
+    for (INT Index = Influences.Num() - 1; Index >= 0; Index--)
+    {
+        if (Influences[Index].Weight < 0.009999999776482582f)
+            Influences.Remove(Index, 1);
+    }
+    LastPoint = -1;
+    INT Run = 0;
+    FLOAT Total = 0.f;
+    // the xbox only rescales a run when the next one starts, so the last point's weights stay as they are
+    for (INT Index = 0; Index < Influences.Num(); Index++)
+    {
+        if (LastPoint != Influences[Index].PointIndex)
+        {
+            if (Run != 0 && Total != 1.f)
+            {
+                for (INT Back = 1; Back <= Run; Back++)
+                    Influences[Index - Back].Weight *= 1.f / Total;
+            }
+            Run = 0;
+            Total = 0.f;
+            LastPoint = Influences[Index].PointIndex;
+        }
+        Run++;
+        Total += Influences[Index].Weight;
+    }
+}
+
+void FStaticLODModel::BuildSkinData(USkeletalMesh* Mesh)
+{
+    Sections.Empty();
+    SkinPoints.Empty();
+    SkinData.Empty();
+    IndexBuffer.Indices.Empty();
+    SkinPoints.AddZeroed(Points.Num());
+    for (INT Index = 0; Index < Points.Num(); Index++)
+        SkinPoints[Index].Point = Points[Index];
+    CalcPointNormals();
+
+    TArray<INT> PointUses;
+    PointUses.AddZeroed(SkinPoints.Num());
+    TArray<INT> PointSeen;
+    PointSeen.AddZeroed(SkinPoints.Num());
+    TArray<INT> WedgeShare;
+    WedgeShare.AddZeroed(Wedges.Num());
+    for (INT Index = 0; Index < Wedges.Num(); Index++)
+    {
+        if (++PointUses[Wedges[Index].VertexIndex] == 1)
+            WedgeShare[Index] = -1;
+    }
+    INT NumShared = 0;
+    for (INT Index = 0; Index < Wedges.Num(); Index++)
+    {
+        INT& Uses = PointUses[Wedges[Index].VertexIndex];
+        if (Uses > 1)
+        {
+            if (WedgeShare[Index] == -1)
+            {
+                WedgeShare[Index] = 0;
+                Uses = ++NumShared;
+            }
+            else if (WedgeShare[Index] == 0)
+            {
+                WedgeShare[Index] = Uses;
+            }
+        }
+    }
+    PointUses.Empty();
+    UnknownD0 = NumShared;
+
+    INT Cursor = 0;
+    for (INT Index = 0; Index < Wedges.Num(); Index++)
+    {
+        const FMeshWedge& Wedge = Wedges[Index];
+        const INT Share = WedgeShare[Index];
+        if (Share < 1)
+        {
+            INT Next = Cursor;
+            INT Count = 0;
+            for (; Next < Influences.Num() && Influences[Next].PointIndex == Wedge.VertexIndex; Next++)
+                Count++;
+            if (Count == 0)
+                GLog->Logf(TEXT("NULL VERTEX INFLUENCE DETECTED."));
+            if (Count > 7)
+            {
+                GLog->Logf(TEXT("INFLUENCES OVERFLOW: [%i]"), Count);
+                Count = 7;
+            }
+            DWORD Head = static_cast<DWORD>(Min(Count, 8) - 1) << 28;
+            if (Share == 0)
+                Head |= 0x80000000;
+            for (INT Slot = 0; Slot < Count; Slot++)
+            {
+                const FVertInfluence& Influence = Influences[Cursor + Slot];
+                const DWORD Bone = Influence.BoneIndex < Mesh->RefSkeleton.Num() ? Influence.BoneIndex : 0;
+                SkinData.AddItem(static_cast<DWORD>(static_cast<INT>(Influence.Weight * 65535.f)) << 12 | Bone * 6 | Head);
+                Head = 0;
+            }
+            if (Count == 0)
+                SkinData.AddItem(0xffff000);
+            Cursor = Next;
+            SkinData.AddItem(*reinterpret_cast<const DWORD*>(&Wedge.U));
+            SkinData.AddItem(*reinterpret_cast<const DWORD*>(&Wedge.V));
+            PointSeen[Wedge.VertexIndex] = -1;
+        }
+        else
+        {
+            SkinData.AddItem(static_cast<DWORD>((Share * 3 - 3) * 2) | 0xf0000000);
+            SkinData.AddItem(*reinterpret_cast<const DWORD*>(&Wedge.U));
+            SkinData.AddItem(*reinterpret_cast<const DWORD*>(&Wedge.V));
+        }
+    }
+    SkinData.AddItem(0xffffffff);
+
+    for (INT FaceIndex = 0; FaceIndex < Faces.Num(); FaceIndex++)
+    {
+        for (INT Corner = 0; Corner < 3; Corner++)
+            IndexBuffer.Indices.AddItem(Faces[FaceIndex].Wedges[Corner]);
+    }
+    IndexBuffer.Revision++;
+    if (IndexBuffer.Revision < 1)
+        IndexBuffer.Revision = 1;
+
+    Unknown14 = Wedges.Num();
+    FSkelMeshSection* Section = nullptr;
+    for (INT FaceIndex = 0; FaceIndex < Faces.Num(); FaceIndex++)
+    {
+        const FMeshFace& Face = Faces[FaceIndex];
+        if (!Section || Section->MaterialIndex != Face.MaterialIndex)
+        {
+            const INT NewIndex = Sections.AddZeroed(1);
+            Section = &Sections[NewIndex];
+            Section->Unknown10 = static_cast<_WORD>(FaceIndex);
+            Section->MaterialIndex = Face.MaterialIndex;
+            Section->Unknown12 = 0;
+            Section->Unknown4 = static_cast<_WORD>(Wedges.Num());
+            Section->Unknown6 = 0;
+        }
+        Section->Unknown12++;
+        for (INT Corner = 0; Corner < 3; Corner++)
+        {
+            Section->Unknown4 = Min(Section->Unknown4, Face.Wedges[Corner]);
+            Section->Unknown6 = Max(Section->Unknown6, Face.Wedges[Corner]);
+        }
+    }
+    for (INT Index = 0; Index < Sections.Num(); Index++)
+        Sections[Index].Unknown8 = static_cast<_WORD>(Sections[Index].Unknown6 - Sections[Index].Unknown4 + 1);
+}
+
+void FStaticLODModel::ClearRenderData()
+{
+    SkinData.Empty();
+    SkinPoints.Empty();
+    Sections.Empty();
+    Sections2.Empty();
+    IndexBuffer.Indices.Empty();
+    IndexBuffer2.Indices.Empty();
+    Unknown70.Empty();
+    Faces.Empty();
+    Points.Empty();
+    Influences.Empty();
+    Wedges.Empty();
+}
+
+void USkeletalMesh::GenerateLodModel(INT Index, FLOAT Rate, FLOAT ScreenSize, INT MaxInfluences, UBOOL bReorder)
+{
+    if (Index >= 9 || Index < 0)
+        return;
+    Points.Load();
+    RawWedges.Load();
+    RawFaces.Load();
+    RawInfluences.Load();
+    Unknown18C.Load();
+    Unknown1A0.Load();
+    if (Rate == 0.f)
+    {
+        if (Index == LODModels.Num() - 1)
+            LODModels.Remove(Index, 1);
+        return;
+    }
+    while (LODModels.Num() <= Index)
+        new (&LODModels[LODModels.AddZeroed(1)]) FStaticLODModel();
+    FStaticLODModel& Model = LODModels[Index];
+    Model.ClearRenderData();
+    Model.UnknownC8 = ScreenSize;
+    if (Rate == 1.f)
+    {
+        Model.Faces.AddZeroed(RawFaces.Num());
+        for (INT Face = 0; Face < RawFaces.Num(); Face++)
+        {
+            Model.Faces[Face].MaterialIndex = RawFaces[Face].MaterialIndex;
+            for (INT Corner = 0; Corner < 3; Corner++)
+                Model.Faces[Face].Wedges[Corner] = RawFaces[Face].Wedges[Corner];
+        }
+    }
+    else if (Unknown1A0.Num())
+    {
+        const INT Kept = Min(appRound(Max(Points.Num() * Rate, static_cast<FLOAT>(Unknown124))), Points.Num());
+        for (INT Face = 0; Face < RawFaces.Num(); Face++)
+        {
+            if (static_cast<INT>(Unknown1A0[Face]) > Kept)
+                continue;
+            FMeshFace Collapsed;
+            for (INT Corner = 0; Corner < 3; Corner++)
+            {
+                INT Wedge = RawFaces[Face].Wedges[Corner];
+                while (Kept <= static_cast<INT>(RawWedges[Wedge].VertexIndex) && Wedge != 0)
+                {
+                    Wedge = Unknown18C[Wedge];
+                    if (RawWedges.Num() <= Wedge)
+                    {
+                        GLog->Logf(TEXT("WrongCollapse.. wedgeIdx %i"), Wedge);
+                        Wedge = 0;
+                    }
+                }
+                Collapsed.Wedges[Corner] = static_cast<_WORD>(Wedge);
+            }
+            if (Collapsed.Wedges[0] != Collapsed.Wedges[1] && Collapsed.Wedges[0] != Collapsed.Wedges[2])
+            {
+                Collapsed.MaterialIndex = RawFaces[Face].MaterialIndex;
+                Model.Faces.AddItem(Collapsed);
+            }
+        }
+    }
+    Model.Wedges.AddZeroed(RawWedges.Num());
+    for (INT Wedge = 0; Wedge < RawWedges.Num(); Wedge++)
+        Model.Wedges[Wedge] = RawWedges[Wedge];
+    Model.Points.AddZeroed(Points.Num());
+    for (INT Point = 0; Point < Points.Num(); Point++)
+        Model.Points[Point] = Points[Point];
+    Model.Influences.AddZeroed(RawInfluences.Num());
+    for (INT Influence = 0; Influence < RawInfluences.Num(); Influence++)
+        Model.Influences[Influence] = RawInfluences[Influence];
+    Model.UnknownCC = 0.019999999552965164f;
+    Model.UnknownD4 = Clamp(MaxInfluences, 1, 7);
+    if (bReorder)
+        Model.OptimizeFaceOrder();
+    Model.TrimUnused();
+    Model.BuildSkinData(this);
+}
+
+// 0x00042fa6
+void USkeletalMesh::Destroy()
+{
+    for (INT Pass = 0; Pass < 2; Pass++)
+    {
+        for (INT i = 0; i < LODModels.Num(); i++)
+        {
+            TArray<FSkelMeshSection>& List = Pass == 0 ? LODModels[i].Sections : LODModels[i].Sections2;
+            for (INT j = 0; j < List.Num(); j++)
+            {
+                delete static_cast<FCompiledPushBuffer*>(List[j].Unknown1C);
+                List[j].Unknown1C = nullptr;
+            }
+        }
+    }
+    if (!GExitPurge && KarmaProps)
+    {
+        delete KarmaProps;
+        KarmaProps = nullptr;
+    }
+    Super::Destroy();
+}
+
+// 0x00049515. the cue is stored by name so enum changes keep the same cue.
+void UAnimNotify_SoundCue::PostLoad()
+{
+    Super::PostLoad();
+    UByteProperty* Prop = Cast<UByteProperty>(FindField<UProperty>(GetClass(), TEXT("Cue")));
+    if (!Prop)
+        return;
+    INT Index = INDEX_NONE;
+    if (Prop->Enum->Names.FindItem(EnumName, Index))
+        Cue = static_cast<BYTE>(Index);
+    else if (Cue < Prop->Enum->Names.Num())
+        EnumName = Prop->Enum->Names[Cue];
+}
+
+// 0x00046d56
+void USkeletalMeshInstance::DebugAnim(FOutputDevice& Out)
+{
+    ULodMeshInstance::DebugAnim(Out);
+    for (INT i = 0; i < Directors.Num(); i++)
+    {
+        const FBoneDirectorTrack& Director = Directors[i];
+        if (Director.MaxAngle >= 0.f)
+        {
+            const INT Bone = static_cast<INT>(Director.Bone.Value << 1) >> 1;
+            const FName BoneName = Mesh ? static_cast<USkeletalMesh*>(Mesh)->RefSkeleton[Bone].Name : FName(NAME_None);
+            Out.Logf(TEXT("BoneDirector: %s Angle: %.2f AngleLimit: %.2f\n"), *BoneName,
+                static_cast<DOUBLE>(Director.LastQuat.RotationAngleFast() * 57.295776f),
+                static_cast<DOUBLE>(Director.MaxAngle * 57.295776f));
+        }
+    }
+}
+
+// 0x00049591
+void UAnimNotify_SoundCue::PostEditChange()
+{
+    Revision++;
+    UByteProperty* Prop = Cast<UByteProperty>(FindField<UProperty>(GetClass(), TEXT("Cue")));
+    if (Prop)
+        EnumName = Prop->Enum->Names[Cue];
+}
+
+// 0x0004c097. CT's name for the class: loads the level's custom animation sets into their meshes.
+void ALevelInfo::PostLoad()
+{
+    Super::PostLoad();
+    for (INT i = 0; i < CustomMeshSets.Num(); i++)
+    {
+        USkeletalMesh* Mesh = Cast<USkeletalMesh>(CustomMeshSets[i].Mesh);
+        if (Mesh)
+            Mesh->AddSkelAnim(CustomMeshSets[i].Set, 0);
+    }
+}
+
+// 0x000eb4eb. FSkelAnimSeq::TranslationSpeed: the root's travel per second.
+static FLOAT TranslationSpeed(const FSkelAnimSeq& Seq)
+{
+    if (Seq.NumFrames < 2)
+        return 0.f;
+    return Seq.Rate / static_cast<FLOAT>(Seq.NumFrames - 1) * Seq.RootTranslation.Size();
+}
+
+// 0x000eb5b5. FSkelAnimSeq::RotationSpeed: the root's turn per second.
+static FLOAT RotationSpeed(const FSkelAnimSeq& Seq)
+{
+    if (Seq.NumFrames < 2)
+        return 0.f;
+    return Seq.Rate / static_cast<FLOAT>(Seq.NumFrames - 1) * Seq.RootRotation.RotationAngle();
+}
+
+// 0x000eb5e9
+FLOAT USkeletalMesh::GetAnimTranslationSpeed(FName Name)
+{
+    const FMeshAnimSeq* Seq = GetAnimNamed(Name, 0);
+    return Seq ? TranslationSpeed(*static_cast<const FSkelAnimSeq*>(Seq)) : 0.f;
+}
+
+// 0x000eb615
+FLOAT USkeletalMesh::GetAnimRotationSpeed(FName Name)
+{
+    const FMeshAnimSeq* Seq = GetAnimNamed(Name, 0);
+    return Seq ? RotationSpeed(*static_cast<const FSkelAnimSeq*>(Seq)) : 0.f;
+}
+
+// 0x0004306c
+void USkeletalMeshInstance::SetScale(const FVector& NewScale)
+{
+    if (!Mesh)
+        return;
+    ULodMesh* LodMesh = static_cast<ULodMesh*>(Mesh);
+    LodMesh->Scale = NewScale;
+    const FLOAT Largest = Max(Abs(LodMesh->Scale.X), Max(Abs(LodMesh->Scale.Y), Abs(LodMesh->Scale.Z)));
+    LodMesh->UnknownBC = LodMesh->BoundingSphere.W * Largest * 0.0390625f;
+    Unknown61 = 0;
+}
+
+// 0x0004abd8
+void USkeletalMeshInstance::GetMeshVerts(AActor* Owner, FVector* Verts, INT Size, INT& Count)
+{
+    USkeletalMesh* SkelMesh = static_cast<USkeletalMesh*>(Mesh);
+    if (SkelMesh->LODModels.Num() == 0)
+    {
+        Count = 0;
+        GLog->Logf(TEXT("Error - no prepared LOD model data available to extract vertices from."));
+        return;
+    }
+    const INT NumVerts = SkelMesh->LODModels[0].Unknown14;
+    TArray<FUntransformedVertex> Data;
+    Data.AddZeroed(NumVerts);
+    INT LODRequest = 0;
+    GetFrame(Owner, nullptr, nullptr, 0, LODRequest, 1);
+    if (Count > NumVerts)
+        Count = NumVerts;
+    CurrentLOD = 0;
+    SkinVertices(Data.GetData());
+    BYTE* Dest = reinterpret_cast<BYTE*>(Verts);
+    for (INT i = 0; i < Count; i++)
+    {
+        *reinterpret_cast<FVector*>(Dest) = Data[i].Position;
+        Dest += Size;
     }
 }

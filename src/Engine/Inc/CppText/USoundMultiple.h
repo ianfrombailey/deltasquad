@@ -47,3 +47,5 @@
     void PostEditChange() override;
     // 0x0007625c
     USound* GetRenderedSound() override { return RenderedSound; }
+    // 0x00071d13
+    void ResetTotalLikelihood(UBOOL bForce) override;

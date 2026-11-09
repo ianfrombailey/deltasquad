@@ -35,6 +35,7 @@ enum ERenderResourceType
     RRT_Texture      = 0xe0,
     RRT_VertexStream = 0xe1,
     RRT_IndexBuffer  = 0xe2,
+    RRT_Shader       = 0xe4,
 };
 
 enum EComponentType
@@ -44,6 +45,8 @@ enum EComponentType
     CT_Float2,
     CT_Float1,
     CT_Color,
+    // 11, 11 and 10 bit signed fractions in a DWORD; xbox only
+    CT_PackedNormal = 6,
 };
 
 enum EFixedVertexFunction
@@ -117,6 +120,16 @@ public:
 
 class UTexture;
 
+// a texture with six faces
+class FCubemap : public FBaseTexture
+{
+public:
+    FCubemap* GetCubemapInterface() override { return this; }
+    virtual UBOOL UnknownCubemap40() { return 0; }
+    // the frame of a face at the moment the cubemap was last updated
+    virtual FBaseTexture* GetFace(INT Face) = 0;
+};
+
 // a texture whose texels the renderer reads. the xbox order of these slots differs from the pc.
 class FTexture : public FBaseTexture
 {
@@ -126,6 +139,15 @@ public:
     virtual UBOOL GetTextureData(INT MipIndex, void* Dest, INT DestStride, BYTE DestFormat, UBOOL ColoredMips, UBOOL UnloadMip) = 0;
     virtual void UnloadRawTextureData(INT MipIndex) = 0;
     virtual UTexture* GetUTexture() = 0;
+};
+
+// a texture the renderer pieces together from child textures
+class FCompositeTexture : public FBaseTexture
+{
+public:
+    FCompositeTexture* GetCompositeTextureInterface() override { return this; }
+    virtual INT GetNumChildren() = 0;
+    virtual FTexture* GetChild(INT ChildIndex, INT* OutChildX, INT* OutChildY) = 0;
 };
 
 // a texture the renderer draws into
@@ -274,10 +296,16 @@ void SerializeStreamData(FArchive& Ar, TArray<T>& Data)
 
 // what the renderer keeps for an actor and for a light (names from CT's FActorRenderDataPtr and FLightRenderDataPtr).
 // layouts unknown; 0x144 and 0x4c bytes on the xbox.
+template <class T> struct TMemLink;
+class UMaterial;
 struct FActorRenderData;
-struct FLightRenderData;
+class FLevelSceneNode;
+class FRenderInterface;
+class FDynamicLight;
+typedef FDynamicLight FLightRenderData;
 
 class AProjector;
+class UViewport;
 
 // a projector's render data, shared by everything it projects onto. only the fields serializers and the projector
 // touch are known; 0x18c bytes or more on the xbox.
@@ -291,28 +319,82 @@ struct FProjectorRenderInfo
     DOUBLE      Unknown8;
     // the level time the projection ends
     DOUBLE      Expires;
-    UObject*    Unknown18;
+    UObject*    Material;   // 0x18
+    // the gradient texture
     UObject*    Unknown1C;
+    BYTE        MaterialBlending;     // 0x20
+    BYTE        FrameBufferBlending;  // 0x21
+    FMatrix     Matrix;     // 0x24, world to projected texture
+    FMatrix     InverseMatrix;  // 0x64
+    FVector     BoxCenter;  // 0xa4
+    FVector     BoxExtent;  // 0xb0
+    FPlane      FrustumPlanes[6]; // 0xbc
+    FMatrix     GradientMatrix;  // 0x11c
+    DWORD       Flags;      // 0x15c, the UProjectorMaterial bits: 1 projected, 2 on unlit, 4 gradient, 8 on alpha, 16 on backfaces
+    class FFrustumLineStream* FrustumStream = nullptr;  // 0x160
+    UBOOL       bUseHWOcclusionTests = 0;  // 0x164
+    // per viewport slot, as in FActorRenderData
+    BYTE        VisibleMask = 0;  // 0x168
+    UViewport*  Viewports[4] = {};  // 0x16c
+    struct FOcclusionQuery* Queries[4] = {}; // 0x17c
 
+    // 0x00077981
+    FProjectorRenderInfo(AProjector* InProjector, DOUBLE InExpires);
+    // 0x000765a1. copies the projector's state.
+    void Init(AProjector* InProjector, DOUBLE InExpires);
     // 0x00042643
     ~FProjectorRenderInfo();
+    // 0x00076404. false once the projector has detached.
+    UBOOL DrawFrustum(FRenderInterface* RI);
+    // 0x0007a62c. the shared material set up for this projector.
+    class UProjectorMaterial* GetMaterial(UMaterial* BaseMaterial);
 };
 
 // 0x00061e8c
 inline FArchive& operator<<(FArchive& Ar, FProjectorRenderInfo* Info)
 {
-    return Ar << Info->Unknown18 << Info->Unknown1C;
+    return Ar << Info->Material << Info->Unknown1C;
 }
+
+// a clipped vertex of a static projector
+struct FStaticProjectorVertex
+{
+    FVector Position;
+    FLOAT   Attenuation;
+};
+
+struct FProjectorBaseUV
+{
+    FLOAT U;
+    FLOAT V;
+};
 
 // a projector attached to a static mesh or terrain sector (name from CT's FStaticMeshProjectorRenderInfoPtr)
 struct FStaticMeshProjectorRenderInfo
 {
-    FProjectorRenderInfo* RenderInfo;
-    UObject*              Unknown4;
+    FProjectorRenderInfo*         RenderInfo;   // 0x00
+    UObject*                      BaseMaterial; // 0x04
+    TArray<FStaticProjectorVertex> Vertices;    // 0x08
+    TArray<FProjectorBaseUV>      BaseUVs;      // 0x10
+    TArray<_WORD>                 Indices;      // 0x18
+    UBOOL                         bTwoSided;    // 0x20
 };
 
 // 0x00061ea5
 inline FArchive& operator<<(FArchive& Ar, FStaticMeshProjectorRenderInfo* Info)
 {
-    return Ar << Info->RenderInfo << Info->Unknown4;
+    return Ar << Info->RenderInfo << Info->BaseMaterial;
 }
+
+// 0x0003efdc, vtable 0x003cb8e8, 0x18 bytes. name invented. the compiled form of a hardware shader's text.
+struct FHardwareShaderResource : public FRenderResource
+{
+    FHardwareShaderResource(class UHardwareShader* InOwner, INT InUnknown14) : Owner(InOwner), Unknown14(InUnknown14)
+    {
+        CacheId = MakeCacheId(RRT_Shader);
+        Revision = 1;
+    }
+
+    class UHardwareShader* Owner;
+    INT Unknown14;
+};

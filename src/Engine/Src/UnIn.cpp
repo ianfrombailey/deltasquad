@@ -101,8 +101,391 @@ UInput::FInputReplay::~FInputReplay()
     Ar = NULL;
 }
 
+// 0x000af666
+void PlayerCalcView(APlayerController* Player, AActor*& ViewActor, FVector& CameraLocation, FRotator& CameraRotation)
+{
+    struct { AActor* ViewActor; FVector CameraLocation; FRotator CameraRotation; } Parms;
+    static FName NAME_PlayerCalcView(TEXT("PlayerCalcView"), FNAME_Intrinsic);
+    Parms.ViewActor = ViewActor;
+    Parms.CameraLocation = CameraLocation;
+    Parms.CameraRotation = CameraRotation;
+    Player->ProcessEvent(Player->FindFunctionChecked(NAME_PlayerCalcView), &Parms);
+    ViewActor = Parms.ViewActor;
+    CameraLocation = Parms.CameraLocation;
+    CameraRotation = Parms.CameraRotation;
+}
+
+// 0x000af779
+void UViewport::ExecMacro(const TCHAR* Filename, FOutputDevice& Ar)
+{
+    UTextBuffer* Text = static_cast<UTextBuffer*>(UObject::StaticLoadObject(UTextBuffer::StaticClass(), nullptr, Filename, nullptr, 0, nullptr));
+    if (!Text)
+    {
+        Ar.Logf(NAME_ExecWarning, LocalizeError(TEXT("FileNotFound"), TEXT("Core")), Filename);
+        return;
+    }
+    Text->AddToRoot();
+    GLog->Logf(TEXT("Execing %s"), Filename);
+    const TCHAR* Data = *Text->Text;
+    TCHAR Line[256];
+    while (ParseLine(&Data, Line, 256, 0))
+        Exec(Line, Ar);
+    Text->RemoveFromRoot();
+    delete Text;
+}
+
+// 0x000afdf7. faithful bug: LANSPEED stores into ConfiguredInternetSpeed, as the xbox does.
+UBOOL UViewport::Exec(const TCHAR* Cmd, FOutputDevice& Ar)
+{
+    if (Input && Input->Exec(Cmd, Ar))
+        return 1;
+    if (RenDev && RenDev->Exec(Cmd, Ar))
+        return 1;
+
+    UClient* Client = static_cast<UClient*>(GetOuter());
+    ULevel* XLevel = Actor->XLevel;
+    ALevelInfo* LevelInfo = Actor->Level;
+    if (ParseCommand(&Cmd, TEXT("CHECKPAD")))
+    {
+        GLog->Log(CheckPad() ? TEXT("CheckPad Found") : TEXT("CheckPad NOT Found"));
+        return 1;
+    }
+    if (ParseCommand(&Cmd, TEXT("ISFULLSCREEN")))
+    {
+        Ar.Log(IsFullscreen() ? TEXT("true") : TEXT("false"));
+        return 1;
+    }
+    if (ParseCommand(&Cmd, TEXT("GETPING")))
+    {
+        Ar.Log(TEXT("0"));
+        return 1;
+    }
+    if (ParseCommand(&Cmd, TEXT("INJECT")))
+    {
+        UNetDriver* Driver = XLevel->NetDriver;
+        if (Driver && Driver->ServerConnection)
+        {
+            Ar.Logf(TEXT("Injecting: %s"), Cmd);
+            Driver->ServerConnection->Logf(TEXT("%s"), Cmd);
+        }
+        return 1;
+    }
+    const UBOOL bNetSpeed = ParseCommand(&Cmd, TEXT("NETSPEED"));
+    const UBOOL bLanSpeed = !bNetSpeed && ParseCommand(&Cmd, TEXT("LANSPEED"));
+    if (bNetSpeed || bLanSpeed)
+    {
+        const INT Speed = appAtoi(Cmd);
+        UNetDriver* Driver = XLevel->NetDriver;
+        if (Speed < 1800)
+            return 1;
+        const FLOAT Time = LevelInfo->TimeSeconds;
+        APlayerController* Player = Actor;
+        if (Time < Player->NextSpeedChange || Time == Player->NextSpeedChange)
+            return 1;
+        if (LevelInfo->NetMode != 0)
+            Player->NextSpeedChange = Time + 30.f;
+        UPlayer* Defaults = static_cast<UPlayer*>(GetClass()->GetDefaultObject());
+        Defaults->ConfiguredInternetSpeed = Speed;
+        Defaults->SaveConfig(0x4000);
+        if (!Driver || !Driver->ServerConnection)
+            return 1;
+        UNetConnection* Connection = Driver->ServerConnection;
+        if (!!Connection->URL.HasOption(TEXT("LAN")) != bLanSpeed)
+            return 1;
+        Connection->CurrentNetSpeed = Min(Speed, Driver->MaxClientRate);
+        CurrentNetSpeed = Connection->CurrentNetSpeed;
+        Connection->Logf(TEXT("NETSPEED %i"), Speed);
+        return 1;
+    }
+    if (ParseCommand(&Cmd, TEXT("SHOWALL")))
+    {
+        for (INT i = 0; i < XLevel->Actors.Num(); i++)
+            if (XLevel->Actors[i])
+                XLevel->Actors[i]->bHidden = 0;
+        return 1;
+    }
+    if (ParseCommand(&Cmd, TEXT("REPORT")))
+    {
+        FStringOutputDevice Report;
+        Report.Log(TEXT("Report:\r\n"));
+        Report.Logf(TEXT("   %s, %s\r\n"), *GBuildLabel, TEXT("Jan 25 2005"));
+        Report.Logf(TEXT("   Player class: %s\r\n"), Actor->GetClass()->GetName());
+        Report.Logf(TEXT("   URL: %s\r\n"), *XLevel->URL.String());
+        Report.Logf(TEXT("   Location: %i %i %i\r\n"), static_cast<INT>(Actor->Location.X), static_cast<INT>(Actor->Location.Y), static_cast<INT>(Actor->Location.Z));
+        if (!LevelInfo->Game)
+        {
+            Report.Log(TEXT("   Network client\r\n"));
+        }
+        else
+        {
+            Report.Logf(TEXT("   Game class: %s\r\n"), LevelInfo->Game->GetClass()->GetName());
+            // %i with a double, as the xbox passes it
+            Report.Logf(TEXT("   Difficulty: %i\r\n"), static_cast<INT>(LevelInfo->Game->GameDifficulty));
+        }
+        Ar.Log(*Report);
+        return 1;
+    }
+    if (ParseCommand(&Cmd, TEXT("SHOT")))
+    {
+        RenDev->TakeScreenshot(Cmd, this, SizeX, SizeY);
+        return 1;
+    }
+    if (ParseCommand(&Cmd, TEXT("SHOWACTORS")))
+    {
+        if (LevelInfo->NetMode != 0)
+            return 0;
+        Actor->ShowFlags |= 8;
+        return 1;
+    }
+    if (ParseCommand(&Cmd, TEXT("HIDEACTORS")))
+    {
+        if (LevelInfo->NetMode != 0)
+            return 0;
+        Actor->ShowFlags &= ~8;
+        return 1;
+    }
+    if (ParseCommand(&Cmd, TEXT("RMODE")))
+    {
+        if (LevelInfo->NetMode != 0)
+            return 0;
+        const INT Mode = appAtoi(Cmd);
+        if (Mode >= 1)
+            Actor->RendMap = Mode;
+        return 1;
+    }
+    if (ParseCommand(&Cmd, TEXT("BUMP"))) { Client->BumpmappingQuality = static_cast<BYTE>(appAtoi(Cmd)); return 1; }
+    if (ParseCommand(&Cmd, TEXT("FRAMEFX"))) { Client->FrameFXDisabled = !Client->FrameFXDisabled; return 1; }
+    if (ParseCommand(&Cmd, TEXT("NOHUD"))) { Client->NoHUD = appAtoi(Cmd); return 1; }
+    if (ParseCommand(&Cmd, TEXT("HUD"))) { Client->NoHUD = appAtoi(Cmd) == 0; return 1; }
+    if (ParseCommand(&Cmd, TEXT("AA"))) { Client->FSAA = appAtoi(Cmd); return 1; }
+    if (ParseCommand(&Cmd, TEXT("BLUR"))) { Client->BlurEnabled = appAtoi(Cmd); return 1; }
+    if (ParseCommand(&Cmd, TEXT("BLOOMQUALITY")))
+    {
+        INT Quality = appAtoi(Cmd);
+        // anything above 1 becomes 2
+        Client->BloomQuality = static_cast<BYTE>(Quality < 0 ? 0 : (Quality > 1 ? 2 : Quality));
+        return 1;
+    }
+    if (ParseCommand(&Cmd, TEXT("BLOOM"))) { Client->Bloom = appAtoi(Cmd); return 1; }
+    if (ParseCommand(&Cmd, TEXT("BLOOMFILTER"))) { Client->BloomFilter = appAtoi(Cmd); return 1; }
+    if (ParseCommand(&Cmd, TEXT("FILMGRAIN"))) { Client->FilmGrain = appAtoi(Cmd); return 1; }
+    if (ParseCommand(&Cmd, TEXT("LIGHTOPT"))) { Client->LightOpt = appAtoi(Cmd); return 1; }
+    if (ParseCommand(&Cmd, TEXT("HWCULL"))) { Client->HWCull = appAtoi(Cmd); return 1; }
+    if (ParseCommand(&Cmd, TEXT("SHADOWS"))) { Client->Shadows = appAtoi(Cmd); return 1; }
+    if (ParseCommand(&Cmd, TEXT("SHADOWSPERFRAME"))) { Client->ShadowsPerFrame = appAtoi(Cmd); return 1; }
+    if (ParseCommand(&Cmd, TEXT("SHADOWLENGTH"))) { Client->ShadowLength = appAtoi(Cmd); return 1; }
+    if (ParseCommand(&Cmd, TEXT("LIGHTENVFLAG"))) { Client->LightEnvFlag = appAtoi(Cmd); return 1; }
+    if (ParseCommand(&Cmd, TEXT("DUMPDYNENVLIGHT")))
+    {
+        INT Count = 0;
+        for (INT i = 0; i < GObjObjects.Num(); i++)
+        {
+            AActor* Other = Cast<AActor>(GObjObjects[i]);
+            if (Other && !Other->bLightDynamicEnv)
+                Count++;
+        }
+        Ar.Logf(TEXT("%d Static Env Only Lights taking up %d bytes"), Count, Count * 0x284);
+        return 1;
+    }
+    if (ParseCommand(&Cmd, TEXT("X"))) { Client->X = appAtof(Cmd); return 1; }
+    if (ParseCommand(&Cmd, TEXT("Y"))) { Client->Y = appAtof(Cmd); return 1; }
+    if (ParseCommand(&Cmd, TEXT("Z"))) { Client->Z = appAtof(Cmd); return 1; }
+    if (ParseCommand(&Cmd, TEXT("NODISTORT"))) { Client->NoDistort = appAtoi(Cmd); return 1; }
+    if (Parse(Cmd, TEXT("DROPLOD"), Client->DropLODBy))
+        return 1;
+    if (ParseCommand(&Cmd, TEXT("BUMPSIZE"))) { GCubemapManager->Unknown30 = appAtof(Cmd); return 1; }
+    if (ParseCommand(&Cmd, TEXT("REND")))
+    {
+        if (LevelInfo->NetMode != 0)
+            return 0;
+        INT* Toggle = nullptr;
+        if (ParseCommand(&Cmd, TEXT("DESC"))) Toggle = &Unknown118;
+        else if (ParseCommand(&Cmd, TEXT("ANIM"))) Toggle = &Unknown138;
+        else if (ParseCommand(&Cmd, TEXT("LIGHT"))) Toggle = &Unknown13C;
+        else if (ParseCommand(&Cmd, TEXT("NORMALS"))) Toggle = &Unknown134;
+        else if (ParseCommand(&Cmd, TEXT("BONE"))) Toggle = &Unknown12C;
+        else if (ParseCommand(&Cmd, TEXT("SKIN"))) Toggle = &Unknown130;
+        else if (ParseCommand(&Cmd, TEXT("BOUND"))) Toggle = &Unknown124;
+        else if (ParseCommand(&Cmd, TEXT("COLL"))) Toggle = &Unknown128;
+        else if (ParseCommand(&Cmd, TEXT("VOLUME")))
+        {
+            if (ParseCommand(&Cmd, TEXT("ALL")))
+            {
+                bShowBlockingVolumes = bShowPhysicsVolumes = 1;
+                return 1;
+            }
+            if (ParseCommand(&Cmd, TEXT("NONE")))
+            {
+                bShowBlockingVolumes = bShowPhysicsVolumes = 0;
+                return 1;
+            }
+            if (ParseCommand(&Cmd, TEXT("BLOCKING")))
+            {
+                bShowBlockingVolumes = !bShowBlockingVolumes;
+                return 1;
+            }
+            if (!ParseCommand(&Cmd, TEXT("PHYSICS")))
+                bShowBlockingVolumes = !bShowBlockingVolumes;
+            bShowPhysicsVolumes = !bShowPhysicsVolumes;
+            return 1;
+        }
+        else if (ParseCommand(&Cmd, TEXT("DEFAULT")) || ParseCommand(&Cmd, TEXT("RESET")))
+        {
+            Unknown118 = Unknown128 = Unknown134 = Unknown12C = 0;
+            bShowBlockingVolumes = bShowPhysicsVolumes = 0;
+            Unknown14C = 0;
+            Unknown150 = 1;
+            Unknown124 = 0;
+            return 1;
+        }
+        else
+            return 0;
+        *Toggle = !*Toggle;
+        return 1;
+    }
+    if (ParseCommand(&Cmd, TEXT("SHOW")))
+    {
+        if (LevelInfo->NetMode != 0)
+            return 0;
+        static const struct { const TCHAR* Name; DWORD Flag; } ShowFlagNames[] = {
+            { TEXT("ACTORS"), 0x8 }, { TEXT("ACTORINFO"), 0x4000000 }, { TEXT("STATICMESHES"), 0x8000 }, { TEXT("TERRAIN"), 0x40000 },
+            { TEXT("FOG"), 0x80000 }, { TEXT("SKY"), 0x4 }, { TEXT("CORONAS"), 0x400000 }, { TEXT("PARTICLES"), 0x1000000 },
+            { TEXT("BSP"), 0x2000000 }, { TEXT("RADII"), 0x2 }, { TEXT("FLUID"), 0x10000000 }, { TEXT("PROJECTORS"), 0x20000000 },
+            { TEXT("FALLBACKMATERIALS"), 0x40000000 }, { TEXT("COLLISION"), 0x80000000 }, { TEXT("KARMA"), 0x8000000 }, { TEXT("KARMAMASS"), 0x2000 },
+            { TEXT("COORDS"), 0x10 },
+        };
+        for (const auto& Entry : ShowFlagNames)
+        {
+            if (ParseCommand(&Cmd, Entry.Name))
+            {
+                Actor->ShowFlags ^= Entry.Flag;
+                break;
+            }
+        }
+        for (INT i = 0; i < XLevel->Actors.Num(); i++)
+            if (XLevel->Actors[i] && XLevel->Actors[i]->bStatic)
+                XLevel->Actors[i]->StaticFilterState = 0;
+        return 1;
+    }
+    if (ParseCommand(&Cmd, TEXT("ShowCoords")))
+    {
+        Actor->ShowFlags ^= 0x10;
+        return 1;
+    }
+    if (ParseCommand(&Cmd, TEXT("DebugAI")))
+    {
+        TArray<AActor*> Targets;
+        FName Name(NAME_None);
+        if (Parse(Cmd, TEXT("Name="), Name))
+        {
+            for (INT i = 0; i < GObjObjects.Num(); i++)
+            {
+                APawn* Other = Cast<APawn>(GObjObjects[i]);
+                if (Other && !Other->bDeleteMe && Other->GetFName() == Name)
+                {
+                    Targets.AddUniqueItem(Other);
+                    break;
+                }
+            }
+        }
+        UClass* Class = nullptr;
+        if (ParseObject(Cmd, TEXT("Class="), UClass::StaticClass(), reinterpret_cast<UObject*&>(Class), ANY_PACKAGE))
+        {
+            for (INT i = 0; i < GObjObjects.Num(); i++)
+            {
+                AActor* Other = Cast<AActor>(GObjObjects[i]);
+                if (Other && !Other->bDeleteMe && (!Class || Other->IsA(Class)))
+                    Targets.AddUniqueItem(Other);
+            }
+        }
+        if (Targets.Num() == 0)
+        {
+            UEngine* FirstEngine = nullptr;
+            for (INT i = 0; i < GObjObjects.Num() && !FirstEngine; i++)
+                FirstEngine = Cast<UEngine>(GObjObjects[i]);
+            if (FirstEngine)
+            {
+                UGameEngine* GameEngine = Cast<UGameEngine>(GEngine);
+                for (AController* C = GameEngine->GLevel->GetLevelInfo()->ControllerList; C; C = C->nextController)
+                    if (C->IsAPlayerController() && C->Pawn)
+                        Targets.AddUniqueItem(C->Pawn);
+            }
+        }
+        for (INT i = 0; i < Targets.Num(); i++)
+        {
+            AActor* Target = Targets[i];
+            if (Target && (Target->IsA(APawn::StaticClass()) || Target->IsA(AController::StaticClass())))
+            {
+                APawn* Pawn = Target->IsA(AController::StaticClass()) ? static_cast<AController*>(Target)->Pawn : static_cast<APawn*>(Target);
+                FName Dummy(NAME_None);
+                if (Pawn)
+                {
+                    if (Parse(Cmd, TEXT("FOV"), Dummy)) Pawn->bShowFOV = !Pawn->bShowFOV;
+                    if (Parse(Cmd, TEXT("Hearing"), Dummy)) Pawn->bShowHearing = !Pawn->bShowHearing;
+                    if (Parse(Cmd, TEXT("Pathing"), Dummy)) Pawn->bShowPathing = !Pawn->bShowPathing;
+                    if (Parse(Cmd, TEXT("Enemy"), Dummy)) Pawn->bShowEnemy = !Pawn->bShowEnemy;
+                    if (Parse(Cmd, TEXT("Focus"), Dummy)) Pawn->bShowFocus = !Pawn->bShowFocus;
+                    if (Parse(Cmd, TEXT("Dest"), Dummy)) Pawn->bShowMoveDest = !Pawn->bShowMoveDest;
+                    if (Parse(Cmd, TEXT("State"), Dummy)) Pawn->bShowStateTint = !Pawn->bShowStateTint;
+                    if (Parse(Cmd, TEXT("All"), Dummy))
+                        Pawn->bShowFOV = Pawn->bShowHearing = Pawn->bShowPathing = Pawn->bShowEnemy = Pawn->bShowFocus = Pawn->bShowMoveDest = Pawn->bShowStateTint = 1;
+                    if (Parse(Cmd, TEXT("None"), Dummy))
+                        Pawn->bShowFOV = Pawn->bShowHearing = Pawn->bShowPathing = Pawn->bShowEnemy = Pawn->bShowFocus = Pawn->bShowMoveDest = Pawn->bShowStateTint = 0;
+                }
+            }
+            FName Dummy2(NAME_None);
+            if (Parse(Cmd, TEXT("Stimuli"), Dummy2))
+                Actor->ShowFlags ^= 2;
+        }
+        return 1;
+    }
+    if (ParseCommand(&Cmd, TEXT("CINEMATICS")))
+    {
+        if (appIsDigit(Cmd[0]))
+            CinematicsMode = appAtoi(Cmd);
+        else
+            CinematicsMode = !CinematicsMode;
+        return 1;
+    }
+    if (ParseCommand(&Cmd, TEXT("CINEMATICSRATIO")))
+    {
+        CinematicsRatio = appAtof(Cmd);
+        return 1;
+    }
+    if (ParseCommand(&Cmd, TEXT("FIXEDVISIBILITY")))
+    {
+        if (LevelInfo->NetMode != 0)
+            return 0;
+        Actor->UseFixedVisibility = !Actor->UseFixedVisibility;
+        if (Actor->UseFixedVisibility)
+        {
+            Actor->FixedLocation = Actor->Location;
+            Actor->FixedRotation = Actor->Rotation;
+            AActor* ViewActor = nullptr;
+            PlayerCalcView(Actor, ViewActor, Actor->FixedLocation, Actor->FixedRotation);
+        }
+        return 1;
+    }
+    if (ParseCommand(&Cmd, TEXT("TOGGLEREFRAST")))
+    {
+        bRefRast = !bRefRast;
+        RenDev->SetRes(this, SizeX, SizeY, IsFullscreen(), 0, 1);
+        return 1;
+    }
+    if (ParseCommand(&Cmd, TEXT("EXEC")))
+    {
+        TCHAR Filename[1024];
+        if (ParseToken(Cmd, Filename, 1024, 0))
+            ExecMacro(Filename, Ar);
+        return 1;
+    }
+    if (Console && Console->ScriptConsoleExec(Cmd, Ar, Actor->Pawn))
+        return 1;
+    return UPlayer::Exec(Cmd, Ar);
+}
+
 // 0x0045a798. where replays are written.
-static FString GReplayDir(TEXT("Z:\\Out\\"));
+FString GReplayDir(TEXT("Z:\\Out\\"));
 
 BYTE UInput::FInputReplay::Start(const TCHAR* Name, BYTE bRecord, const TCHAR* InMapName, FOutputDevice& InAr)
 {
@@ -166,6 +549,57 @@ UBOOL UInput::FInputReplay::Stop()
     NextType = 0;
     bPaused = 0;
     bHasEvent = 0;
+    return 1;
+}
+
+UBOOL UInput::FInputReplay::Sync(FLOAT& DeltaSeconds)
+{
+    if (Ar)
+    {
+        if (bRecording)
+        {
+            NextType = 10;
+            INT Random = appRand();
+            if (Ar->IsLoading())
+                NextType = 0;
+            Ar->Serialize(&NextType, 1);
+            Ar->Serialize(&DeltaSeconds, 4);
+            Ar->Serialize(&Random, 2);
+            Ar->Flush();
+        }
+        else
+        {
+            if (NextType != 10)
+            {
+                GLog->Logf(NAME_Error, TEXT("Replay sync error, frame %d"), Frame);
+                Stop();
+                return 0;
+            }
+            const SWORD Random = static_cast<SWORD>(appRand());
+            SWORD Recorded;
+            Ar->Serialize(&DeltaSeconds, 4);
+            Ar->Serialize(&Recorded, 2);
+            if (Unknown18 > 0)
+                Unknown18--;
+            if (Ar->IsLoading())
+                NextType = 0;
+            Ar->Serialize(&NextType, 1);
+            if (NextType == 11)
+            {
+                FString Skipped;
+                *Ar << Skipped;
+                if (Ar->IsLoading())
+                    NextType = 0;
+                Ar->Serialize(&NextType, 1);
+            }
+            if (Recorded != Random && Frame > 0)
+            {
+                GLog->Logf(NAME_Error, TEXT("Replay random-number inconsistency, frame %d"), Frame);
+                Frame = -Frame;
+            }
+        }
+    }
+    Frame += Frame < 0 ? -1 : 1;
     return 1;
 }
 
@@ -633,4 +1067,26 @@ UBOOL UInput::FindKeysForBinding(const TCHAR* Command, TArray<INT>& Keys)
         }
     }
     return Found;
+}
+
+UBOOL UViewport::Lock(BYTE* HitData, INT* HitSize)
+{
+    LockTime = GUnknown462110;
+    FrameCount++;
+    bHitTesting = HitData != nullptr;
+    RI = RenDev->Lock(this, HitData, HitSize);
+    Unknown188 = (Actor && Actor->RendMap == 8) ? 16 : 1;
+    return RI != nullptr;
+}
+
+void UViewport::Unlock()
+{
+    RenDev->Unlock(RI);
+}
+
+void UViewport::Present()
+{
+    RenDev->Present(this);
+    Unknown7C = 0;
+    LastUpdateTime = LockTime;
 }

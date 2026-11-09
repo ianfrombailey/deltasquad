@@ -485,6 +485,8 @@ public:
     INT RemainingItems;
     BITFIELD bEndWaiting : 1;
     BITFIELD bWasOnceOnline : 1;
+
+#include "CppText/AFactory.h"
 };
 
 class UFootstepInfo : public UObject
@@ -1017,6 +1019,8 @@ public:
     BITFIELD CanBeLeaderFromFactory : 1;
     BITFIELD TossWeaponOnDeathFromFactory : 1;
     BITFIELD DebugAIFromFactory : 1;
+
+#include "CppText/APawnFactory.h"
 };
 
 class ASpawnPoint : public AKeypoint
@@ -1043,6 +1047,8 @@ public:
     INT TeamIndex;
     FLOAT OptimalWeaponDist;
     FLOAT SightRadius;
+
+#include "CppText/ASpawnPoint.h"
 };
 
 class UStanceDefault : public USquadStance

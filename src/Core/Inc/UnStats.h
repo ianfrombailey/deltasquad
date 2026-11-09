@@ -30,6 +30,8 @@ struct FStatRecord
     void AddChild(FStatRecord* Child);
     // 0x0005fb7a. this record, or the child with the tag, searching the whole subtree when Recursive.
     FStatRecord* FindStat(const TCHAR* InTag, bool Recursive);
+    // 0x00060192. the last frame's time and count, as text.
+    FString ToString() const;
     // 0x0005fd80. adds the children's cycles into this record, except those of Ignore.
     void Tick();
     // 0x0005fbe1. moves each counter Fraction of the way towards its last shown value.

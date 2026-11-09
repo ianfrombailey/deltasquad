@@ -2327,18 +2327,88 @@ void AMenuBase::Tick(FMenuEditBox* EditBox, FLOAT DeltaTime)
     }
 }
 
-void AMenuBase::Tick(FMenuDecoText* DecoText, FLOAT DeltaTime)
+void AMenuBase::LayoutMenuDecoText(FMenuDecoText* DecoText)
 {
-    // reloads the UDecoText when its name changed (0x23f360), then advances the row and column by the
-    // character, line feed, loop end and cursor blink times. the port has no UDecoText yet.
-    NOT_DECOMPILED(0x0023f3da);
+    delete DecoText->Text;
+    DecoText->Text = UxUtil::LoadDecoText(*DecoText->TextName, DecoText->ColumnCount);
+    if (!DecoText->Text)
+        DecoText->TextName = TEXT("");
+    DecoText->CurrentRow = 0;
+    DecoText->CurrentColumn = 0;
+    DecoText->TickAccumulator = 0.f;
 }
 
+// 0x0023b348
+void AMenuBase::execLayoutMenuDecoText(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_WIDGET(FMenuDecoText, DecoText);
+    P_FINISH;
+    LayoutMenuDecoText(DecoText);
+}
+
+void AMenuBase::Tick(FMenuDecoText* DecoText, FLOAT DeltaTime)
+{
+    if (DecoText->bPaused || !DecoText->TextName.Len())
+        return;
+    if (!DecoText->Text || DecoText->TextName != DecoText->Text->TextName)
+        LayoutMenuDecoText(DecoText);
+    UDecoText* Text = DecoText->Text;
+    if (!Text || !Text->Rows.Num())
+        return;
+
+    DecoText->TickAccumulator += DeltaTime;
+    const FLOAT Elapsed = DecoText->TickAccumulator;
+    const INT Row = DecoText->CurrentRow;
+    const INT RowLen = Text->Rows[Row].Len();
+    const UBOOL bRowDone = RowLen <= DecoText->CurrentColumn;
+    UBOOL bAdvanced = 0;
+    if (bRowDone && Row < Text->Rows.Num() - 1)
+    {
+        if (Elapsed > DecoText->TimePerLineFeed)
+        {
+            DecoText->CurrentColumn = 0;
+            DecoText->CurrentRow = Row + 1;
+            bAdvanced = 1;
+        }
+    }
+    else if (bRowDone)
+    {
+        if (Row >= DecoText->RowCount && Elapsed > DecoText->TimePerLoopEnd)
+        {
+            DecoText->CurrentRow = 0;
+            DecoText->CurrentColumn = 0;
+            bAdvanced = 1;
+        }
+    }
+    else if (DecoText->TimePerCharacter == 0.f)
+    {
+        DecoText->CurrentColumn = RowLen;
+    }
+    else if (Elapsed > DecoText->TimePerCharacter)
+    {
+        DecoText->CurrentColumn++;
+        bAdvanced = 1;
+    }
+    if (bAdvanced)
+        DecoText->TickAccumulator = 0.f;
+
+    DecoText->BlinkAccumulator += DeltaTime;
+    if (!bRowDone)
+    {
+        DecoText->bShowCursor = 1;
+    }
+    else if (DecoText->TimePerCursorBlink > 0.f && DecoText->TimePerCursorBlink < DecoText->BlinkAccumulator)
+    {
+        DecoText->BlinkAccumulator = 0.f;
+        DecoText->bShowCursor = !DecoText->bShowCursor;
+    }
+}
+
+// 0x0023f339. keeps the movie playing while the game is paused; the level tick covers it otherwise.
 void AMenuBase::Tick(FMenuMovie* Movie, FLOAT DeltaTime)
 {
-    // ticks the movie texture (its vtable slot 0xc4) when there is one and a level flag at +0x3a8 is set.
-    // the port's UMovieTexture has no such virtual yet.
-    NOT_DECOMPILED(0x0023f339);
+    if (Movie->MovieTex && Level->Pauser)
+        Movie->MovieTex->ConstantTimeTick();
 }
 
 void AMenuBase::LayoutMenuScrollBar(FMenuScrollBar* ScrollBar, FLOAT Fraction)
@@ -2454,6 +2524,19 @@ void AMenuBase::execLayoutMenuScrollBarEx(FFrame& Stack, RESULT_DECL)
     P_GET_WIDGET(FMenuActiveWidget, PageDownArea);
     P_FINISH;
     LayoutMenuScrollBarEx(ScrollBar, PageUpArea, PageDownArea);
+}
+
+struct FMenuNativeObject
+{
+    virtual ~FMenuNativeObject() {}
+};
+
+// 0x0023df8a
+void AMenuBase::Destroy()
+{
+    delete NativeObject;
+    NativeObject = nullptr;
+    Super::Destroy();
 }
 
 void AMenuBase::PostScriptDestroyed()
@@ -2744,7 +2827,7 @@ UBOOL AMenuBase::DrawMenuWidgetBase(UCanvas* Canvas, FMenuWidgetBase* Widget, US
     else if (IsMenuClass(Prop, FName(NAME_MenuText)))
         DrawMenuText(Canvas, (FMenuText*)Widget, Bounds);
     else if (IsMenuClass(Prop, FName(NAME_MenuDecoText)))
-        NOT_DECOMPILED(0x0023b581); // DrawMenuDecoText reads UDecoText, which XInterface can't see yet
+        DrawMenuDecoText(Canvas, (FMenuDecoText*)Widget);
     else
     {
         // the active widgets; edit boxes and button enums are drawn as plain button text here
@@ -2794,7 +2877,7 @@ UBOOL AMenuBase::DrawMenuWidgetBase(UCanvas* Canvas, FMenuWidgetBase* Widget, EN
         DrawMenuText(Canvas, (FMenuText*)Widget, Bounds);
         return 1;
     case NAME_MenuDecoText:
-        NOT_DECOMPILED(0x0023b581); // DrawMenuDecoText reads UDecoText, which XInterface can't see yet
+        DrawMenuDecoText(Canvas, (FMenuDecoText*)Widget);
         return 1;
     case NAME_MenuActiveWidget:
         return 1;
@@ -2944,6 +3027,68 @@ static UBOOL LayoutSprite(AMenuBase* Menu, UCanvas* Canvas, FMenuSprite* Sprite,
     Canvas->Style = Sprite->RenderStyle;
     Canvas->DrawColor = Sprite->DrawColor;
     return 1;
+}
+
+// 0x0023b4d5. name invented.
+static void GetDecoTextRow(FMenuDecoText* DecoText, INT Row, TCHAR* Buffer, INT Count)
+{
+    const FString& Text = DecoText->Text->Rows[Row];
+    appStrncpy(Buffer, *Text, Count);
+    if (!DecoText->bCapitalizeText)
+        return;
+    const INT Len = Min(Text.Len(), Count);
+    for (INT i = 0; i < Len; i++)
+        Buffer[i] = appToUpper(Buffer[i]);
+}
+
+void AMenuBase::DrawMenuDecoText(UCanvas* Canvas, FMenuDecoText* DecoText)
+{
+    if (!DecoText->Text || !DecoText->Text->Rows.Num())
+        return;
+    Canvas->Style = DecoText->RenderStyle;
+    const FPlane Color = MenuColorPlane(DecoText->DrawColor);
+    UFont* Font = DecoText->MenuFont;
+    FLOAT ScaleX = DecoText->ScaleX;
+    FLOAT ScaleY = DecoText->ScaleY;
+    RemapFont(Font, ScaleX, ScaleY);
+    ScaleX *= ResScaleX;
+    ScaleY *= ResScaleY;
+
+    INT CharXL, CharYL;
+    Canvas->ClippedStrLen(Font, ScaleX, ScaleY, CharXL, CharYL, TEXT("A"));
+    FLOAT X = Canvas->ClipX * DecoText->PosX;
+    FLOAT Y = Canvas->ClipY * DecoText->PosY;
+    INT Row = DecoText->CurrentRow - DecoText->RowCount + 1;
+    if (Row < 0)
+        Row = 0;
+    Canvas->DrawColor = DecoText->DrawColor;
+
+    TCHAR Buffer[0x100];
+    for (; Row < DecoText->CurrentRow; Row++)
+    {
+        GetDecoTextRow(DecoText, Row, Buffer, ARRAY_COUNT(Buffer));
+        Canvas->CurX = X;
+        Canvas->CurY = Y;
+        Canvas->ClippedPrint(Font, ScaleX, ScaleY, 0, Buffer);
+        Y += (FLOAT)CharYL;
+    }
+
+    // the row being typed, then the cursor after it
+    GetDecoTextRow(DecoText, Row, Buffer, Min(DecoText->CurrentColumn + 1, 0x100));
+    Canvas->CurX = X;
+    Canvas->CurY = Y;
+    Canvas->ClippedPrint(Font, ScaleX, ScaleY, 0, Buffer);
+    INT TextXL, TextYL;
+    Canvas->ClippedStrLen(Font, ScaleX, ScaleY, TextXL, TextYL, Buffer);
+    X += (FLOAT)TextXL;
+    if (!DecoText->bShowCursor)
+        return;
+    const INT RowLen = DecoText->Text->Rows[DecoText->CurrentRow].Len();
+    if (RowLen && RowLen <= DecoText->CurrentColumn)
+        X += (FLOAT)CharXL * DecoText->CursorOffset;
+    if (WhiteTexture)
+        Canvas->DrawTile(WhiteTexture, X, Y, (FLOAT)CharXL * DecoText->CursorScale, (FLOAT)CharYL * DecoText->CursorScale, 0.f, 0.f, 1.f, 1.f,
+            Canvas->Z, Color, FPlane(0.f, 0.f, 0.f, 0.f));
 }
 
 void AMenuBase::DrawMenuSprite(UCanvas* Canvas, FMenuSprite* Sprite, FRenderBounds& Bounds)
@@ -3488,4 +3633,10 @@ void AMenuBase::DrawMenuStringList(UCanvas* Canvas, FMenuStringList* StringList)
     const INT Last = Min(StringList->Items.Num() - 1, StringList->DisplayCount - 1 + StringList->Position);
     for (INT i = StringList->Position; i <= Last; i++)
         DrawMenuWidgetBase(Canvas, &StringList->Items[i], NAME_MenuButtonText);
+}
+
+void AMenuBase::PostEditChange()
+{
+    static FName NAME_PostEditChange(TEXT("PostEditChange"), FNAME_Intrinsic);
+    ProcessEvent(FindFunctionChecked(NAME_PostEditChange), nullptr);
 }

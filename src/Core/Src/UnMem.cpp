@@ -3,6 +3,7 @@
 #include "Core.h"
 
 FMemStack GMem;
+FMemStack GSceneMem;
 FMemStack::FTaggedMemory* FMemStack::UnusedChunks = nullptr;
 
 void FMemStack::FreeChunks(FTaggedMemory* NewTopChunk)
@@ -90,4 +91,13 @@ void appRandInit(INT Seed)
 void appSRandInit(INT Seed)
 {
     GSRandSeed = Seed;
+}
+
+FLOAT appSRand()
+{
+    GSRandSeed = static_cast<DWORD>(GSRandSeed) * 0xbb38435 + 0x3619636b;
+    const DWORD Bits = 0x3f800000 | (static_cast<DWORD>(GSRandSeed) & 0x7fffff);
+    FLOAT Result;
+    memcpy(&Result, &Bits, sizeof(Result));
+    return Result - 1.f;
 }

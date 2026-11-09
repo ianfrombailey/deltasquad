@@ -1,5 +1,18 @@
+    BYTE  Unknown2C;             // 0x2c
+    INT   TerrainLOD;            // 0x34
     UBOOL HighDetailActors;      // 0x38
     UBOOL SuperHighDetailActors; // 0x3c
+    UBOOL DetailTextures;        // 0x40
+    UBOOL PrecacheOnFlip;        // 0x44
+    UBOOL Unknown4C;             // 0x4c, projectors are skipped while clear
+    UBOOL UseCompressedLightmaps;             // 0x50, bsp draws the baked light map when its revision is current
+    UBOOL UseStencil;             // 0x54, child views use the stencil buffer
+    UBOOL Use16bit;              // 0x58
+    UBOOL Use16bitTextures;      // 0x5c
+    UBOOL Unknown60;             // 0x60, lets vision modes use their full shaders
+    UBOOL Unknown64;             // 0x64, set when the device has no cubemap support
+    UBOOL LowQualityTerrain;             // 0x68, the terrain layer bake is allowed
+    UBOOL SkyboxHack;             // 0x6c
 
     // the platform's renderer. own virtuals from xbox slot 0x88, in the pc order. the D3D device on the xbox.
     virtual UBOOL Init() = 0;
@@ -7,6 +20,8 @@
     virtual void Exit(UViewport* Viewport) = 0;
     virtual void Flush(UViewport* Viewport) = 0;
     virtual void FlushResource(QWORD CacheId) = 0;
+    // slot 0xa0. name invented. what the device holds for a resource, for the object memory counter.
+    virtual FMemCount GetResourceMemory(FRenderResource* Resource, UObject* Object) { return FMemCount{0, 0, 0}; }
     virtual UBOOL ResourceCached(QWORD CacheId) { return 0; }
     virtual FMemCount ResourceMem(FRenderResource* Resource, UObject* Object) { return FMemCount(); }
     virtual FMemCount ResourceMemTotal() { return FMemCount(); }
@@ -28,3 +43,5 @@
     virtual INT DoesSupportFSAA(INT Level) { return 0; }
     virtual void TakeScreenshot(const TCHAR* Name, UViewport* Viewport, INT Width, INT Height) = 0;
     virtual UBOOL SupportsTextureFormat(BYTE Format) = 0;
+    // 0x000af264
+    void StaticConstructor();

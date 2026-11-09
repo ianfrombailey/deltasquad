@@ -42,6 +42,8 @@
         BYTE Play(const TCHAR* Name, FOutputDevice& Ar) { return Start(Name, 0, TEXT(""), Ar); }
         // 0x0019a284
         UBOOL Stop();
+        // 0x0019a3e5. records or checks a frame's delta time and random state.
+        UBOOL Sync(FLOAT& DeltaSeconds);
         // 0x0019a2a8. the next event as its state, key and delta.
         UBOOL ReadEvent(INT* Event, UBOOL bAll);
     };

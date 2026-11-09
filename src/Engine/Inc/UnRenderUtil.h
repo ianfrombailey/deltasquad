@@ -224,6 +224,13 @@ public:
     INT  Height;     // 0x18
     INT  Format;     // 0x1c, an ETextureFormat
 
+    // 0x00156493
+    FAuxRenderTarget(INT InWidth, INT InHeight, INT InFormat, BYTE InUnknown10, BYTE InUnknown11)
+        : Unknown10(InUnknown10), Unknown11(InUnknown11), Width(InWidth), Height(InHeight), Format(InFormat)
+    {
+        CacheId = MakeCacheId(RRT_Texture);
+    }
+
     // FBaseTexture interface
     INT GetWidth() override { return Width; }
     INT GetHeight() override { return Height; }
@@ -234,3 +241,8 @@ public:
     BYTE GetUClamp() override { return 1; }
     BYTE GetVClamp() override { return 1; }
 };
+
+// 0x0011c89f
+void RenderShadowBitmaps(UViewport* Viewport);
+// 0x0011bc5f
+void ResetShadowBitmaps();

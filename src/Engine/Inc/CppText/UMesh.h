@@ -10,3 +10,6 @@
     virtual const FMeshAnimSeq* GetAnimNamed(FName Name, UBOOL bRandom) { return nullptr; }
     // 0x000382bf. CT's name.
     virtual FVector GetAnimRootTranslation(FName Sequence) { return FVector(0.f, 0.f, 0.f); }
+    // xbox slots 0xa4 and 0xa8 (names invented). every sequence of the mesh by index.
+    virtual INT NumAnimSeqs() { return 0; }
+    virtual const FMeshAnimSeq* GetAnimSeq(INT Index) { return nullptr; }

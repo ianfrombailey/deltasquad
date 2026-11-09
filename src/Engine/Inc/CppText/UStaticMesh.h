@@ -38,7 +38,11 @@
 
     void StaticConstructor();
     void Serialize(FArchive& Ar) override;
+    // 0x000987d9
+    void PostLoad() override;
+    void PostEditChange() override;
     void Destroy() override;
+    void Rename(const TCHAR* NewName, UObject* NewOuter) override;
     // 0x001937f7
     FBox GetCollisionBoundingBox(const AActor* Owner) const override;
     // 0x00041fba
@@ -57,3 +61,5 @@
     FVector GetEncroachCenter(AActor* Owner) override { return GetCollisionBoundingBox(Owner).GetCenter(); }
     // 0x0019621f. name invented. adds the collision triangles that may touch the world space sphere, each once.
     void SphereQuery(AActor* Owner, const FSphere& Sphere, TArray<FStaticMeshCollisionTriangle*>& Triangles);
+    // 0x00097bb9, slot 0x9c. works out ShaderUsage from the owner's skins.
+    void UpdateShaderUsage(AActor* Owner);

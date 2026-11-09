@@ -53,16 +53,25 @@ void UNetDriver::Serialize(FArchive& Ar)
     Ar << ServerConnection << MasterMap << RoleProperty << RemoteRoleProperty;
 }
 
+// 0x000543eb
 UBOOL UNetDriver::Exec(const TCHAR* Cmd, FOutputDevice& Ar)
 {
     if (!ParseCommand(&Cmd, TEXT("SOCKETS")))
         return 0;
     Ar.Logf(TEXT("Connections:"));
-    // each connection and its open channels
     if (ServerConnection)
-        NOT_DECOMPILED(0x0005442d);
-    if (ClientConnections.Num())
-        NOT_DECOMPILED(0x000544d2);
+    {
+        Ar.Logf(TEXT("   Server %s"), *ServerConnection->LowLevelDescribe());
+        for (INT i = 0; i < ServerConnection->OpenChannels.Num(); i++)
+            Ar.Logf(TEXT("      Channel %i: %s"), ServerConnection->OpenChannels[i]->ChIndex, *ServerConnection->OpenChannels[i]->Describe());
+    }
+    for (INT i = 0; i < ClientConnections.Num(); i++)
+    {
+        UNetConnection* Connection = ClientConnections[i];
+        Ar.Logf(TEXT("   Client %s"), *Connection->LowLevelDescribe());
+        for (INT j = 0; j < Connection->OpenChannels.Num(); j++)
+            Ar.Logf(TEXT("      Channel %i: %s"), Connection->OpenChannels[j]->ChIndex, *Connection->OpenChannels[j]->Describe());
+    }
     return 1;
 }
 
@@ -78,15 +87,16 @@ UBOOL UNetDriver::InitListen(FNetworkNotify* InNotify, FURL& ListenURL, FString&
     return 1;
 }
 
+// 0x000538ad
 void UNetDriver::TickFlush()
 {
-    // each connection ticks and sends what it has queued. UNetConnection is not decompiled yet.
     if (ServerConnection)
-        NOT_DECOMPILED(0x000538bb);
+        ServerConnection->Tick();
     for (INT i = 0; i < ClientConnections.Num(); i++)
-        NOT_DECOMPILED(0x000538ce);
+        ClientConnections[i]->Tick();
 }
 
+// 0x000538ec
 void UNetDriver::TickDispatch(FLOAT DeltaTime)
 {
     RecvCycles = 0;
@@ -97,15 +107,23 @@ void UNetDriver::TickDispatch(FLOAT DeltaTime)
     if (!ServerConnection)
     {
         for (INT i = ClientConnections.Num() - 1; i >= 0; i--)
-            NOT_DECOMPILED(0x00053913);
+            if (ClientConnections[i]->State == UNetConnection::USOCK_Closed)
+                delete ClientConnections[i];
     }
 }
 
+// 0x000552b7
 void UNetDriver::NotifyActorDestroyed(AActor* Actor)
 {
-    // each connection forgets the actor and closes its channel
     for (INT i = ClientConnections.Num() - 1; i >= 0; i--)
-        NOT_DECOMPILED(0x000552c8);
+    {
+        UNetConnection* Connection = ClientConnections[i];
+        if (Actor->bNetTemporary)
+            Connection->SentTemporaries.RemoveItem(Actor);
+        UActorChannel** Channel = Connection->ActorChannels.Find(Actor);
+        if (Channel && *Channel)
+            (*Channel)->Close();
+    }
 }
 
 ICDKeyResponder* CDKeyResponseInterface::mpCDKeyInterface = NULL;

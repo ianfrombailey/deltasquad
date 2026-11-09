@@ -39,7 +39,7 @@ FArchive& operator<<(FArchive& Ar, FBspNode& N)
     }
 
     if (!Ar.IsSaving() && !Ar.IsLoading())
-        N.Unknown5C.CountBytes(Ar);
+        N.Projectors.CountBytes(Ar);
     if (Ar.IsLoading())
         N.NodeFlags &= 0x1f;
     return Ar;
@@ -228,23 +228,23 @@ FArchive& operator<<(FArchive& Ar, FBspSection& S)
 // 0x000abb8e
 FArchive& operator<<(FArchive& Ar, FModelUnknown30& U)
 {
-    Ar << U.Unknown0 << U.Unknown4 << U.UnknownC << U.Unknown10;
+    Ar << U.Actor << U.Visibility << U.UnknownC << U.Rows;
     if (Ar.Ver() > 90)
-        Ar << U.Unknown2C;
+        Ar << U.Stride;
     if (Ar.Ver() > 106)
-        Ar << U.Unknown14 << U.Unknown18 << U.Unknown1C << U.Unknown20;
+        Ar << U.MinX << U.MinY << U.MaxX << U.MaxY;
     return Ar;
 }
 
 // 0x000ade7f
 FArchive& operator<<(FArchive& Ar, FLightMap& L)
 {
-    Ar << AR_INDEX(L.iTexture) << AR_INDEX(L.Unknown18) << AR_INDEX(L.Unknown1C) << AR_INDEX(L.OffsetX);
-    Ar << AR_INDEX(L.OffsetY) << AR_INDEX(L.Unknown28) << AR_INDEX(L.Unknown2C);
-    Ar << L.WorldToLightMap << L.Unknown70 << L.Unknown7C << L.Unknown88;
+    Ar << AR_INDEX(L.iTexture) << AR_INDEX(L.iSurf) << AR_INDEX(L.iZone) << AR_INDEX(L.OffsetX);
+    Ar << AR_INDEX(L.OffsetY) << AR_INDEX(L.SizeX) << AR_INDEX(L.SizeY);
+    Ar << L.WorldToLightMap << L.Origin << L.XAxis << L.YAxis;
     if (Ar.Ver() >= 107)
     {
-        Ar << L.Unknown94;
+        Ar << L.StaticLights;
         if (Ar.Ver() < 108)
         {
             INT Unused = 0;
@@ -253,11 +253,11 @@ FArchive& operator<<(FArchive& Ar, FLightMap& L)
     }
     if (Ar.Ver() >= 110)
     {
-        Ar << L.Unknown10 << L.Revision;
+        Ar << L.Level << L.Revision;
     }
     else if (Ar.IsLoading())
     {
-        L.Unknown10 = nullptr;
+        L.Level = nullptr;
         L.Revision = 0;
     }
     return Ar;
@@ -267,16 +267,16 @@ FArchive& operator<<(FArchive& Ar, FLightMap& L)
 FArchive& operator<<(FArchive& Ar, FStaticLightMapTexture& T)
 {
     T.FRenderResource::Serialize(Ar);
-    T.Unknown10[0].Serialize(Ar);
-    T.Unknown10[1].Serialize(Ar);
-    return Ar << T.Unknown38 << T.Unknown3C << T.Unknown40 << T.Revision;
+    T.Mips[0].Serialize(Ar);
+    T.Mips[1].Serialize(Ar);
+    return Ar << T.Format << T.Width << T.Height << T.Revision;
 }
 
 // 0x000adf7d
 FArchive& operator<<(FArchive& Ar, FLightMapTexture& T)
 {
     T.FRenderResource::Serialize(Ar);
-    Ar << T.Unknown10 << T.Unknown14 << T.CacheId << T.Revision;
+    Ar << T.Level << T.LightMaps << T.CacheId << T.Revision;
     if (Ar.Ver() >= 116)
         Ar << T.StaticTexture;
     return Ar;
@@ -394,12 +394,113 @@ void UModel::Serialize(FArchive& Ar)
         Ar << LightMapTextures;
 }
 
+// 0x000aece3
+UModel::UModel()
+{
+    Nodes.Owner = this;
+    Verts.Owner = this;
+    Vectors.Owner = this;
+    Points.Owner = this;
+    Surfs.Owner = this;
+    RootOutside = 1;
+    EmptyModel(1, 0);
+}
+
+// 0x000ae9c5. CT's name.
+void UModel::EmptyModel(INT EmptySurfInfo, INT EmptyPolys)
+{
+    for (INT n = 0; n < Nodes.Num(); n++)
+    {
+        FBspNode& Node = Nodes[n];
+        for (INT i = Node.Projectors.Num(); i > 0; i = Node.Projectors.Num())
+        {
+            FStaticMeshProjectorRenderInfo* Entry = Node.Projectors[i - 1];
+            if (--Entry->RenderInfo->ReferenceCount == 0)
+                delete Entry->RenderInfo;
+            delete Entry;
+            Node.Projectors.Remove(i - 1);
+        }
+    }
+
+    Nodes.Empty();
+    Unknown94.Empty();
+    LeafHulls.Empty();
+    UnknownA4.Empty();
+    Verts.Empty();
+    UnknownAC.Empty();
+    LightMaps.Empty();
+    UnknownCC.Empty();
+    LightMapTextures.Empty();
+    Sections.Empty();
+
+    if (EmptySurfInfo)
+    {
+        Vectors.Empty();
+        Points.Empty();
+        Surfs.Empty();
+    }
+    if (EmptyPolys)
+        Polys = new (GetOuter(), NAME_None, RF_Transactional) UPolys;
+
+    UnknownE0 = 4;
+    NumZones = 0;
+    for (INT i = 0; i < 64; i++)
+    {
+        Zones[i].ZoneActor = nullptr;
+        Zones[i].Connectivity = static_cast<QWORD>(1) << i;
+        Zones[i].Unknown10 = ~static_cast<QWORD>(0);
+    }
+}
+
+// 0x000ac0ea. CT's name. the empty case leaves the sphere as it was.
+void UModel::BuildBound()
+{
+    if (!Polys || Polys->Polys.Num() == 0)
+    {
+        BoundingBox = FBox(nullptr, 0);
+        return;
+    }
+    TArray<FVector> Pts;
+    for (INT i = 0; i < Polys->Polys.Num(); i++)
+        for (INT j = 0; j < Polys->Polys[i].Vertices.Num(); j++)
+            Pts.AddItem(Polys->Polys[i].Vertices[j]);
+    BoundingBox = FBox(Pts.GetData(), Pts.Num());
+    BoundingSphere = FSphere(Pts.GetData(), Pts.Num());
+}
+
+// 0x000abfe7. each surface lists the nodes built from it.
+void UModel::PostLoad()
+{
+    for (INT i = 0; i < Nodes.Num(); i++)
+        Surfs[Nodes[i].iSurf].Unknown20.AddItem(i);
+    Super::PostLoad();
+}
+
+// 0x000ac054
+void UModel::Destroy()
+{
+    for (INT n = 0; n < Nodes.Num(); n++)
+    {
+        FBspNode& Node = Nodes[n];
+        for (INT i = Node.Projectors.Num(); i > 0; i = Node.Projectors.Num())
+        {
+            FStaticMeshProjectorRenderInfo* Entry = Node.Projectors[i - 1];
+            if (--Entry->RenderInfo->ReferenceCount == 0)
+                delete Entry->RenderInfo;
+            delete Entry;
+            Node.Projectors.Remove(i - 1);
+        }
+    }
+    Super::Destroy();
+}
+
 void UModel::ClearRenderData(URenderDevice* RenDev)
 {
     if (Sections.Num() == 0)
         return;
     if (RenDev)
-        NOT_DECOMPILED(0x000ae025);
+        for (INT i = 0; i < Sections.Num(); i++)
+            RenDev->FlushResource(Sections[i].VertexStream.CacheId);
     for (INT i = 0; i < Nodes.Num(); i++)
     {
         Nodes[i].iSection = INDEX_NONE;
@@ -1122,4 +1223,85 @@ void UModel::ShrinkModel()
         Polys->Polys.Shrink();
     Unknown94.Shrink();
     LeafHulls.Shrink();
+}
+
+void FPoly::Reverse()
+{
+    Normal = Normal * -1.f;
+    const INT Count = Vertices.Num();
+    for (INT i = 0; i < Count / 2; i++)
+    {
+        const FVector Temp = Vertices[i];
+        Vertices[i] = Vertices[Count - i - 1];
+        Vertices[Count - i - 1] = Temp;
+    }
+}
+
+FLOAT FPoly::Area() const
+{
+    FLOAT Total = 0.f;
+    if (Vertices.Num() > 2)
+    {
+        FVector Side = Vertices[1] - Vertices[0];
+        for (INT i = 2; i < Vertices.Num(); i++)
+        {
+            const FVector Next = Vertices[i] - Vertices[0];
+            const FVector Cross = Side ^ Next;
+            Total += sqrtf(Cross | Cross);
+            Side = Next;
+        }
+    }
+    return Total;
+}
+
+INT FBspVertexStream::GetComponents(FVertexComponent* Components)
+{
+    Components[0].Type = CT_Float3;
+    Components[0].Function = FVF_Position;
+    Components[1].Type = CT_PackedNormal;
+    Components[1].Function = FVF_Normal;
+    Components[2].Type = CT_Float2;
+    Components[2].Function = FVF_TexCoord0;
+    Components[3].Type = CT_Float2;
+    Components[3].Function = FVF_TexCoord1;
+    return 4;
+}
+
+void FBspVertexStream::GetStreamData(void* Dest)
+{
+    memcpy(Dest, Vertices.GetData(), Vertices.Num() * sizeof(FBspVertex));
+}
+
+// 0x000ab858
+void UModel::Rename(const TCHAR* NewName, UObject* NewOuter)
+{
+    if (NewOuter && Polys && Polys->GetOuter() == GetOuter())
+        Polys->Rename(*Polys->GetFName(), NewOuter);
+    Super::Rename(NewName, NewOuter);
+}
+
+// 0x0002df5e
+FCoords AActor::ToLocal() const
+{
+    FCoords Result = GMath.UnitCoords / Rotation;
+    Result.Origin = Result.Origin + Location;
+    return Result;
+}
+
+// 0x000300af
+FCoords ABrush::ToLocal() const
+{
+    FCoords Result = GMath.UnitCoords;
+    Result.Origin = Result.Origin - PrePivot;
+    Result = Result / Rotation;
+    Result.Origin = Result.Origin + Location;
+    return Result;
+}
+
+// 0x0003099f
+FCoords ABrush::ToWorld() const
+{
+    FCoords Result = AActor::ToWorld();
+    Result.Origin = Result.Origin + PrePivot;
+    return Result;
 }

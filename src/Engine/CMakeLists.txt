@@ -7,6 +7,24 @@ add_library(Engine STATIC
     Src/UnEngine.cpp
     Src/UnFont.cpp
     Src/UnActor.cpp
+    Src/UnEmitter.cpp
+    Src/UnActorNet.cpp
+    Src/UnMatinee.cpp
+    Src/UnRoQ.cpp
+    Src/UnShadowBitmap.cpp
+    Src/UnMover.cpp
+    Src/UnCubemap.cpp
+    Src/UnCameraEffects.cpp
+    Src/UnMaterialSequence.cpp
+    Src/UnHardwareShader.cpp
+    Src/UnNetPriority.cpp
+    Src/UnServerCommandlet.cpp
+    Src/UnTexturePostLoad.cpp
+    Src/UnSoundMultiple.cpp
+    Src/UnVertMesh.cpp
+    Src/UnProjectorEditor.cpp
+    Src/UnNullDrv.cpp
+    Src/UnSubActionCameraEffect.cpp
     Src/UnAudio.cpp
     Src/UnGame.cpp
     Src/UnIMuse.cpp
@@ -18,6 +36,11 @@ add_library(Engine STATIC
     Src/UnOctree.cpp
     Src/UnURL.cpp
     Src/UnRender.cpp
+    Src/UnParticleRender.cpp
+    Src/UnPushBuffer.cpp
+    Src/UnViewportConstructor.cpp
+    Src/UnPendingLevel.cpp
+    Src/UnRenderLevel.cpp
     Src/UnRenderResource.cpp
     Src/UnRenderUtil.cpp
     Src/UnSkeletalMesh.cpp

@@ -801,9 +801,60 @@ FCheckResult* FCollisionOctree::ActorOverlapCheck(FMemStack& Mem, AActor* Actor,
     return ChkResult;
 }
 
+// 0x001d215d. multi node actors are looked for in every child the box does not cover.
+void FOctreeNode::FindNodes(const FBox& Box, UBOOL bMultiNode, TArray<FOctreeNode*>& Nodes, const FPlane* Bounds)
+{
+    if (bMultiNode)
+    {
+        if (Children
+            && (Box.Min.X > Bounds->X - Bounds->W || Bounds->X + Bounds->W > Box.Max.X
+                || Box.Min.Y > Bounds->Y - Bounds->W || Bounds->Y + Bounds->W > Box.Max.Y
+                || Box.Min.Z > Bounds->Z - Bounds->W || Bounds->Z + Bounds->W > Box.Max.Z))
+        {
+            for (INT Child = 0; Child < 8; Child++)
+            {
+                const FPlane Sub = ChildBounds(*Bounds, Child);
+                Children[Child].FindNodes(Box, 1, Nodes, &Sub);
+            }
+            return;
+        }
+    }
+    else if (Children && FindChild(*Bounds, Box) != INDEX_NONE)
+    {
+        for (INT Child = 7; Child >= 0; Child--)
+        {
+            if (ChildOverlaps(*Bounds, Box, Child))
+            {
+                const FPlane Sub = ChildBounds(*Bounds, Child);
+                Children[Child].FindNodes(Box, 0, Nodes, &Sub);
+            }
+        }
+        return;
+    }
+    Nodes.AddItem(this);
+}
+
+// 0x001d24d4
 void FCollisionOctree::CheckActorLocations(ULevel* Level)
 {
-    NOT_DECOMPILED(0x001d24d4);
+    for (INT i = 0; i < Level->Actors.Num(); i++)
+    {
+        AActor* Actor = Level->Actors[i];
+        if (!Actor || !Actor->bCollideActors || Actor->bDeleteMe)
+            continue;
+        TArray<FOctreeNode*> Nodes;
+        RootNode->FindNodes(Actor->OctreeBox, !Actor->bWasSNFiltered, Nodes, &RootNodeBounds);
+        // 0x001d18bc
+        UBOOL bInSync = 1;
+        for (INT n = 0; n < Nodes.Num() && bInSync; n++)
+        {
+            bInSync = 0;
+            for (INT m = 0; m < Actor->OctreeNodes.Num() && !bInSync; m++)
+                bInSync = Nodes[n] == Actor->OctreeNodes[m];
+        }
+        if (!bInSync)
+            GLog->Logf(TEXT("Octree Warning: Actor %s not in sync with Octree."), Actor->GetName());
+    }
 }
 
 void FCollisionOctree::Serialize(FArchive& Ar)

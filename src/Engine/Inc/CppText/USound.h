@@ -1,3 +1,5 @@
+    // 0x000761f0. the duration is found the first time it is asked for.
+    USound();
     void Serialize(FArchive& Ar) override;
     // 0x000704e9. a duration not known yet is asked of the audio subsystem.
     virtual FLOAT GetDuration();
@@ -51,5 +53,7 @@
     virtual USound* GetBattleWonMusic();
     // 0x00074d05, slot 0xc8. CT's name. only a multisound has one.
     virtual USound* GetBattleLostMusic();
+    // slot 0xd8. name invented.
+    virtual void ResetTotalLikelihood(UBOOL bForce) {}
     // 0x00070560. CT's name unknown. whether the sound suits the battle state and campaign.
     UBOOL CanSelect(UBOOL bInBattle, BYTE Campaign) const;

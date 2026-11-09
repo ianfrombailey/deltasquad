@@ -1237,8 +1237,58 @@ void UCanvas::SetScreenLight(INT Index, const FVector& Position, FColor Color, F
 
 void UCanvas::DrawScreenActor(AActor* Actor, UBOOL Wireframe, UBOOL ClearZ, FLOAT DisplayFOV)
 {
-    // renders the actor through an FActorSceneNode (0x0013d089), which the port does not have yet
-    NOT_DECOMPILED(0x000dab2b);
+    if (!Actor)
+        return;
+    Flush();
+
+    AActor* Viewer = Viewport->Actor;
+    const INT OldRendMap = Viewport->Actor->RendMap;
+    Viewport->Actor->RendMap = Wireframe ? 1 : 0x24;
+    FRenderInterface* RI = Viewport->RI;
+    if (ClearZ)
+        RI->Clear(0, FColor(0, 0, 0, 255), 1, 1.f, 0, 0);
+
+    Actor->bHidden = 0;
+    for (INT i = 0; i < Actor->Attached.Num(); i++)
+        Actor->Attached[i]->bHidden = 0;
+
+    FSphere Bounds(FVector(0.f, 0.f, 0.f), 0.f);
+    UPrimitive* Primitive = Actor->Mesh ? static_cast<UPrimitive*>(Actor->Mesh) : static_cast<UPrimitive*>(Actor->StaticMesh);
+    if (Primitive)
+        Bounds = Primitive->BoundingSphere;
+    const FSphere LitSphere(FVector(Bounds.X - Actor->Location.X, Bounds.Y - Actor->Location.Y, Bounds.Z - Actor->Location.Z), Bounds.W);
+    RI->EnableLighting(1, 0, 1, nullptr, 0, LitSphere, 0);
+
+    const FLOAT Modulate = Min(ColorModulate.X, Min(ColorModulate.Y, Min(ColorModulate.Z, ColorModulate.W)));
+    const BYTE Ambient = (BYTE)(INT)((FLOAT)Actor->AmbientGlow * Modulate);
+    RI->SetAmbientLight(FColor(Ambient, Ambient, Ambient, Ambient));
+
+    for (INT i = 0; i < 4; i++)
+    {
+        FDynamicLight& Light = GScreenLights[i];
+        if (Light.Radius == 0.f)
+        {
+            RI->SetLight(i, nullptr, 1.f);
+        }
+        else
+        {
+            // the light is dimmed only while it is handed over.
+            const FPlane SavedColor = Light.Color;
+            Light.Color = FPlane(SavedColor.X * Modulate, SavedColor.Y * Modulate, SavedColor.Z * Modulate, SavedColor.W * Modulate);
+            RI->SetLight(i, &Light, 1.f);
+            Light.Color = SavedColor;
+        }
+    }
+
+    {
+        FActorSceneNode Node(Viewport, &Viewport->RenderTarget, Actor, Viewer, FVector(0.f, 0.f, 0.f), FRotator(0, 0, 0), DisplayFOV, 0);
+        Node.Render(RI);
+    }
+
+    Viewport->Actor->RendMap = OldRendMap;
+    Actor->bHidden = 1;
+    for (INT i = 0; i < Actor->Attached.Num(); i++)
+        Actor->Attached[i]->bHidden = 1;
 }
 
 // 0x000e4a37. a line in the world, drawn at once through the owner's viewport.
@@ -1400,4 +1450,53 @@ UBOOL AHUD::DrawLevelAction(UCanvas* C)
     C->CurY = C->ClipY * 0.33f;
     C->WrappedPrintf(C->Font, 1, *BigMessage);
     return 1;
+}
+
+void UCanvas::execDrawScreenActor(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(AActor, Actor);
+    P_GET_FLOAT_OPTX(DisplayFOV, Viewport->Actor->FovAngle);
+    P_GET_UBOOL_OPTX(Wireframe, 0);
+    P_GET_UBOOL_OPTX(ClearZ, 0);
+    P_FINISH;
+    DrawScreenActor(Actor, Wireframe, ClearZ, DisplayFOV);
+}
+
+void UCanvas::execSetScreenLight(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_INT(Index);
+    P_GET_STRUCT(FVector, Position);
+    P_GET_STRUCT(FColor, Color);
+    P_GET_FLOAT_OPTX(Radius, 0.f);
+    P_FINISH;
+    SetScreenLight(Index, Position, Color, Radius);
+}
+
+void AHUD::Destroy()
+{
+    if (Movie && Movie->FMovie)
+    {
+        delete Movie->FMovie;
+        Movie->FMovie = nullptr;
+    }
+    if (TextureMovie && TextureMovie->Movie && TextureMovie->Movie->FMovie)
+    {
+        delete TextureMovie->Movie->FMovie;
+        TextureMovie->Movie->FMovie = nullptr;
+    }
+    UObject::Destroy();
+}
+
+AHUD::AHUD()
+{
+    Movie = static_cast<UMovie*>(UObject::StaticConstructObject(UMovie::StaticClass()));
+    if (Movie)
+        Movie->FMovie = nullptr;
+    TextureMovie = static_cast<UMovieTexture*>(UObject::StaticConstructObject(UMovieTexture::StaticClass()));
+    if (TextureMovie)
+    {
+        TextureMovie->Movie = static_cast<UMovie*>(UObject::StaticConstructObject(UMovie::StaticClass()));
+        if (TextureMovie->Movie)
+            TextureMovie->Movie->FMovie = nullptr;
+    }
 }

@@ -1,5 +1,6 @@
 #include "CTGamePrivate.h"
 #include "UnEngineGlobals.h"
+#include "UnAudio.h"
 #include "UnPath.h"
 
 using namespace CTGame;
@@ -570,12 +571,28 @@ void ACTSquadNative::UpdateVoice(FLOAT DeltaTime)
 {
     if (CurrentSoundID)
     {
-        // the audio subsystem says whether the sound with that id still plays
+        // keep waiting while the source with that id has not finished
         if (GAudioSubsystem)
-            NOT_DECOMPILED(0x00203a3d);
+        {
+            FAbstractSource* Found = nullptr;
+            for (INT i = 0; i < GAudioSubsystem->GetSourceCount() && !Found; i++)
+            {
+                FAbstractSource* Source = GAudioSubsystem->GetSourceByIndex(i);
+                if (Source->Id == CurrentSoundID)
+                    Found = Source;
+            }
+            for (INT i = 0; i < GAudioSubsystem->QueuedSources.Num() && !Found; i++)
+            {
+                if (GAudioSubsystem->QueuedSources[i]->Id == CurrentSoundID)
+                    Found = GAudioSubsystem->QueuedSources[i];
+            }
+            if (Found && !Found->IsFinished())
+                goto NextLine;
+        }
         CurrentSoundID = 0;
         CurrentSound = nullptr;
     }
+NextLine:
     if (!CurrentSoundID && VoiceLines.Num())
     {
         FSquadVoiceLine& Line = VoiceLines[0];
@@ -600,9 +617,23 @@ void ACTSquadNative::UpdateVoice(FLOAT DeltaTime)
             }
             if (Sound && GAudioSubsystem)
             {
-                // the id of the new sound comes from the audio subsystem
                 CurrentSound = Sound;
-                NOT_DECOMPILED(0x00203b5c);
+                FAbstractSource* Source = nullptr;
+                const INT Index = GAudioSubsystem->GetSourceIndex(Line.Member, Sound);
+                if (Index >= 0)
+                {
+                    Source = GAudioSubsystem->GetSourceByIndex(Index);
+                }
+                else
+                {
+                    for (INT i = 0; i < GAudioSubsystem->QueuedSources.Num() && !Source; i++)
+                    {
+                        if (GAudioSubsystem->QueuedSources[i]->Matches(Line.Member, Sound))
+                            Source = GAudioSubsystem->QueuedSources[i];
+                    }
+                }
+                if (Source)
+                    CurrentSoundID = Source->Id;
             }
         }
         VoiceLines.Remove(0, 1);

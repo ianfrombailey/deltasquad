@@ -19,5 +19,7 @@
     void Release();
     // 0x000b122c. walks the owner chain without using it.
     void SetActor(AActor* Actor, INT Unused);
+    // 0x000b126b. name invented. the cubemap for a pass, and the matrix that aims it along the actor's light.
+    UObject* GetEnvmap(INT Pass, UShader* Shader, FMatrix** Transform, BYTE* bHasTransform);
     // 0x000b1243
     void SetView(const FVector& Location, const FRotator& Rotation);

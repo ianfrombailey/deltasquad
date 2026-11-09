@@ -1,6 +1,41 @@
+    // 0x00067f89
+    void PrecacheLayerWeights();
+    // 0x00062985
+    void CalcLayerTexCoords();
+    // 0x00069661
+    void UpdateVertices(FLOAT Time, INT StartX, INT StartY, INT EndX, INT EndY);
+    // 0x0006cb7a
+    void UpdateSectors(INT StartX, INT StartY, INT EndX, INT EndY, UBOOL bUpdateLighting);
+    // 0x000680f3
+    void CombineLayerWeights();
+    // 0x00062586
+    _WORD GetHeightmap(INT X, INT Y);
+    // 0x00062295
+    FVector HeightmapToWorld(const FVector& V) const;
+    // 0x00062645
+    FVector GetVertexNormal(INT X, INT Y);
+    // 0x000624a4. Layer -1 is the heightmap, -2 uses Texture's own coordinates.
+    BYTE GetLayerAlpha(INT X, INT Y, INT Layer, UTexture* Texture);
+    // 0x0006a12c
+    INT GetRenderCombination(TArray<INT>& InLayers, INT RenderMethod);
+    // 0x0006a7d9
+    void GenerateDecorations(INT iSector);
+    // 0x0006cca3
+    void Update(FLOAT Time, INT StartX = 0, INT StartY = 0, INT EndX = 0, INT EndY = 0, UBOOL bUpdateLighting = 0);
     // 0x00070064
     UPrimitive* GetPrimitive() override;
     void Serialize(FArchive& Ar) override;
+    void PostLoad() override;
+    // 0x0006c7d4
+    void SetupSectors();
+    // 0x00062350. CT's name. builds ToWorld and ToHeightmap from TerrainScale and Location.
+    void CalcCoords();
+    // 0x0006ff9a
+    ATerrainInfo();
+    // 0x00061a96
+    void Destroy() override;
+    // 0x00070194
+    void PostEditChange() override;
     // 0x0006832d. 0 on a hit. hidden quads are skipped unless bHiddenQuads (name invented).
     UBOOL LineCheck(FCheckResult& Result, const FVector& End, const FVector& Start, const FVector& Extent, DWORD TraceFlags, UBOOL bHiddenQuads);
     // 0x00069135. 0 on a hit: a line down through the box's height, with Location raised back by the half height.
@@ -23,3 +58,5 @@
     UMaterial* GetQuadDomMaterialBitmap(INT X, INT Y);
     // 0x000625e2. heightmap point (X, Y) in its sector's vertex stream.
     FTerrainVertex* GetVertexFromStreamData(INT X, INT Y);
+    // 0x0012800c
+    void CheckForErrors() override;

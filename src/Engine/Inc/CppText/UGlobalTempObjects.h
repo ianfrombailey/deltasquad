@@ -1,3 +1,9 @@
+    // 0x000a413d
+    void Destroy() override;
+    // 0x000a41f5. a transaction clears the registered pointers.
+    void Serialize(FArchive& Ar) override;
+    // 0x000a414d
+    void ClearGlobalObjects();
     // 0x000a3f0b
     UGlobalTempObjects() { AddToRoot(); }
 

@@ -1,5 +1,52 @@
+    // 0x0010cc72, slot 0xfc. keeps the floor for walking.
+    void SetBase(AActor* NewBase, const FVector& NewFloor, UBOOL bNotifyActor) override;
+    // 0x001052e1, slot 0xd4
+    void PostNetSend() override;
+    // 0x000eb7be, slot 0x124
+    UBOOL Unknown124(FLOAT LastUpdate) override;
+    // 0x000eb692, slot 0x94
+    UBOOL PlayerControlled() override;
+    enum ETestMoveResult
+    {
+        TESTMOVE_Stopped = 0,
+        TESTMOVE_Moved = 1,
+        TESTMOVE_Fell = 2,
+        TESTMOVE_HitGoal = 5,
+    };
+
+    // 0x00130b0e
+    UBOOL IsNetRelevantFor(APlayerController* RealViewer, AActor* Viewer, const FVector& SrcLocation) override;
+    // 0x00130685. CT's name.
+    UBOOL CacheNetRelevancy(UBOOL bIsRelevant, APlayerController* RealViewer, AActor* Viewer)
+    {
+        bCachedRelevant = bIsRelevant;
+        NetRelevancyTime = Level->TimeSeconds;
+        LastRealViewer = RealViewer;
+        LastViewer = Viewer;
+        return bIsRelevant;
+    }
+    // slot 0x1f4. CT's name.
+    virtual UBOOL HurtByVolume(AActor* P);
+    UBOOL ValidAnchor();
+    ETestMoveResult HitGoal(AActor* GoalActor);
+    ETestMoveResult walkMove(FVector Delta, FCheckResult& Hit, AActor* GoalActor, FLOAT threshold);
+    ETestMoveResult flyMove(FVector Delta, AActor* GoalActor, FLOAT threshold);
+    ETestMoveResult swimMove(FVector Delta, AActor* GoalActor, FLOAT threshold);
+    ETestMoveResult FindJumpUp(FVector Delta);
+    FVector SuggestJumpVelocity(FVector Dest, FLOAT XYSpeed, FLOAT BaseZSpeed);
+    UBOOL jumpLanding(FVector TestVel, UBOOL bMoveActor);
+    UBOOL FindBestJump(FVector Dest);
+    INT walkReachable(const FVector& Dest, INT reachFlags, AActor* GoalActor);
+    INT flyReachable(const FVector& Dest, INT reachFlags, AActor* GoalActor);
+    INT swimReachable(const FVector& Dest, INT reachFlags, AActor* GoalActor);
+    INT Reachable(FVector Dest, AActor* GoalActor);
+    // slot 0x1ec. CT's name.
+    virtual INT pointReachable(FVector Dest, INT bKnowVisible);
+    // slot 0x1f0. CT's name.
+    virtual INT actorReachable(AActor* Goal, UBOOL bKnowVisible, UBOOL bNoAnchorCheck);
     // 0x00032743
     UBOOL IsAPawn() override { return 1; }
+    INT* GetOptimizedRepList(BYTE* Recent, void* Retire, INT* Ptr, UPackageMap* Map, UActorChannel* Channel) override;
     // 0x000eb641
     APawn* GetPlayerPawn() const override;
     // 0x000ed673, a jump to 0x00179c7f.
@@ -146,6 +193,12 @@
         ProcessEvent(FindFunctionChecked(NAME_GoRagDoll), &Parms);
         return Parms.ReturnValue;
     }
+    // 0x0013270c
+    void UpdateAnimation(FLOAT DeltaSeconds) override;
+    // 0x000f016e. aims the spine and the neck at the view. true when a bone was turned.
+    UBOOL UpdateAim(FLOAT DeltaTime);
+    // 0x000f2179. picks the movement animation for this tick.
+    void UpdateMovementAnimation(FLOAT DeltaTime);
     // 0x000ebb91
     void eventChangeAnimation()
     {
@@ -206,3 +259,30 @@
         struct { FName AttackBone; FVector BoneOffset; } Parms{AttackBone, BoneOffset};
         ProcessEvent(FindFunctionChecked(NAME_DoMeleeAttack), &Parms);
     }
+    // 0x000f3015. the team beacon and name above a pawn on another player's screen (name invented).
+    void DrawTeamBeacon(class FSceneNode* Node);
+    // 0x001323a6. a pawn another machine controls: moves smoothly and falls on its own.
+    void TickSimulated(FLOAT DeltaSeconds) override;
+    // 0x00130e87
+    FVector eventEyePosition()
+    {
+        struct { FVector ReturnValue; } Parms;
+        Parms.ReturnValue = FVector(0.f, 0.f, 0.f);
+        ProcessEvent(FindFunctionChecked(FName(TEXT("EyePosition"), FNAME_Add)), &Parms);
+        return Parms.ReturnValue;
+    }
+    // 0x0010ad6d. a simulated pawn nudged up out of the world if needed, then smoothed toward its new spot.
+    void PostNetReceiveLocation() override;
+    void PreNetReceive() override;
+    void PostNetReceive() override;
+    void eventSetAnimAction(FName NewAction);
+    // 0x0012fdf6. CT's name.
+    void RenderEditorSelected(class FLevelSceneNode* SceneNode, class FRenderInterface* RI, struct FActorRenderData* Data) override;
+    // 0x00128160
+    void CheckForErrors() override;
+    // 0x000f18af
+    void DebugOutputSelf(FOutputDevice& Ar) override;
+    // 0x00132aba, slot 0x78. a pawn ticks its controller first.
+    UBOOL Tick(FLOAT DeltaTime, ELevelTick TickType) override;
+    // 0x000eb8b9
+    FLOAT GetNetPriority(FVector& ViewPos, FVector& ViewDir, AActor* Sent, FLOAT Time, FLOAT Lag) override;

@@ -43,7 +43,7 @@ public:
     INT Socket;
     INT Port;
     INT RemoteSocket;
-    INT PrivateResolveInfo;  // C++ only
+    class FResolveInfo* PrivateResolveInfo;  // C++ only
     INT DataPending;
     BYTE ReceiveMode;
 
@@ -62,7 +62,7 @@ class AMasterServerLink : public AInfo
 {
     DECLARE_CLASS(AMasterServerLink, AInfo, 0xc, UObject)
 public:
-    INT LinkPtr;  // C++ only
+    class FInternetLink* LinkPtr;  // C++ only
     INT LANPort;
     INT LANServerPort;
     INT CurrentMasterServer;
@@ -70,6 +70,8 @@ public:
     FStringNoInit MasterServerAddress[5];
 
     DECLARE_FUNCTION(execPoll)
+
+#include "CppText/AMasterServerLink.h"
 };
 
 class AServerQueryClient : public AMasterServerLink
@@ -83,13 +85,15 @@ public:
 
     DECLARE_FUNCTION(execPingServer)
     DECLARE_FUNCTION(execCancelPings)
+
+#include "CppText/AServerQueryClient.h"
 };
 
 class AMasterServerClient : public AServerQueryClient
 {
     DECLARE_CLASS(AMasterServerClient, AServerQueryClient, 0xc, UObject)
 public:
-    INT MSLinkPtr;  // C++ only
+    class FInternetLink* MSLinkPtr;  // C++ only
     TArrayNoInit<FQueryData> Query;
     INT ResultCount;
     FScriptDelegate __OnQueryFinished__Delegate;
@@ -99,6 +103,8 @@ public:
     DECLARE_FUNCTION(execStartQuery)
     DECLARE_FUNCTION(execStop)
     DECLARE_FUNCTION(execLaunchAutoUpdate)
+
+#include "CppText/AMasterServerClient.h"
 };
 
 class AMasterServerGameStats : public AGameStats
@@ -122,6 +128,8 @@ public:
     DECLARE_FUNCTION(execGameSpyUnRegister)
     DECLARE_FUNCTION(execGameSpyThink)
     DECLARE_FUNCTION(execLogStatLine)
+
+#include "CppText/AMasterServerUplink.h"
 };
 
 class ATcpLink : public AInternetLink
@@ -170,18 +178,24 @@ public:
 class UCompressCommandlet : public UCommandlet
 {
     DECLARE_CLASS(UCompressCommandlet, UCommandlet, 0x8, UObject)
+public:
+#include "CppText/UCompressCommandlet.h"
 };
 
 // 332 bytes on the xbox
 class UDecompressCommandlet : public UCommandlet
 {
     DECLARE_CLASS(UDecompressCommandlet, UCommandlet, 0x8, UObject)
+public:
+#include "CppText/UDecompressCommandlet.h"
 };
 
 // 720 bytes on the xbox
 class UHTTPDownload : public UDownload
 {
     DECLARE_CLASS(UHTTPDownload, UDownload, 0xc, UObject)
+public:
+#include "CppText/UHTTPDownload.h"
 };
 
 // 208 bytes on the xbox
@@ -196,4 +210,6 @@ public:
 class UTcpipConnection : public UNetConnection
 {
     DECLARE_CLASS(UTcpipConnection, UNetConnection, 0xc, UObject)
+public:
+#include "CppText/UTcpipConnection.h"
 };

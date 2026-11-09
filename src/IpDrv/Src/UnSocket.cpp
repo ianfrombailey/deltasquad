@@ -1,3 +1,4 @@
+#include <cstring>
 #include <cerrno>
 #include <fcntl.h>
 #include <ifaddrs.h>
@@ -136,4 +137,65 @@ in_addr GetTitleAddr()
     }
     freeifaddrs(List);
     return Result;
+}
+
+UBOOL SetSocketLinger(SOCKET Socket)
+{
+    INT Value = 1;
+    return setsockopt(Socket, SOL_SOCKET, SO_LINGER, &Value, sizeof(Value)) == 0;
+}
+
+FResolveInfo::FResolveInfo(const TCHAR* InHostName)
+{
+    GLog->Logf(TEXT("Resolving %s..."), InHostName);
+    memcpy(HostName, InHostName, appStrlen(InHostName) + 1);
+    Error[0] = 0;
+    // port: no thread, it would do nothing
+    ThreadId = 1;
+}
+
+INT BindNextPort(SOCKET Socket, sockaddr_in& Addr, INT Tries, INT Step)
+{
+    for (INT i = 0; i < Tries; i++)
+    {
+        if (bind(Socket, reinterpret_cast<sockaddr*>(&Addr), sizeof(Addr)) == 0)
+        {
+            if (ntohs(Addr.sin_port))
+                return ntohs(Addr.sin_port);
+            sockaddr_in Bound;
+            socklen_t Size = sizeof(Bound);
+            getsockname(Socket, reinterpret_cast<sockaddr*>(&Bound), &Size);
+            return ntohs(Bound.sin_port);
+        }
+        if (Addr.sin_port == 0)
+            break;
+        Addr.sin_port = htons(ntohs(Addr.sin_port) + Step);
+    }
+    return 0;
+}
+
+INT XNetCreateKey(BYTE* Id, BYTE* Key)
+{
+    memset(Id, 0, 8);
+    memset(Key, 0, 16);
+    return 0;
+}
+
+INT XNetRegisterKey(const BYTE* Id, const BYTE* Key) { return 0; }
+INT XNetUnregisterKey(const BYTE* Id) { return 0; }
+INT XNetQosListen(const BYTE* Id, const void* Data, DWORD DataSize, DWORD BitsPerSec, DWORD Flags) { return 0; }
+
+// the stand-in xnaddr holds the machine's address in its first four bytes, as a real one does
+INT XNetGetTitleXnAddr(BYTE* XnAddr)
+{
+    memset(XnAddr, 0, 36);
+    in_addr Addr = GetTitleAddr();
+    memcpy(XnAddr, &Addr, sizeof(Addr));
+    return 2;
+}
+
+INT XNetXnAddrToInAddr(const BYTE* XnAddr, const BYTE* Id, in_addr* Addr)
+{
+    memcpy(Addr, XnAddr, sizeof(*Addr));
+    return 0;
 }

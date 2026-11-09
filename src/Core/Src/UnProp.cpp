@@ -1473,9 +1473,13 @@ const TCHAR* UDelegateProperty::ImportText(const TCHAR* Buffer, BYTE* Data, INT 
     return Buffer;
 }
 
-// everything below is waiting to be decompiled
+// 0x000b4126
+UBOOL UByteProperty::NetSerializeItem(FArchive& Ar, UPackageMap* Map, void* Data) const
+{
+    Ar.SerializeBits(Data, Enum ? appCeilLogTwo(Enum->Names.Num()) : 8);
+    return 1;
+}
 
-UBOOL UByteProperty::NetSerializeItem(FArchive& Ar, UPackageMap* Map, void* Data) const { NOT_DECOMPILED(0x000b4126); return 0; }
 // a vector as whole numbers in just enough bits, with the bit count first
 static void NetSerializeVector(FArchive& Ar, FVector& V)
 {

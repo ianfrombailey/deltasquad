@@ -43,6 +43,8 @@
     // 0x00129074
     virtual UBOOL FarMoveActor(AActor* Actor, const FVector& DestLocation, UBOOL Test = 0, UBOOL bNoCheck = 0,
         UBOOL bAttachedMove = 0);
+    // 0x000a65df. drops the actor onto what is below it; 0 if it would not fit.
+    UBOOL ToFloor(AActor* InActor, UBOOL InAlign, AActor* InIgnore);
     // 0x00129d5b
     virtual UBOOL DestroyActor(AActor* Actor, UBOOL bNetForce = 0);
     // 0x001284e7
@@ -137,8 +139,8 @@
     INT                         NetTag;
     // how many zone portals apart each pair of zones is; 255 when unconnected
     BYTE                        ZoneDist[64][64];
-    TArray<FLevelUnknown10F0>   Unknown10F0;
-    TArray<TArray<INT>>         Unknown10F8;
+    TArray<FStaticMeshBatch>    StaticMeshBatches;
+    TArray<TArray<AActor*>>     Unknown10F8;
     // the actors with an anti portal, by zone
     TArray<TArray<AActor*>>     Unknown1100;
     // reference counted, with the count at +4

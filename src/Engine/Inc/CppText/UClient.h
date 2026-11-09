@@ -1,6 +1,9 @@
     UEngine*            Engine;
     TArray<UViewport*>  Viewports;
 
+    // 0x0007d13c. name invented.
+    UBOOL IsLostLinkMenuOpen();
+
     // config, from System.ini's [Engine.Client]
     UBOOL CaptureMouse;
     UBOOL ScreenFlashes;

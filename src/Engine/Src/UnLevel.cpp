@@ -2,6 +2,8 @@
 
 #include "EngineClasses.h"
 #include "UnEngineGlobals.h"
+#include "UnRender.h"
+#include "UnNetBunch.h"
 #include "Karma.h"
 
 void KInitActorKarma(AActor* Actor);
@@ -120,11 +122,15 @@ void ULevel::Destroy()
         delete Hash;
         Hash = nullptr;
     }
-    if (Unknown1108.Num())
-        NOT_DECOMPILED(0x000a6475);
+    for (INT i = 0; i < Unknown1108.Num(); i++)
+    {
+        FProjectorRenderInfo* Info = static_cast<FProjectorRenderInfo*>(Unknown1108[i]);
+        if (--Info->ReferenceCount == 0)
+            delete Info;
+    }
     if (KarmaWorld && KarmaBridge)
         KTermLevelKarma(this);
-    GRenderUnknown.Reset();
+    GCoronas.Reset();
     ULevelBase::Destroy();
 }
 
@@ -175,7 +181,7 @@ void ULevel::Serialize(FArchive& Ar)
     {
         if (Hash)
             Hash->Serialize(Ar);
-        Unknown10F0.CountBytes(Ar);
+        StaticMeshBatches.CountBytes(Ar);
         Unknown10F8.CountBytes(Ar);
         for (INT i = 0; i < Unknown10F8.Num(); i++)
             Unknown10F8[i].CountBytes(Ar);
@@ -229,14 +235,17 @@ void ULevel::Tick(ELevelTick TickType, FLOAT DeltaSeconds)
     InTick = 1;
 
     // shadows follow the client's setting
-    if (GEngine->Client)
-        NOT_DECOMPILED(0x00131ceb);
-    else
-        Info->ShadowsEnabled = 0;
+    Info->ShadowsEnabled = GEngine->Client ? GEngine->Client->Shadows : 0;
 
     // receive what came in
+    UBOOL bDemoTick = 0;
     if (DemoRecDriver)
-        NOT_DECOMPILED(0x00053d7b);
+    {
+        bDemoTick = static_cast<UDemoRecDriver*>(DemoRecDriver)->UpdateDemoTime(&DeltaSeconds);
+        DemoRecDriver->TickDispatch(DeltaSeconds);
+        if (DemoRecDriver->ServerConnection)
+            TickDemoPlayback(DeltaSeconds);
+    }
     if (NetDriver)
     {
         NetDriver->TickDispatch(DeltaSeconds);
@@ -258,11 +267,16 @@ void ULevel::Tick(ELevelTick TickType, FLOAT DeltaSeconds)
 
     if (Info->bPlayersOnly)
         TickType = LEVELTICK_ViewportsOnly;
-    // a client whose connection isn't open yet only ticks like a paused level
-    if (NetDriver && NetDriver->ServerConnection)
-        NOT_DECOMPILED(0x0007d13c);
+    // a client whose connection isn't open only ticks like a paused level, unless it lost the link and shows that menu
+    UBOOL bNoGameTick = TickType == LEVELTICK_TimeOnly || IsPaused();
+    if (!bNoGameTick && NetDriver && NetDriver->ServerConnection)
+    {
+        const INT State = NetDriver->ServerConnection->State;
+        if (State != UNetConnection::USOCK_Open && !(State == UNetConnection::USOCK_Closed && Engine->Client->IsLostLinkMenuOpen()))
+            bNoGameTick = 1;
+    }
 
-    if (TickType == LEVELTICK_TimeOnly || IsPaused())
+    if (bNoGameTick)
     {
         // paused: player controllers with a viewport and actors marked bAlwaysTick still tick
         if (IsPaused())
@@ -275,7 +289,15 @@ void ULevel::Tick(ELevelTick TickType, FLOAT DeltaSeconds)
                 APlayerController* PC = Cast<APlayerController>(Actor);
                 if (PC && Cast<UViewport>(PC->Player))
                 {
-                    NOT_DECOMPILED(0x00131fda);
+                    // the local player still reads input while paused, then its axes clear
+                    Cast<UViewport>(PC->Player)->ReadInput(DeltaSeconds);
+                    PC->PlayerInput->ProcessEvent(PC->PlayerInput->FindFunctionChecked(NAME_PlayerInput), &DeltaSeconds);
+                    for (TFieldIterator<UFloatProperty> It(PC->GetClass()); It; ++It)
+                    {
+                        if (It->PropertyFlags & CPF_Input)
+                            *reinterpret_cast<FLOAT*>(reinterpret_cast<BYTE*>(PC) + It->Offset) = 0.f;
+                    }
+                    PC->bTicked = Ticked;
                 }
                 else if (Actor)
                 {
@@ -339,7 +361,11 @@ void ULevel::Tick(ELevelTick TickType, FLOAT DeltaSeconds)
         NetDriver->TickFlush();
     }
     if (DemoRecDriver)
-        NOT_DECOMPILED(0x00131d06);
+    {
+        if (!DemoRecDriver->ServerConnection && bDemoTick)
+            TickDemoRecord(DeltaSeconds);
+        DemoRecDriver->TickFlush();
+    }
 
     InTick = 0;
     Ticked = !Ticked;
@@ -347,7 +373,58 @@ void ULevel::Tick(ELevelTick TickType, FLOAT DeltaSeconds)
     EngineMemMark.Pop();
     CleanupDestroyed(0);
 }
-void ULevel::TickNetClient(FLOAT DeltaSeconds) { NOT_DECOMPILED(0x001332cb); }
+// 0x000af666
+void PlayerCalcView(APlayerController* Player, AActor*& ViewActor, FVector& CameraLocation, FRotator& CameraRotation);
+
+// 0x0007d13c. name invented. whether a viewport's console is on the lost link menu.
+UBOOL UClient::IsLostLinkMenuOpen()
+{
+    for (INT i = 0; i < Viewports.Num(); i++)
+    {
+        UConsole* Console = Viewports[i]->Console;
+        if (!Console)
+            continue;
+        if (Console->CurMenu && !appStricmp(Console->CurMenu->GetClass()->GetName(), TEXT("MenuLostLink")))
+            return 1;
+        if (Console->PrevMenu && !appStricmp(Console->PrevMenu->GetClass()->GetName(), TEXT("MenuLostLink")))
+            return 1;
+    }
+    return 0;
+}
+
+// 0x001332cb. a closed server connection sends the player to the connection failed menu.
+void ULevel::TickNetClient(FLOAT DeltaSeconds)
+{
+    if (NetDriver->ServerConnection->State != UNetConnection::USOCK_Closed)
+        return;
+
+    UViewport* Viewport = Engine->Client->Viewports[0];
+    if (appStrstr(*Viewport->TravelURL, TEXT("?XTRAVEL")))
+    {
+        GLog->Logf(TEXT("Server socket closed [ignored due to travel]"));
+        return;
+    }
+
+    UGameEngine* GameEngine = CastChecked<UGameEngine>(Engine);
+    if (Engine->Client->IsLostLinkMenuOpen() || GameEngine->GPendingLevel)
+        return;
+
+    APlayerController* Player = Viewport->Actor;
+    if (Player->bBadCDKey)
+    {
+        Engine->SetClientTravel(Viewport, TEXT("?closed?MENU=XInterfaceCommon.MenuConnectionFailed?MENUARGS=BadCDKey"), 0, 0);
+    }
+    else if (Player->bMissingContent)
+    {
+        FString Travel = FString::Printf(TEXT("?closed?MENU=XInterfaceCommon.MenuConnectionFailed?MENUARGS=MissingContent=%s"), *Player->MissingContentName);
+        Engine->SetClientTravel(Viewport, *Travel, 0, 0);
+    }
+    else
+    {
+        Engine->SetClientTravel(Viewport, TEXT("?closed?MENU=XInterfaceCommon.MenuConnectionFailed"), 0, 0);
+    }
+}
+// 0x00133478
 void ULevel::TickNetServer(FLOAT DeltaSeconds)
 {
     // an actor whose replicated properties changed is marked for every open connection's channel
@@ -355,7 +432,7 @@ void ULevel::TickNetServer(FLOAT DeltaSeconds)
     if (Info && Info->bNetDirty)
     {
         for (INT i = NetDriver->ClientConnections.Num() - 1; i >= 0; i--)
-            NOT_DECOMPILED(0x001319f7);
+            NetDriver->ClientConnections[i]->SetActorDirty(Info);
         Info->bNetDirty = 0;
     }
     for (INT iActor = iFirstNetRelevantActor; iActor < Actors.Num(); iActor++)
@@ -364,7 +441,7 @@ void ULevel::TickNetServer(FLOAT DeltaSeconds)
         if (Actor && Actor->bNetDirty)
         {
             for (INT i = NetDriver->ClientConnections.Num() - 1; i >= 0; i--)
-                NOT_DECOMPILED(0x001319f7);
+                NetDriver->ClientConnections[i]->SetActorDirty(Actor);
             Actor->bNetDirty = 0;
         }
     }
@@ -383,22 +460,344 @@ void ULevel::TickNetServer(FLOAT DeltaSeconds)
     if (Updated)
     {
         for (INT i = 0; i < NetDriver->ClientConnections.Num(); i++)
-            NOT_DECOMPILED(0x001335d9);
+        {
+            UNetConnection* Connection = NetDriver->ClientConnections[i];
+            if (!Connection->Actor || Connection->State != UNetConnection::USOCK_Open)
+                continue;
+            if (Connection->UserFlags & 1)
+            {
+                INT NumActors = 0;
+                for (INT iActor = 0; iActor < Actors.Num(); iActor++)
+                    NumActors += Actors[iActor] != nullptr;
+                const DWORD NumClients = NetDriver->ClientConnections.Num();
+                Connection->Actor->eventClientMessage(FString::Printf(TEXT("r=%i cli=%i act=%03.1f (%i) net=%03.1f pv/c=%i rep/c=%i rpc/c=%i"),
+                    appRound(Engine->GetMaxTickRate()), NumClients,
+                    GEngineStats.StatGame_Actor.DWORD0 * GSecondsPerCycle * 1000.f, NumActors,
+                    GEngineStats.StatGame_Net.DWORD0 * GSecondsPerCycle * 1000.f,
+                    GEngineStats.StatNet_PV.Count / NumClients,
+                    GEngineStats.StatNet_Reps.Count / NumClients,
+                    GEngineStats.StatNet_RPC.Count / NumClients), NAME_None);
+            }
+            if (Connection->UserFlags & 2)
+            {
+                Connection->Actor->eventClientMessage(FString::Printf(TEXT("snd=%02.1f recv=%02.1f"),
+                    static_cast<DWORD>(Connection->Driver->SendCycles) * GSecondsPerCycle * 1000.0,
+                    static_cast<DWORD>(Connection->Driver->RecvCycles) * GSecondsPerCycle * 1000.0), NAME_None);
+            }
+        }
     }
 }
+// 0x00130f1b
+UBOOL AActor::IsNetRelevantFor(APlayerController* RealViewer, AActor* Viewer, const FVector& SrcLocation)
+{
+    if (bAlwaysRelevant)
+        return 1;
+    for (AActor* Check = this; Check; Check = Check->Owner)
+    {
+        if (Check == Viewer)
+            return 1;
+    }
+    for (AActor* Check = this; Check; Check = Check->Owner)
+    {
+        if (Check == RealViewer)
+            return 1;
+    }
+    if (Viewer == Instigator || RealViewer->bAllActorsRelevant)
+        return 1;
+    if (AmbientSound)
+    {
+        const FLOAT Radius = AmbientSound->GetRadius() * 100.f;
+        if (Radius * Radius > (Location - Viewer->Location).SizeSquared())
+            return 1;
+    }
+
+    // what is carried or attached counts as whatever it is on
+    if ((Owner && Base == Owner && !bOnlyOwnerSee)
+        || (Base && AttachmentBone != NAME_None && Base->Mesh && Base->Mesh->IsA(USkeletalMesh::StaticClass())))
+        return Base->IsNetRelevantFor(RealViewer, Viewer, SrcLocation);
+
+    if ((bHidden || bOnlyOwnerSee) && !bBlockPlayers && !AmbientSound)
+        return 0;
+    if (Region.Zone->bDistanceFog
+        && (Location - SrcLocation).SizeSquared() > Region.Zone->DistanceFogEnd * Region.Zone->DistanceFogEnd)
+        return 0;
+    return XLevel->Model->FastLineCheck(Location, SrcLocation) != 0;
+}
+
+// 0x00130b0e. the answer is kept for the rest of the tick, for this viewer.
+UBOOL APawn::IsNetRelevantFor(APlayerController* RealViewer, AActor* Viewer, const FVector& SrcLocation)
+{
+    if (NetRelevancyTime == Level->TimeSeconds && RealViewer == LastRealViewer && Viewer == LastViewer)
+        return bCachedRelevant;
+
+    const auto Relevant = [&]() -> UBOOL
+    {
+        if (bAlwaysRelevant)
+            return 1;
+        for (AActor* Check = this; Check; Check = Check->Owner)
+        {
+            if (Check == Viewer)
+                return 1;
+        }
+        for (AActor* Check = this; Check; Check = Check->Owner)
+        {
+            if (Check == RealViewer)
+                return 1;
+        }
+        if (Viewer == Instigator || RealViewer->bAllActorsRelevant)
+            return 1;
+        if (AmbientSound)
+        {
+            const FLOAT Radius = AmbientSound->GetRadius() * 100.f;
+            if ((Location - Viewer->Location).SizeSquared() < Radius * Radius)
+                return 1;
+        }
+        if (((bHidden || bOnlyOwnerSee) && !bBlockPlayers && !AmbientSound)
+            || (Region.Zone->bDistanceFog
+                && Region.Zone->DistanceFogEnd * Region.Zone->DistanceFogEnd < (Location - SrcLocation).SizeSquared()))
+            return 0;
+        // the head first, then the feet
+        const FVector Head(Location.X, Location.Y, Location.Z + CollisionHeight);
+        return XLevel->Model->FastLineCheck(Head, SrcLocation) || XLevel->Model->FastLineCheck(Location, SrcLocation);
+    };
+
+    return CacheNetRelevancy(Relevant(), RealViewer, Viewer);
+}
+
+// 0x00130679
+UBOOL APlayerController::IsNetRelevantFor(APlayerController* RealViewer, AActor* Viewer, const FVector& SrcLocation)
+{
+    return this == RealViewer;
+}
+
+namespace
+{
+    // one actor's place in a connection's send order
+    struct FActorPriority
+    {
+        INT            Priority;
+        UActorChannel* Channel;
+        AActor*        Actor;
+
+        // 0x001305a0. waits longer rank higher, behind the viewer counts half.
+        FActorPriority(const FVector& ViewPos, const FVector& ViewDir, UNetConnection* Connection, UActorChannel* InChannel, AActor* InActor)
+            : Channel(InChannel), Actor(InActor)
+        {
+            FLOAT Time = InChannel ? static_cast<FLOAT>(Connection->Driver->Time - InChannel->Unknown78) : Connection->Driver->SpawnPrioritySeconds;
+            if (!InActor->bHidden && 0.f > (ViewDir | (InActor->Location - ViewPos)))
+                Time *= 0.5f;
+            Priority = appRound(InActor->NetPriority * Time * 65536.f);
+        }
+    };
+}
+
+// 0x00131109. replicates the relevant actors to each client and returns how many went out.
 INT ULevel::ServerTickClients(FLOAT DeltaSeconds)
 {
-    // replicates the relevant actors to each client; returns how many clients were updated
     if (NetDriver->ClientConnections.Num() == 0)
         return 0;
-    NOT_DECOMPILED(0x00131109);
-    return 0;
+
+    INT Updated = 0;
+    FMemMark Mark(GSceneMem);
+    const INT ListSize = Actors.Num() - iFirstNetRelevantActor + 2;
+
+    for (INT i = NetDriver->ClientConnections.Num() - 1; i >= 0; i--)
+    {
+        UNetConnection* Connection = NetDriver->ClientConnections[i];
+        if (Connection->Actor && Connection->IsNetReady(0) && Connection->State == UNetConnection::USOCK_Open
+            && 1.5 > Connection->Driver->Time - Connection->LastReceiveTime)
+        {
+            Connection->Viewer = Connection->Actor->GetViewTarget();
+            Connection->OwnedConsiderList = reinterpret_cast<AActor**>(GSceneMem.PushBytes(ListSize * sizeof(AActor*), 16));
+            Connection->OwnedConsiderListSize = 0;
+        }
+        else
+        {
+            Connection->Viewer = nullptr;
+        }
+    }
+
+    // the actors due an update this tick. owner-only actors go on their owners' lists.
+    AActor** ConsiderList = reinterpret_cast<AActor**>(GSceneMem.PushBytes(ListSize * sizeof(AActor*), 16));
+    INT ConsiderListSize = 0;
+    if (Actors[0] && Actors[0]->RemoteRole != 0)
+        ConsiderList[ConsiderListSize++] = Actors[0];
+
+    const FLOAT MaxTickRate = Engine->GetMaxTickRate();
+    const FLOAT ServerTickTime = MaxTickRate != 0.f ? 1.f / MaxTickRate : DeltaSeconds;
+
+    for (INT iActor = iFirstNetRelevantActor; iActor < Actors.Num(); iActor++)
+    {
+        AActor* Actor = Actors[iActor];
+        if (!Actor || Actor->RemoteRole == 0)
+            continue;
+        ALevelInfo* Info = static_cast<ALevelInfo*>(Actors[0]);
+        if (!(Info->TimeSeconds > Actor->NetUpdateTime))
+            continue;
+
+        Actor->NetUpdateTime = appRand() * ServerTickTime * (1.f / 32767.f) + 1.f / Actor->NetUpdateFrequency + Info->TimeSeconds;
+
+        if (!Actor->bAlwaysRelevant && Actor->bOnlyRelevantToOwner)
+        {
+            AActor* ActorOwner = Actor->Owner;
+            for (INT i = 0; i < NetDriver->ClientConnections.Num(); i++)
+            {
+                UNetConnection* Connection = NetDriver->ClientConnections[i];
+                if (Connection->Viewer && (ActorOwner == Connection->Viewer || ActorOwner == Connection->Actor))
+                    Connection->OwnedConsiderList[Connection->OwnedConsiderListSize++] = Actor;
+            }
+        }
+        else
+        {
+            ConsiderList[ConsiderListSize++] = Actor;
+        }
+    }
+
+    for (INT i = NetDriver->ClientConnections.Num() - 1; i >= 0; i--)
+    {
+        UNetConnection* Connection = NetDriver->ClientConnections[i];
+        AActor* Viewer = Connection->Viewer;
+        if (!Viewer)
+            continue;
+
+        APlayerController* RealViewer = Connection->Actor;
+        RealViewer->Level->ReplicationViewer = RealViewer;
+        RealViewer->Level->ReplicationViewTarget = Viewer;
+
+        static FStatRecord StatPruneActors(TEXT("PruneActors"), TEXT("Render"));
+
+        FMemMark ConnectionMark(GSceneMem);
+        NetTag++;
+        Connection->TickCount++;
+
+        // temporaries already sent never go again
+        for (INT j = 0; j < Connection->SentTemporaries.Num(); j++)
+            Connection->SentTemporaries[j]->NetTag = NetTag;
+
+        FVector Location = Viewer->Location;
+        FRotator Rotation = RealViewer->Rotation;
+        PlayerCalcView(RealViewer, Viewer, Location, Rotation);
+
+        // every other tick the viewpoint is moved ahead by the viewer's speed, clipped against the world
+        if (Connection->TickCount & 1)
+        {
+            const FLOAT Lead = (Connection->TickCount & 2) ? 0.4f : 0.9f;
+            FVector Ahead = Viewer->Velocity * Lead;
+            if (Viewer->Base)
+                Ahead = Ahead + Viewer->Base->Velocity * Lead;
+            FCheckResult Hit(1.f);
+            Hit.Location = Location + Ahead;
+            Viewer->XLevel->Model->LineCheck(Hit, nullptr, Hit.Location, Location, FVector(0.f, 0.f, 0.f), 4, 0);
+            Location = Hit.Location;
+        }
+
+        INT FinalSortedCount = 0;
+        FActorPriority* PriorityList = reinterpret_cast<FActorPriority*>(GSceneMem.PushBytes(ListSize * sizeof(FActorPriority), 16));
+        FActorPriority** PriorityRefs = reinterpret_cast<FActorPriority**>(GSceneMem.PushBytes(ListSize * sizeof(FActorPriority*), 16));
+        const FVector ViewPos = Viewer->Location;
+        const FVector ViewDir = RealViewer->Rotation.Vector();
+
+        FActorPriority* NextPriority = PriorityList;
+        auto ConsiderActor = [&](AActor* Actor)
+        {
+            if (Actor->NetTag == NetTag)
+                return;
+            UActorChannel** Found = Connection->ActorChannels.Find(Actor);
+            UActorChannel* Channel = Found ? *Found : nullptr;
+            // nothing dirty to send: the channel stays open without a place in the list
+            if (Actor->bOnlyDirtyReplication && Channel && !Channel->Unknown8C && Channel->Recent.Num() && !Channel->UnknownA8.Num())
+            {
+                Channel->RelevantTime = NetDriver->Time;
+                return;
+            }
+            Actor->NetTag = NetTag;
+            *NextPriority = FActorPriority(ViewPos, ViewDir, Connection, Channel, Actor);
+            PriorityRefs[FinalSortedCount++] = NextPriority++;
+        };
+
+        for (INT j = 0; j < ConsiderListSize; j++)
+            ConsiderActor(ConsiderList[j]);
+        for (INT j = 0; j < Connection->OwnedConsiderListSize; j++)
+            ConsiderActor(Connection->OwnedConsiderList[j]);
+
+        Connection->OwnedConsiderList = nullptr;
+        Connection->OwnedConsiderListSize = 0;
+        Connection->UnknownE8 = Connection->Driver->Time;
+
+        // 0x00130d37. highest priority first.
+        Sort(PriorityRefs, FinalSortedCount, [](FActorPriority* A, FActorPriority* B) { return B->Priority - A->Priority; });
+
+        static FStatRecord StatRelevantTime(TEXT("RelevantTime"), TEXT("Render"));
+
+        for (INT j = 0; j < FinalSortedCount; j++)
+        {
+            UActorChannel* Channel = PriorityRefs[j]->Channel;
+            if (Channel && !Channel->Actor)
+                continue;
+
+            AActor* Actor = PriorityRefs[j]->Actor;
+            UBOOL bRelevant = 0;
+            if (!Actor->bTearOff && (!Channel || NetDriver->Time - Channel->RelevantTime > 1.0))
+                bRelevant = Actor->IsNetRelevantFor(RealViewer, Viewer, Location);
+
+            if (!bRelevant)
+            {
+                if (!Channel)
+                    continue;
+                if (!(NetDriver->RelevantTimeout > NetDriver->Time - Channel->RelevantTime))
+                {
+                    // out of view too long. the channel closes, and so do those of bone attachments.
+                    Channel->Close();
+                    if (Actor->Mesh && Actor->Mesh->IsA(USkeletalMesh::StaticClass()))
+                    {
+                        for (INT k = 0; k < Actor->Attached.Num(); k++)
+                        {
+                            AActor* Attachment = Actor->Attached[k];
+                            if (!Attachment || Attachment->bAlwaysRelevant || Attachment->AttachmentBone == NAME_None)
+                                continue;
+                            if (UActorChannel** AttachmentChannel = Connection->ActorChannels.Find(Attachment))
+                            {
+                                if (*AttachmentChannel)
+                                    (*AttachmentChannel)->Close();
+                            }
+                        }
+                    }
+                    continue;
+                }
+            }
+
+            GEngineStats.StatNet_PV.Count++;
+            if (!Channel)
+            {
+                if (Connection->PackageMap->ObjectToIndex(Actor->GetClass()) == INDEX_NONE)
+                    continue;
+                Channel = static_cast<UActorChannel*>(Connection->CreateChannel(CHTYPE_Actor, 1));
+                if (!Channel)
+                    continue;
+                Channel->SetChannelActor(Actor);
+            }
+            if (!Connection->IsNetReady(0))
+                break;
+            if (bRelevant)
+                Channel->RelevantTime = appRand() * (1.f / 32767.f) * 0.5f + NetDriver->Time;
+            if (Channel->IsNetReady(0))
+            {
+                Channel->ReplicateActor();
+                Updated++;
+            }
+            if (!Connection->IsNetReady(0))
+                break;
+        }
+        ConnectionMark.Pop();
+    }
+    Mark.Pop();
+    return Updated;
 }
 // 0x000a6b89. after a level swap: viewports get back the camera named after them, or a new view actor, and
 // cameras get their saved view settings back. cameras no viewport claimed are destroyed.
 void ULevel::ReconcileActors()
 {
-    GRenderUnknown.Reset();
+    GCoronas.Reset();
     for (INT i = 0; i < Actors.Num(); i++)
     {
         AActor* Actor = Actors[i];
@@ -518,15 +917,12 @@ void ULevel::CompactActors()
             GLog->Logf(TEXT("Undeleted %s"), Actor->GetFullName());
             continue;
         }
-        // the undo hooks of TTransArray::ModifyItem and Remove
-        if (c != i && GUndo)
-            NOT_DECOMPILED(0x00129602);
+        if (c != i)
+            Actors.ModifyItem(c);
         Actors[c++] = Actors[i];
     }
     if (c != Actors.Num())
     {
-        if (GUndo)
-            NOT_DECOMPILED(0x0012caae);
         Actors.Remove(c, Actors.Num() - c);
     }
 }
@@ -884,6 +1280,41 @@ UBOOL ULevel::MoveActor(AActor* Actor, const FVector& Delta, const FRotator& New
     return Hit.Time > 0.f;
 }
 
+// 0x000a65df. InIgnore is passed by the caller and never read.
+UBOOL ULevel::ToFloor(AActor* InActor, UBOOL InAlign, AActor* InIgnore)
+{
+    FVector Extent(InActor->CollisionRadius, InActor->CollisionRadius, InActor->CollisionHeight);
+    if (Extent.X == 0.f && Extent.Y == 0.f && Extent.Z == 0.f && InActor->DrawType == 8
+        && InActor->StaticMesh)
+    {
+        FBox Box = InActor->StaticMesh->GetRenderBoundingBox(nullptr);
+        FLOAT Height = Box.Max.Z - Box.Min.Z;
+        FSphere Sphere = InActor->StaticMesh->GetRenderBoundingSphere(nullptr);
+        Extent = FVector(Sphere.W, Sphere.W, Height * 0.5f);
+    }
+
+    FCheckResult Hit(1.f);
+    FVector End(InActor->Location.X, InActor->Location.Y, InActor->Location.Z - 524288.f);
+    if (SingleLineCheck(Hit, InActor, End, InActor->Location, 0x86, Extent))
+        return 0;
+
+    if (Hit.Actor == Actors[0])
+    {
+        // landed on the level: the bsp has to have room at the hit point
+        FCheckResult PointHit(1.f);
+        if (!Hit.Actor->XLevel->Model->PointCheck(PointHit, nullptr, Hit.Location, Extent, 0))
+            return 0;
+    }
+
+    FarMoveActor(InActor, Hit.Location);
+    if (InAlign)
+    {
+        InActor->Rotation = Hit.Normal.Rotation();
+        InActor->Rotation.Pitch -= 0x4000;
+    }
+    return 1;
+}
+
 // 0x00129074
 UBOOL ULevel::FarMoveActor(AActor* Actor, const FVector& DestLocation, UBOOL Test, UBOOL bNoCheck, UBOOL bAttachedMove)
 {
@@ -956,15 +1387,18 @@ UBOOL ULevel::DestroyActor(AActor* Actor, UBOOL bNetForce)
     if (Actor->IsAPlayerController())
     {
         APlayerController* PC = Cast<APlayerController>(Actor);
-        if (PC && Cast<UNetConnection>(PC->Player))
-            NOT_DECOMPILED(0x00129dbd);
+        UNetConnection* Connection = PC ? Cast<UNetConnection>(PC->Player) : nullptr;
+        if (Connection && Connection->Channels[0] && Connection->State != UNetConnection::USOCK_Closed)
+        {
+            PC->bPendingDestroy = 1;
+            Connection->Channels[0]->Close();
+            return 0;
+        }
     }
 
     // the xbox also tells an object at 0x00459600; nothing ever sets it
     const INT ActorIndex = GetActorIndex(Actor);
-    // the undo hook of TTransArray::ModifyItem
-    if (GUndo)
-        NOT_DECOMPILED(0x00129602);
+    Actors.ModifyItem(ActorIndex);
     Actor->Modify();
 
     // the script events may destroy it again; the inner call finishes the job
@@ -1112,8 +1546,6 @@ AActor* ULevel::SpawnActor(UClass* Class, FName InName, const FVector& Location,
 
     // the new slot is recorded for undo
     const INT iActor = Actors.AddZeroed();
-    if (GUndo)
-        NOT_DECOMPILED(0x0011f441);
     AActor* Actor = static_cast<AActor*>(StaticConstructObject(Class, GetOuter(), InName, 0, Template, GError));
     Actors[iActor] = Actor;
     Actor->SetFlags(RF_Transactional);
@@ -1191,7 +1623,39 @@ ABrush* ULevel::SpawnBrush()
 {
     return static_cast<ABrush*>(SpawnActor(ABrush::StaticClass()));
 }
-void ULevel::SpawnViewActor(UViewport* Viewport) { NOT_DECOMPILED(0x00128898); }
+// 0x00128898. the viewport takes the free camera named after it, or a new one.
+void ULevel::SpawnViewActor(UViewport* Viewport)
+{
+    for (INT i = 0; i < Actors.Num(); i++)
+    {
+        ACamera* Camera = Cast<ACamera>(Actors[i]);
+        if (Camera && !Camera->Player && Viewport->GetFName() == Camera->Tag)
+        {
+            Viewport->Actor = Camera;
+            break;
+        }
+    }
+    if (!Viewport->Actor)
+    {
+        ACamera* Camera = static_cast<ACamera*>(SpawnActor(ACamera::StaticClass(), NAME_None, FVector(-500.f, -300.f, 300.f), FRotator(0, 0, 0), nullptr, 1));
+        Viewport->Actor = Camera;
+        Camera->ViewTarget = Camera;
+        Camera->Tag = Viewport->GetFName();
+    }
+    APlayerController* Actor = Viewport->Actor;
+    if (!Actor->PlayerInput)
+    {
+        Actor->eventInitInputSystem();
+        if (!Actor->PlayerInput)
+            Actor->PlayerInput = Cast<UPlayerInput>(StaticConstructObject(UPlayerInput::StaticClass(), Actor, NAME_None, 0, nullptr, GError));
+    }
+    Actor->SetFlags(0x300000);
+    Actor->ClearFlags(1);
+    Actor->Player = Viewport;
+    Actor->ShowFlags = 0x33c6844d;
+    Actor->RendMap = 5;
+    Actor->SetZone(0, 1);
+}
 
 // an actor carried over from the last level, its travel properties still as text lines
 struct FTravelActor
@@ -1248,9 +1712,7 @@ APlayerController* ULevel::SpawnPlayActor(UPlayer* Player, BYTE RemoteRole, cons
             Actor->xuid = URL.GetOption(TEXT("XUID="), TEXT(""));
             Actor->Skill = appAtoi(URL.GetOption(TEXT("SKILL="), TEXT("")));
             FStringOutputDevice Out;
-            // asks the client "XLIVE IS_GUEST <xuid>" through its Exec (UClient vtable slot 0x94), which the port
-            // does not have
-            NOT_DECOMPILED(0x0012dbbf);
+            Engine->Client->Exec(*FString::Printf(TEXT("XLIVE IS_GUEST %s"), *Actor->xuid), Out);
             Actor->bIsGuest = Out == TEXT("TRUE");
             GLog->Logf(TEXT("Extracted gamertag/xuid[g] from CHALLENGE response: %s/%s[%d]"), *Actor->Gamertag, *Actor->xuid, Actor->bIsGuest);
         }
@@ -1775,14 +2237,26 @@ FCheckResult* ULevel::MultiLineCheck(FMemStack& Mem, const FVector& End, const F
         }
     }
     // debug lines
-    if ((Unknown111C && Size.IsZero() && GTempLineBatcher) || (Unknown1120 && !Size.IsZero() && GTempLineBatcher))
-        NOT_DECOMPILED(0x0012d5f9);
+    if (Unknown111C && Size.IsZero() && GTempLineBatcher)
+    {
+        GTempLineBatcher->AddLine(Start, TraceEnd, Result ? FColor(0x80, 0xff, 0x00, 0xff) : FColor(0x40, 0x40, 0xff, 0xff));
+    }
+    else if (Unknown1120 && !Size.IsZero() && GTempLineBatcher)
+    {
+        const FColor Color = Result ? FColor(0xff, 0xff, 0x00, 0xff) : FColor(0x40, 0x40, 0xff, 0xff);
+        GTempLineBatcher->AddLine(Start, TraceEnd, Color);
+        FBox Box;
+        Box.Min = TraceEnd - Size;
+        Box.Max = TraceEnd + Size;
+        Box.IsValid = 1;
+        GTempLineBatcher->AddBox(Box, Color);
+    }
     return Result;
 }
 
 void ULevel::DetailChange(BYTE NewDetail)
 {
-    GRenderUnknown.Reset();
+    GCoronas.Reset();
     GetLevelInfo()->DetailMode = NewDetail;
     if (GetLevelInfo()->Game)
         GetLevelInfo()->Game->eventDetailChange();
@@ -1791,8 +2265,107 @@ void ULevel::DetailChange(BYTE NewDetail)
             Actors[i]->StaticFilterState = 0;
 }
 
-INT ULevel::TickDemoRecord(FLOAT DeltaSeconds) { NOT_DECOMPILED(0x00131a24); return 0; }
-INT ULevel::TickDemoPlayback(FLOAT DeltaSeconds) { NOT_DECOMPILED(0x00131be5); return 0; }
+// 0x001319f7
+void UNetConnection::SetActorDirty(AActor* DirtyActor)
+{
+    if (!Actor || State != USOCK_Open)
+        return;
+    if (UActorChannel** Channel = ActorChannels.Find(DirtyActor))
+    {
+        if (*Channel)
+            (*Channel)->Unknown8C = 1;
+    }
+}
+
+// 0x00131a24. every actor goes to the demo's one connection. recording on a client swaps the roles while it replicates.
+INT ULevel::TickDemoRecord(FLOAT DeltaSeconds)
+{
+    UNetConnection* Connection = DemoRecDriver->ClientConnections[0];
+    for (INT iActor = iFirstNetRelevantActor; iActor < Actors.Num(); iActor++)
+    {
+        AActor* Actor = Actors[iActor];
+        const UBOOL bClientRecord = static_cast<ALevelInfo*>(Actors[0])->NetMode == 3;
+        if (!Actor)
+            continue;
+        if (!((bClientRecord && Actor->bTearOff) || Actor->RemoteRole != 0 || (bClientRecord && Actor->Role != 0 && Actor->Role != 4)))
+            continue;
+        INT SentIndex;
+        if (Actor->bNetTemporary && Connection->SentTemporaries.FindItem(Actor, SentIndex))
+            continue;
+        if (!Actor->bStatic && static_cast<AActor*>(Actor->GetClass()->GetDefaultObject())->bStatic)
+            continue;
+
+        UActorChannel** Found = Connection->ActorChannels.Find(Actor);
+        UActorChannel* Channel = Found ? *Found : nullptr;
+        if (!Channel)
+        {
+            if (Connection->PackageMap->ObjectToIndex(Actor->GetClass()) == INDEX_NONE)
+                continue;
+            Channel = static_cast<UActorChannel*>(Connection->CreateChannel(CHTYPE_Actor, 1));
+            // faithful: the xbox sets the actor before checking the channel
+            Channel->SetChannelActor(Actor);
+            if (!Channel)
+                continue;
+        }
+        if (!Channel->IsNetReady(0))
+            continue;
+
+        Actor->bDemoRecording = 1;
+        Actor->bNetDirty = 1;
+        Actor->bClientDemoRecording = bClientRecord;
+        UBOOL bTornOff = 0;
+        if (bClientRecord)
+        {
+            if (Actor->bTearOff && Actor->Role == 4 && Actor->RemoteRole == 0)
+            {
+                bTornOff = 1;
+                Actor->RemoteRole = 2;
+            }
+            else
+            {
+                const BYTE Saved = Actor->RemoteRole;
+                Actor->RemoteRole = Actor->Role;
+                Actor->Role = Saved;
+            }
+        }
+        Channel->ReplicateActor();
+        if (bClientRecord)
+        {
+            if (bTornOff)
+            {
+                Actor->RemoteRole = 0;
+            }
+            else
+            {
+                const BYTE Saved = Actor->RemoteRole;
+                Actor->RemoteRole = Actor->Role;
+                Actor->Role = Saved;
+            }
+        }
+        Actor->bDemoRecording = 0;
+        Actor->bClientDemoRecording = 0;
+    }
+    return 1;
+}
+
+// 0x00131be5
+INT ULevel::TickDemoPlayback(FLOAT DeltaSeconds)
+{
+    ALevelInfo* Info = static_cast<ALevelInfo*>(Actors[0]);
+    // 3 is the connecting action
+    if (Info->LevelAction == 3 && DemoRecDriver->ServerConnection->State != UNetConnection::USOCK_Pending)
+    {
+        Info->LevelAction = 0;
+        Engine->SetProgress(TEXT(""), TEXT(""), 0.f);
+    }
+    if (DemoRecDriver->ServerConnection->State == UNetConnection::USOCK_Closed
+        && !static_cast<UDemoRecDriver*>(DemoRecDriver)->bLoop
+        && !Engine->Client->IsLostLinkMenuOpen())
+    {
+        Engine->SetClientTravel(Engine->Client->Viewports[0], TEXT("?entry"), 0, 0);
+    }
+    return 1;
+}
 
 void ULevel::UpdateTime(ALevelInfo* Info)
 {
@@ -1806,8 +2379,145 @@ UBOOL ULevel::IsPaused()
     ALevelInfo* Info = GetLevelInfo();
     return Info->Pauser && Info->PauseDelay <= Info->TimeSeconds;
 }
-void ULevel::WelcomePlayer(UNetConnection* Connection, TCHAR* Optional) { NOT_DECOMPILED(0x000a6eea); }
-void ULevel::BuildRenderData() { NOT_DECOMPILED(0x000a8815); }
+// 0x000a6eea. faithful bug: the xbox passes Acronym by value, so LONE= gets its length
+// and the optional %s gets bLonePlayer, which drops Optional.
+void ULevel::WelcomePlayer(UNetConnection* Connection, TCHAR* Optional)
+{
+    Connection->PackageMap->Copy(Connection->Driver->MasterMap);
+    Connection->SendPackageMap();
+    ALevelInfo* LevelInfo = GetLevelInfo();
+    FString& Acronym = LevelInfo->Game->Acronym;
+    const INT AcronymNum = Acronym.Len() ? Acronym.Len() + 1 : 0;
+    if (Optional[0])
+        Connection->Logf(TEXT("WELCOME LEVEL=%s GAMETYPE=%s LONE=%i %s"), GetOuter()->GetName(), *Acronym, AcronymNum, (const TCHAR*)(PTRINT)LevelInfo->bLonePlayer);
+    else
+        Connection->Logf(TEXT("WELCOME LEVEL=%s GAMETYPE=%s LONE=%i"), GetOuter()->GetName(), *Acronym, AcronymNum);
+    Connection->FlushNet();
+}
+// 0x000a7c6b. each zone's terrains.
+void ListZoneTerrains(ULevel* Level)
+{
+    UModel* Model = Level->Model;
+    if (!Model)
+        return;
+    for (INT i = 0; i < 64; i++)
+        if (Model->Zones[i].ZoneActor)
+            static_cast<AZoneInfo*>(Model->Zones[i].ZoneActor)->Terrains.Empty();
+    for (INT i = 0; i < Level->Actors.Num(); i++)
+    {
+        AActor* Actor = Level->Actors[i];
+        if (!Actor || Actor->bDeleteMe || !Actor->IsA(ATerrainInfo::StaticClass()))
+            continue;
+        Actor->SetZone(1, 0);
+        if (Level->Actors[i]->Region.Zone)
+        {
+            ATerrainInfo* Terrain = Cast<ATerrainInfo>(Level->Actors[i]);
+            Level->Actors[i]->Region.Zone->Terrains.AddUniqueItem(Terrain);
+        }
+    }
+    if (Level->Actors[0])
+        static_cast<AZoneInfo*>(Level->Actors[0])->Terrains.Empty();
+}
+
+// 0x0019bc03. returns the element's index, or INDEX_NONE for an empty section.
+static INT AddBatchElement(FStaticMeshBatch& Batch, AActor* Actor, INT iSection)
+{
+    const FStaticMeshSection& Section = Actor->StaticMesh->Sections[iSection];
+    if (!Section.NumPrimitives)
+        return INDEX_NONE;
+    const INT Index = Batch.Elements.Add();
+    FStaticMeshBatchElement& Element = Batch.Elements[Index];
+    Element.Actor = Actor;
+    Element.iSection = iSection;
+    Element.FirstIndex = Batch.Indices.Size >> 1;
+    Element.NumTriangles = Section.NumPrimitives;
+    Element.MinIndex = static_cast<_WORD>(Batch.Vertices.Size / Batch.Vertices.Stride);
+    Element.MaxIndex = static_cast<_WORD>(Element.MinIndex - Section.MinVertexIndex + Section.MaxVertexIndex);
+    Batch.Indices.Size += Section.NumPrimitives * 6;
+    Batch.Vertices.Size += (Section.MaxVertexIndex - Section.MinVertexIndex + 1) * Batch.Vertices.Stride;
+    return Index;
+}
+
+// 0x000a8815. builds what the renderer keeps per zone and leaf, and the static mesh batches.
+void ULevel::BuildRenderData()
+{
+    ListZoneTerrains(this);
+
+    for (INT i = 0; i < Model->NumZones; i++)
+    {
+        AZoneInfo* Zone = Cast<AZoneInfo>(GetZoneActor(i));
+        const FPlane Color = FGetHSV(Zone->AmbientHue, Zone->AmbientSaturation, Zone->AmbientBrightness);
+        Zone->AmbientVector = FVector(Color.X, Color.Y, Color.Z);
+    }
+
+    for (INT i = 0; i < Model->UnknownA4.Num(); i++)
+        Unknown10F8.AddZeroed();
+
+    for (INT i = 0; i < Actors.Num(); i++)
+    {
+        AActor* Actor = Actors[i];
+        if (!Actor || !Actor->bStatic)
+            continue;
+        if (!Actor->ActorRenderData)
+            Actor->ActorRenderData = new FActorRenderData(Actor);
+        if (Actor->ActorRenderData->Revision != Actor->RenderRevision)
+            Actor->UpdateRenderData();
+        for (INT l = 0; l < Actor->Leaves.Num(); l++)
+            Unknown10F8[Actor->Leaves[l]].AddItem(Actor);
+    }
+
+    for (INT i = 0; i < Model->NumZones; i++)
+        Unknown1100.AddZeroed();
+
+    for (INT i = 0; i < Actors.Num(); i++)
+    {
+        AActor* Actor = Actors[i];
+        if (!Actor || !Actor->bStatic || Actor->bHidden || Actor->DrawType != 8 || !Actor->StaticMesh)
+            continue;
+        if (Actor->Projectors.Num() != 0 || Actor->bDontBatch || !Engine->UseStaticMeshBatching)
+            continue;
+        UStaticMesh* Mesh = Actor->StaticMesh;
+        for (INT s = 0; s < Mesh->Sections.Num(); s++)
+        {
+            UMaterial* Material = Actor->GetSkin(s);
+            if (!Material)
+                Material = Mesh->Materials[s].Material;
+            if (!Material)
+                Material = static_cast<UMaterial*>(UMaterial::StaticClass()->GetDefaultObject())->DefaultMaterial;
+
+            INT iBatch = INDEX_NONE;
+            for (INT b = 0; b < StaticMeshBatches.Num() && iBatch == INDEX_NONE; b++)
+            {
+                const FStaticMeshBatch& Batch = StaticMeshBatches[b];
+                if (Batch.Material == Material && (!Actor->bDisableSorting || !Batch.bSorted) && Batch.Vertices.Size < 0x80000)
+                    iBatch = b;
+            }
+            if (iBatch == INDEX_NONE)
+            {
+                iBatch = StaticMeshBatches.Add();
+                new (&StaticMeshBatches[iBatch]) FStaticMeshBatch(Material, Actor->bDisableSorting);
+            }
+            const INT iElement = AddBatchElement(StaticMeshBatches[iBatch], Actor, s);
+            const INT iReference = Actor->StaticSectionBatches.Add();
+            Actor->StaticSectionBatches[iReference].BatchIndex = iBatch;
+            Actor->StaticSectionBatches[iReference].ElementIndex = iElement;
+        }
+    }
+
+    INT VertexBytes = 0;
+    INT IndexBytes = 0;
+    for (INT b = 0; b < StaticMeshBatches.Num(); b++)
+    {
+        FStaticMeshBatch& Batch = StaticMeshBatches[b];
+        VertexBytes += Batch.Vertices.Size;
+        IndexBytes += Batch.Indices.Size;
+        // the array may have moved them
+        Batch.Vertices.Batch = &Batch;
+        Batch.Indices.Batch = &Batch;
+    }
+    GLog->Logf(TEXT("Static mesh batches: %u vertex bytes, %u index bytes"), VertexBytes, IndexBytes);
+    Unknown1118 = 1;
+}
 
 // 0x000a5fc9. movers always count as heard; otherwise the source's SoundOcclusion picks the test: 0 and 2 the bsp,
 // 3 a trace that also hits static meshes, anything else no test.
@@ -1826,12 +2536,240 @@ UBOOL ULevel::IsAudibleAt(const FVector& SourceLocation, const FVector& Listener
     return 1;
 }
 
-FLOAT ULevel::CalculateRadiusMultiplier(INT Unknown1, INT Unknown2) { NOT_DECOMPILED(0x0027ab5a); return 0.f; }
+// sound carries 0.85 as far per portal squared between the zones.
+FLOAT ULevel::CalculateRadiusMultiplier(INT Unknown1, INT Unknown2)
+{
+    const INT Distance = ZoneDist[Unknown1][Unknown2];
+    return (FLOAT)pow(0.85, (DOUBLE)(Distance * Distance));
+}
 
-EAcceptConnection ULevel::NotifyAcceptingConnection() { NOT_DECOMPILED(0x000a6de2); return ACCEPTC_Reject; }
-void ULevel::NotifyAcceptedConnection(UNetConnection* Connection) { NOT_DECOMPILED(0x000a6e7e); }
-UBOOL ULevel::NotifyAcceptingChannel(UChannel* Channel) { NOT_DECOMPILED(0x000a5c53); return 0; }
-void ULevel::NotifyReceivedText(UNetConnection* Connection, const TCHAR* Text) { NOT_DECOMPILED(0x000a7d4b); }
+// 0x0011d772
+INT UGameEngine::ChallengeResponse(INT Challenge)
+{
+    return (Challenge >> 16) ^ (Challenge * 0xed) ^ (Challenge << 16) ^ static_cast<INT>(0x93fe92ce);
+}
+
+// 0x000a6de2
+EAcceptConnection ULevel::NotifyAcceptingConnection()
+{
+    if (NetDriver->ServerConnection)
+    {
+        GLog->Logf(NAME_DevNet, TEXT("NotifyAcceptingConnection: Client refused"));
+        return ACCEPTC_Reject;
+    }
+    if (GetLevelInfo()->NextURL != TEXT(""))
+    {
+        GLog->Logf(NAME_DevNet, TEXT("NotifyAcceptingConnection: Server %s refused"), GetOuter()->GetName());
+        return ACCEPTC_Ignore;
+    }
+    GLog->Logf(NAME_DevNet, TEXT("NotifyAcceptingConnection: Server %s accept"), GetOuter()->GetName());
+    return ACCEPTC_Accept;
+}
+
+// 0x000a6e7e
+void ULevel::NotifyAcceptedConnection(UNetConnection* Connection)
+{
+    GLog->Logf(static_cast<EName>(0x313), TEXT("Open %s %s %s"), GetOuter()->GetName(), appTimestamp(1, 1), *Connection->LowLevelGetRemoteAddress());
+}
+
+// 0x000a5c53
+UBOOL ULevel::NotifyAcceptingChannel(UChannel* Channel)
+{
+    if (Channel->Connection->Driver->ServerConnection)
+    {
+        if (Channel->ChType != 2)
+        {
+            GLog->Logf(NAME_DevNet, TEXT("Client refusing unwanted channel of type %i"), Channel->ChType);
+            return 0;
+        }
+        return 1;
+    }
+    if (Channel->ChIndex == 0 && Channel->ChType == 1)
+    {
+        GLog->Logf(NAME_DevNet, TEXT("NotifyAcceptingChannel Control %i server %s: Accepted"), Channel->ChIndex, *GetFullName());
+        return 1;
+    }
+    if (Channel->ChType == 3)
+    {
+        GLog->Logf(NAME_DevNet, TEXT("NotifyAcceptingChannel File %i server %s: Accepted"), Channel->ChIndex, *GetFullName());
+        return 1;
+    }
+    GLog->Logf(NAME_DevNet, TEXT("NotifyAcceptingChannel %i %i server %s: Refused"), Channel->ChType, Channel->ChIndex, *GetFullName());
+    return 0;
+}
+
+// 0x000a7b1f
+static void GameInfoPreLogin(AGameInfo* Game, const FString& Options, const FString& Address, FString& Error, FString& FailCode)
+{
+    struct { FString Options; FString Address; FString Error; FString FailCode; } Parms;
+    static FName NAME_PreLogin(TEXT("PreLogin"), FNAME_Intrinsic);
+    Parms.Options = Options;
+    Parms.Address = Address;
+    Game->ProcessEvent(Game->FindFunctionChecked(NAME_PreLogin), &Parms);
+    Error = Parms.Error;
+    FailCode = Parms.FailCode;
+}
+
+// 0x000a7d4b
+void ULevel::NotifyReceivedText(UNetConnection* Connection, const TCHAR* Text)
+{
+    if (ParseCommand(&Text, TEXT("USERFLAG")))
+    {
+        Connection->UserFlags = appAtoi(Text);
+        return;
+    }
+    if (NetDriver->ServerConnection)
+    {
+        GLog->Logf(NAME_DevNet, TEXT("Level client received: %s"), Text);
+        TCHAR URL[304];
+        const TCHAR* Travel;
+        if (ParseCommand(&Text, TEXT("FAILURE")))
+        {
+            if (Engine->Client->IsLostLinkMenuOpen())
+                return;
+            appSprintf(URL, TEXT("?closed?MENU=XInterfaceCommon.MenuConnectionFailed?MENUARGS=%s"), Text);
+            Travel = URL;
+        }
+        else if (ParseCommand(&Text, TEXT("BRAWL")))
+        {
+            GLog->Logf(TEXT("The client has failed one of the MD5 tests"));
+            Travel = TEXT("?closed?MENU=XInterfaceCommon.MenuConnectionFailed");
+        }
+        else
+        {
+            return;
+        }
+        Engine->SetClientTravel(Engine->Client->Viewports[0], Travel, 0, 0);
+        return;
+    }
+
+    GLog->Logf(NAME_DevNet, TEXT("Level server received: %s"), Text);
+    if (ParseCommand(&Text, TEXT("GETMAPFILE")))
+    {
+        Connection->Logf(TEXT("MAPFILE FILE=%s"), GetOuter()->GetName());
+        Connection->FlushNet();
+        return;
+    }
+    if (ParseCommand(&Text, TEXT("MAPFILE")))
+    {
+        FString File;
+        Parse(Text, TEXT("FILE="), File);
+        Engine->Client->Exec(*FString::Printf(TEXT("XLIVE PROCESS_MAPFILE %s"), *File), *GLog);
+        return;
+    }
+    if (ParseCommand(&Text, TEXT("HELLO")))
+    {
+        INT MinVer = 0xdb;
+        INT Ver = 0xdb;
+        Parse(Text, TEXT("MINVER="), MinVer);
+        Parse(Text, TEXT("VER="), Ver);
+        if (Ver < ENGINE_MIN_NET_VERSION || MinVer > GEngineNegotiationVersion)
+        {
+            Connection->Logf(TEXT("UPGRADE MINVER=%i VER=%i"), ENGINE_MIN_NET_VERSION, GEngineNegotiationVersion);
+            Connection->FlushNet();
+            Connection->State = UNetConnection::USOCK_Closed;
+            return;
+        }
+        Connection->NegotiatedVer = Min<INT>(Ver, GEngineNegotiationVersion);
+        UGameEngine* GameEngine = CastChecked<UGameEngine>(Engine);
+        Connection->Challenge = static_cast<INT>(appCycles());
+        Connection->Logf(TEXT("CHALLENGE VER=%i CHALLENGE=%i STATS=%i SEC=%i"), Connection->NegotiatedVer, Connection->Challenge, GetLevelInfo()->Game->bEnableStatLogging ? 1 : 0, GameEngine->bCheatProtection ? 1 : 0);
+        Connection->FlushNet();
+        return;
+    }
+    if (ParseCommand(&Text, TEXT("NETSPEED")))
+    {
+        INT Speed = appAtoi(Text);
+        Speed = Speed < 1800 ? 1800 : Min(Speed, NetDriver->MaxClientRate);
+        Connection->CurrentNetSpeed = Speed;
+        GLog->Logf(TEXT("Client netspeed is %i"), Speed);
+        return;
+    }
+    if (ParseCommand(&Text, TEXT("HAVE")))
+    {
+        FGuid Guid{};
+        Parse(Text, TEXT("GUID="), Guid);
+        for (INT i = 0; i < Connection->PackageMap->List.Num(); i++)
+            if (Connection->PackageMap->List[i].Guid == Guid)
+                Parse(Text, TEXT("GEN="), Connection->PackageMap->List[i].RemoteGeneration);
+        return;
+    }
+    if (ParseCommand(&Text, TEXT("SKIP")))
+    {
+        FGuid Guid{};
+        Parse(Text, TEXT("GUID="), Guid);
+        if (Connection->PackageMap)
+        {
+            for (INT i = 0; i < Connection->PackageMap->List.Num(); i++)
+            {
+                if (Connection->PackageMap->List[i].Guid == Guid)
+                {
+                    GLog->Logf(TEXT("User skipped download of '%s'"), *Connection->PackageMap->List[i].URL);
+                    Connection->PackageMap->RemovePackage(i);
+                    return;
+                }
+            }
+        }
+        return;
+    }
+    if (ParseCommand(&Text, TEXT("LOGIN")))
+    {
+        INT Response = 0;
+        if (Parse(Text, TEXT("RESPONSE="), Response) && CastChecked<UGameEngine>(Engine)->ChallengeResponse(Connection->Challenge) == Response)
+        {
+            TCHAR Request[1024];
+            FString Error, FailCode;
+            Connection->UnknownF8 = 1;
+            Parse(Text, TEXT("URL="), Request, 1024);
+            Connection->RequestURL = Request;
+            GLog->Logf(NAME_DevNet, TEXT("Login request: %s"), *Connection->RequestURL);
+            const TCHAR* Options = Request;
+            while (*Options && *Options != '?')
+                Options++;
+            GameInfoPreLogin(GetLevelInfo()->Game, Options, Connection->LowLevelGetRemoteAddress(), Error, FailCode);
+            if (Error != TEXT(""))
+            {
+                GLog->Logf(NAME_DevNet, TEXT("PreLogin failure: %s (%s)"), *Error, *FailCode);
+                Connection->Logf(TEXT("FAILURE %s"), *Error);
+                if (*FailCode)
+                    Connection->Logf(TEXT("FAILCODE %s"), *FailCode);
+                Connection->FlushNet();
+                Connection->State = UNetConnection::USOCK_Closed;
+                return;
+            }
+            WelcomePlayer(Connection, const_cast<TCHAR*>(TEXT("")));
+            return;
+        }
+        GLog->Logf(NAME_DevNet, TEXT("Client %s failed CHALLENGE."), *Connection->LowLevelGetRemoteAddress());
+        Connection->Logf(TEXT("FAILURE CHALLENGE"));
+        Connection->FlushNet();
+        Connection->State = UNetConnection::USOCK_Closed;
+        return;
+    }
+    if (ParseCommand(&Text, TEXT("JOIN")) && !Connection->Actor)
+    {
+        Connection->Unknown3E74 = 1;
+        Connection->PackageMap->Compute();
+        FString Error;
+        GLog->Logf(NAME_DevNet, TEXT("Join request: %s"), *Connection->RequestURL);
+        Connection->Actor = SpawnPlayActor(Connection, 3, FURL(nullptr, *Connection->RequestURL, TRAVEL_Absolute), Error);
+        if (!Connection->Actor)
+        {
+            GLog->Logf(NAME_DevNet, TEXT("Join failure: %s"), *Error);
+            Connection->Logf(TEXT("FAILURE %s"), *Error);
+            Connection->FlushNet();
+            Connection->State = UNetConnection::USOCK_Closed;
+        }
+        else
+        {
+            GLog->Logf(NAME_DevNet, TEXT("Join succeeded: %s"), *Connection->Actor->PlayerReplicationInfo->PlayerName);
+        }
+        return;
+    }
+    if (ParseCommand(&Text, TEXT("BADBOY")))
+        GLog->Logf(TEXT("[POSSIBLE CHEAT] %s"), Text);
+}
+
 // 0x000a5d1b. only a server sends files.
 UBOOL ULevel::NotifySendingFile(UNetConnection* Connection, FGuid GUID)
 {
@@ -1847,4 +2785,23 @@ UBOOL ULevel::NotifySendingFile(UNetConnection* Connection, FGuid GUID)
 void ULevel::NotifyReceivedFile(UNetConnection* Connection, INT PackageIndex, const TCHAR* Error, UBOOL Skipped)
 {
     GError->Logf(TEXT("Level received unexpected file"));
+}
+
+void ULevelSummary::PostLoad()
+{
+    UObject::PostLoad();
+    const TCHAR* Localized = Localize(TEXT("LevelInfo0"), TEXT("Title"), GetOuter()->GetName(), nullptr, 1);
+    if (*Localized)
+        Title = Localized;
+}
+
+void UTerrainPrimitive::Serialize(FArchive& Ar)
+{
+    UPrimitive::Serialize(Ar);
+    Ar << Info;
+}
+
+void UModel::Illuminate(AActor* Owner, UBOOL bChangedOnly)
+{
+    GError->Logf(TEXT("Console called UModel::Illuminate!"));
 }

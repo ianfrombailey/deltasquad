@@ -1,3 +1,5 @@
+    // 0x00122038
+    UGameEngine();
 
     void Init() override;
     // 0x0011efc4. saves the level's stats, ends karma, then the engine's own shutdown.
@@ -6,6 +8,10 @@
     UBOOL Exec(const TCHAR* Cmd, FOutputDevice& Ar) override;
     // 0x001266cb. ticks the level and the client, and travels when the level asks to.
     void Tick(FLOAT DeltaSeconds) override;
+    // 0x0011f6ab
+    void Draw(UViewport* Viewport, UBOOL Blit = 1, BYTE* HitData = nullptr, INT* HitSize = nullptr) override;
+    // 0x0011dfd1, slot 0x10c
+    virtual void PaintProgress();
     // 0x0011eb07. the server's tick rate limit from its net driver's settings.
     FLOAT GetMaxTickRate() override;
     // 0x00121d03
@@ -16,6 +22,16 @@
     virtual void UnloadCurrentMap();
     // 0x00124114
     virtual ULevel* LoadMap(const FURL& URL, UPendingLevel* Pending, const TMap<FString, FString>* TravelInfo, FString& Error, UBOOL Unknown);
+    // 0x00121aa7. name invented.
+    void LoadLoadingHints();
+    // name invented, part of LoadMap
+    void ShowLoadingMenu(const FURL& URL, UPendingLevel* Pending);
+    // slot 0x114. pc name.
+    virtual void NotifyLevelChange();
+    // 0x0011d772, slot 0xc0
+    virtual INT ChallengeResponse(INT Challenge);
+    // slot 0x104. pc name; the xbox takes a string.
+    virtual void SaveGame(const TCHAR* Name);
     // 0x0011e5aa. the master map holds the level's package and the server packages.
     virtual void BuildServerMasterMap(UNetDriver* NetDriver, ULevel* InLevel);
     // 0x0011d7c2. closes and drops the pending level.
@@ -72,3 +88,21 @@
 
     // 0x0011e4d7. pauses the level for the local player and starts the client's movie.
     void PlayMovie(const TCHAR* Name, UBOOL bLoop, UBOOL bInterruptable, UBOOL bPauseMusic, UBOOL bPauseSound, UBOOL bDisassociatePads) override;
+    // 0x0011d884, slot 0x9c
+    UBOOL Key(UViewport* Viewport, BYTE iKey, TCHAR Unicode) override;
+    // 0x0011d93a, slot 0xa0
+    UBOOL InputEvent(UViewport* Viewport, INT iKey, INT State, FLOAT Delta) override;
+    // 0x0011d792, slot 0x8c
+    void SetAttractTiming(FLOAT InTimeUntilExit, FLOAT InInitialAttractTime, UBOOL bInExitDuringMovie) override;
+    // 0x0011de22, slot 0xf4
+    UBOOL HasViewport() override;
+    // 0x0011e19a, slot 0xa8. the first press takes the mouse and the last release frees it.
+    void MouseDelta(UViewport* Viewport, DWORD Buttons, FLOAT DX, FLOAT DY) override;
+    // 0x0011d8cc, slot 0xac
+    void MousePosition(UViewport* Viewport, DWORD Buttons, FLOAT X, FLOAT Y) override;
+    // 0x0011de3a, slot 0xcc (name invented).
+    void DrawDiscReadError(const TCHAR* Message) override;
+    // 0x0011e0f5
+    void Serialize(FArchive& Ar) override;
+    // 0x0011ddb8, slot 0xd4 (name invented).
+    void UpdateMouseCapture(UBOOL bForce) override;

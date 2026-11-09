@@ -62,33 +62,76 @@ struct FStaticMeshTangentBinormal
     }
 };
 
-class FStaticMeshVertexStream : public FRenderResource
+class FStaticMeshVertexStream : public FVertexStream
 {
 public:
     // 0x00097d52
     FStaticMeshVertexStream() { CacheId = MakeCacheId(RRT_VertexStream); Revision = 0; }
+
+    INT GetStride() override { return sizeof(FStaticMeshVertex); }
+    // 0x00097dc3
+    INT GetSize() override { return Vertices.Num() * sizeof(FStaticMeshVertex); }
+    // 0x00097daa
+    INT GetComponents(FVertexComponent* Components) override
+    {
+        Components[0] = { CT_Float3, FVF_Position };
+        Components[1] = { CT_PackedNormal, FVF_Normal };
+        return 2;
+    }
+    // 0x00156894
+    void GetStreamData(void* Dest) override { memcpy(Dest, Vertices.GetData(), GetSize()); }
+    // 0x00097dd0
+    void GetRawStreamData(void** Dest, INT FirstVertex) override { *Dest = &Vertices[FirstVertex]; }
 
     friend FArchive& operator<<(FArchive& Ar, FStaticMeshVertexStream& S);
 
     TArray<FStaticMeshVertex> Vertices;
 };
 
-class FStaticMeshColorStream : public FRenderResource
+class FStaticMeshColorStream : public FVertexStream
 {
 public:
     // 0x00097de3
     FStaticMeshColorStream() { CacheId = MakeCacheId(RRT_VertexStream); Revision = 0; }
+
+    INT GetStride() override { return sizeof(FColor); }
+    // 0x00097ebd
+    INT GetSize() override { return Colors.Num() * sizeof(FColor); }
+    // 0x00097e3b
+    INT GetComponents(FVertexComponent* Components) override
+    {
+        Components[0] = { CT_Color, FVF_Specular };
+        return 1;
+    }
+    // 0x00097edb
+    void GetStreamData(void* Dest) override { memcpy(Dest, Colors.GetData(), GetSize()); }
+    // 0x00097f05
+    void GetRawStreamData(void** Dest, INT FirstVertex) override { *Dest = &Colors[FirstVertex]; }
 
     friend FArchive& operator<<(FArchive& Ar, FStaticMeshColorStream& S);
 
     TArray<FColor> Colors;
 };
 
-class FStaticMeshUVStream : public FRenderResource
+class FStaticMeshUVStream : public FVertexStream
 {
 public:
     // 0x000984d3
     FStaticMeshUVStream() : CoordinateIndex(0) { CacheId = MakeCacheId(RRT_VertexStream); Revision = 0; }
+
+    INT GetStride() override { return sizeof(FStaticMeshUV); }
+    // 0x00097d32
+    INT GetSize() override { return UVs.Num() * sizeof(FStaticMeshUV); }
+    // 0x000984e9
+    INT GetComponents(FVertexComponent* Components) override
+    {
+        Components[0] = { CT_Float2, static_cast<BYTE>(FVF_TexCoord0 + CoordinateIndex) };
+        return 1;
+    }
+    // 0x00096db3
+    void GetStreamData(void* Dest) override { memcpy(Dest, UVs.GetData(), GetSize()); }
+    // 0x00097d3f
+    void GetRawStreamData(void** Dest, INT FirstVertex) override { *Dest = &UVs[FirstVertex]; }
 
     friend FArchive& operator<<(FArchive& Ar, FStaticMeshUVStream& S);
 
@@ -97,11 +140,26 @@ public:
 };
 
 // only in packages saved with a licensee version
-class FStaticMeshTangentStream : public FRenderResource
+class FStaticMeshTangentStream : public FVertexStream
 {
 public:
     // 0x00096d42
     FStaticMeshTangentStream() { CacheId = MakeCacheId(RRT_VertexStream); Revision = 0; }
+
+    INT GetStride() override { return sizeof(FStaticMeshTangentBinormal); }
+    // 0x00097d32
+    INT GetSize() override { return Tangents.Num() * sizeof(FStaticMeshTangentBinormal); }
+    // 0x00096d9a
+    INT GetComponents(FVertexComponent* Components) override
+    {
+        Components[0] = { CT_PackedNormal, FVF_Tangent };
+        Components[1] = { CT_PackedNormal, FVF_Binormal };
+        return 2;
+    }
+    // 0x00096db3
+    void GetStreamData(void* Dest) override { memcpy(Dest, Tangents.GetData(), GetSize()); }
+    // 0x00097d3f
+    void GetRawStreamData(void** Dest, INT FirstVertex) override { *Dest = &Tangents[FirstVertex]; }
 
     friend FArchive& operator<<(FArchive& Ar, FStaticMeshTangentStream& S);
 
@@ -174,6 +232,8 @@ struct FStaticMeshMaterial
 {
     UMaterial* Material;
     UBOOL      EnableCollision;
+    // PostEditChange compares it with EnableCollision and keeps it in step
+    UBOOL      Unknown8;
 };
 
 // materials of static meshes before version 92, and of static mesh instances

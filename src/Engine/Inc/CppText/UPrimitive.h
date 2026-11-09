@@ -1,3 +1,5 @@
+    // slot 0x90. CT's name.
+    virtual void Illuminate(AActor* Owner, UBOOL bChangedOnly) {}
     FBox    BoundingBox;
     FSphere BoundingSphere;
 

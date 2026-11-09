@@ -29,6 +29,8 @@ public:
     BITFIELD bDisabled : 1;
     alignas(4) FColor ActionColor;
     FStringNoInit Comment;
+
+#include "CppText/UScriptedAction.h"
 };
 
 class UACTION_EnableAIVoice : public UScriptedAction
@@ -112,6 +114,8 @@ public:
     BITFIELD bDrawLinks : 1;
     TArrayNoInit<UScriptedAction*> Actions;
     UClass* ScriptControllerClass;
+
+#include "CppText/AScriptedSequence.h"
 };
 
 // native classes without script. their members are added when their code is decompiled.

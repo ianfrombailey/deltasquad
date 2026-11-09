@@ -143,7 +143,13 @@ CPP_CLASS_NAMES = {'Object': 'UObject', 'Class': 'UClass', 'Field': 'UField', 'S
 
 # C++-only members whose real type script can't express, by (class, member). the type replaces the script
 # placeholder's array size too.
-CPP_MEMBER_TYPES = {('Texture', 'Mips'): 'TArrayNoInit<FMipmap>', ('Sound', 'Data'): 'TLazyArray<BYTE>',
+# entries that stay arrays; the others replace the script's array size too
+CPP_MEMBER_KEEP_DIM = {('MotionBlur', 'RenderTargets')}
+CPP_MEMBER_TYPES = {('MotionBlur', 'RenderTargets'): 'class FAuxRenderTarget*',
+                    ('ShadowBitmapMaterial', 'TextureInterfaces'): 'class FAuxRenderTarget*',
+                    ('InternetLink', 'PrivateResolveInfo'): 'class FResolveInfo*', ('MasterServerLink', 'LinkPtr'): 'class FInternetLink*',
+                    ('MasterServerClient', 'MSLinkPtr'): 'class FInternetLink*',
+                    ('Texture', 'Mips'): 'TArrayNoInit<FMipmap>', ('Texture', 'RenderInterface'): 'class FStaticTexture*', ('Cubemap', 'CubemapRenderInterface'): 'class FStaticCubemap*', ('HardwareShader', 'VertexShader'): 'class FHardwareShaderResource*', ('HardwareShader', 'PixelShader'): 'class FHardwareShaderResource*', ('EnvLightmap', 'RenderTarget'): 'class FAuxRenderTarget*', ('DynamicCubemap', 'CubemapRenderInterface'): 'class FDynamicCubemap*', ('Sound', 'Data'): 'TLazyArray<BYTE>',
                     ('Actor', 'OctreeNodes'): 'TArrayNoInit<FOctreeNode*>',
                     ('Actor', 'Projectors'): 'TArrayNoInit<FProjectorRenderInfo*>',
                     ('Actor', 'StaticMeshProjectors'): 'TArrayNoInit<FStaticMeshProjectorRenderInfo*>',
@@ -174,6 +180,8 @@ CPP_TYPE_HEADERS = {'Engine': ['UnTex.h', 'UnFont.h', 'UnStaticMesh.h', 'UnSkele
                     'CTGame': ['CTMoveMode.h'], 'IpDrv': ['UnSocket.h']}
 
 # C++ interfaces a native class also derives from, by C++ class name
+# classes whose c++ base differs from their script base. the class object still says Object.
+CPP_BASE_OVERRIDE = {'UPendingLevel': 'ULevelBase'}
 CPP_EXTRA_BASES = {'ULevelBase': 'FNetworkNotify', 'UPlayer': 'FOutputDevice, public FExec'}
 
 # script placeholders for an extra base's vtable pointer: no C++ member, the offset is where the base sits
@@ -181,7 +189,7 @@ CPP_BASE_MEMBERS = {('Player', 'vfOut'): 'FOutputDevice', ('Player', 'vfExec'): 
 
 # generated headers of the packages a package's classes build on
 PACKAGE_DEPENDENCIES = {'Gameplay': ['Engine'], 'CTGame': ['Gameplay'], 'CTMarkers': ['CTGame'], 'IpDrv': ['Engine'], 'XGame': ['Engine'],
-                        'XInterface': ['Engine'], 'XInterfaceLive': ['XInterface']}
+                        'XInterface': ['Engine', 'XGame'], 'XInterfaceLive': ['XInterface']}
 
 CPF_NATIVE = 0x1000
 
@@ -265,7 +273,7 @@ class Generator:
             else:
                 dim = f'[{p["arrayDim"]}]' if p['arrayDim'] > 1 else ''
                 if (s['name'], p['name']) in CPP_MEMBER_TYPES:
-                    t, dim = CPP_MEMBER_TYPES[(s['name'], p['name'])], ''
+                    t, dim = CPP_MEMBER_TYPES[(s['name'], p['name'])], dim if (s['name'], p['name']) in CPP_MEMBER_KEEP_DIM else ''
                 note = '  // C++ only' if p['flags'] & CPF_NATIVE else ''
                 overridden = (s['name'], p['name']) in CPP_MEMBER_TYPES
                 pin = 'alignas(4) ' if self.layouts.element(p)[1] < 4 and prev in (None, 'BITFIELD') and not overridden else ''
@@ -344,6 +352,9 @@ class Generator:
             sup = self.layouts.super_of(s)
             if sup and sup['package'].lower() == pkg:
                 visit(sup)
+            base = CPP_BASE_OVERRIDE.get(self.class_cpp(s['name'])) if s.get('kind') == 'class' else None
+            if base:
+                visit(next(c for c in self.layouts.structs.values() if c['kind'] == 'class' and self.class_cpp(c['name']) == base))
             result.append(s)
 
         for s in sorted(self.layouts.structs.values(), key=lambda s: s['name']):
@@ -417,7 +428,7 @@ class Generator:
             sup = self.class_cpp(s['super'])
             within = self.class_cpp(row['within'])
             extra = f', public {CPP_EXTRA_BASES[cpp]}' if cpp in CPP_EXTRA_BASES else ''
-            out.append(f'class {cpp} : public {sup}{extra}')
+            out.append(f'class {cpp} : public {CPP_BASE_OVERRIDE.get(cpp, sup)}{extra}')
             out.append('{')
             out.append(f'    DECLARE_CLASS({cpp}, {sup}, {row["class_flags"]}, {within})')
             out.append('public:')
@@ -433,12 +444,13 @@ class Generator:
             out.append('')
         out.append('// native classes without script. their members are added when their code is decompiled.')
         out.append('')
-        for row in self.shell_classes():
+        # a c++ base has to be declared before the classes that take it
+        for row in sorted(self.shell_classes(), key=lambda r: r['cpp_name'] not in CPP_BASE_OVERRIDE.values()):
             cpp = row['cpp_name']
             sup = self.class_cpp(row['super'])
             out.append(f'// {row["size"]} bytes on the xbox')
             extra = f', public {CPP_EXTRA_BASES[cpp]}' if cpp in CPP_EXTRA_BASES else ''
-            out.append(f'class {cpp} : public {sup}{extra}')
+            out.append(f'class {cpp} : public {CPP_BASE_OVERRIDE.get(cpp, sup)}{extra}')
             out.append('{')
             out.append(f'    DECLARE_CLASS({cpp}, {sup}, {row["class_flags"]}, {self.class_cpp(row["within"])})')
             if os.path.exists(os.path.join(cpptext_dir, cpp + '.h')):

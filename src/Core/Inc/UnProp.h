@@ -333,3 +333,19 @@ struct FPropertyTag
     void SerializeTaggedProperty(FArchive& Ar, UProperty* Property, BYTE* Value, INT MaxReadBytes, UBOOL Unknown);
     friend FArchive& operator<<(FArchive& Ar, FPropertyTag& Tag);
 };
+
+// the path to one value inside an object: each entry is a property and an array index.
+struct FPropertyInstance
+{
+    struct PropertyInfo
+    {
+        UProperty* Property;
+        INT        ArrayIndex;
+    };
+
+    TArray<PropertyInfo> NestedProperties;
+
+    BYTE* GetAddress(void* Base) const;
+    UProperty* GetProperty() const;
+    UBOOL Matches(void* A, void* B) const;
+};

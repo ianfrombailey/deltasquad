@@ -2,9 +2,3 @@
 // natives that are hand-written elsewhere in Src/ are left out; rerun after writing one.
 
 #include "XInterfaceClasses.h"
-
-// 0x0023b348
-void AMenuBase::execLayoutMenuDecoText(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x0023b348);
-}

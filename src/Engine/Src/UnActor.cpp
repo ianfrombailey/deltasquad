@@ -1,6 +1,9 @@
 #include "EngineClasses.h"
+#include "UnRender.h"
 #include "UnEngineGlobals.h"
 #include "Karma.h"
+
+void KTermActorKarma(AActor* Actor);
 #include "FConfigCacheIni.h"
 #include "UnPath.h"
 #include "UnProfile.h"
@@ -25,6 +28,80 @@ McdModel* AActor::getKModel() const
     return KParams ? KParams->KarmaData : nullptr;
 }
 
+void AActor::Destroy()
+{
+    if (GEngine && GEngine->Client && GEngine->Client->Viewports.Num() && GEngine->Client->Viewports[0])
+    {
+        APlayerController* Player = GEngine->Client->Viewports[0]->Actor;
+        if (Player && Player->Helmet)
+        {
+            // 0x000cb85b
+            UHelmet* Helmet = Player->Helmet;
+            if (Helmet->ObjectiveActor == this)
+            {
+                Helmet->ObjectiveActor = nullptr;
+                Helmet->bShowObjectiveTracker = 0;
+                Helmet->mCachedObjectiveVisInfo.mfElapsedVisCheckTime = Helmet->VisCheckFrequency;
+            }
+            for (INT i = 0; i < 20; i++)
+                if (Helmet->mCachedMarkerVisInfo[i].mpActor == this)
+                    Helmet->mCachedMarkerVisInfo[i].mpActor = nullptr;
+        }
+    }
+    if (bCorona)
+        GCoronas.Remove(this);
+
+    for (INT i = Projectors.Num(); i > 0; i = Projectors.Num())
+    {
+        FProjectorRenderInfo* Info = Projectors[i - 1];
+        if (--Info->ReferenceCount == 0)
+            delete Info;
+        Projectors.Remove(i - 1);
+    }
+    for (INT i = 0; i < StaticMeshProjectors.Num(); i++)
+    {
+        FStaticMeshProjectorRenderInfo* Entry = StaticMeshProjectors[i];
+        FProjectorRenderInfo* Info = Entry->RenderInfo;
+        if (--Info->ReferenceCount == 0)
+            delete Info;
+        delete Entry;
+    }
+    StaticMeshProjectors.Empty();
+
+    if (LightRenderData)
+    {
+        delete LightRenderData;
+        LightRenderData = nullptr;
+    }
+    if (ActorRenderData)
+    {
+        delete ActorRenderData;
+        ActorRenderData = nullptr;
+    }
+    KTermActorKarma(this);
+
+    if (!GIsGarbageCollecting && KParams && GetClass())
+    {
+        AActor* Default = static_cast<AActor*>(GetClass()->DefaultsClass->GetDefaultObject());
+        if (Default && KParams != Default->KParams)
+        {
+            delete KParams;
+            KParams = nullptr;
+        }
+    }
+
+    if (OctreeNodes.Num())
+    {
+        if (XLevel && XLevel->Hash)
+            XLevel->Hash->RemoveActor(this);
+        else
+            GLog->Logf(TEXT("Destroying Actor (%s) that is in Octree - but can't find Octree."), GetName());
+    }
+    if (GEngine && GEngine->GRenDev)
+        GEngine->GRenDev->ResourceMem(nullptr, this);
+    Super::Destroy();
+}
+
 // 0x0010b947
 void AActor::Serialize(FArchive& Ar)
 {
@@ -33,8 +110,21 @@ void AActor::Serialize(FArchive& Ar)
     const FLOAT OldLightRadius = LightRadius;
     if (Ar.IsLoading())
         LightRadius = -1.f;
-    if (Ar.IsSaving() && Cast<ULodMeshInstance>(MeshInstance))
-        NOT_DECOMPILED(0x00108ef0); // stores the mesh instance's animation channels in SimAnim
+    if (Ar.IsSaving())
+    {
+        if (ULodMeshInstance* LodInstance = Cast<ULodMeshInstance>(MeshInstance))
+        {
+            // playing channels go into SimAnim in order; the slots left over are cleared.
+            INT Used = 0;
+            for (INT Channel = 0; Channel < LodInstance->Channels.Num(); Channel++)
+            {
+                if (LodInstance->Channels[Channel].Sequence != NAME_None)
+                    ReplicateAnim(Used++, Channel, LodInstance->Channels[Channel], 0);
+            }
+            for (; Used < 6; Used++)
+                SimAnim[Used].AnimSequence = NAME_None;
+        }
+    }
     Super::Serialize(Ar);
     if (!Ar.IsLoading())
     {
@@ -548,6 +638,70 @@ UBOOL AVolume::Encompasses(FVector Point)
     return Brush->PointCheck(Hit, this, Point, FVector(0.f, 0.f, 0.f), 0) == 0;
 }
 
+// 0x001366fd (name invented)
+static UBOOL RangeIsZero(const FRange& Range)
+{
+    return Range.Min == 0.f && Range.Max == 0.f;
+}
+
+// builds the range from -Extent to Extent, whichever way round those are
+static FRange SymmetricRange(FLOAT Extent)
+{
+    FRange Range;
+    Range.Min = Extent < -Extent ? Extent : -Extent;
+    Range.Max = -Extent < Extent ? Extent : -Extent;
+    return Range;
+}
+
+// 0x00136721
+void AVolume::PostBeginPlay()
+{
+    Super::PostBeginPlay();
+    if (DecoList.Num() <= 0)
+        return;
+
+    // the box corners go through LocalToWorld here and the random points go through it again, as on the xbox
+    FBox Box = Brush->GetRenderBoundingBox(nullptr);
+    FVector Min = LocalToWorld().TransformFVector(Box.Min);
+    FVector Max = LocalToWorld().TransformFVector(Box.Max);
+    FVector Extent = (Max - Min) * 0.5f;
+
+    for (INT i = 0; i < DecoList.Num(); i++)
+    {
+        FDecorationType& Type = DecoList[i];
+        INT Count = static_cast<INT>(Type.Count.GetRand());
+        for (INT j = 0; j < Count; j++)
+        {
+            // the xbox draws z, then y, then x
+            FLOAT Z = SymmetricRange(Extent.Z).GetRand();
+            FLOAT Y = SymmetricRange(Extent.Y).GetRand();
+            FLOAT X = SymmetricRange(Extent.X).GetRand();
+            FVector Location = LocalToWorld().TransformFVector(FVector(X, Y, Z));
+
+            ADecoVolumeObject* Deco = Cast<ADecoVolumeObject>(
+                XLevel->SpawnActor(ADecoVolumeObject::StaticClass(), NAME_None, Location, FRotator(0, 0, 0)));
+            if (!Deco)
+                continue;
+
+            Deco->StaticMesh = Type.StaticMesh;
+            if (!XLevel->ToFloor(Deco, Type.bAlign, this))
+            {
+                XLevel->DestroyActor(Deco);
+                continue;
+            }
+
+            if (Type.bRandomPitch)
+                Deco->Rotation.Pitch += appRand() % 0x10000;
+            if (Type.bRandomYaw)
+                Deco->Rotation.Yaw += appRand() % 0x10000;
+            if (Type.bRandomRoll)
+                Deco->Rotation.Roll += appRand() % 0x10000;
+            if (!RangeIsZero(Type.DrawScale))
+                Deco->SetDrawScale(Type.DrawScale.GetRand());
+        }
+    }
+}
+
 // 0x000e49d9
 void AVolume::execEncompasses(FFrame& Stack, RESULT_DECL)
 {
@@ -612,9 +766,9 @@ USound* APawn::GetSoundFromCue(BYTE Cue, FLOAT MinInterval, UBOOL bMarkPlayed)
     const FLOAT Time = Level->TimeSeconds;
     if (Time < MinInterval + UPawnAudioTable::LastCueTimes[Cue] || !GAudioSubsystem)
         return nullptr;
-    // while the xbox audio subsystem's +0x100 is set only the first 8 cues play
-    if (Cue > 7)
-        NOT_DECOMPILED(0x000ed5c3);
+    // while voice cues are disabled only the first 8 play
+    if (Cue > 7 && GAudioSubsystem->bVoiceCuesDisabled)
+        return nullptr;
     if (!AudioTable)
         return nullptr;
     UPawnAudioTable* Table = static_cast<UPawnAudioTable*>(AudioTable->GetDefaultObject());
@@ -667,11 +821,37 @@ UBOOL AProjector::ShouldTrace(AActor* SourceActor, DWORD TraceFlags)
     return AActor::ShouldTrace(SourceActor, TraceFlags);
 }
 
-void AProjector::Attach()
+// 0x00077981
+FProjectorRenderInfo::FProjectorRenderInfo(AProjector* InProjector, DOUBLE InExpires)
+    : ReferenceCount(0)
+    , Unknown8(0.0)
+    , bUseHWOcclusionTests(InProjector->bUseHWOcclusionTests)
+    , VisibleMask(0xff)
 {
-    // the xbox first checks a render global at 0x00460af0, which is null without a render device
-    if (GetProjTexture() && Level->NetMode != 1)
-        NOT_DECOMPILED(0x0007b7fc);
+    Init(InProjector, InExpires);
+}
+
+// 0x000765a1
+void FProjectorRenderInfo::Init(AProjector* InProjector, DOUBLE InExpires)
+{
+    Expires = InExpires;
+    Projector = InProjector;
+    Material = InProjector->GetProjTexture();
+    MaterialBlending = InProjector->MaterialBlendingOp;
+    FrameBufferBlending = InProjector->FrameBufferBlendingOp;
+    Matrix = InProjector->Matrix;
+    InverseMatrix = InProjector->Matrix.Inverse();
+    BoxCenter = InProjector->Box.GetCenter();
+    BoxExtent = (InProjector->Box.Max - InProjector->Box.Min) * 0.5f;
+    for (INT i = 0; i < 6; i++)
+        FrustumPlanes[i] = InProjector->FrustumPlanes[i];
+    Unknown1C = InProjector->GradientTexture;
+    GradientMatrix = InProjector->GradientMatrix;
+    Flags = (InProjector->FOV != 0 ? 1 : 0)
+        | (InProjector->bProjectOnUnlit ? 2 : 0)
+        | (InProjector->bGradient && InProjector->GradientTexture ? 4 : 0)
+        | (InProjector->bProjectOnAlpha ? 8 : 0)
+        | (InProjector->bProjectOnBackfaces ? 16 : 0);
 }
 
 void AProjector::execAttachProjector(FFrame& Stack, RESULT_DECL)
@@ -1024,9 +1204,7 @@ UBOOL ALevelInfo::IsSplitScreen() const
     // port: a dedicated server has no client; the xbox reads it unchecked
     if (!GameEngine->Client)
         return 0;
-    // the client's viewport count
-    NOT_DECOMPILED(0x000a69cb);
-    return 0;
+    return GameEngine->Client->Viewports.Num() > 1;
 }
 
 UBOOL ALevelInfo::IsSystemLink()
@@ -1568,6 +1746,9 @@ void AActor::performPhysics(FLOAT DeltaSeconds)
         break;
     case 6:
         physProjectile(DeltaSeconds, 0);
+        break;
+    case 8:
+        static_cast<AMover*>(this)->physMovingBrush(DeltaSeconds);
         break;
     case 10:
         physTrailer(DeltaSeconds);
@@ -4468,9 +4649,60 @@ UBOOL APawn::IsLocallyControlled() const
     return Controller && Controller->LocalPlayerController();
 }
 
+// 0x000dfe45. distance test, shortened by the zones between when the source is not audible directly.
+UBOOL APlayerController::CanHearSound(const FVector& ListenerLocation, AActor* Source, FLOAT Radius)
+{
+    FVector SourceLocation = Source->Location;
+    if (Source->IsA(AWeapon::StaticClass()) && Source->Instigator)
+        SourceLocation = Source->Instigator->Location;
+    if (!XLevel->IsAudibleAt(SourceLocation, ListenerLocation, Source))
+    {
+        const FPointRegion ListenerRegion = XLevel->Model->PointRegion(Level, ListenerLocation);
+        const FPointRegion SourceRegion = XLevel->Model->PointRegion(Level, SourceLocation);
+        Radius *= XLevel->CalculateRadiusMultiplier(ListenerRegion.ZoneNumber, SourceRegion.ZoneNumber);
+    }
+    // the xbox reads the 100 from a global that nothing writes.
+    return (SourceLocation - ListenerLocation).SizeSquared() < 100.f * Radius * 100.f * Radius;
+}
+
+// 0x000e526f
+void APlayerController::eventClientHearSound(AActor* Actor, USound* Sound, const FVector& SoundLocation, INT Flags)
+{
+    struct { AActor* Actor; USound* Sound; FVector SoundLocation; INT Flags; } Parms{Actor, Sound, SoundLocation, Flags};
+    ProcessEvent(FindFunctionChecked(FName(TEXT("ClientHearSound"), FNAME_Intrinsic)), &Parms);
+}
+
 void APlayerController::CheckHearSound(AActor* SoundMaker, USound* Sound, INT Flags)
 {
-    NOT_DECOMPILED(0x000e903b);
+    UAudioParams* Params = Sound->GetParams();
+    AActor* Source = SoundMaker;
+    if (Params->ActorTag != NAME_None && SoundMaker)
+    {
+        Source = UAudioSubsystem::FindActorByTag(Params->ActorTag, SoundMaker);
+        if (!Source)
+        {
+            GLog->Logf(TEXT("Error! Unable to find actor tag %s to anchor floating sound %s"), *Params->ActorTag, Sound->GetName());
+            Source = SoundMaker;
+        }
+        // category 1 sounds die with a pawn.
+        if (Params->Category == 1)
+        {
+            if (APawn* Pawn = Cast<APawn>(Source))
+            {
+                if (Pawn->eventIsDeadOrIncapacitated())
+                    return;
+            }
+        }
+    }
+
+    FVector SoundLocation = Source->Location;
+    if (Source->Instigator && Source->IsA(AWeapon::StaticClass()))
+        SoundLocation = Source->Instigator->Location;
+
+    GetViewTarget();
+    if (!Params->NonPositional && !CanHearSound(ViewTarget->Location, Source, Sound->GetRadius()))
+        return;
+    eventClientHearSound(Source, Sound, SoundLocation, Flags);
 }
 
 // 0x000dfc87
@@ -5929,6 +6161,52 @@ void APlayerController::execGetConfigValue(FFrame& Stack, RESULT_DECL)
     *static_cast<UBOOL*>(Result) = GConfig->GetString(*Section, *Key, *Value, File.Len() ? *File : nullptr);
 }
 
+void AEmitter::Initialize()
+{
+    if (Initialized)
+        return;
+    ParticleMaterial = static_cast<UParticleMaterial*>(StaticConstructObject(UParticleMaterial::StaticClass()));
+    const FLOAT OffsetZ = GlobalOffsetRange.Z.GetRand();
+    const FLOAT OffsetY = GlobalOffsetRange.Y.GetRand();
+    const FLOAT OffsetX = GlobalOffsetRange.X.GetRand();
+    GlobalOffset = FVector(OffsetX, OffsetY, OffsetZ);
+    TimeTillReset = TimeTillResetRange.GetRand();
+    Initialized = 1;
+    BoundingBox.Min = FVector(0.f, 0.f, 0.f);
+    BoundingBox.Max = FVector(0.f, 0.f, 0.f);
+    BoundingBox.IsValid = 0;
+    if (SpawnSound && GEngine && GEngine->Audio && Emitters.Num() > 0)
+        GEngine->Audio->PlayUSound(this, SpawnSound, Location, 0x400, -1.f, 0, 0);
+}
+
+INT AEmitter::UpdateParticleProjectors()
+{
+    INT Count = 0;
+    if (FCollisionHashBase* Hash = Level->XLevel->Hash)
+    {
+        const FVector Extent = (BoundingBox.Max - BoundingBox.Min) * 0.5f;
+        FMemMark Mark(GSceneMem);
+        for (FCheckResult* Hit = Hash->ActorPointCheck(GSceneMem, Location, Extent, 0x4000, 0, 0); Hit; Hit = Hit->GetNext())
+        {
+            AProjector* Projector = Cast<AProjector>(Hit->Actor);
+            if (Projector && Projector->bProjectParticles && (Projector->ProjectTag == NAME_None || Tag == Projector->ProjectTag))
+                Projector->FillParticleProjector(ParticleMaterial, Count++);
+        }
+        Mark.Pop();
+    }
+    ParticleMaterial->NumProjectors = Clamp(Count, 0, 4);
+    return ParticleMaterial->NumProjectors;
+}
+
+void AProjector::FillParticleProjector(UParticleMaterial* Material, INT Index)
+{
+    FParticleProjectorInfo& Info = Material->Projectors[Index];
+    Info.BitmapMaterial = Cast<UBitmapMaterial>(GetProjTexture());
+    Info.Matrix = Matrix;
+    Info.Projected = FOV != 0;
+    Info.BlendMode = FrameBufferBlendingOp;
+}
+
 void AEmitter::Kill()
 {
     for (INT i = 0; i < Emitters.Num(); i++)
@@ -6386,6 +6664,259 @@ void APlayerController::execSaveGameExists(FFrame& Stack, RESULT_DECL)
     P_FINISH;
     FString Container;
     *(DWORD*)Result = GEngine->Client->GetSaveContainer(SaveName, Container) != 0;
+}
+
+// 0x000e916a
+void APlayerController::execChangeVoiceChatter(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STRUCT(FXboxAddr, xbAddr);
+    P_GET_INT(Handle);
+    P_GET_INT(VoiceChannels);
+    P_GET_UBOOL(bAdd);
+    P_FINISH;
+    if (XLevel->Engine->Audio)
+        XLevel->Engine->Audio->ChangeVoiceChatter(xbAddr, Handle, VoiceChannels, bAdd);
+}
+
+// 0x000c84de
+void UMovie::execPlay(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STR(Filename);
+    P_GET_UBOOL(UseSound);
+    P_GET_UBOOL(LoopMovie);
+    P_GET_INT_OPTX(FrameRate, 30);
+    P_FINISH;
+    delete FMovie;
+    FMovie = nullptr;
+
+    const FString Extension = Filename.Right(4).Caps();
+    INT Codec = 4;
+    if (Extension == TEXT(".BIK"))
+        Codec = 0;
+    else if (Extension == TEXT(".ROQ"))
+        Codec = 1;
+    else if (Extension == TEXT(".XMV"))
+        Codec = 2;
+    else if (Extension == TEXT(".AVI"))
+    {
+        // avi files shipped as xmv
+        Filename = Filename.Left(Filename.Len() - 4) + TEXT(".xmv");
+        Codec = 2;
+    }
+
+    if (GEngine->GRenDev)
+    {
+        FString Path(appBaseDir());
+        Path *= TEXT("..\\Movies\\");
+        Path += Filename;
+        FMovie = GEngine->GRenDev->GetNewMovie(Codec, Path, UseSound, FrameRate, 0);
+    }
+    if (FMovie)
+        FMovie->Play(LoopMovie);
+}
+
+// 0x0007a931. forgets expired render infos while it is here, then adds this projector's.
+void AProjector::execAttachActor(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(AActor, Actor);
+    P_FINISH;
+    if (!RenderInfo || !Actor)
+        return;
+    const FLOAT TimeSeconds = Level->TimeSeconds;
+    for (INT i = 0; i < Actor->Projectors.Num(); i++)
+    {
+        FProjectorRenderInfo* Info = Actor->Projectors[i];
+        UClient* Client = UTexture::__Client;
+        const UBOOL bDisabled = !Client->Decals || !Client->Projectors || !Client->Engine->GRenDev->Unknown4C;
+        if (Info->Expires != 0.0 && (bDisabled || static_cast<FLOAT>(Info->Expires) <= TimeSeconds
+            || (Info->Unknown8 != 0.0 && TimeSeconds - static_cast<FLOAT>(Info->Unknown8) > 1.f)))
+        {
+            if (--Info->ReferenceCount == 0)
+                delete Info;
+            Actor->Projectors.Remove(i);
+            i--;
+        }
+        else
+        {
+            Info->Unknown8 = TimeSeconds;
+        }
+    }
+    RenderInfo->ReferenceCount++;
+    Actor->Projectors.AddUniqueItem(RenderInfo);
+}
+
+// 0x0007a062
+void AProjector::execDetachActor(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_OBJECT(AActor, Actor);
+    P_FINISH;
+    if (!RenderInfo || !Actor)
+        return;
+    INT Index = INDEX_NONE;
+    for (INT i = 0; i < Actor->Projectors.Num() && Index == INDEX_NONE; i++)
+        if (Actor->Projectors[i] == RenderInfo)
+            Index = i;
+    if (Index != INDEX_NONE)
+    {
+        if (--RenderInfo->ReferenceCount == 0)
+            delete RenderInfo;
+        Actor->Projectors.Remove(Index);
+    }
+}
+
+// 16 bytes as 32 hex digits (0x000c4335, 0x0009c483)
+static FString DigestToString(const BYTE* Digest)
+{
+    FString Result;
+    for (INT i = 0; i < 16; i++)
+        Result += FString::Printf(TEXT("%02x"), Digest[i]);
+    return Result;
+}
+
+// 0x000fac28
+void ASecurity::execNativePerform(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_INT(SecType);
+    P_GET_STR(Param1);
+    P_GET_STR(Param2);
+    P_FINISH;
+    if (SecType == 0)
+    {
+        for (INT i = 0; i < GObjLoaders.Num(); i++)
+        {
+            if (!appStricmp(GObjLoaders[i]->LinkerRoot->GetName(), *Param1))
+            {
+                eventServerCallback(SecType, DigestToString(GObjLoaders[i]->Unknown90));
+                return;
+            }
+        }
+        eventServerCallback(255, TEXT("Package Not Loaded"));
+    }
+    else if (SecType == 1)
+    {
+        const FString FullName = FString::Printf(TEXT("function %s"), *Param1);
+        for (INT i = 0; i < GObjObjects.Num(); i++)
+        {
+            UFunction* Function = Cast<UFunction>(GObjObjects[i]);
+            if (Function && !appStricmp(Function->GetFullName(), *FullName))
+            {
+                eventServerCallback(SecType, DigestToString(Function->ScriptMD5));
+                return;
+            }
+        }
+        eventServerCallback(255, TEXT("Function Not Found"));
+    }
+    else if (SecType == 2)
+    {
+        FArchive* Reader = GFileManager->CreateFileReader(*Param1, 0);
+        if (!Reader)
+        {
+            eventServerCallback(255, TEXT("File was not found"));
+            return;
+        }
+        BYTE* Buffer = static_cast<BYTE*>(appMalloc(0x7fff));
+        FMD5Context Context;
+        appMD5Init(&Context);
+        while (Reader->Tell() < Reader->TotalSize())
+        {
+            const INT Count = Min(Reader->TotalSize() - Reader->Tell(), 0x7fff);
+            Reader->Serialize(Buffer, Count);
+            appMD5Update(&Context, Buffer, Count);
+        }
+        BYTE Digest[16];
+        appMD5Final(Digest, &Context);
+        eventServerCallback(SecType, DigestToString(Digest));
+        appFree(Buffer);
+        delete Reader;
+    }
+    else if (SecType == 3)
+    {
+        FString Packages;
+        for (INT i = 0; i < GObjLoaders.Num(); i++)
+        {
+            Packages += GObjLoaders[i]->LinkerRoot->GetName();
+            if (i < GObjLoaders.Num() - 1)
+                Packages += TEXT("|");
+        }
+        eventServerCallback(SecType, Packages);
+    }
+}
+
+typedef TArray<FString> FStringList;
+
+// 0x000eb1b8
+void APlayerController::execGetSaveGames(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STR(Prefix);
+    P_GET_REF(FStringList, SaveGames, FStringList());
+    P_GET_REF(FStringList, DateTime, FStringList());
+    P_FINISH;
+    TArray<FString> Containers;
+    GEngine->Client->GetSavesAndContainers(Prefix, *SaveGames, Containers);
+    for (INT i = 0; i < SaveGames->Num(); i++)
+    {
+        FString Path = GSys->SavePath;
+        Path *= *Containers[i];
+        Path *= *(*SaveGames)[i];
+        Path += TEXT(".cts");
+        const QWORD Time = GFileManager->GetFileTime(*Path);
+        if (!Time)
+        {
+            DateTime->AddItem(FString::Printf(TEXT("XX-XX-XXXX XX:XX:XX")));
+            continue;
+        }
+        INT Year, Month, DayOfWeek, Day, Hour, Min, Sec, MSec;
+        appFileTimeToLocal(Time, Year, Month, DayOfWeek, Day, Hour, Min, Sec, MSec);
+        DateTime->AddItem(FString::Printf(TEXT("%02i-%02i-%04i %02i:%02i:%02i"), Day, Month, Year, Hour, Min, Sec));
+    }
+}
+
+// 0x000eaacf
+void APlayerController::execCompareSaveGameTimes(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STR(Save1);
+    P_GET_STR(Save2);
+    P_FINISH;
+    FString Container1, Container2;
+    GEngine->Client->GetSaveContainer(Save1, Container1);
+    GEngine->Client->GetSaveContainer(Save2, Container2);
+    const FString Saved = GFileManager->GetDefaultDirectory();
+    GFileManager->SetDefaultDirectory(*GSys->SavePath);
+    Container1 *= *Save1;
+    Container1 += TEXT(".cts");
+    const QWORD Time1 = GFileManager->GetFileTime(*Container1);
+    Container2 *= *Save2;
+    Container2 += TEXT(".cts");
+    const QWORD Time2 = GFileManager->GetFileTime(*Container2);
+    GFileManager->SetDefaultDirectory(*Saved);
+    *(INT*)Result = Time1 == Time2 ? 0 : (Time1 < Time2 ? -1 : 1);
+}
+
+// 0x000eada7
+void APlayerController::execGetMostRecentSaveGame(FFrame& Stack, RESULT_DECL)
+{
+    P_GET_STR(Prefix);
+    P_GET_REF(FString, SaveGame, FString());
+    P_FINISH;
+    TArray<FString> Saves, Containers;
+    GEngine->Client->GetSavesAndContainers(Prefix, Saves, Containers);
+    QWORD Best = 1;
+    *SaveGame = TEXT("");
+    for (INT i = 0; i < Saves.Num(); i++)
+    {
+        const FString Saved = GFileManager->GetDefaultDirectory();
+        GFileManager->SetDefaultDirectory(*GSys->SavePath);
+        FString Path = Containers[i];
+        Path *= *Saves[i];
+        Path += TEXT(".cts");
+        const QWORD Time = GFileManager->GetFileTime(*Path);
+        GFileManager->SetDefaultDirectory(*Saved);
+        if (Best < Time)
+        {
+            Best = Time;
+            *SaveGame = Saves[i];
+        }
+    }
 }
 
 // 0x000eb003
@@ -6854,4 +7385,1202 @@ void APlayerController::execPropagateSettings(FFrame& Stack, RESULT_DECL)
         Other->bGlobalRumbleActive = bGlobalRumbleActive;
         Other->bRumbleActive = bRumbleActive;
     }
+}
+
+static void CallPawnHitEvent(APawn* Pawn, const TCHAR* Name, UClass* DamageType, const FVector& HitLocation)
+{
+    struct { UClass* DamageType; FVector HitLocation; } Parms = { DamageType, HitLocation };
+    Pawn->ProcessEvent(Pawn->FindFunctionChecked(FName(Name, FNAME_Intrinsic)), &Parms);
+}
+
+// 0x000f2179
+void APawn::UpdateMovementAnimation(FLOAT DeltaTime)
+{
+    if (Level->NetMode == 1)
+        return;
+    Mesh->MeshGetInstance(this);
+    if (!Mesh->IsA(USkeletalMesh::StaticClass()))
+        return;
+
+    const auto StopChannel = [&](INT Channel)
+    {
+        FPlayAnim Anim;
+        Anim.BlendAlpha = 1.f;
+        Anim.Rate = 1.f;
+        Anim.Frame = -1.f;
+        Anim.Channel = Channel;
+        PlayAnim(Anim);
+    };
+
+    if (bTearOff || bIncapacitated)
+    {
+        if (!bTearOff || bPlayedDeath)
+        {
+            if (bIncapacitated && Health <= 0.f && !bPlayedDeath)
+                CallPawnHitEvent(this, TEXT("PlayIncapacitated"), HitDamageType, TakeHitLocation);
+        }
+        else
+        {
+            {
+                struct { UClass* DamageType; FVector HitLocation; DWORD Unknown; } Parms = { HitDamageType, TakeHitLocation, 0 };
+                ProcessEvent(FindFunctionChecked(FName(TEXT("PlayDying"), FNAME_Intrinsic)), &Parms);
+            }
+        }
+        StopChannel(2);
+        return;
+    }
+
+    UBOOL bChanged = 0;
+    if (bIsCrouched != bWasCrouched || bIsWalking != bWasWalking)
+    {
+        bWasCrouched = bIsCrouched;
+        bWasWalking = bIsWalking;
+        bChanged = 1;
+    }
+    if ((OldPhysics == 2) != (Physics == 2) && Physics != 1)
+    {
+        if (bWasOnGround && Velocity.Z > 0.f)
+            ProcessEvent(FindFunctionChecked(FName(TEXT("PlayJump"), FNAME_Intrinsic)), nullptr);
+        else
+            ProcessEvent(FindFunctionChecked(FName(TEXT("PlayFalling"), FNAME_Intrinsic)), nullptr);
+    }
+    if (Physics != OldPhysics && Physics != 2)
+        bChanged = 1;
+    else if (Acceleration.IsZero() != OldAcceleration.IsZero())
+        bChanged = 1;
+    if (bChanged)
+        eventChangeAnimation();
+    OldPhysics = Physics;
+    bWasOnGround = Physics == 1;
+
+    UBOOL bMoving = !Acceleration.IsZero() || Velocity.X * Velocity.X + Velocity.Y * Velocity.Y + Velocity.Z * Velocity.Z > 1.f;
+    const UBOOL bAimTurned = UpdateAim(DeltaTime);
+
+    if (Physics == 2 || Level->TimeSeconds < MovementBlendStartTime)
+    {
+        StopChannel(1);
+    }
+    else if (!bMoving)
+    {
+        if (!OldAcceleration.IsZero())
+            eventChangeAnimation();
+        StopChannel(2);
+        if (Physics == 4)
+        {
+            if (bEnableTurn)
+            {
+                FRotator Delta(static_cast<SWORD>(DesiredRotation.Pitch - Rotation.Pitch), static_cast<SWORD>(DesiredRotation.Yaw - Rotation.Yaw), 0);
+                if (!Delta.IsZero())
+                {
+                    const INT MaxYaw = static_cast<INT>(RotationRate.Yaw * DeltaTime);
+                    const INT MaxPitch = static_cast<INT>(RotationRate.Pitch * DeltaTime);
+                    FRotator NewRotation = Rotation;
+                    NewRotation.Pitch += Clamp(Delta.Pitch, -MaxPitch, MaxPitch);
+                    NewRotation.Yaw += Clamp(Delta.Yaw, -MaxYaw, MaxYaw);
+                    SetRotation(NewRotation);
+                }
+            }
+        }
+        else if (bEnableTurn && !MeshInstance->IsAnimating(0))
+        {
+            INT Delta = static_cast<SWORD>(DesiredRotation.Yaw - Rotation.Yaw);
+            const INT Limit = static_cast<INT>(MaxAimYaw * 145.63555908203125f);
+            UBOOL bDone = 0;
+            if (Limit < Abs(Delta))
+            {
+                static FName NAME_Turn180Right(TEXT("Turn180Right"), FNAME_Intrinsic);
+                static FName NAME_Turn180Left(TEXT("Turn180Left"), FNAME_Intrinsic);
+                FName TurnAnim;
+                if (bHas180Turns && !bIsCrouched && 0x8012 - Limit < Abs(Delta))
+                    TurnAnim = Delta > 0 ? NAME_Turn180Right : NAME_Turn180Left;
+                else
+                    TurnAnim = Delta > 0 ? TurnRightAnim : TurnLeftAnim;
+                const FMeshAnimSeq* Seq = Mesh->GetAnimNamed(TurnAnim, 0);
+                if (Seq && Seq->NumFrames >= 2 && static_cast<const FSkelAnimSeq*>(Seq)->RootRotation.RotationAngle() * Seq->Rate != 0.f)
+                {
+                    FPlayAnim Anim;
+                    Anim.Sequence = TurnAnim;
+                    Anim.BlendAlpha = 1.f;
+                    Anim.Rate = 1.f;
+                    Anim.Frame = -1.f;
+                    Anim.Channel = 1;
+                    bDone = MeshInstance->PlayAnim(Anim);
+                }
+                if (!bDone && !bRotateToDesired)
+                    Delta += Delta > 0 ? -Limit : Limit;
+            }
+            if (!bDone && Delta != 0 && (bRotateToDesired || !bAimTurned))
+            {
+                const INT MaxYaw = static_cast<INT>(RotationRate.Yaw * DeltaTime);
+                FRotator NewRotation = Rotation;
+                NewRotation.Yaw += Clamp(Delta, -MaxYaw, MaxYaw);
+                SetRotation(NewRotation);
+            }
+        }
+        OldAcceleration = Acceleration;
+        return;
+    }
+    else
+    {
+        StopChannel(1);
+        FVector Direction = Velocity.IsZero() ? Acceleration : Velocity;
+        const FLOAT SizeSquared = Direction.X * Direction.X + Direction.Y * Direction.Y + Direction.Z * Direction.Z;
+        if (SizeSquared != 0.f)
+            Direction = Direction * (1.f / appSqrt(SizeSquared));
+
+        // 0 forward, 1 backward, 2 left, 3 right, 4 up, 5 down
+        INT Dir = 0;
+        const FVector Facing = Rotation.Vector();
+        const FLOAT Forward = Facing.X * Direction.X + Facing.Y * Direction.Y + Facing.Z * Direction.Z;
+        if (!bEnableTurn || bEnableAim)
+        {
+            if (Forward < -0.5f)
+            {
+                Dir = 1;
+            }
+            else if (Forward <= 0.5f)
+            {
+                const FVector Facing2 = Rotation.Vector();
+                const FLOAT Side = Facing2.Y * Direction.X - Facing2.X * Direction.Y;
+                if (Side > 0.5f)
+                    Dir = 2;
+                else if (Side < -0.5f)
+                    Dir = 3;
+                else
+                    Dir = Direction.Z > 0.f ? 4 : 5;
+            }
+        }
+
+        if (bEnableTurn && !MeshInstance->IsAnimating(0))
+        {
+            INT Pitch;
+            INT Yaw;
+            INT Roll;
+            if (!bRotateToDesired && Physics != 4 && Level->NetMode == 0)
+            {
+                const FRotator ToDirection = Direction.Rotation();
+                Pitch = static_cast<SWORD>(ToDirection.Pitch);
+                Yaw = static_cast<SWORD>(ToDirection.Yaw);
+                Roll = static_cast<SWORD>(ToDirection.Roll);
+                if (Dir == 1)
+                    Yaw = static_cast<SWORD>(Yaw - 0x8000);
+            }
+            else
+            {
+                Yaw = static_cast<SWORD>(DesiredRotation.Yaw);
+                Pitch = static_cast<SWORD>(DesiredRotation.Pitch);
+                Roll = Physics == 4 ? static_cast<SWORD>(static_cast<SWORD>(Yaw - Rotation.Yaw) * FlyingRollMult)
+                    : static_cast<SWORD>(DesiredRotation.Roll);
+            }
+            const INT DeltaRoll = static_cast<SWORD>(Roll - Rotation.Roll);
+            const INT DeltaPitch = static_cast<SWORD>(Pitch - Rotation.Pitch);
+            INT DeltaYaw = static_cast<SWORD>(Yaw - Rotation.Yaw);
+            if (bEnableAim)
+            {
+                const INT Reverse = static_cast<SWORD>(Rotation.Yaw - DesiredRotation.Yaw - 0x8000);
+                if ((Reverse + DeltaYaw) * Reverse < 0)
+                    DeltaYaw += DeltaYaw < 0 ? 0x10000 : -0x10000;
+            }
+            const INT MaxYaw = static_cast<INT>(static_cast<FLOAT>(RotationRate.Yaw << 1) * DeltaTime);
+            const INT MaxPitch = static_cast<INT>(static_cast<FLOAT>(RotationRate.Pitch << 1) * DeltaTime);
+            const INT MaxRoll = static_cast<INT>(static_cast<FLOAT>(RotationRate.Roll << 1) * DeltaTime);
+            const INT StepYaw = Clamp(DeltaYaw, -MaxYaw, MaxYaw);
+            const INT StepPitch = Clamp(DeltaPitch, -MaxPitch, MaxPitch);
+            const INT StepRoll = Clamp(DeltaRoll, -MaxRoll, MaxRoll);
+            if (Physics == 4)
+            {
+                if (StepYaw != 0 || StepPitch != 0 || StepRoll != 0)
+                    SetRotation(FRotator(Rotation.Pitch + StepPitch, Rotation.Yaw + StepYaw, Rotation.Roll + StepRoll));
+            }
+            else if (StepYaw != 0)
+            {
+                SetRotation(FRotator(Rotation.Pitch, Rotation.Yaw + StepYaw, Rotation.Roll));
+            }
+        }
+
+        FName AnimName = MovementAnim;
+        if (Physics == 4 && bCanFly)
+        {
+            static const TCHAR* const FlyNames[6] = {TEXT("FlyForward"), TEXT("FlyBackward"), TEXT("FlyLeft"), TEXT("FlyRight"), TEXT("FlyUp"), TEXT("FlyDown")};
+            AnimName = FName(bHasFullFlyAnims ? FlyNames[Dir] : FlyNames[0], FNAME_Add);
+        }
+        else if (Dir == 1)
+        {
+            FString BackwardName(*MovementAnim);
+            const INT Found = BackwardName.InStr(TEXT("Forward"));
+            if (Found >= 0)
+                BackwardName = BackwardName.Left(Found) + TEXT("Backward") + BackwardName.Mid(Found + 7);
+            const FName Backward(*BackwardName, FNAME_Add);
+            if (Mesh->GetAnimNamed(Backward, 1))
+                AnimName = Backward;
+        }
+
+        FLOAT Rate = 1.f;
+        const FMeshAnimSeq* Seq = Mesh->GetAnimNamed(AnimName, 0);
+        FLOAT GroundSpeed = 0.f;
+        if (Seq && Seq->NumFrames >= 2)
+            GroundSpeed = Seq->Rate / static_cast<FLOAT>(Seq->NumFrames - 1) * static_cast<const FSkelAnimSeq*>(Seq)->RootTranslation.Size();
+        if (GroundSpeed > 0.f)
+            Rate = Velocity.Size() / GroundSpeed;
+
+        FPlayAnim Anim;
+        Anim.Sequence = AnimName;
+        Anim.bLoop = 1;
+        Anim.BlendAlpha = 1.f;
+        Anim.Rate = Rate;
+        Anim.Frame = -1.f;
+        Anim.Channel = 2;
+        PlayAnim(Anim);
+        OldAcceleration = Acceleration;
+        return;
+    }
+    StopChannel(2);
+    OldAcceleration = Acceleration;
+}
+
+UBOOL APawn::UpdateAim(FLOAT DeltaTime)
+{
+    static FName NAME_Aim(TEXT("Aim"), FNAME_Intrinsic);
+    static FName NAME_AimStart(TEXT("AimStart"), FNAME_Intrinsic);
+    USkeletalMeshInstance* Instance = Cast<USkeletalMeshInstance>(MeshInstance);
+    if (!bEnableAim && !Instance)
+        return 0;
+    FBoneDirector Director(FDirectorBone::ByName(NAME_Aim), FBonePlace(bEnableAim ? DesiredRotation : Rotation), 2, FDirectorBone::ByName(NAME_AimStart),
+        MaxAimYaw * 0.01745329238474369f, AimSpeed * DeltaTime);
+    if (!Instance)
+        return 0;
+    const bool bPlaced = Instance->SetBonePlace(Director);
+    return bEnableAim && bPlaced;
+}
+
+void APawn::UpdateAnimation(FLOAT DeltaSeconds)
+{
+    if (!bInterpolating && Mesh)
+    {
+        if (bPhysicsAnimUpdate)
+            UpdateMovementAnimation(DeltaSeconds);
+        else
+            UpdateAim(DeltaSeconds);
+    }
+    if (Weapon && !Weapon->bDeleteMe)
+    {
+        const UBOOL bFirstPerson = IsLocallyControlled() && IsHumanControlled() && Controller->GetViewTarget() == this
+            && !static_cast<APlayerController*>(Controller)->bBehindView;
+        if (!bFirstPerson)
+            XLevel->FarMoveActor(Weapon, Location, 0, 0, 1);
+    }
+    if (bUpdateEyeheight && IsProbing(FName(NAME_UpdateEyeHeight)))
+    {
+        struct { FLOAT DeltaTime; } Parms{DeltaSeconds};
+        ProcessEvent(FindFunctionChecked(FName(NAME_UpdateEyeHeight)), &Parms);
+    }
+}
+
+// 0x000f3015
+void APawn::DrawTeamBeacon(FSceneNode* Node)
+{
+    if (!Node || !Node->Viewport)
+        return;
+    APlayerController* PC = Node->Viewport->Actor;
+    if (!PC)
+        return;
+
+    UBOOL bTargeted = 0;
+    UBOOL bTactical = 0;
+    INT LocalTeam = -1;
+    if (PC->Pawn && PC->Pawn->Squad && PC->Pawn->Squad->GetMemberIndex(this) >= 0)
+    {
+        struct { UBOOL ReturnValue; } TacticalParms = { 0 };
+        PC->ProcessEvent(PC->FindFunctionChecked(FName(TEXT("InTacticalVisionMode"), FNAME_Add)), &TacticalParms);
+        if (TacticalParms.ReturnValue)
+            bTactical = 1;
+        else if (PC->Target == this)
+            bTargeted = 1;
+    }
+    if (PC->PlayerReplicationInfo && PC->PlayerReplicationInfo->Team)
+        LocalTeam = PC->PlayerReplicationInfo->Team->TeamIndex;
+    if (!bTargeted && !bTactical && (LocalTeam < 0 || LocalTeam > 1))
+        return;
+
+    INT PawnTeam = -1;
+    if (PlayerReplicationInfo && PlayerReplicationInfo->Team)
+        PawnTeam = PlayerReplicationInfo->Team->TeamIndex;
+    else if (!bTargeted && !bTactical)
+        return;
+
+    UTexture* Beacon = PC->TeamBeaconTexture;
+    if (!bTargeted && !bTactical && !Beacon)
+        return;
+
+    const FMatrix& W2S = Node->WorldToScreen;
+    const FLOAT Depth = Location.Z * W2S.M[2][2] + Location.Y * W2S.M[1][2] + Location.X * W2S.M[0][2] + W2S.M[3][2];
+    if (Depth < 0.f || Depth > PC->TeamBeaconMaxDist)
+        return;
+    if (!bTargeted && !bTactical && PawnTeam != LocalTeam && Depth > PC->TeamBeaconPlayerInfoMaxDist)
+        return;
+    if (!PC->LineOfSightTo(this, 0))
+        return;
+
+    FPlane Color;
+    FLOAT Alpha;
+    if (bTargeted)
+    {
+        Color = FPlane(0.6431372761726379f, 0.7843137383460999f, 0.8156862854957581f, 0.8627451062202454f);
+        Alpha = 0.8627451062202454f;
+    }
+    else if (bTactical)
+    {
+        const FLOAT Scale = 0.003921568859368563f;
+        Color = FPlane(EnhancedVisionColor.R * Scale, EnhancedVisionColor.G * Scale, EnhancedVisionColor.B * Scale, EnhancedVisionColor.A * Scale);
+        // faithful: 220, not 220 / 255
+        Alpha = 220.f;
+    }
+    else
+    {
+        const FLOAT Scale = 0.003921568859368563f;
+        const FColor& Team = PC->TeamBeaconTeamColors[PawnTeam];
+        Color = FPlane(Team.R * Scale, Team.G * Scale, Team.B * Scale, Team.A * Scale);
+        Alpha = Team.A * Scale;
+    }
+
+    const FLOAT InfoDist = PC->TeamBeaconPlayerInfoMaxDist;
+    const FLOAT HeightScale = Clamp(1.f / InfoDist * 0.8500000238418579f * Depth + 0.8500000238418579f, 0.8500000238418579f, 1.850000023841858f);
+    const FLOAT SideScale = Clamp(1.f - 1.f / InfoDist * Depth, 0.f, 1.f);
+    const FVector Top(Location.X, Location.Y, Location.Z + CollisionHeight * HeightScale);
+    FVector Camera = Node->WorldToCamera.TransformFVector(Top);
+    Camera.X += CollisionRadius * SideScale;
+    const FPlane Screen = Node->Project(Node->CameraToWorld.TransformFVector(Camera));
+
+    UCanvas* Canvas = Node->Viewport->Canvas;
+    FLOAT X = (Screen.X + 1.f) * Canvas->ClipX * 0.5f;
+    FLOAT Y = (1.f - Screen.Y) * Canvas->ClipY * 0.5f;
+    if (Beacon)
+    {
+        const FLOAT USize = static_cast<FLOAT>(Beacon->USize);
+        const FLOAT VSize = static_cast<FLOAT>(Beacon->VSize);
+        X -= USize * 0.125f;
+        Y -= VSize * 0.125f;
+        Canvas->Style = 9;
+        Canvas->DrawTile(Beacon, X, Y, USize * 0.25f, VSize * 0.25f, 0.f, 0.f, USize, VSize, 0.f, FPlane(Color.X, Color.Y, Color.Z, Alpha), FPlane(0.f, 0.f, 0.f, 0.f));
+    }
+    if (!bTargeted && !bTactical && InfoDist <= Depth)
+        return;
+
+    struct { FString ReturnValue; } TextParms;
+    if (bTargeted)
+        ProcessEvent(FindFunctionChecked(FName(TEXT("GetHudDescription"), FNAME_Add)), &TextParms);
+    else if (bTactical)
+        ProcessEvent(FindFunctionChecked(FName(TEXT("GetHudNickname"), FNAME_Add)), &TextParms);
+    else if (PlayerReplicationInfo)
+        PlayerReplicationInfo->ProcessEvent(PlayerReplicationInfo->FindFunctionChecked(FName(TEXT("GetPlayerName"), FNAME_Add)), &TextParms);
+    FString Text = TextParms.ReturnValue;
+    if (!bTargeted && !bTactical && PawnTeam == LocalTeam)
+        Text += FString::Printf(TEXT(" (%d)"), static_cast<INT>(Health));
+
+    INT XL = 0, YL = 0;
+    Canvas->ClippedStrLen(Canvas->TinyFont, 1.f, 1.f, XL, YL, *Text);
+    FPlayerNameInfo Info;
+    Info.mInfo = Text;
+    Info.mColor = FColor(FPlane(Color.X, Color.Y, Color.Z, Alpha));
+    Info.mXPos = Beacon ? static_cast<FLOAT>(Beacon->USize) * 0.2750000059604645f + X : X;
+    Info.mYPos = static_cast<FLOAT>(YL) * 0.25f + Y;
+    PC->PlayerNameArray.AddItem(Info);
+}
+
+// 0x0008452b. karma setup mistakes the map check reports.
+static void CheckKarmaErrors(AActor* Actor)
+{
+    AKConstraint* Constraint = Cast<AKConstraint>(Actor);
+    if (Constraint && Constraint->KConstraintActor2 && !Constraint->KConstraintActor1)
+        GWarn->MapCheck_Add(0, Actor, TEXT("Constraints to World must have second ConstraintActor as NULL."));
+    if (Actor->Physics == 13 && !Actor->KParams && !Actor->IsA(AKConstraint::StaticClass()))
+        GWarn->MapCheck_Add(0, Actor, TEXT("Actor using PHYS_Karma has no KParams."));
+    if (Actor->Physics == 14 && !(Actor->KParams && Actor->KParams->IsA(UKarmaParamsSkel::StaticClass())))
+        GWarn->MapCheck_Add(0, Actor, TEXT("Actor using PHYS_KarmaRagDoll has no KParams of type KarmaParamsSkel."));
+}
+
+// 0x001279f2
+void AActor::CheckForErrors()
+{
+    AActor* Default = (AActor*)GetClass()->GetDefaultObject();
+    if (Default->bStatic && !bStatic)
+        GWarn->Logf(*FString::Printf(TEXT("%s bStatic false, but is bStatic by default - map will fail in netplay"), GetName()));
+    if (Default->bNoDelete && !bNoDelete)
+        GWarn->MapCheck_Add(1, this, *FString::Printf(TEXT("%s bNoDelete false, but is bNoDelete by default - map will fail in netplay"), GetName()));
+
+    if (Event != NAME_None)
+    {
+        UBOOL bFound = 0;
+        for (INT i = 0; i < XLevel->Actors.Num() && !bFound; i++)
+        {
+            AActor* Other = XLevel->Actors[i];
+            bFound = Other && !Other->bDeleteMe && Other->Tag == Event;
+        }
+        if (!bFound)
+            GWarn->Logf(TEXT("No Actor with Tag corresponding to this Actor's Event"));
+    }
+
+    if (AttachTag != NAME_None)
+    {
+        UBOOL bFound = 0;
+        for (INT i = 0; i < XLevel->Actors.Num() && !bFound; i++)
+        {
+            AActor* Other = XLevel->Actors[i];
+            bFound = Other && !Other->bDeleteMe && (Other->Tag == AttachTag || Other->GetFName() == AttachTag);
+        }
+        if (!bFound)
+            GWarn->MapCheck_Add(0, this, TEXT("No Actor with Tag or Name corresponding to this Actor's AttachTag"));
+    }
+
+    if (GetClass()->ClassFlags & 0x200)
+    {
+        for (INT i = 0; i < XLevel->Actors.Num(); i++)
+        {
+            AActor* Other = XLevel->Actors[i];
+            if (!Other || Other == this || (Other->Location - Location).SizeSquared() >= 1.f || Other->GetClass() != GetClass())
+                continue;
+            if (Rotation == Other->Rotation && Other->DrawType == DrawType && Other->DrawScale3D.X == DrawScale3D.X
+                && Other->DrawScale3D.Y == DrawScale3D.Y && Other->DrawScale3D.Z == DrawScale3D.Z
+                && (DrawType != 8 || StaticMesh == Other->StaticMesh))
+            {
+                GWarn->MapCheck_Add(1, this, *FString::Printf(TEXT("%s in same location as %s"), GetName(), Other->GetName()));
+            }
+        }
+    }
+
+    if (!bStatic && Mass == 0.f)
+        GWarn->MapCheck_Add(1, this, *FString::Printf(TEXT("%s mass must be greater than zero!"), GetName()));
+    if (DrawType == 8 && !StaticMesh)
+        GWarn->MapCheck_Add(1, this, *FString::Printf(TEXT("%s : NULL static mesh reference (DT_StaticMesh)"), GetName()));
+    if (DrawType == 1 && !Texture)
+        GWarn->MapCheck_Add(1, this, *FString::Printf(TEXT("%s : NULL texture reference (DT_Sprite)"), GetName()));
+    if (DrawType == 2 && !Mesh)
+        GWarn->MapCheck_Add(1, this, *FString::Printf(TEXT("%s : NULL mesh reference (DT_Mesh)"), GetName()));
+    if (DrawType == 11 && !AntiPortal)
+        GWarn->MapCheck_Add(0, this, TEXT("This antiportal has no convex volume. Delete and rebuild the antiportal."));
+    if (LightEffect == 3 || LightEffect == 2 || LightEffect == 1 || LightEffect == 7)
+        GWarn->MapCheck_Add(1, this, *FString::Printf(TEXT("%s : Obsolete LightEffect"), GetName()));
+
+    CheckKarmaErrors(this);
+}
+
+void ALevelInfo::CheckForErrors()
+{
+    if (!bPathsRebuilt)
+        GWarn->MapCheck_Add(1, this, *FString::Printf(TEXT("Paths need to be rebuilt!")));
+    if (Title.Len() == 0)
+        GWarn->MapCheck_Add(1, this, *FString::Printf(TEXT("No title for this level!")));
+}
+
+// 0x00127f1e
+void ANote::CheckForErrors()
+{
+    GWarn->MapCheck_Add(2, this, *Text);
+    AActor::CheckForErrors();
+}
+
+// 0x0012791e. the level's builder brush, always the second actor.
+static ABrush* LevelBuilderBrush(ULevel* Level)
+{
+    if (Level->Actors.Num() > 1 && Level->Actors[1] && Level->Actors[1]->Brush)
+        return Cast<ABrush>(Level->Actors[1]);
+    return nullptr;
+}
+
+// 0x00127f50
+void ABrush::CheckForErrors()
+{
+    if (Brush && this != LevelBuilderBrush(XLevel) && !IsVolumeBrush())
+    {
+        for (INT i = 0; i < Brush->Polys->Polys.Num(); i++)
+        {
+            if (!Brush->Polys->Polys[i].Unknown40)
+            {
+                GWarn->MapCheck_Add(1, this, *FString::Printf(TEXT("%s : Brush has NULL material reference(s)"), GetName()));
+                break;
+            }
+        }
+    }
+    AActor::CheckForErrors();
+}
+
+// 0x001281df
+void ANavigationPoint::CheckForErrors()
+{
+    AActor::CheckForErrors();
+    if (!((ALevelInfo*)XLevel->Actors[0])->bHasPathNodes)
+        return;
+    if (!PathList.Num() && !IsA(APerch::StaticClass()) && !IsA(AFlyPoint::StaticClass()))
+        GWarn->MapCheck_Add(1, this, *FString::Printf(TEXT("No paths from %s"), GetName()));
+    if (ExtraCost < 0)
+    {
+        GWarn->MapCheck_Add(0, this, TEXT("Extra Cost cannot be less than zero! Has been changed to zero."));
+        ExtraCost = 0;
+    }
+}
+
+// 0x001282a6
+void APickup::CheckForErrors()
+{
+    AActor::CheckForErrors();
+    ANavigationPoint* Anchor = GetAnchor();
+    if (!Anchor)
+    {
+        if (bAddToNav)
+            GWarn->MapCheck_Add(0, this, TEXT("Navigation point not built for this pickup!"));
+        return;
+    }
+
+    FCheckResult Hit(1.f);
+    XLevel->SingleLineCheck(Hit, this, Anchor->Location, Location, 0x286, FVector(0.f, 0.f, 0.f));
+    if (!Hit.Actor)
+    {
+        XLevel->SingleLineCheck(Hit, this, Location, Anchor->Location, 0x286, FVector(2.f, 2.f, 2.f));
+        if (!Hit.Actor)
+            return;
+    }
+    GWarn->MapCheck_Add(0, this, TEXT("Pickup anchor embedded in collision geometry!"));
+}
+
+// 0x0010b7f5
+void AActor::PostLoad()
+{
+    for (UClass* Cls = GetClass(); Cls; Cls = Cls->GetSuperClass())
+    {
+        if (Cls == AActivateItem::StaticClass())
+        {
+            SetFlags(RF_PerObjectLocalized);
+            GetClass()->ClassFlags |= CLASS_Localized;
+            break;
+        }
+    }
+
+    Super::PostLoad();
+    bSelected = 0;
+    if (GetClass()->ClassFlags & CLASS_Localized)
+        LoadLocalized();
+    if (Brush)
+        Brush->SetFlags(RF_Transactional);
+    if (Brush && Brush->Polys)
+        Brush->Polys->SetFlags(RF_Transactional);
+
+    const FLOAT X = DrawScale3D.X * DrawScale;
+    const FLOAT Y = DrawScale3D.Y * DrawScale;
+    const FLOAT Z = DrawScale3D.Z * DrawScale;
+    if (Abs(X) < 0.0001f && Abs(Y) < 0.0001f && Abs(Z) < 0.0001f)
+        GLog->Logf(TEXT("%s is has a scale of Zero! Fix Immediately."), GetFullName());
+
+    for (INT i = 0; i < Attached.Num(); i++)
+    {
+        if (!Attached[i] || Attached[i]->Base != this)
+            Attached.Remove(i--, 1);
+    }
+    KInitActorKarma(this);
+}
+
+// 0x0010c127
+void AActor::PostEditChange()
+{
+    Super::PostEditChange();
+    for (INT i = 0; i < NavPts.Num(); i++)
+    {
+        if (!NavPts[i] && i < NavPtLocs.Num())
+            NavPts.Remove(i--, 1);
+    }
+    for (INT i = 0; i < Attached.Num(); i++)
+    {
+        if (!Attached[i])
+            Attached.Remove(i--, 1);
+    }
+    ClearRenderData();
+}
+
+// 0x0009a96d. whether Name is this class's name followed by digits, as automatic names are.
+static UBOOL IsAutoName(UClass* Class, const TCHAR* Name)
+{
+    const TCHAR* Digit = Name + appStrlen(Name) - 1;
+    while (Digit > Name && *Digit >= TEXT('0') && *Digit <= TEXT('9'))
+        Digit--;
+    Digit++;
+    if (!*Digit)
+        return 0;
+    const INT Length = (INT)(Digit - Name);
+    return Length == appStrlen(Class->GetName()) && appStrnicmp(Name, Class->GetName(), Length) == 0;
+}
+
+// 0x0010ddf8
+FString AActor::GetDescription() const
+{
+    FString Result;
+    if (IsAutoName(GetClass(), GetName()))
+    {
+        Result = GetName();
+    }
+    else
+    {
+        Result = GetClass()->GetName();
+        if (GetFName() != NAME_None)
+        {
+            Result += TEXT(" Name=");
+            Result += GetName();
+        }
+    }
+    if (Tag != NAME_None && Tag != GetClass()->GetFName())
+    {
+        Result += TEXT(" Tag=");
+        Result += *Tag;
+    }
+    if (Event != NAME_None)
+    {
+        Result += TEXT(" Event=");
+        Result += *Event;
+    }
+    if (StaticMesh)
+    {
+        Result += TEXT(" Mesh=");
+        Result += StaticMesh->GetName();
+    }
+    return Result;
+}
+
+// 0x00105668
+void AActor::DebugOutputSelf(FOutputDevice& Ar)
+{
+    if (GetStateFrame() && GetStateFrame()->StateNode)
+        Ar.Logf(TEXT("Unreal State: %s\n"), GetStateFrame()->StateNode->GetFullName());
+}
+
+// 0x00105644
+void AActor::DebugOutput(FOutputDevice& Ar)
+{
+    DebugOutputSelf(Ar);
+    if (SquadMarker)
+        SquadMarker->DebugOutput(Ar);
+}
+
+// 0x001092dc
+void AActor::PreEditUndo()
+{
+    if (bCollideActors && XLevel && XLevel->Hash)
+        XLevel->Hash->RemoveActor(this);
+}
+
+// 0x0010b937
+static void ClearOctreeNodes(AActor* Actor)
+{
+    Actor->OctreeNodes.Empty();
+}
+
+// 0x0010bea4
+void AActor::PostEditUndo()
+{
+    ClearOctreeNodes(this);
+    if (bCollideActors && XLevel && XLevel->Hash)
+        XLevel->Hash->AddActor(this);
+}
+
+// 0x0011b0f7. keeps the mover at the edited key; its base is rebuilt from where it now sits.
+void AMover::PostEditChange()
+{
+    Super::PostEditChange();
+    if (KeyNum > 0x16)
+        KeyNum = 0x17;
+    const INT Key = KeyNum;
+
+    BasePos = Location - OldPos;
+    BaseRot = Rotation - OldRot;
+    OldPos = KeyPos[Key];
+    OldRot = KeyRot[Key];
+    Location = OldPos + BasePos;
+    Rotation = BaseRot + OldRot;
+    PostEditMove();
+}
+
+// 0x0011af50. dragging key 0 moves the base; any other key is stored relative to key 0.
+void AMover::PostEditMove()
+{
+    Super::PostEditMove();
+    if (KeyNum == 0)
+    {
+        BasePos = Location - OldPos;
+        BaseRot = Rotation - OldRot;
+    }
+    else
+    {
+        KeyPos[KeyNum] = Location - (KeyPos[0] + BasePos);
+        KeyRot[KeyNum] = Rotation - (BaseRot + KeyRot[0]);
+        OldPos = KeyPos[KeyNum];
+        OldRot = KeyRot[KeyNum];
+    }
+    Location = BasePos + KeyPos[KeyNum];
+}
+
+// 0x0012800c. alpha textures must come last, and alpha maps need a single mip.
+void ATerrainInfo::CheckForErrors()
+{
+    UBOOL bAlphaBelow = 0;
+    for (INT i = 0; i < 32; i++)
+    {
+        UTexture* Tex = Cast<UTexture>(Layers[i].Texture);
+        if (bAlphaBelow && Tex && !Tex->bAlphaTexture)
+            GWarn->MapCheck_Add(1, this, *FString::Printf(TEXT("Terrain layer %d (%s) is not an alpha texture, but a layer below it is.  Alpha textures must be last in the layer list."), i, Layers[i].Texture->GetPathName()));
+        if (Tex && Tex->bAlphaTexture)
+            bAlphaBelow = 1;
+        if (Layers[i].AlphaMap && Layers[i].AlphaMap->Mips.Num() > 1)
+            GWarn->MapCheck_Add(1, this, *FString::Printf(TEXT("Terrain alpha map %s has more than one mip level.  This will cause visual artifacts."), Layers[i].AlphaMap->GetPathName()));
+    }
+}
+
+// the mover at one of its keys, with the collision hash kept in step.
+static void MoveToKey(AMover* Mover, INT Key)
+{
+    if (Mover->bCollideActors && Mover->XLevel->Hash)
+        Mover->XLevel->Hash->RemoveActor(Mover);
+    Mover->Location = Mover->BasePos + Mover->KeyPos[Key];
+    Mover->Rotation = Mover->BaseRot + Mover->KeyRot[Key];
+    if (Mover->bCollideActors && Mover->XLevel->Hash)
+        Mover->XLevel->Hash->AddActor(Mover);
+}
+
+// 0x0011b225
+void AMover::PreRaytrace()
+{
+    SavedPos = FVector(0.f, 0.f, 0.f);
+    SavedRot = FRotator(0, 0, 0);
+    SetWorldRaytraceKey();
+}
+
+// 0x0011b424
+void AMover::PostRaytrace()
+{
+    MoveToKey(this, KeyNum);
+    SavedPos = FVector(0.f, 0.f, 0.f);
+    SavedRot = FRotator(0, 0, 0);
+}
+
+// 0x0011b26e. 0xff means no key is chosen for lighting.
+void AMover::SetWorldRaytraceKey()
+{
+    if (WorldRaytraceKey == 0xff)
+        return;
+    if (WorldRaytraceKey > 0x16)
+        WorldRaytraceKey = 0x17;
+    MoveToKey(this, WorldRaytraceKey);
+}
+
+// 0x0011b34e
+void AMover::SetBrushRaytraceKey()
+{
+    if (BrushRaytraceKey > 0x16)
+        BrushRaytraceKey = 0x17;
+    MoveToKey(this, BrushRaytraceKey);
+}
+
+// 0x0011b5a1
+void UShadowBitmapMaterial::Destroy()
+{
+    if (TextureInterfaces)
+    {
+        delete TextureInterfaces;
+        TextureInterfaces = nullptr;
+    }
+    Super::Destroy();
+}
+
+// the world position of a constraint's end: the bone when one is named, else the actor.
+static FVector ConstraintEnd(AActor* Actor, FName Bone)
+{
+    if (Bone != NAME_None && Actor->MeshInstance)
+    {
+        if (USkeletalMeshInstance* Inst = Cast<USkeletalMeshInstance>(Actor->MeshInstance))
+        {
+            const INT Index = Inst->MatchRefBone(Bone, nullptr);
+            if (Index != INDEX_NONE)
+            {
+                const FMatrix Coords = Inst->GetBoneCoords(Index, 0);
+                return FVector(Coords.M[3][0], Coords.M[3][1], Coords.M[3][2]);
+            }
+        }
+    }
+    return Actor->Location;
+}
+
+// 0x0012e5e9. a line from the constraint to each actor it joins.
+void AKConstraint::RenderEditorSelected(FLevelSceneNode* SceneNode, FRenderInterface* RI, FActorRenderData* Data)
+{
+    if (SceneNode->Viewport->Actor->ShowFlags & 0x10000)
+    {
+        UEngine* Engine = static_cast<UClient*>(SceneNode->Viewport->GetOuter())->Engine;
+        FLineBatcher Lines(RI, 1);
+        if (KConstraintActor1)
+            Lines.DrawLine(Location, ConstraintEnd(KConstraintActor1, KConstraintBone1), Engine->C_ConstraintLine);
+        if (KConstraintActor2)
+            Lines.DrawLine(Location, ConstraintEnd(KConstraintActor2, KConstraintBone2), Engine->C_ConstraintLine);
+    }
+    AActor::RenderEditorSelected(SceneNode, RI, Data);
+}
+
+// 0x0012fdf6. links a pawn to its AI script.
+void APawn::RenderEditorSelected(FLevelSceneNode* SceneNode, FRenderInterface* RI, FActorRenderData* Data)
+{
+    AActor::RenderEditorSelected(SceneNode, RI, Data);
+    if (AIScriptTag != NAME_None && !bHiddenEd && !bHiddenEdGroup)
+    {
+        FLineBatcher Lines(RI, 0);
+        for (INT i = 0; i < XLevel->Actors.Num(); i++)
+        {
+            AActor* Other = XLevel->Actors[i];
+            if (Other && Other->Tag == AIScriptTag)
+                Lines.DrawLine(Location, Other->Location, FColor(0x00, 0x00, 0xff, 0xff));
+        }
+    }
+}
+
+// 0x0011aeac. the saved transform starts as an impossible value so the first raytrace key differs.
+void AMover::PostLoad()
+{
+    Super::PostLoad();
+    SavedPos = FVector(-12345.0f, -12345.0f, -12345.0f);
+    SavedRot = FRotator(0x7b, 0x1c8, 0x315);
+    if (Brush && Brush->Polys)
+    {
+        for (INT i = 0; i < Brush->Polys->Polys.Num(); i++)
+            Brush->Polys->Polys[i].Unknown48 = i;
+    }
+}
+
+// 0x00128160
+void APawn::CheckForErrors()
+{
+    AActor::CheckForErrors();
+    if (AIScriptTag == NAME_None)
+        return;
+    for (INT i = 0; i < XLevel->Actors.Num(); i++)
+    {
+        AAIScript* Script = Cast<AAIScript>(XLevel->Actors[i]);
+        if (Script && !Script->bDeleteMe && Script->Tag == AIScriptTag)
+            return;
+    }
+    GWarn->MapCheck_Add(1, this, TEXT("No AIScript with Tag corresponding to this Pawn's AIScriptTag"));
+}
+
+// 0x000f8889
+BYTE ASquad::GetCombatRole(const APawn* Member) const
+{
+    for (INT i = 0; i < SquadMembers.Num(); i++)
+    {
+        if (SquadMembers[i].Pawn == Member)
+            return SquadMembers[i].CombatRole;
+    }
+    return 0;
+}
+
+// 0x000f18af
+void APawn::DebugOutputSelf(FOutputDevice& Ar)
+{
+    AActor::DebugOutputSelf(Ar);
+
+    static UProperty* CueProp = FindField<UProperty>(GetClass(), TEXT("MostRecentCue"));
+    FName Cue = NAME_None;
+    if (UByteProperty* Prop = Cast<UByteProperty>(CueProp))
+        Cue = Prop->Enum->Names[MostRecentCue];
+    Ar.Logf(TEXT("Recent cue: %s\n"), *Cue);
+
+    if (Anchor)
+        Ar.Logf(TEXT("Anchor: %s Occupant: %s\n"), Anchor->GetName(), Anchor->MostRecentOccupant ? Anchor->MostRecentOccupant->GetName() : TEXT("None"));
+    Ar.Logf(TEXT("Physics: %d bAim: %d  bTurn: %d bRotToDes: %d\n"), Physics, bEnableAim, bEnableTurn, bRotateToDesired);
+    if (Squad)
+        Ar.Logf(TEXT("Squad Mvmt Role: %d, Combat role: %d\n"), Squad->GetMovementRole(this), Squad->GetCombatRole(this));
+    Ar.Logf(TEXT("CurrentIdleState: %d\n"), CurrentIdleState);
+}
+
+// 0x00130522
+void ACamera::RenderEditorInfo(FLevelSceneNode* SceneNode, FRenderInterface* RI, FActorRenderData* Data)
+{
+    AActor::RenderEditorInfo(SceneNode, RI, Data);
+    UViewport* Viewport = SceneNode->Viewport;
+    const INT Map = Viewport->Actor ? Viewport->Actor->RendMap : 0;
+    if (Map == 13 || Map == 14 || Map == 15 || Map == 0x22)
+    {
+        RI->SetTransform(TT_LocalToWorld, FMatrix::Identity);
+        FLineBatcher Lines(RI, 1);
+        UEngine* Engine = static_cast<UClient*>(Viewport->GetOuter())->Engine;
+        Lines.DrawDirectionalArrow(Location, Rotation, Engine->C_ActorArrow, DrawScale);
+    }
+}
+
+// 0x0016659b. doubles the box about its centre, except the bottom, which only moves out by a tenth.
+void USkeletalMeshInstance::MeshBuildBounds()
+{
+    USkeletalMesh* SkelMesh = static_cast<USkeletalMesh*>(Mesh);
+    GWarn->StatusUpdatef(0, 0, TEXT("Bounding skeletal mesh"));
+    SkelMesh->Points.Load();
+
+    TArray<FVector> Verts;
+    for (INT i = 0; i < SkelMesh->Points.Num(); i++)
+        Verts.AddItem(SkelMesh->Points[i]);
+
+    SkelMesh->BoundingBox = FBox(Verts.GetData(), Verts.Num());
+    SkelMesh->BoundingSphere = FSphere(Verts.GetData(), Verts.Num());
+
+    const FVector Min = SkelMesh->BoundingBox.Min;
+    const FVector Max = SkelMesh->BoundingBox.Max;
+    const FVector Center = (Min + Max) * 0.5f;
+    SkelMesh->BoundingBox.Min = FVector(Min.X * 2.f - Center.X, Min.Y * 2.f - Center.Y, Min.Z + (Min.Z - Center.Z) * 0.1f);
+    SkelMesh->BoundingBox.Max = FVector(Max.X * 2.f - Center.X, Max.Y * 2.f - Center.Y, Max.Z * 2.f - Center.Z);
+    SkelMesh->BoundingSphere.W *= 1.4f;
+}
+
+// 0x0010534a
+void ABrush::InitPosRotScale()
+{
+    MainScale = GMath.UnitScale;
+    PostScale = GMath.UnitScale;
+    Location = FVector(0.f, 0.f, 0.f);
+    Rotation = FRotator(0, 0, 0);
+    PrePivot = FVector(0.f, 0.f, 0.f);
+}
+
+// 0x001053c7. the receiver's own model is rebounded after the copy.
+void ABrush::CopyPosRotScaleFrom(ABrush* Other)
+{
+    Location = Other->Location;
+    Rotation = Other->Rotation;
+    PrePivot = Other->PrePivot;
+    MainScale = Other->MainScale;
+    PostScale = Other->PostScale;
+    Brush->BuildBound();
+}
+
+// 0x000fcb78
+void AEmitter::PostScriptDestroyed()
+{
+    for (INT i = 0; i < Emitters.Num(); i++)
+    {
+        delete Emitters[i];
+        Emitters[i] = nullptr;
+    }
+    delete ParticleMaterial;
+    ParticleMaterial = nullptr;
+}
+
+// 0x001055e5
+FVector AActor::GetBoneLocation(FName Bone, INT Space)
+{
+    if (Mesh && Mesh->IsA(USkeletalMesh::StaticClass()))
+        return static_cast<USkeletalMeshInstance*>(Mesh->MeshGetInstance(this))->GetBonePosition(Bone, Space);
+    return FVector(0.f, 0.f, 0.f);
+}
+
+// 0x0010ac68
+UBOOL ATurret::IsTargetInYawRange(const FVector& Target)
+{
+    const FRotator Delta = (Target - GetBoneLocation(YawJoint, 0)).Rotation() - Rotation;
+    INT Yaw = Delta.Yaw & 0xffff;
+    if (Yaw > 0x8000)
+        Yaw -= 0x10000;
+    return Yaw <= MaxYaw && Yaw >= MinYaw;
+}
+
+// 0x000f879f
+UBOOL ASquad::IsClearOfPoint(const FVector& Point) const
+{
+    for (INT i = 0; i < SquadMembers.Num(); i++)
+    {
+        APawn* Member = SquadMembers[i].Pawn;
+        if (Member && (Member->Location - Point).SizeSquared() < 589824.f)
+            return 0;
+    }
+    return 1;
+}
+
+// 0x000f8459
+APawn* ASquad::GetMemberWithCombatRole(BYTE Role) const
+{
+    for (INT i = 0; i < SquadMembers.Num(); i++)
+    {
+        if (SquadMembers[i].CombatRole == Role)
+            return SquadMembers[i].Pawn;
+    }
+    return nullptr;
+}
+
+// 0x0004352e
+INT USkeletalMesh::NumAnimSeqs()
+{
+    INT Count = 0;
+    for (INT i = 0; i < AnimLinkups.Num(); i++)
+    {
+        if (AnimLinkups[i].Anim)
+            Count += AnimLinkups[i].Anim->Moves.Num();
+    }
+    return Count;
+}
+
+// 0x00043567
+const FMeshAnimSeq* USkeletalMesh::GetAnimSeq(INT Index)
+{
+    for (INT i = 0; i < AnimLinkups.Num(); i++)
+    {
+        UMeshAnimation* Anim = AnimLinkups[i].Anim;
+        if (!Anim)
+            continue;
+        if (Index < Anim->Moves.Num())
+            return &Anim->Moves[Index];
+        Index -= Anim->Moves.Num();
+    }
+    return nullptr;
+}
+
+void ABrush::PostEditChange()
+{
+    AActor::PostEditChange();
+    if (Brush)
+        Brush->BuildBound();
+}
+
+void ANavigationPoint::PostEditChange()
+{
+    AActor::PostEditChange();
+    if (RadiusOverride > 0.f)
+        CollisionRadius = RadiusOverride;
+}
+
+ASceneManager::ASceneManager()
+{
+    CamOrientation.CamOrientation = 2;
+    PrevOrientation.CamOrientation = 2;
+    RotInterpolator.bDone = 1;
+    RotInterpolator._value = 1.f;
+}
+
+void AKConstraint::CheckForErrors()
+{
+    AActor::CheckForErrors();
+    if (!KConstraintActor1 && !KConstraintActor2)
+        GWarn->MapCheck_Add(0, this, TEXT("KConstraint which does not point to any Actors."));
+    if ((KConstraintActor1 && !KConstraintActor1->KParams) || (KConstraintActor2 && !KConstraintActor2->KParams))
+        GWarn->MapCheck_Add(0, this, TEXT("KConstraint references Actor with no KParams."));
+}
+
+void AActor::NetDirty(UProperty* Property)
+{
+    if (Property && (Property->PropertyFlags & CPF_Net))
+        bNetDirty = 1;
+}
+
+UBOOL AActor::IsRuntimeStatic()
+{
+    return UObject::IsRuntimeStatic() && bStatic;
+}
+
+void ALevelInfo::Destroy()
+{
+    // 0x000a5df1
+    for (INT i = 0; i < 7; i++)
+    {
+        if (RegionConnection[i])
+        {
+            RegionConnection[i]->ConditionalDestroy();
+            RegionConnection[i] = nullptr;
+        }
+    }
+    AActor::Destroy();
+}
+
+ANavigationPoint* ATurret::GetAnchor()
+{
+    if (!Anchor)
+        Anchor = NavPts.Num() > 0 ? NavPts[0] : APawn::GetAnchor();
+    return Anchor;
+}
+
+void AMover::ClearMarker()
+{
+    AActor::ClearMarker();
+    if (bAutoDoor && MyMarker)
+    {
+        MyMarker->bRemoveMeOnRebuild = 1;
+        MyMarker = nullptr;
+    }
+}
+
+void AMover::Spawned()
+{
+    BasePos = Location;
+    BaseRot = Rotation;
+}
+
+UBOOL APawn::Unknown124(FLOAT LastUpdate)
+{
+    return LastUpdate != Level->TimeSeconds;
+}
+
+UBOOL APawn::PlayerControlled()
+{
+    return Controller && Controller->bIsPlayer;
+}
+
+// 0x0047ec34
+static FLOAT GOldDefaultGravity;
+
+void ALevelInfo::PreNetReceive()
+{
+    GOldDefaultGravity = DefaultGravity;
+    AActor::PreNetReceive();
+}
+
+void ALevelInfo::PostNetReceive()
+{
+    if (DefaultGravity != GOldDefaultGravity)
+        GetDefaultPhysicsVolume()->Gravity.Z = DefaultGravity;
+    AActor::PostNetReceive();
+}
+
+void AActor::DebugAnim(FOutputDevice& Out)
+{
+    if (!Mesh)
+        return;
+    Mesh->MeshGetInstance(this);
+    if (MeshInstance)
+        MeshInstance->DebugAnim(Out);
+}
+
+void AWarpZoneInfo::ClearMarker()
+{
+    AActor::ClearMarker();
+    if (MyMarker)
+    {
+        MyMarker->bRemoveMeOnRebuild = 1;
+        MyMarker = nullptr;
+    }
+}
+
+void AActor::ClearPathReferences()
+{
+    NavPts.Empty();
+}
+
+void AWarpZoneInfo::ClearPathReferences()
+{
+    AActor::ClearPathReferences();
+    MyMarker = nullptr;
+}
+
+void AMover::ClearPathReferences()
+{
+    AActor::ClearPathReferences();
+    MyMarker = nullptr;
+}
+
+void APawn::PostNetSend()
+{
+    if (bWasHit)
+        bWasHitWasSent = 1;
+}
+
+void APawn::SetBase(AActor* NewBase, const FVector& NewFloor, UBOOL bNotifyActor)
+{
+    Floor = NewFloor;
+    AActor::SetBase(NewBase, NewFloor, bNotifyActor);
 }

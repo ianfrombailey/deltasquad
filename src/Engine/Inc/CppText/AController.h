@@ -152,3 +152,9 @@
         static FName NAME_ThrowScav(TEXT("ThrowScav"), FNAME_Intrinsic);
         ProcessEvent(FindFunctionChecked(NAME_ThrowScav), NULL);
     }
+    // 0x00107882, slot 0x7c.
+    INT* GetOptimizedRepList(BYTE* Recent, void* Retire, INT* Ptr, UPackageMap* Map, UActorChannel* Channel) override;
+    // 0x001307fa
+    UBOOL Tick(FLOAT DeltaTime, ELevelTick TickType) override;
+    // 0x001306c9
+    void eventMonitoredPawnAlert();

@@ -3,10 +3,14 @@
     void ProcessEvent(UFunction* Function, void* Parms, void* Result = nullptr) override;
     // 0x0007e27c. the collision model karma made for the actor.
     virtual McdModel* getKModel() const;
+    // 0x000def68. slot 0x1c0 on the xbox.
+    virtual AActor* GetProjectorBase();
     // 0x001328d2. ticks the actor's owner and base first, then its animation, script, timers and physics.
     virtual UBOOL Tick(FLOAT DeltaTime, ELevelTick TickType);
     // 0x000e46af. runs the latent action and the state code.
     void ProcessState(FLOAT DeltaSeconds) override;
+    // 0x000e96c1
+    UBOOL ProcessRemoteFunction(UFunction* Function, void* Parms, FFrame* Stack) override;
     // 0x00105279
     virtual void UpdateAnimation(FLOAT DeltaSeconds);
     // 0x0013283c. the Tick event, state code, timers, life span and physics.
@@ -170,6 +174,8 @@
         if (IsProbing(FName(NAME_Timer)))
             ProcessEvent(FindFunctionChecked(FName(NAME_Timer)), nullptr);
     }
+    // 0x0010bcc5
+    void Destroy() override;
     // 0x00052bf0. CT's name; called by DestroyActor after the Destroyed event.
     virtual void PostScriptDestroyed() {}
     // 0x0010542e. CT's name. nothing is posted by a client or when the game makes the AI deaf; a stimulus nobody kept
@@ -203,11 +209,19 @@
     virtual void FixupSubObjectPointers() {}
     // 0x00070cad. the pawn when a player controls it.
     virtual APawn* GetPlayerPawn() const { return nullptr; }
+    // 0x001279f2, slot 0x1b4. the editor map check.
+    virtual void CheckForErrors();
+    // 0x0010520d, slot 0x6c. a changed replicated property flags the actor.
+    void NetDirty(UProperty* Property) override;
+    // 0x00105222, slot 0x70
+    UBOOL IsRuntimeStatic() override;
     // xbox slot 0x1cc. name invented. volumes say yes.
     virtual UBOOL IsVolumeBrush() const { return 0; }
     // 0x00109ea9. whether a trace with these flags from SourceActor can hit this actor.
     virtual UBOOL ShouldTrace(AActor* SourceActor, DWORD TraceFlags);
     // 0x00109bbb. the mesh, static mesh or anti portal, else the engine's cylinder.
+    // 0x0010c3d5. brings the render data's transform, lit leaves and ambient up to date.
+    void UpdateRenderData();
     virtual UPrimitive* GetPrimitive();
     // 0x000f6597. CT's name. world geometry is its own level geometry.
     virtual AActor* AssociatedLevelGeometry() { return bWorldGeometry ? this : nullptr; }
@@ -215,6 +229,10 @@
     virtual UBOOL HasAssociatedLevelGeometry(AActor* Other) { return bWorldGeometry && Other == this; }
     // 0x00070cad, the class overrides return 1
     virtual UBOOL IsABrush() { return 0; }
+    // 0x0012fea5, slot 0x128. CT's name. labels and icons the editor's show flags ask for.
+    virtual void RenderEditorInfo(FLevelSceneNode* SceneNode, FRenderInterface* RI, FActorRenderData* Data);
+    // 0x0012e48e, slot 0x12c. CT's name. the debug lines drawn over this actor.
+    virtual void RenderEditorSelected(FLevelSceneNode* SceneNode, FRenderInterface* RI, FActorRenderData* Data);
     virtual UBOOL IsAMover() { return 0; }
     virtual UBOOL IsAVolume() { return 0; }
     virtual UBOOL IsAPlayerController() { return 0; }
@@ -226,6 +244,8 @@
     virtual FMatrix LocalToWorld() const;
     // 0x000eed67. the launch velocity that lands on Dest from Start.
     FVector SuggestFallVelocity(const FVector& Dest, const FVector& Start, FLOAT XYSpeed, FLOAT BaseZ, FLOAT JumpZ, FLOAT MaxXYSpeed);
+    // 0x0002df5e. slot 0xdc. coordinates that move a world point into local space.
+    virtual FCoords ToLocal() const;
     // 0x0002e7e1. coordinates that move a local point into the world: UnitCoords * Location * Rotation.
     virtual FCoords ToWorld() const;
     // 0x0002f358. the inverse of LocalToWorld.
@@ -291,6 +311,11 @@
             struct { AActor* Other; } Parms{Other};
             ProcessEvent(FindFunctionChecked(FName(NAME_Detach)), &Parms);
         }
+    }
+    // 0x001056c5. no probe check on the xbox.
+    void eventPostNetworkReceive()
+    {
+        ProcessEvent(FindFunctionChecked(FName(TEXT("PostNetworkReceive"), FNAME_Add)), nullptr);
     }
     // 0x0010b4b5
     void eventBump(AActor* Other)
@@ -360,6 +385,20 @@
     }
     DECLARE_FUNCTION(execPollFinishAnim)
     // 0x0010c9c0
+    // 0x00109164, slot 0xc0. saves the fields replication may change.
+    virtual void PreNetReceive();
+    // 0x0010e340, slot 0xc4. applies the replicated fields, slot 0xc8 moves the actor.
+    virtual void PostNetReceive();
+    // 0x0010929e, slot 0xc8.
+    virtual void PostNetReceiveLocation();
+    // 0x00105896, slot 0x7c. Retire is the channel's FPropertyRetirement array.
+    virtual INT* GetOptimizedRepList(BYTE* Recent, void* Retire, INT* Ptr, UPackageMap* Map, UActorChannel* Channel);
+    // slot 0xd4, no class overrides it
+    virtual void PostNetSend() {}
+    // 0x00130f1b, slot 0x120. CT's name.
+    virtual UBOOL IsNetRelevantFor(APlayerController* RealViewer, AActor* Viewer, const FVector& SrcLocation);
+    // slot 0x124, no class overrides it
+    virtual UBOOL Unknown124(FLOAT LastUpdate) { return 0; }
     virtual void SetBase(AActor* NewBase, const FVector& NewFloor, UBOOL bNotifyActor);
     // 0x00110e8e. bases the actor on what is below it.
     void FindBase();
@@ -419,6 +458,13 @@
     // 0x000f4458. CT's name, slot 0x198. places or spawns a nav point at each locator, with Scout finding the floor;
     // the number of nav points.
     virtual INT AddMyMarker(AActor* Scout);
+    // slots 0x1b8 and 0x1bc. CT's names; called around the path builder's traces, empty except on doors and lifts.
+    virtual void PrePath() {}
+    virtual void PostPath() {}
+    // slot 0x80. CT's name.
+    virtual void PostEditPaste() {}
+    // 0x000f4266, slot 0x1a4. CT's name.
+    virtual void ClearPathReferences();
     // 0x000f4276. CT's name, slot 0x1a0. marks the nav points for removal on the next rebuild and forgets them.
     virtual void ClearMarker();
     // 0x0010b128. CT's name. a sound that every player but the one owning the actor hears.
@@ -522,3 +568,26 @@
     UBOOL TestCanSeeMe(APlayerController* Player);
     // 0x0010a788. CT's name. raises the speed in steps of 1.5 until the shot is in an arc, up to four times.
     FVector CalcTrajectoryVelocity(const FVector& Start, const FVector& Target, FLOAT Speed, UBOOL bAllowFlat);
+    // 0x0010b7f5
+    void PostLoad() override;
+    // 0x0010c127
+    void PostEditChange() override;
+    // 0x0010ddf8
+    FString GetDescription() const override;
+    // 0x00105668
+    void DebugOutputSelf(FOutputDevice& Ar) override;
+    // 0x00105644
+    void DebugOutput(FOutputDevice& Ar) override;
+    // 0x001092dc
+    void PreEditUndo() override;
+    // 0x0010bea4
+    void PostEditUndo() override;
+    // slots 0xb4 and 0xb8. CT's names. do nothing on actors.
+    virtual void PreRaytrace() {}
+    virtual void PostRaytrace() {}
+    // 0x001055b0, slot 0xa0. CT's name.
+    virtual void DebugAnim(FOutputDevice& Out);
+    // 0x001090e2, slot 0xa4. CT's name.
+    virtual FLOAT GetNetPriority(FVector& ViewPos, FVector& ViewDir, AActor* Sent, FLOAT Time, FLOAT Lag);
+    // 0x001055e5 (name invented). a skeletal mesh bone's position, else zero.
+    FVector GetBoneLocation(FName Bone, INT Space);

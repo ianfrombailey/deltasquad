@@ -66,6 +66,7 @@ public:
     UBOOL operator!=(EName Other) const { return GetIndex() != Other; }
 
     static void StaticInit();
+    static void CountMem(FArchive& Ar);
     static void StaticExit();
     static void DisplayHash(FOutputDevice& Ar);
     static void Hardcode(FNameEntry* Entry);

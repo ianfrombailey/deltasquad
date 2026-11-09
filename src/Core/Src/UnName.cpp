@@ -183,6 +183,18 @@ void FName::StaticInit()
 }
 
 // 0x00092950. the xbox totals the table's memory with FArchiveCountMem, which asks its allocator; here the
+// 0x00092712
+void FName::CountMem(FArchive& Ar)
+{
+    Names.CountBytes(Ar);
+    Available.CountBytes(Ar);
+    for (INT i = 0; i < Names.Num(); i++)
+    {
+        if (Names[i])
+            Ar.CountBytes(Names[i], appStrlen(Names[i]->Name) + 0xd);
+    }
+}
+
 // requested and reserved sizes are added up directly. entry 0 is never freed, as on the xbox.
 void FName::StaticExit()
 {

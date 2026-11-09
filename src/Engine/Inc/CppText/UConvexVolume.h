@@ -12,8 +12,21 @@
         }
     };
 
+    // where two faces meet: the faces, and this edge's vertex in each (name invented)
+    struct FEdge
+    {
+        INT Face[2];
+        INT Vertex[2];
+
+        friend FArchive& operator<<(FArchive& Ar, FEdge& E)
+        {
+            Ar.Serialize(&E, sizeof(FEdge));
+            return Ar;
+        }
+    };
+
     TArray<FFace>  Faces;
-    TArray<FPlane> Unknown5C;
+    TArray<FEdge>  Edges;
     FBox           Unknown64;
 
     // 0x000b1a76

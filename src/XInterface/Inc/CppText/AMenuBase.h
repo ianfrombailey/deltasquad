@@ -1,3 +1,5 @@
+    // 0x00061080. hands the edit to script.
+    void PostEditChange() override;
     // 0x002432bb
     void CloseMenu();
     // 0x002433f3
@@ -182,7 +184,9 @@
     // 0x0023f2e4. blinks the cursor.
     static void Tick(FMenuEditBox* EditBox, FLOAT DeltaTime);
     // 0x0023f3da. types the text out a character at a time.
-    static void Tick(FMenuDecoText* DecoText, FLOAT DeltaTime);
+    void Tick(FMenuDecoText* DecoText, FLOAT DeltaTime);
+    // 0x0023f360. name from the native that calls it. reloads Text and restarts the typing.
+    void LayoutMenuDecoText(FMenuDecoText* DecoText);
     // 0x0023f339
     void Tick(FMenuMovie* Movie, FLOAT DeltaTime);
     // 0x0023b9e1. sizes and places the thumb for a scroll fraction between 0 and 1.
@@ -194,6 +198,8 @@
     // 0x0023a51a. the page up and page down areas cover the track on either side of the thumb.
     static void UpdatePageUpDownAreas(FMenuScrollBar* ScrollBar);
     // 0x0023e758. destroys the actors the menu's MenuActor widgets spawned.
+    // 0x0023df8a
+    void Destroy() override;
     void PostScriptDestroyed() override;
     // where a sprite's texels go: the texture region, then the screen region (names invented)
     struct FSpriteLayoutInfo
@@ -203,7 +209,7 @@
     };
 
     // 0x0023dc72. sizes the menu to the canvas, draws each pass of widgets, then moves the mouse to a deferred focus.
-    void DrawMenu(UCanvas* Canvas, UBOOL bInFocus);
+    void DrawMenu(UCanvas* Canvas, UBOOL bInFocus) override;
     // 0x0023da6c. draws the widgets of pass Pass in Data; returns whether a later pass has any.
     UBOOL DrawMenu(UCanvas* Canvas, UStruct* Struct, BYTE* Data, INT Pass);
     // 0x0023d229. by the property's struct; returns whether it is a widget that draws.
@@ -217,6 +223,8 @@
     // 0x0023b3af
     INT GetWrappedTextHeight(UCanvas* Canvas, FMenuText* Text);
     // 0x0023a6e8. Bounds grows to take in the sprite, in normalised coordinates.
+    // 0x0023b581
+    void DrawMenuDecoText(UCanvas* Canvas, FMenuDecoText* DecoText);
     void DrawMenuSprite(UCanvas* Canvas, FMenuSprite* Sprite, FRenderBounds& Bounds);
     // 0x0023a8de
     void DrawMenuSpriteScaled(UCanvas* Canvas, FMenuSprite* Sprite, FSpriteLayoutInfo& Info);
@@ -258,3 +266,6 @@
     void DrawMenuStringList(UCanvas* Canvas, FMenuStringList* StringList);
     // 0x00242e90. moves X and Y from the pivot named by DrawPivot to the top left corner.
     static void CalcPivotCoords(BYTE DrawPivot, FLOAT& X, FLOAT& Y, FLOAT W, FLOAT H);
+
+    // xbox +0x199c. name and type invented: only Destroy touches it, deleting it through its virtual destructor.
+    struct FMenuNativeObject* NativeObject;

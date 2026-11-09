@@ -75,6 +75,25 @@ void FStatRecord::UpdateAverage(FLOAT Fraction)
     Count = static_cast<DWORD>(static_cast<INT>(Pad2 - Count) * Fraction + static_cast<FLOAT>(Count));
 }
 
+FString FStatRecord::ToString() const
+{
+    FString Result;
+    if (Pad1 != 0)
+        Result = FString::Printf(TEXT("%4.1f ms"), static_cast<DOUBLE>(Pad1) * GSecondsPerCycle * 1000.0);
+    if (Pad2 != 0)
+    {
+        if (Pad1 != 0)
+            Result += TEXT(" / ");
+        if (Pad2 >= 0x4000000)
+            Result += FString::Printf(TEXT("%u M"), Pad2 >> 0x14);
+        else if (Pad2 >= 0x10000)
+            Result += FString::Printf(TEXT("%u K"), Pad2 >> 10);
+        else
+            Result += FString::Printf(TEXT("%u"), Pad2);
+    }
+    return Result;
+}
+
 FStatRecord& FStatRecord::Main()
 {
     static FStatRecord Frame(TEXT("Frame"), static_cast<FStatRecord*>(nullptr));

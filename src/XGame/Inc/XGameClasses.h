@@ -117,6 +117,8 @@ public:
     DECLARE_FUNCTION(execCheckLoadLimits)
     DECLARE_FUNCTION(execLoadPlayerRecordResources)
     DECLARE_FUNCTION(execGetMutatorList)
+
+#include "CppText/UxUtil.h"
 };
 
 class UCacheGameTypes : public UxUtil
@@ -139,6 +141,8 @@ class UDecoText : public UObject
 public:
     FStringNoInit TextName;
     TArrayNoInit<FString> Rows;
+
+#include "CppText/UDecoText.h"
 };
 
 // native classes without script. their members are added when their code is decompiled.
@@ -147,22 +151,30 @@ public:
 class UDumpGameListCommandlet : public UCommandlet
 {
     DECLARE_CLASS(UDumpGameListCommandlet, UCommandlet, 0x8, UObject)
+public:
+#include "CppText/UDumpGameListCommandlet.h"
 };
 
 // 332 bytes on the xbox
 class UDumpMapListCommandlet : public UCommandlet
 {
     DECLARE_CLASS(UDumpMapListCommandlet, UCommandlet, 0x8, UObject)
+public:
+#include "CppText/UDumpMapListCommandlet.h"
 };
 
 // 332 bytes on the xbox
 class UDumpMutatorListCommandlet : public UCommandlet
 {
     DECLARE_CLASS(UDumpMutatorListCommandlet, UCommandlet, 0x8, UObject)
+public:
+#include "CppText/UDumpMutatorListCommandlet.h"
 };
 
 // 332 bytes on the xbox
 class UDumpWeaponListCommandlet : public UCommandlet
 {
     DECLARE_CLASS(UDumpWeaponListCommandlet, UCommandlet, 0x8, UObject)
+public:
+#include "CppText/UDumpWeaponListCommandlet.h"
 };

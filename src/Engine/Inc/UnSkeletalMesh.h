@@ -286,14 +286,69 @@ struct FSkelMeshSection
     void* Unknown1C;
 };
 
-class FSkinVertexStream : public FRenderResource
+class FSkinVertexStream : public FVertexStream
 {
 public:
     // 0x00047cb2
     FSkinVertexStream() { CacheId = MakeCacheId(RRT_VertexStream); Revision = 0; }
 
+    INT GetStride() override { return sizeof(FUntransformedVertex); }
+    // 0x000ab66d
+    INT GetSize() override { return Vertices.Num() * sizeof(FUntransformedVertex); }
+    // 0x00047d0d
+    INT GetComponents(FVertexComponent* Components) override
+    {
+        Components[0] = { CT_Float3, FVF_Position };
+        Components[1] = { CT_Float3, FVF_Normal };
+        Components[2] = { CT_Float2, FVF_TexCoord0 };
+        return 3;
+    }
+    // 0x00153a7a
+    void GetStreamData(void* Dest) override { memcpy(Dest, Vertices.GetData(), GetSize()); }
+    // 0x00153aa4
+    void GetRawStreamData(void** Dest, INT FirstVertex) override { *Dest = &Vertices[FirstVertex]; }
+
     friend FArchive& operator<<(FArchive& Ar, FSkinVertexStream& S);
 
+    TArray<FUntransformedVertex> Vertices;
+};
+
+// a vertex and normal kept for the normals debug draw
+struct FSkelDebugVertex
+{
+    FVector Position;
+    INT     Kind;   // how many bones move the vertex
+    FVector Normal;
+    INT     Kind2;
+};
+
+// 0x000454e8, vtable 0x003cc550. a mesh's vertices, or its instance skinning them on demand.
+class FSkinnedVertexStream : public FVertexStream
+{
+public:
+    FSkinnedVertexStream() { CacheId = MakeCacheId(RRT_VertexStream); Revision = 1; }
+
+    INT GetStride() override { return sizeof(FUntransformedVertex); }
+    // 0x00042f86
+    INT GetSize() override;
+    // 0x00045549
+    INT GetComponents(FVertexComponent* Components) override
+    {
+        Components[0] = { CT_Float3, FVF_Position };
+        Components[1] = { CT_Float3, FVF_Normal };
+        Components[2] = { CT_Float2, FVF_TexCoord0 };
+        return 3;
+    }
+    // 0x00042f21
+    void GetStreamData(void* Dest) override;
+    // 0x00042f64
+    void GetRawStreamData(void** Dest, INT FirstVertex) override
+    {
+        *Dest = bFromInstance ? nullptr : &Vertices[FirstVertex];
+    }
+
+    class USkeletalMeshInstance* Owner = nullptr;
+    UBOOL                        bFromInstance = 0;
     TArray<FUntransformedVertex> Vertices;
 };
 
@@ -304,6 +359,16 @@ struct FStaticLODModel
     FStaticLODModel() : Unknown0(0), Unknown14(0), UnknownC8(0), UnknownCC(0), UnknownD0(0), UnknownD4(0), UnknownD8(0), UnknownDC(0) {}
 
     friend FArchive& operator<<(FArchive& Ar, FStaticLODModel& M);
+    // 0x0016626d. point normals from the faces, packed into each skin point.
+    void CalcPointNormals();
+    // 0x0016676c. reorders the faces so that neighbours draw together.
+    void OptimizeFaceOrder();
+    // 0x00166eb1. packs the influences and wedges for the skinning code and builds the sections.
+    void BuildSkinData(USkeletalMesh* Mesh);
+    // 0x001661e0
+    void ClearRenderData();
+    // 0x00166a38. drops unused points and wedges and trims the influences to the bone budget.
+    void TrimUnused();
 
     // set once SkinData is in the packed form PackSkinData makes
     INT                        Unknown0;
@@ -320,8 +385,8 @@ struct FStaticLODModel
     TLazyArray<FMeshWedge>     Wedges;
     TLazyArray<FMeshFace>      Faces;
     TLazyArray<FVector>        Points;
-    INT                        UnknownC8;
-    INT                        UnknownCC;
+    FLOAT                      UnknownC8;  // the screen size this lod starts at
+    FLOAT                      UnknownCC;  // added to the screen size before leaving this lod
     INT                        UnknownD0;
     INT                        UnknownD4;
     INT                        UnknownD8;
@@ -356,12 +421,12 @@ struct FAttachAlias
     }
 };
 
-// a vertex stream used by rigid parts
-class FRigidVertexStream : public FRenderResource
+// a vertex stream used by rigid parts, vtable 0x3ca308
+class FRigidVertexStream : public FVertexStream
 {
 public:
     // 0x00038c01
-    FRigidVertexStream() : Unknown18(nullptr), Unknown1C(0) { CacheId = MakeCacheId(RRT_VertexStream); Revision = 0; }
+    FRigidVertexStream() : Unknown18(0), Unknown1C(0), Unknown20(0) { CacheId = MakeCacheId(RRT_VertexStream); Revision = 0; }
 
     // 0x0003932e
     friend FArchive& operator<<(FArchive& Ar, FRigidVertexStream& S)
@@ -371,9 +436,47 @@ public:
         return Ar << S.Revision;
     }
 
+    INT GetStride() override { return sizeof(FUntransformedVertex); }
+    // 0x00038c5f
+    INT GetSize() override { return GetVertexCount() * sizeof(FUntransformedVertex); }
+    // 0x00045549
+    INT GetComponents(FVertexComponent* Components) override
+    {
+        Components[0] = { CT_Float3, FVF_Position };
+        Components[1] = { CT_Float3, FVF_Normal };
+        Components[2] = { CT_Float2, FVF_TexCoord0 };
+        return 3;
+    }
+    // 0x00038cb1
+    void GetStreamData(void* Dest) override { memcpy(Dest, Vertices.GetData(), GetSize()); }
+    // 0x00153aa4
+    void GetRawStreamData(void** Dest, INT FirstVertex) override { *Dest = &Vertices.GetData()[FirstVertex]; }
+
+    // 0x00038c68, slot 0x2c
+    virtual INT GetVertexCount()
+    {
+        const INT Count = Vertices.Num();
+        return (Unknown18 && Count > Unknown20) ? Unknown20 : Count;
+    }
+
+    // 0x00038c81, slot 0x30. a negative limit turns it off. returns the count now in use.
+    virtual INT SetVertexLimit(INT Limit)
+    {
+        if (Limit >= 0)
+        {
+            Unknown20 = Min(Limit, Vertices.Num());
+            Unknown18 = 1;
+            return Unknown20;
+        }
+        Unknown20 = 0;
+        Unknown18 = 0;
+        return Vertices.Num();
+    }
+
     TArray<FUntransformedVertex> Vertices;
-    void*                        Unknown18;
+    INT                          Unknown18;
     INT                          Unknown1C;
+    INT                          Unknown20;
 };
 
 // part of a mesh that one bone moves, drawn on its own

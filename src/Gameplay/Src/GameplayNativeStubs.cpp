@@ -2,9 +2,3 @@
 // natives that are hand-written elsewhere in Src/ are left out; rerun after writing one.
 
 #include "GameplayClasses.h"
-
-// 0x00223d17
-void UACTION_EnableAIVoice::execInitActionFor(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x00223d17);
-}

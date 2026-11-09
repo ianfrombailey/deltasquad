@@ -3,13 +3,45 @@
 #include "EngineClasses.h"
 
 // builds the level's paths; GPathBuilder at 0x0047e770 on the xbox. only the members decompiled code uses are here.
+struct FPathStats
+{
+    // vtable 0x003d9d8c, 0x000f3752
+    virtual void Dump(FOutputDevice& Ar);
+
+    INT GetAnchorCalls = 0;     // 0x10 in FPathBuilder
+    INT InCurrentAnchor = 0;
+    INT InCurrentLink = 0;
+    INT InLinkFromAnchor = 0;
+    INT AnchorSearches = 0;
+    INT AnchorSearchHits = 0;
+    INT AnchorFailures = 0;
+    INT DeepestPath = 0;
+    INT PeakOpenSize = 0;
+    INT PeakExplored = 0;
+
+    void NoteOpenSize(INT Size) { if (PeakOpenSize < Size) PeakOpenSize = Size; }
+    void NoteFound(INT Explored, INT Depth)
+    {
+        if (PeakExplored < Explored)
+            PeakExplored = Explored;
+        if (DeepestPath < Depth)
+            DeepestPath = Depth;
+    }
+};
+
 class FPathBuilder
 {
 public:
+    // 0x000f3838. name invented for the colors.
+    FPathBuilder();
+
+    FPathStats Stats;       // 0x0c
     AScout* Scout;          // 0x40
     ULevel* Level;          // 0x44
     // 0x4d. name taken from the pc's BuildOnTheFly(); while set, an actor whose nav point count changed rebuilds them
     BYTE    bBuildOnTheFly;
+    BYTE    Unknown4C;      // 0x4c. while set, a new or moved node does not relink itself.
+    BYTE    Unknown4E;      // 0x4e. node radii are adjusted as they are linked.
 
     // 0x000f3f33. finds or spawns the scout, with an AI controller, ready to test where paths can go.
     AScout* getScout();

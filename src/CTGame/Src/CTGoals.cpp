@@ -675,7 +675,7 @@ AActor* UGOAL_FollowLink::GetSubject() const
 void UGOAL_FollowLink::DebugDraw(FLineBatcher& Batcher)
 {
     const FVector Dir = Destination - Link->Start->Location;
-    CTGame::BatcherAddCylinder(Batcher, Link->Start->Location, Dir, FColor{ 0x00, 0xff, 0x00, 0xff }, Bot->Pawn->CollisionRadius * 0.25f, Dir.Size(), 30);
+    Batcher.DrawCone(Link->Start->Location, Dir, FColor{ 0x00, 0xff, 0x00, 0xff }, Bot->Pawn->CollisionRadius * 0.25f, Dir.Size(), 30);
 }
 
 void UGOAL_FollowLink::Deactivate()
@@ -1672,7 +1672,7 @@ BYTE UGOAL_HealOther::UpdateSelf(FLOAT DeltaTime)
             Marker->GotoState(NAME_Executed);
         // a player is faced by the camera bone
         const UBOOL bPlayer = Other->Controller && Other->Controller->bIsPlayer;
-        const FVector Spot = GetBoneLocation(Other, bPlayer ? NAME_DeathCamera : NAME_root, 0);
+        const FVector Spot = Other->GetBoneLocation(bPlayer ? NAME_DeathCamera : NAME_root, 0);
         AddGoal(new(GetOuter()) UGOAL_TurnTo(Spot, 1));
         AddGoal(new(GetOuter()) UGOAL_PlayAnim(NAME_HealImmobileStart, NAME_Fire, 0, 1e10f, 0, 3));
         // faithful: a marker that is not a revive marker is read through null
@@ -1751,9 +1751,11 @@ static FLOAT SearchCoverWeighted(APawn* P, ANavigationPoint* Start, ANavigationP
         return 0.f;
     Heap.Start(End);
     AddCoverWeighted(Heap, Start, nullptr);
+    INT Explored = 0;
     while (Heap.Nodes.Num())
     {
         ANavigationPoint* Node = Heap.Pop();
+        Explored++;
         if (Node == End)
         {
             ANavigationPoint* Cur = End;
@@ -1764,6 +1766,7 @@ static FLOAT SearchCoverWeighted(APawn* P, ANavigationPoint* Start, ANavigationP
                 if (Cur == Start)
                     break;
             }
+            GPathBuilder.Stats.NoteFound(Explored, Path.Num());
             Heap.Nodes.Empty(Heap.Nodes.Num());
             return static_cast<FLOAT>(End->cost);
         }
@@ -1777,6 +1780,7 @@ static FLOAT SearchCoverWeighted(APawn* P, ANavigationPoint* Start, ANavigationP
             if (Spec->CanPawnTravelLink(P))
                 AddCoverWeighted(Heap, Spec->End, Spec);
         }
+        GPathBuilder.Stats.NoteOpenSize(Heap.Nodes.Num());
     }
     return -1.f;
 }

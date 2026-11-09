@@ -1,3 +1,6 @@
+    // 0x0007d6ec
+    void CheckForErrors() override;
+    UBOOL Tick(FLOAT DeltaTime, ELevelTick TickType) override;
     // 0x00070cad
     McdModel* getKModel() const override { return nullptr; }
     // 0x00086d0f
@@ -19,3 +22,5 @@
     }
     // 0x00052bf0. CT's name. pushes the joint's settings to its MdtConstraint.
     virtual void KUpdateConstraintParams() {}
+    // 0x0012e5e9. CT's name.
+    void RenderEditorSelected(class FLevelSceneNode* SceneNode, class FRenderInterface* RI, struct FActorRenderData* Data) override;

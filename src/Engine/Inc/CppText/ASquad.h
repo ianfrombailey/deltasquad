@@ -86,3 +86,9 @@ public:
     void PlayerShootingGhosts(APawn* Shooter);
     // 0x000f8aed. CT's name. the nearest member the point is inside the peripheral vision of.
     APawn* GetClosestMemberWithViewOf(const FVector& Point, APawn* Exclude, UBOOL bIncludeLeader, UBOOL bAvailableOnly, FLOAT MaxDist);
+    // 0x000f8889 (name invented).
+    BYTE GetCombatRole(const APawn* Member) const;
+    // 0x000f879f (name invented). no member within 768 units of Point.
+    UBOOL IsClearOfPoint(const FVector& Point) const;
+    // 0x000f8459 (name invented).
+    APawn* GetMemberWithCombatRole(BYTE Role) const;

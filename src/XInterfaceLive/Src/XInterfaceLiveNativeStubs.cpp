@@ -2,33 +2,3 @@
 // natives that are hand-written elsewhere in Src/ are left out; rerun after writing one.
 
 #include "XInterfaceLiveClasses.h"
-
-// 0x00240c94
-void AMenuGamerList::execSortGamerList(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x00240c94);
-}
-
-// 0x00178bda
-void AMenuGamerList::execSortGamerListByGamerTag(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x00178bda);
-}
-
-// 0x00178a3b
-void AMenuGamerList::execFindFocus(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x00178a3b);
-}
-
-// 0x001790f9
-void AMenuGamerList::execRefreshColumns(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x001790f9);
-}
-
-// 0x00178eb7
-void AMenuGamerList::execSetListPosition(FFrame& Stack, RESULT_DECL)
-{
-    NOT_DECOMPILED(0x00178eb7);
-}

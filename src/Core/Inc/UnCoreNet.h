@@ -31,6 +31,16 @@ public:
     INT GetMaxIndex() const { return FieldsBase + Fields.Num(); }
 
     // 0x000545b8. searches this class and then its supers.
+    // 0x00053983
+    FFieldNetCache* GetFromIndex(INT Index)
+    {
+        for (FClassNetCache* C = this; C; C = C->Super)
+        {
+            if (C->FieldsBase <= Index && Index < C->FieldsBase + C->Fields.Num())
+                return &C->Fields[Index - C->FieldsBase];
+        }
+        return nullptr;
+    }
     FFieldNetCache* GetFromField(UObject* Field)
     {
         for (FClassNetCache* C = this; C; C = C->Super)
@@ -113,10 +123,15 @@ public:
     // 0x000c24eb
     virtual FPackageInfo& AddNewPackage();
 
+    // 0x000c308a. shares Other's list and forwards lookups to it.
+    void Copy(UPackageMap* Other);
+    // 0x000c1ba1. adds Other's packages that have a loaded parent, then renumbers.
+    void CopyLinkers(UPackageMap* Other);
+
     TArray<FPackageInfo> List;
 
 protected:
-    // every call goes to this map instead when it is set. nothing sets it yet.
+    // every call goes to this map instead when it is set, by Copy.
     UPackageMap*                    Unknown30 = nullptr;
     TMap<UObject*, INT>             LinkerMap;
     TMap<UObject*, FClassNetCache*> ClassFieldIndices;

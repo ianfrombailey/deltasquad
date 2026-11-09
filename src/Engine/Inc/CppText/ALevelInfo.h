@@ -1,3 +1,11 @@
+    // 0x00109289, slot 0xc0
+    void PreNetReceive() override;
+    // 0x00110153, slot 0xc4
+    void PostNetReceive() override;
+    // 0x000a6057
+    void Destroy() override;
+    // 0x00127955
+    void CheckForErrors() override;
     // 0x001293dc. spawns the level's default physics volume the first time.
     APhysicsVolume* GetDefaultPhysicsVolume();
     // 0x000a69a5. CT's name. whether the client has more than one viewport.
@@ -42,3 +50,7 @@
     }
     // 0x000a860c. CT's name. every node's DistanceToNextObjective for a new objective.
     void CalculateCostsToGoal(ANavigationPoint* Goal);
+    // 0x00108267
+    INT* GetOptimizedRepList(BYTE* Recent, void* Retire, INT* Ptr, UPackageMap* Map, UActorChannel* Channel) override;
+    // 0x0004c097
+    void PostLoad() override;

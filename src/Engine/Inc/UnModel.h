@@ -35,8 +35,8 @@ struct FBspNode
     INT    iSection;
     INT    iFirstVertex;
     INT    iLightMap;
-    // reference counted objects, released by the model when it empties; never serialized
-    TArray<void*> Unknown5C;
+    // static projectors on this node, released by the model when it empties; never serialized
+    TArray<FStaticMeshProjectorRenderInfo*> Projectors;
 
     // 0x0007ee66. a node with polygons that is part of the csg (0x01 not csg, 0x20 new, plus ExtraFlags).
     UBOOL IsCsg(DWORD ExtraFlags = 0) const { return NumVertices > 0 && !(NodeFlags & (ExtraFlags | 0x21)); }
@@ -133,6 +133,10 @@ struct FPoly
     void Init();
     // 0x0009d023. 0 coplanar, 1 in front, 2 behind, 3 split into Front and Back when they are given.
     INT SplitWithPlaneFast(const FPlane& Plane, FPoly* Front, FPoly* Back) const;
+    // 0x0009c879. flips the facing.
+    void Reverse();
+    // 0x0009c929
+    FLOAT Area() const;
     // 0x0009d34d. keeps the part in front of the plane; returns the vertices left, 0 when all of it is behind.
     INT Split(const FVector& InNormal, const FVector& InBase, INT NoOverflow = 0);
 
@@ -175,9 +179,20 @@ struct FBspVertex
     }
 };
 
-class FBspVertexStream : public FRenderResource
+class FBspVertexStream : public FVertexStream
 {
 public:
+    // 0x00217721
+    INT GetStride() override { return sizeof(FBspVertex); }
+    // 0x000ab66d
+    INT GetSize() override { return Vertices.Num() * sizeof(FBspVertex); }
+    // 0x000ab63f
+    INT GetComponents(FVertexComponent* Components) override;
+    // 0x00153a7a
+    void GetStreamData(void* Dest) override;
+    // 0x00153aa4
+    void GetRawStreamData(void** Dest, INT FirstVertex) override { *Dest = &Vertices[FirstVertex]; }
+
     // 0x000ab5e7
     FBspVertexStream() { CacheId = MakeCacheId(RRT_VertexStream); Revision = 0; }
 
@@ -207,74 +222,133 @@ struct FBspSection
     INT              iLightMapTexture;
 };
 
+// a static light's shadow bits on one light map
 struct FModelUnknown30
 {
     friend FArchive& operator<<(FArchive& Ar, FModelUnknown30& U);
 
-    UObject*     Unknown0;
-    TArray<BYTE> Unknown4;
+    UObject*     Actor;
+    // one bit per texel, Rows rows of Stride bytes
+    TArray<BYTE> Visibility;
     INT          UnknownC;
-    INT          Unknown10;
-    INT          Unknown14;
-    INT          Unknown18;
-    INT          Unknown1C;
-    INT          Unknown20;
+    INT          Rows;
+    INT          MinX;
+    INT          MinY;
+    INT          MaxX;
+    INT          MaxY;
     INT          Unknown24;
     INT          Unknown28;
-    INT          Unknown2C;
+    INT          Stride;
 };
 
-class FLightMap : public FRenderResource
+// a light map built on demand from the static and dynamic lights touching one surface. xbox vtable 0x003d61e8.
+class FLightMap : public FTexture
 {
 public:
     // 0x000ade51
-    FLightMap() : Unknown10(nullptr), Unknown9C(0), UnknownA0(0) {}
+    FLightMap() : Level(nullptr) {}
 
     friend FArchive& operator<<(FArchive& Ar, FLightMap& L);
 
-    UObject*                Unknown10;
+    // FBaseTexture interface
+    INT GetWidth() override { return SizeX; }
+    INT GetHeight() override { return SizeY; }
+    INT GetFirstMip() override { return 0; }
+    INT GetNumMips() override { return 1; }
+    // TEXF_RGBA8
+    BYTE GetFormat() override { return 5; }
+    BYTE GetUClamp() override { return 1; }
+    BYTE GetVClamp() override { return 1; }
+
+    // FTexture interface
+    void* GetRawTextureData(INT MipIndex) override { return nullptr; }
+    // 0x00164d30
+    UBOOL GetTextureData(INT MipIndex, void* Dest, INT DestStride, BYTE DestFormat, UBOOL ColoredMips, UBOOL UnloadMip) override;
+    void UnloadRawTextureData(INT MipIndex) override {}
+    UTexture* GetUTexture() override { return nullptr; }
+
+    // set when its light map texture hands it out
+    UObject*                Level;
     // index into the model's light map textures
     INT                     iTexture;
-    INT                     Unknown18;
-    INT                     Unknown1C;
+    INT                     iSurf;
+    INT                     iZone;
     // where it sits in its texture
     INT                     OffsetX;
     INT                     OffsetY;
-    INT                     Unknown28;
-    INT                     Unknown2C;
+    INT                     SizeX;
+    INT                     SizeY;
     FMatrix                 WorldToLightMap;
-    FVector                 Unknown70;
-    FVector                 Unknown7C;
-    FVector                 Unknown88;
-    TArray<FModelUnknown30> Unknown94;
-    INT                     Unknown9C;
-    INT                     UnknownA0;
+    // the world position of texel 0,0 and the step per texel
+    FVector                 Origin;
+    FVector                 XAxis;
+    FVector                 YAxis;
+    TArray<FModelUnknown30> StaticLights;
+    // the dynamic lights touching it this frame
+    TArray<AActor*>         DynamicLights; // 0x9c
 };
 
-class FStaticLightMapTexture : public FRenderResource
+// a light map page baked into two mips. xbox vtable 0x003d6240.
+class FStaticLightMapTexture : public FTexture
 {
 public:
     // 0x000ae78d
-    FStaticLightMapTexture() : Unknown38(0), Unknown3C(0), Unknown40(0) { CacheId = MakeCacheId(RRT_Texture); Revision = 0; }
+    FStaticLightMapTexture() : Format(0), Width(0), Height(0) { CacheId = MakeCacheId(RRT_Texture); Revision = 0; }
 
     friend FArchive& operator<<(FArchive& Ar, FStaticLightMapTexture& T);
 
-    TLazyArray<BYTE> Unknown10[2];
-    BYTE             Unknown38;
-    INT              Unknown3C;
-    INT              Unknown40;
+    // FBaseTexture interface
+    INT GetWidth() override { return Width; }
+    INT GetHeight() override { return Height; }
+    // 0x00160697
+    INT GetFirstMip() override;
+    INT GetNumMips() override { return 2; }
+    BYTE GetFormat() override { return Format; }
+    BYTE GetUClamp() override { return 0; }
+    BYTE GetVClamp() override { return 0; }
+
+    // FTexture interface
+    // 0x00160a4e
+    void* GetRawTextureData(INT MipIndex) override;
+    // 0x00160a02
+    UBOOL GetTextureData(INT MipIndex, void* Dest, INT DestStride, BYTE DestFormat, UBOOL ColoredMips, UBOOL UnloadMip) override;
+    // 0x00160684
+    void UnloadRawTextureData(INT MipIndex) override { Mips[MipIndex].Unload(); }
+    UTexture* GetUTexture() override { return nullptr; }
+
+    TLazyArray<BYTE> Mips[2];
+    BYTE             Format;
+    INT              Width;
+    INT              Height;
 };
 
-class FLightMapTexture : public FRenderResource
+// a 512 square page of light maps. xbox vtable 0x003d6290.
+class FLightMapTexture : public FCompositeTexture
 {
 public:
     // 0x000ae81b
-    FLightMapTexture() : Unknown10(nullptr) {}
+    FLightMapTexture() : Level(nullptr) {}
 
     friend FArchive& operator<<(FArchive& Ar, FLightMapTexture& T);
 
-    UObject*               Unknown10;
-    TArray<INT>            Unknown14;
+    // FBaseTexture interface
+    INT GetWidth() override { return 512; }
+    INT GetHeight() override { return 512; }
+    INT GetFirstMip() override { return 0; }
+    INT GetNumMips() override { return 1; }
+    // TEXF_RGBA8
+    BYTE GetFormat() override { return 5; }
+    BYTE GetUClamp() override { return 0; }
+    BYTE GetVClamp() override { return 0; }
+
+    // FCompositeTexture interface
+    INT GetNumChildren() override { return LightMaps.Num(); }
+    // 0x001609c9
+    FTexture* GetChild(INT ChildIndex, INT* OutChildX, INT* OutChildY) override;
+
+    UObject*               Level;
+    // indices into the model's light maps
+    TArray<INT>            LightMaps;
     FStaticLightMapTexture StaticTexture;
 };
 

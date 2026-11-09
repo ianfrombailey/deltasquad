@@ -244,6 +244,80 @@ FString& FString::operator*=(const TCHAR* Str)
     return *this;
 }
 
+// 0x000375e2
+UBOOL FString::Split(const FString& InS, FString* LeftS, FString* RightS, UBOOL Right) const
+{
+    const INT Pos = InStr(*InS, Right);
+    if (Pos < 0)
+        return 0;
+    if (LeftS)
+        *LeftS = Left(Pos);
+    if (RightS)
+        *RightS = Mid(Pos + InS.Len());
+    return 1;
+}
+
+// 0x0003774d. only single character delimiters work, as on the xbox: the rest is cut one past the match.
+INT FString::ParseIntoArray(const TCHAR* Delim, TArray<FString>* InArray) const
+{
+    FString S = *this;
+    if (Len() == 0)
+        return InArray->Num();
+    INT Pos = S.InStr(Delim);
+    for (;;)
+    {
+        const INT Index = InArray->Add();
+        new(&(*InArray)[Index]) FString();
+        if (Pos <= 0)
+        {
+            (*InArray)[Index] = S;
+            break;
+        }
+        (*InArray)[Index] = S.Left(Pos);
+        S = S.Mid(Pos + 1, S.Len());
+        Pos = S.InStr(Delim);
+    }
+    return InArray->Num();
+}
+
+// 0x00035c5c. the forward search is appStrchr, so asking for the terminator finds it.
+INT FString::InStr(TCHAR Ch, UBOOL Right) const
+{
+    if (!Right)
+    {
+        const TCHAR* Found = appStrchr(**this, Ch);
+        return Found ? static_cast<INT>(Found - **this) : -1;
+    }
+    for (INT i = Len() - 1; i >= 0; i--)
+        if (Data[i] == Ch)
+            return i;
+    return -1;
+}
+
+// 0x00037d1d. only the first match is replaced.
+FString FString::Replace(const FString& Find, const FString& With) const
+{
+    const INT Pos = InStr(*Find);
+    if (Pos < 0)
+        return *this;
+    return Left(Pos) + With + Mid(Pos + Find.Len());
+}
+
+// 0x00037e7f. replaces the first percent sign.
+FString FString::ReplaceMark(const FString& With) const
+{
+    const INT Pos = InStr('%');
+    if (Pos < 0)
+        return *this;
+    return Left(Pos) + With + Mid(Pos + 1);
+}
+
+// 0x00037fa3, the number made by 0x00036a95
+FString FString::ReplaceMark(INT With) const
+{
+    return ReplaceMark(FString::Printf(TEXT("%i"), With));
+}
+
 // 0x00035cb2
 INT FString::InStr(const TCHAR* SubStr, UBOOL Right) const
 {
@@ -392,6 +466,15 @@ UBOOL ParseToken(const TCHAR*& Str, TCHAR* Result, INT MaxLen, UBOOL UseEscape)
     return Len != 0;
 }
 
+// 0x00036bc4. tokens are limited to 0x400 characters.
+FString ParseToken(const TCHAR*& Str, UBOOL UseEscape)
+{
+    TCHAR Buffer[0x400];
+    if (ParseToken(Str, Buffer, ARRAY_COUNT(Buffer), UseEscape))
+        return Buffer;
+    return TEXT("");
+}
+
 // 0x00036f0c
 UBOOL ParseToken(const TCHAR*& Str, FString& Arg, UBOOL UseEscape)
 {
@@ -500,6 +583,17 @@ UBOOL Parse(const TCHAR* Stream, const TCHAR* Match, INT& Value)
         return 0;
     Value = appAtoi(Found + appStrlen(Match));
     return 1;
+}
+
+// 0x000353e4. false when the text after Match is neither a nonzero number nor a digit, but Value is written anyway.
+UBOOL Parse(const TCHAR* Stream, const TCHAR* Match, BYTE& Value)
+{
+    const TCHAR* Found = appStrfind(Stream, Match);
+    if (!Found)
+        return 0;
+    Found += appStrlen(Match);
+    Value = static_cast<BYTE>(appAtoi(Found));
+    return Value != 0 || (*Found >= '0' && *Found <= '9');
 }
 
 // 0x00035423

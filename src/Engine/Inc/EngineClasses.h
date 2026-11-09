@@ -1518,6 +1518,8 @@ public:
     FLOAT PctStarting;
     FLOAT PctEnding;
     FLOAT PctDuration;
+
+#include "CppText/UMatAction.h"
 };
 
 class UActionMoveCamera : public UMatAction
@@ -1592,6 +1594,8 @@ public:
     FStringNoInit PickupForce;
     BYTE PickupType;
     UMesh* AlternateHUDArmsMesh;
+
+#include "CppText/APickup.h"
 };
 
 class AAmmo : public APickup
@@ -1623,6 +1627,8 @@ public:
     UMaterial* StatusIcon;
     FStringNoInit ItemName;
     UMesh* AlternateHUDArmsMesh;
+
+#include "CppText/AInventory.h"
 };
 
 class AAmmunition : public AInventory
@@ -1667,6 +1673,8 @@ public:
     UTexPanner2D* PannerDigit10;
     UTexPanner2D* PannerDigit100;
     BITFIELD bHighPrecision : 1;
+
+#include "CppText/AAmmunition.h"
 };
 
 class UAnimNotify : public UObject
@@ -2226,6 +2234,8 @@ public:
     TArrayNoInit<FVector> LFPoints;
     TArrayNoInit<AActor*> HitActors;
     FLOAT TimeSinceLastDynamicNoise;
+
+#include "CppText/UBeamEmitter.h"
 };
 
 class UMaterial : public UObject
@@ -2275,6 +2285,8 @@ class ABlockedPath : public ANavigationPoint
     DECLARE_CLASS(ABlockedPath, ANavigationPoint, 0x0, UObject)
 public:
     AActor* MyBlocker;
+
+#include "CppText/ABlockedPath.h"
 };
 
 class ABrush : public AActor
@@ -2705,6 +2717,8 @@ class ACamera : public APlayerController
 {
     DECLARE_CLASS(ACamera, APlayerController, 0x4, UObject)
 public:
+
+#include "CppText/ACamera.h"
 };
 
 class UCameraEffect : public UObject
@@ -2713,6 +2727,8 @@ class UCameraEffect : public UObject
 public:
     FLOAT Alpha;
     BITFIELD FinalEffect : 1;
+
+#include "CppText/UCameraEffect.h"
 };
 
 class UCameraOverlay : public UCameraEffect
@@ -2721,6 +2737,8 @@ class UCameraOverlay : public UCameraEffect
 public:
     alignas(4) FColor OverlayColor;
     UMaterial* OverlayMaterial;
+
+#include "CppText/UCameraOverlay.h"
 };
 
 class UCanvas : public UObject
@@ -2886,6 +2904,8 @@ class UConstantMaterial : public URenderedMaterial
 {
     DECLARE_CLASS(UConstantMaterial, URenderedMaterial, 0x0, UObject)
 public:
+
+#include "CppText/UConstantMaterial.h"
 };
 
 class UConstantColor : public UConstantMaterial
@@ -2960,7 +2980,7 @@ public:
     FLOAT Accumulator;
     TArrayNoInit<FMipmap> Mips;  // C++ only
     BYTE CompFormat;
-    INT RenderInterface;
+    class FStaticTexture* RenderInterface;
     INT __LastUpdateTime[2];
 
 #include "CppText/UTexture.h"
@@ -2971,7 +2991,9 @@ class UCubemap : public UTexture
     DECLARE_CLASS(UCubemap, UTexture, 0x40, UObject)
 public:
     UTexture* Faces[6];
-    INT CubemapRenderInterface;
+    class FStaticCubemap* CubemapRenderInterface;
+
+#include "CppText/UCubemap.h"
 };
 
 class UDamageType : public UObject
@@ -3084,14 +3106,18 @@ public:
     BYTE SpecularBrightness;
     FColor ColorAdd;
     FColor ColorMultiplyX2;
-    INT RenderTarget;
+    class FAuxRenderTarget* RenderTarget;
+
+#include "CppText/UEnvLightmap.h"
 };
 
 class UDynamicCubemap : public UEnvLightmap
 {
     DECLARE_CLASS(UDynamicCubemap, UEnvLightmap, 0x40, UObject)
 public:
-    INT CubemapRenderInterface;
+    class FDynamicCubemap* CubemapRenderInterface;
+
+#include "CppText/UDynamicCubemap.h"
 };
 
 class ALight : public AActor
@@ -3238,6 +3264,8 @@ public:
     FLOAT FadePeriod;
     FLOAT FadePhase;
     BYTE ColorFadeType;
+
+#include "CppText/UFadeColor.h"
 };
 
 class AInfo : public AActor
@@ -3273,6 +3301,8 @@ public:
     BITFIELD OverrideAlpha : 1;
     BITFIELD AlphaEnable : 1;
     alignas(4) BYTE AlphaRef;
+
+#include "CppText/UFinalBlend.h"
 };
 
 class AFlashlight : public AActor
@@ -3357,12 +3387,16 @@ public:
     FLOAT Strength;
     FLOAT Radius;
     FLOAT OscTime;
+
+#include "CppText/AFluidSurfaceOscillator.h"
 };
 
 class AFlyPoint : public ANavigationPoint
 {
     DECLARE_CLASS(AFlyPoint, ANavigationPoint, 0x0, UObject)
 public:
+
+#include "CppText/AFlyPoint.h"
 };
 
 class UFrameFX : public UObject
@@ -3388,6 +3422,8 @@ public:
     TArrayNoInit<UHardwareShader*> ActorShaderFX;
     BITFIELD DrawRegularWorld : 1;
     INT FSAA;
+
+#include "CppText/UFrameFX.h"
 };
 
 class UGameEngine : public UEngine
@@ -3569,6 +3605,8 @@ class AReplicationInfo : public AInfo
 {
     DECLARE_CLASS(AReplicationInfo, AInfo, 0x0, UObject)
 public:
+
+#include "CppText/AReplicationInfo.h"
 };
 
 class AGameReplicationInfo : public AReplicationInfo
@@ -3605,6 +3643,8 @@ public:
     AActor* Winner;
     TArrayNoInit<APlayerReplicationInfo*> PRIArray;
     FVector FlagPos;
+
+#include "CppText/AGameReplicationInfo.h"
 };
 
 class AGameStats : public AInfo
@@ -3750,8 +3790,8 @@ public:
     alignas(4) BYTE AlphaRef;
     BYTE SrcBlend;
     BYTE DestBlend;
-    INT VertexShader;
-    INT PixelShader;
+    class FHardwareShaderResource* VertexShader;
+    class FHardwareShaderResource* PixelShader;
     INT NumVSConstants;
     INT NumPSConstants;
 
@@ -3992,6 +4032,8 @@ public:
     DECLARE_FUNCTION(execLoadSubtitles)
     DECLARE_FUNCTION(execPotentialSubtitledSoundPlayed)
     DECLARE_FUNCTION(execShowSquadCommandPrompt)
+
+#include "CppText/UHelmet.h"
 };
 
 class UHsBumpDiffBlend : public UHardwareShaderWrapper
@@ -4004,6 +4046,8 @@ public:
     FLOAT DiffUVScale;
     FLOAT BlendUVScale;
     FLOAT BumpUVScale;
+
+#include "CppText/UHsBumpDiffBlend.h"
 };
 
 class UHsBumpDiffBlendMask : public UHardwareShaderWrapper
@@ -4017,6 +4061,8 @@ public:
     FLOAT BlendUVScale;
     FLOAT BumpUVScale;
     BYTE VertexToTextureBlend;
+
+#include "CppText/UHsBumpDiffBlendMask.h"
 };
 
 class UHsBumpDiffBlendMaskIllum : public UHardwareShaderWrapper
@@ -4030,6 +4076,8 @@ public:
     FLOAT BlendUVScale;
     FLOAT BumpUVScale;
     BYTE VertexToTextureBlend;
+
+#include "CppText/UHsBumpDiffBlendMaskIllum.h"
 };
 
 class UHsBumpDiffSpec : public UHardwareShaderWrapper
@@ -4042,6 +4090,8 @@ public:
     FLOAT BumpUVScale;
     BYTE Specularity;
     FColor SpecularTint;
+
+#include "CppText/UHsBumpDiffSpec.h"
 };
 
 class UHsFalloff : public UHardwareShaderWrapper
@@ -4062,6 +4112,8 @@ public:
     BITFIELD : 0;
     BITFIELD ZTest : 1;
     BITFIELD ZWrite : 1;
+
+#include "CppText/UHsFalloff.h"
 };
 
 class UHsHologram : public UHardwareShaderWrapper
@@ -4072,6 +4124,8 @@ public:
     FColor HologramColor;
     BITFIELD : 0;
     BITFIELD UseMarkerColorInstead : 1;
+
+#include "CppText/UHsHologram.h"
 };
 
 class UHsWorldDistortion : public UHardwareShaderWrapper
@@ -4086,6 +4140,8 @@ public:
     FLOAT WobbleAmplitute;
     BITFIELD VortexEffect : 1;
     alignas(4) BYTE Alpha;
+
+#include "CppText/UHsWorldDistortion.h"
 };
 
 class UI3DL2Listener : public UObject
@@ -4184,6 +4240,8 @@ class AInterpolationPoint : public AKeypoint
 {
     DECLARE_CLASS(AInterpolationPoint, AKeypoint, 0x0, UObject)
 public:
+
+#include "CppText/AInterpolationPoint.h"
 };
 
 class AInventoryAttachment : public AActor
@@ -4196,6 +4254,8 @@ class AJumpDest : public ANavigationPoint
 {
     DECLARE_CLASS(AJumpDest, ANavigationPoint, 0x0, UObject)
 public:
+
+#include "CppText/AJumpDest.h"
 };
 
 class AKActor : public AActor
@@ -4217,6 +4277,8 @@ public:
     FLOAT LastImpactTime;
     FLOAT ImpactDamageMultiplier;
     FLOAT ImpactDamageMinVelocity;
+
+#include "CppText/AKActor.h"
 };
 
 class AKConstraint : public AKActor
@@ -4571,6 +4633,8 @@ public:
     FStringNoInit Author;
     INT IdealPlayerCount;
     FStringNoInit LevelEnterText;
+
+#include "CppText/ULevelSummary.h"
 };
 
 class ATriggers : public AActor
@@ -4593,6 +4657,8 @@ public:
     FLOAT RequiredViewDir;
     BITFIELD bRequiresHeadlamp : 1;
     FStringNoInit Message;
+
+#include "CppText/ALineOfSightTrigger.h"
 };
 
 class ALookTarget : public AKeypoint
@@ -4628,6 +4694,8 @@ public:
     FLOAT PctStarting;
     FLOAT PctEnding;
     FLOAT PctDuration;
+
+#include "CppText/UMatSubAction.h"
 };
 
 class UMaterialSequence : public UModifier
@@ -4642,6 +4710,8 @@ public:
     FLOAT CurrentTime;
     FLOAT LastTime;
     FLOAT TotalTime;
+
+#include "CppText/UMaterialSequence.h"
 };
 
 class UMaterialSwitch : public UModifier
@@ -4650,6 +4720,8 @@ class UMaterialSwitch : public UModifier
 public:
     INT Current;
     TArrayNoInit<UMaterial*> Materials;
+
+#include "CppText/UMaterialSwitch.h"
 };
 
 class AMenu : public AActor
@@ -4692,6 +4764,8 @@ public:
     BITFIELD RenderTwoSided : 1;
     BITFIELD UseParticleColor : 1;
     FVector MeshExtent;
+
+#include "CppText/UMeshEmitter.h"
 };
 
 class UMeshObject : public UObject
@@ -4719,8 +4793,10 @@ class UMotionBlur : public UCameraEffect
     DECLARE_CLASS(UMotionBlur, UCameraEffect, 0x0, UObject)
 public:
     alignas(4) BYTE BlurAlpha;
-    INT RenderTargets[2];
+    class FAuxRenderTarget* RenderTargets[2];
     FLOAT LastFrameTime;
+
+#include "CppText/UMotionBlur.h"
 };
 
 class AMover : public AActor
@@ -4819,6 +4895,8 @@ public:
     DECLARE_FUNCTION(execIsPlaying)
     DECLARE_FUNCTION(execGetWidth)
     DECLARE_FUNCTION(execGetHeight)
+
+#include "CppText/UMovie.h"
 };
 
 class UMovieTexture : public UTexture
@@ -4830,6 +4908,8 @@ public:
     INT FrameRate;
 
     DECLARE_FUNCTION(execInitializeMovie)
+
+#include "CppText/UMovieTexture.h"
 };
 
 class AMutator : public AInfo
@@ -4850,6 +4930,8 @@ class ANote : public AActor
     DECLARE_CLASS(ANote, AActor, 0x0, UObject)
 public:
     FStringNoInit Text;
+
+#include "CppText/ANote.h"
 };
 
 class UOpacityModifier : public UModifier
@@ -4892,6 +4974,8 @@ class APathNode : public ANavigationPoint
 {
     DECLARE_CLASS(APathNode, ANavigationPoint, 0x0, UObject)
 public:
+
+#include "CppText/APathNode.h"
 };
 
 class APawn : public AActor
@@ -5221,6 +5305,8 @@ public:
     BITFIELD bCeiling : 1;
     UStaticMesh* WallMesh;
     UStaticMesh* CeilingMesh;
+
+#include "CppText/APerch.h"
 };
 
 class UPlayer : public UObject, public FOutputDevice, public FExec
@@ -5242,6 +5328,8 @@ public:
     BYTE SelectedCursor;
     UInteractionMaster* InteractionMaster;
     TArrayNoInit<UInteraction*> LocalInteractions;
+
+#include "CppText/UPlayer.h"
 };
 
 class UPlayerInput : public UObject
@@ -5339,6 +5427,8 @@ public:
     FStringNoInit xuid;
     FStringNoInit Gamertag;
     INT Skill;
+
+#include "CppText/APlayerReplicationInfo.h"
 };
 
 class APlayerStart : public ANavigationPoint
@@ -5355,6 +5445,8 @@ public:
     BITFIELD bClearSecondary : 1;
     FLOAT LastSpawnCampTime;
     TArrayNoInit<FString> StartInventory;
+
+#include "CppText/APlayerStart.h"
 };
 
 class APolyMarker : public AKeypoint
@@ -5375,6 +5467,8 @@ public:
     FStringNoInit ExpireMessage;
     USound* ActivateSound;
     USound* DeActivateSound;
+
+#include "CppText/APowerups.h"
 };
 
 class AProjectile : public AActor
@@ -5551,6 +5645,8 @@ public:
     FRibbonPoint LastSampledPoint;
     BITFIELD bKilled : 1;
     BITFIELD bDecaying : 1;
+
+#include "CppText/URibbonEmitter.h"
 };
 
 class URumbleParams : public USoundBase
@@ -5650,6 +5746,8 @@ public:
     DECLARE_FUNCTION(execTextSize)
     DECLARE_FUNCTION(execDrawTile)
     DECLARE_FUNCTION(execDrawPortal)
+
+#include "CppText/UScriptedTexture.h"
 };
 
 class ASecurity : public AInfo
@@ -5660,6 +5758,8 @@ public:
     FStringNoInit LastParams[2];
 
     DECLARE_FUNCTION(execNativePerform)
+
+#include "CppText/ASecurity.h"
 };
 
 class UShader : public URenderedMaterial
@@ -5708,7 +5808,7 @@ class UShadowBitmapMaterial : public UBitmapMaterial
 {
     DECLARE_CLASS(UShadowBitmapMaterial, UBitmapMaterial, 0x0, UObject)
 public:
-    INT TextureInterfaces;
+    class FAuxRenderTarget* TextureInterfaces;
     AActor* ShadowActor;
     FVector LightDirection;
     FLOAT LightDistance;
@@ -5723,6 +5823,8 @@ public:
     FLOAT LastUpdateTime;
     UBitmapMaterial* BlobShadow;
     UHardwareShader* HSMip;
+
+#include "CppText/UShadowBitmapMaterial.h"
 };
 
 class AShadowProjector : public AProjector
@@ -5849,6 +5951,8 @@ public:
     INT VerticesPerParticle;
     INT IndicesPerParticle;
     INT PrimitivesPerParticle;
+
+#include "CppText/USparkEmitter.h"
 };
 
 class USpriteEmitter : public UParticleEmitter
@@ -5858,6 +5962,8 @@ public:
     alignas(4) BYTE UseDirectionAs;
     FVector ProjectionNormal;
     FVector RealProjectionNormal;
+
+#include "CppText/USpriteEmitter.h"
 };
 
 class ASquad : public AReplicationInfo
@@ -5983,6 +6089,8 @@ class ASquadMarkerSpot : public ANavigationPoint
     DECLARE_CLASS(ASquadMarkerSpot, ANavigationPoint, 0x0, UObject)
 public:
     AActor* MyAnchor;
+
+#include "CppText/ASquadMarkerSpot.h"
 };
 
 class USquadStance : public UObject
@@ -6042,6 +6150,8 @@ public:
     UStaticMesh* Meshes[2];
     BYTE bActive;
     BYTE bLastActive;
+
+#include "CppText/AStationaryWeapons.h"
 };
 
 class UStimulus : public UObject
@@ -6081,6 +6191,8 @@ public:
     FLOAT StartAlpha;
     FLOAT EndAlpha;
     BITFIELD DisableAfterDuration : 1;
+
+#include "CppText/USubActionCameraEffect.h"
 };
 
 class USubActionCameraShake : public UMatSubAction
@@ -6088,6 +6200,8 @@ class USubActionCameraShake : public UMatSubAction
     DECLARE_CLASS(USubActionCameraShake, UMatSubAction, 0x0, UObject)
 public:
     FRangeVector Shake;
+
+#include "CppText/USubActionCameraShake.h"
 };
 
 class USubActionFOV : public UMatSubAction
@@ -6095,6 +6209,8 @@ class USubActionFOV : public UMatSubAction
     DECLARE_CLASS(USubActionFOV, UMatSubAction, 0x0, UObject)
 public:
     FRange FOV;
+
+#include "CppText/USubActionFOV.h"
 };
 
 class USubActionFade : public UMatSubAction
@@ -6104,6 +6220,8 @@ public:
     alignas(4) FColor FadeColor;
     BITFIELD : 0;
     BITFIELD bFadeOut : 1;
+
+#include "CppText/USubActionFade.h"
 };
 
 class USubActionGameSpeed : public UMatSubAction
@@ -6111,6 +6229,8 @@ class USubActionGameSpeed : public UMatSubAction
     DECLARE_CLASS(USubActionGameSpeed, UMatSubAction, 0x0, UObject)
 public:
     FRange GameSpeed;
+
+#include "CppText/USubActionGameSpeed.h"
 };
 
 class USubActionOrientation : public UMatSubAction
@@ -6118,6 +6238,8 @@ class USubActionOrientation : public UMatSubAction
     DECLARE_CLASS(USubActionOrientation, UMatSubAction, 0x0, UObject)
 public:
     FOrientation CamOrientation;
+
+#include "CppText/USubActionOrientation.h"
 };
 
 class USubActionSceneSpeed : public UMatSubAction
@@ -6125,6 +6247,8 @@ class USubActionSceneSpeed : public UMatSubAction
     DECLARE_CLASS(USubActionSceneSpeed, UMatSubAction, 0x0, UObject)
 public:
     FRange SceneSpeed;
+
+#include "CppText/USubActionSceneSpeed.h"
 };
 
 class USubActionTrigger : public UMatSubAction
@@ -6132,6 +6256,8 @@ class USubActionTrigger : public UMatSubAction
     DECLARE_CLASS(USubActionTrigger, UMatSubAction, 0x0, UObject)
 public:
     FName EventName;
+
+#include "CppText/USubActionTrigger.h"
 };
 
 class ATeamInfo : public AReplicationInfo
@@ -6169,6 +6295,8 @@ public:
     AActor* TriggerActor2;
     FName AcceptEvent;
     FLOAT LastFired;
+
+#include "CppText/ATeleporter.h"
 };
 
 class ATerrainInfo : public AInfo
@@ -6219,6 +6347,8 @@ public:
     BYTE RenderMethod;
     BITFIELD : 0;
     BITFIELD FirstPass : 1;
+
+#include "CppText/UTerrainMaterial.h"
 };
 
 class UTexModifier : public UModifier
@@ -6231,6 +6361,8 @@ public:
     BYTE VClampMode;
     BITFIELD : 0;
     BITFIELD TexCoordProjected : 1;
+
+#include "CppText/UTexModifier.h"
 };
 
 class UTexCoordSource : public UTexModifier
@@ -6238,6 +6370,8 @@ class UTexCoordSource : public UTexModifier
     DECLARE_CLASS(UTexCoordSource, UTexModifier, 0x0, UObject)
 public:
     INT SourceChannel;
+
+#include "CppText/UTexCoordSource.h"
 };
 
 class UTexEnvMap : public UTexModifier
@@ -6245,6 +6379,8 @@ class UTexEnvMap : public UTexModifier
     DECLARE_CLASS(UTexEnvMap, UTexModifier, 0x0, UObject)
 public:
     alignas(4) BYTE EnvMapType;
+
+#include "CppText/UTexEnvMap.h"
 };
 
 class UTexMatrix : public UTexModifier
@@ -6273,6 +6409,8 @@ public:
     FLOAT LastSv;
     FLOAT CurrentUJitter;
     FLOAT CurrentVJitter;
+
+#include "CppText/UTexOscillator.h"
 };
 
 class UTexOscillatorTriggered : public UTexOscillator
@@ -6284,6 +6422,8 @@ public:
     FLOAT TriggeredTime;
     BITFIELD Reverse : 1;
     BITFIELD Triggered : 1;
+
+#include "CppText/UTexOscillatorTriggered.h"
 };
 
 class UTexPanner : public UTexModifier
@@ -6293,6 +6433,8 @@ public:
     FRotator PanDirection;
     FLOAT PanRate;
     FMatrix M;
+
+#include "CppText/UTexPanner.h"
 };
 
 class UTexPanner2D : public UTexModifier
@@ -6308,6 +6450,8 @@ public:
     FLOAT ClampedSizeU;
     FLOAT ClampedSizeV;
     FMatrix M;
+
+#include "CppText/UTexPanner2D.h"
 };
 
 class UTexPannerTriggered : public UTexPanner
@@ -6319,6 +6463,8 @@ public:
     FLOAT TriggeredTime;
     BITFIELD Reverse : 1;
     BITFIELD Triggered : 1;
+
+#include "CppText/UTexPannerTriggered.h"
 };
 
 class UTexRotator : public UTexModifier
@@ -6334,6 +6480,8 @@ public:
     FRotator OscillationRate;
     FRotator OscillationAmplitude;
     FRotator OscillationPhase;
+
+#include "CppText/UTexRotator.h"
 };
 
 class UTexScaler : public UTexModifier
@@ -6345,6 +6493,8 @@ public:
     FLOAT VScale;
     FLOAT UOffset;
     FLOAT VOffset;
+
+#include "CppText/UTexScaler.h"
 };
 
 class UTrailEmitter : public UParticleEmitter
@@ -6362,6 +6512,8 @@ public:
     INT VerticesPerParticle;
     INT IndicesPerParticle;
     INT PrimitivesPerParticle;
+
+#include "CppText/UTrailEmitter.h"
 };
 
 class ATrigger : public ATriggers
@@ -6504,24 +6656,32 @@ public:
     FLOAT PanSpeedX;
     FLOAT PanSpeedY;
     UHardwareShader* AltVisionShader;
+
+#include "CppText/UVisionModeDistort.h"
 };
 
 class UVisionModeEnhance : public UVisionMode
 {
     DECLARE_CLASS(UVisionModeEnhance, UVisionMode, 0x0, UObject)
 public:
+
+#include "CppText/UVisionModeEnhance.h"
 };
 
 class UVisionModeHit : public UVisionMode
 {
     DECLARE_CLASS(UVisionModeHit, UVisionMode, 0x0, UObject)
 public:
+
+#include "CppText/UVisionModeHit.h"
 };
 
 class UVisionModeNormal : public UVisionMode
 {
     DECLARE_CLASS(UVisionModeNormal, UVisionMode, 0x0, UObject)
 public:
+
+#include "CppText/UVisionModeNormal.h"
 };
 
 class UVisionModeScavDrill : public UVisionMode
@@ -6533,12 +6693,16 @@ public:
     FLOAT MinTextureScale;
     FLOAT MaxTextureScale;
     UHardwareShader* AltVisionShader;
+
+#include "CppText/UVisionModeScavDrill.h"
 };
 
 class UVisionModeSniper : public UVisionMode
 {
     DECLARE_CLASS(UVisionModeSniper, UVisionMode, 0x0, UObject)
 public:
+
+#include "CppText/UVisionModeSniper.h"
 };
 
 class AWarpZoneInfo : public AZoneInfo
@@ -6558,6 +6722,8 @@ public:
 
     DECLARE_FUNCTION(execWarp)
     DECLARE_FUNCTION(execUnWarp)
+
+#include "CppText/AWarpZoneInfo.h"
 };
 
 class AWarpZoneMarker : public ANavigationPoint
@@ -6565,6 +6731,8 @@ class AWarpZoneMarker : public ANavigationPoint
     DECLARE_CLASS(AWarpZoneMarker, ANavigationPoint, 0x0, UObject)
 public:
     AWarpZoneInfo* markedWarpZone;
+
+#include "CppText/AWarpZoneMarker.h"
 };
 
 class AWeapon : public AInventory
@@ -6726,20 +6894,34 @@ public:
     FName MPPawnMeleeAnim;
     FName MPPawnThrowAnim;
     UClass* ProjectileClass;
+
+#include "CppText/AWeaponAttachment.h"
 };
 
 // native classes without script. their members are added when their code is decompiled.
+
+// 120 bytes on the xbox
+class ULevelBase : public UObject, public FNetworkNotify
+{
+    DECLARE_CLASS(ULevelBase, UObject, 0x1, UObject)
+public:
+#include "CppText/ULevelBase.h"
+};
 
 // 100 bytes on the xbox
 class UChannel : public UObject
 {
     DECLARE_CLASS(UChannel, UObject, 0x9, UObject)
+public:
+#include "CppText/UChannel.h"
 };
 
 // 184 bytes on the xbox
 class UActorChannel : public UChannel
 {
     DECLARE_CLASS(UActorChannel, UChannel, 0x8, UObject)
+public:
+#include "CppText/UActorChannel.h"
 };
 
 // 40 bytes on the xbox
@@ -6760,12 +6942,16 @@ public:
 class UDownload : public UObject
 {
     DECLARE_CLASS(UDownload, UObject, 0xd, UObject)
+public:
+#include "CppText/UDownload.h"
 };
 
 // 596 bytes on the xbox
 class UChannelDownload : public UDownload
 {
     DECLARE_CLASS(UChannelDownload, UDownload, 0xc, UObject)
+public:
+#include "CppText/UChannelDownload.h"
 };
 
 // 244 bytes on the xbox
@@ -6780,6 +6966,8 @@ public:
 class UControlChannel : public UChannel
 {
     DECLARE_CLASS(UControlChannel, UChannel, 0x8, UObject)
+public:
+#include "CppText/UControlChannel.h"
 };
 
 // 84 bytes on the xbox
@@ -6807,15 +6995,19 @@ public:
 };
 
 // 156 bytes on the xbox
-class UPendingLevel : public UObject
+class UPendingLevel : public ULevelBase
 {
     DECLARE_CLASS(UPendingLevel, UObject, 0x1, UObject)
+public:
+#include "CppText/UPendingLevel.h"
 };
 
 // 156 bytes on the xbox
 class UDemoPlayPendingLevel : public UPendingLevel
 {
     DECLARE_CLASS(UDemoPlayPendingLevel, UPendingLevel, 0x8, UObject)
+public:
+#include "CppText/UDemoPlayPendingLevel.h"
 };
 
 // 16044 bytes on the xbox
@@ -6846,12 +7038,16 @@ public:
 class UDemoRecDriver : public UNetDriver
 {
     DECLARE_CLASS(UDemoRecDriver, UNetDriver, 0xc, UObject)
+public:
+#include "CppText/UDemoRecDriver.h"
 };
 
 // 372 bytes on the xbox
 class UFileChannel : public UChannel
 {
     DECLARE_CLASS(UFileChannel, UChannel, 0x8, UObject)
+public:
+#include "CppText/UFileChannel.h"
 };
 
 // 88 bytes on the xbox
@@ -6904,14 +7100,6 @@ class UKMeshProps : public UObject
     DECLARE_CLASS(UKMeshProps, UObject, 0x0, UObject)
 public:
 #include "CppText/UKMeshProps.h"
-};
-
-// 120 bytes on the xbox
-class ULevelBase : public UObject, public FNetworkNotify
-{
-    DECLARE_CLASS(ULevelBase, UObject, 0x1, UObject)
-public:
-#include "CppText/ULevelBase.h"
 };
 
 // 4464 bytes on the xbox
@@ -6974,6 +7162,8 @@ public:
 class UNetPendingLevel : public UPendingLevel
 {
     DECLARE_CLASS(UNetPendingLevel, UPendingLevel, 0x8, UObject)
+public:
+#include "CppText/UNetPendingLevel.h"
 };
 
 // 176 bytes on the xbox
@@ -6988,18 +7178,24 @@ public:
 class UNullRenderDevice : public URenderDevice
 {
     DECLARE_CLASS(UNullRenderDevice, URenderDevice, 0x4, UObject)
+public:
+#include "CppText/UNullRenderDevice.h"
 };
 
 // 64 bytes on the xbox
 class UPackageCheckInfo : public UObject
 {
     DECLARE_CLASS(UPackageCheckInfo, UObject, 0x0, UObject)
+public:
+#include "CppText/UPackageCheckInfo.h"
 };
 
 // 112 bytes on the xbox
 class UPackageMapLevel : public UPackageMap
 {
     DECLARE_CLASS(UPackageMapLevel, UPackageMap, 0x8, UObject)
+public:
+#include "CppText/UPackageMapLevel.h"
 };
 
 // 52 bytes on the xbox
@@ -7030,6 +7226,8 @@ public:
 class UServerCommandlet : public UCommandlet
 {
     DECLARE_CLASS(UServerCommandlet, UCommandlet, 0x8, UObject)
+public:
+#include "CppText/UServerCommandlet.h"
 };
 
 // 692 bytes on the xbox
@@ -7096,12 +7294,16 @@ class UTexCoordMaterial : public URenderedMaterial
 class UVertMesh : public ULodMesh
 {
     DECLARE_CLASS(UVertMesh, ULodMesh, 0x0, UObject)
+public:
+#include "CppText/UVertMesh.h"
 };
 
 // 164 bytes on the xbox
 class UVertMeshInstance : public ULodMeshInstance
 {
     DECLARE_CLASS(UVertMeshInstance, ULodMeshInstance, 0x0, UObject)
+public:
+#include "CppText/UVertMeshInstance.h"
 };
 
 // 56 bytes on the xbox

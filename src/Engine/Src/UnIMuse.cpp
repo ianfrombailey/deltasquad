@@ -4,6 +4,7 @@
 #include "EngineClasses.h"
 #include "UnEngineGlobals.h"
 #include "UnIMuse.h"
+#include "UnAudio.h"
 
 // the library's table of streamed sounds, and the glue that picks what plays from the game's state. nothing starts
 // it but the xbox audio subsystem. function names here are invented; the pc build has none of this.
@@ -132,51 +133,84 @@ void IMuseAddPath(const ANSICHAR* Path)
     }
 }
 
-// these reach into the xbox audio subsystem's channels. the first is 0x001a6672, 0x0007221a underneath.
-static void* IMusePlay(USound* Sound, UBOOL bStartSilent)
+// finds a playing or queued source by id
+static FAbstractSource* IMuseFindSource(INT Id)
 {
-    (void)Sound;
-    (void)bStartSilent;
-    NOT_DECOMPILED(0x001a6672);
+    UAudioSubsystem* Audio = GAudioSubsystem;
+    for (INT i = 0; i < Audio->GetSourceCount(); i++)
+    {
+        FAbstractSource* Source = Audio->GetSourceByIndex(i);
+        if (Source->Id == Id)
+            return Source;
+    }
+    for (INT i = 0; i < Audio->QueuedSources.Num(); i++)
+        if (Audio->QueuedSources[i]->Id == Id)
+            return Audio->QueuedSources[i];
     return nullptr;
 }
-static void IMuseStopChannel(void* Handle)
+
+// 0x001a6672
+static INT IMusePlay(USound* Sound, UBOOL bStartSilent)
 {
-    (void)Handle;
-    NOT_DECOMPILED(0x001a6752);
+    if (!Sound)
+        return 0;
+    return GAudioSubsystem->PlayUSound(nullptr, Sound, FVector(0.f, 0.f, 0.f), 0x4102, bStartSilent ? 0.f : -1.f, 0, 0.f);
 }
-static void IMusePauseChannel(void* Handle, UBOOL bPause)
+
+// 0x001a6752
+static void IMuseStopChannel(INT Handle)
 {
-    (void)Handle;
-    (void)bPause;
-    NOT_DECOMPILED(0x001a67d2);
+    FAbstractSource* Source = IMuseFindSource(Handle);
+    if (Source && Source->Sound)
+        GAudioSubsystem->StopSound(nullptr, Source->Sound, 0.f);
 }
-static void IMuseRestartChannel(void* Handle)
+
+// 0x001a67d2
+static void IMusePauseChannel(INT Handle, UBOOL bPause)
 {
-    (void)Handle;
-    NOT_DECOMPILED(0x001a6857);
+    FAbstractSource* Source = IMuseFindSource(Handle);
+    if (Source && Source->Sound)
+        GAudioSubsystem->PauseSound(nullptr, Source->Sound, bPause);
 }
-static void IMuseFadeChannel(void* Handle)
+
+// 0x001a6857
+static void IMuseRestartChannel(INT Handle)
 {
-    (void)Handle;
-    NOT_DECOMPILED(0x001a6905);
+    FAbstractSource* Source = IMuseFindSource(Handle);
+    if (Source && Source->Sound)
+        GAudioSubsystem->PlayUSound(nullptr, Source->Sound, FVector(0.f, 0.f, 0.f), 0x4102, -1.f, 0, 0.f);
 }
-static UBOOL IMuseChannelDone(void* Handle)
+
+// 0x001a6905
+static void IMuseFadeChannel(INT Handle)
 {
-    (void)Handle;
-    NOT_DECOMPILED(0x001a69aa);
-    return 1;
+    FAbstractSource* Source = IMuseFindSource(Handle);
+    if (Source && Source->Sound)
+    {
+        FLOAT FadeTime = -1.f;
+        if (Source->Sound->Parent)
+            FadeTime = Source->Sound->Parent->GetFadeOutTime();
+        GAudioSubsystem->StopSound(nullptr, Source->Sound, FadeTime);
+    }
 }
-static UBOOL IMuseChannelPaused(void* Handle)
+
+// 0x001a69aa
+static UBOOL IMuseChannelDone(INT Handle)
 {
-    (void)Handle;
-    NOT_DECOMPILED(0x001a6a17);
-    return 0;
+    FAbstractSource* Source = IMuseFindSource(Handle);
+    return Source ? Source->IsFinished() : 1;
+}
+
+// 0x001a6a17
+static UBOOL IMuseChannelPaused(INT Handle)
+{
+    FAbstractSource* Source = IMuseFindSource(Handle);
+    return Source ? Source->IsPaused() : 0;
 }
 
 // 0x001a65de
 FIMuseState::FIMuseState(const ANSICHAR* InName, USound* InSound, FIMuseState* InNext, const ANSICHAR* Type)
-    : Sound(InSound), Volume(0.f), FadeMode(0), Handle(nullptr), Next(InNext)
+    : Sound(InSound), Volume(0.f), FadeMode(0), Handle(0), Next(InNext)
 {
     std::snprintf(Name, sizeof(Name), "%s", InName);
     bEpisode = appStricmp(Type, "episode") == 0;
@@ -193,7 +227,7 @@ void FIMuseState::Stop()
     Volume = 0.f;
     IMusePauseChannel(Handle, 1);
     IMuseStopChannel(Handle);
-    Handle = nullptr;
+    Handle = 0;
 }
 
 // 0x001a6e02. a state for every streamed sound; the file name's _ suffix gives its type.
@@ -353,8 +387,8 @@ FLOAT IMuseGetPosition(USound* Sound)
     FIMuseState* State = IMuseFindState(Sound);
     if (!State || !State->Handle)
         return -1.f;
-    NOT_DECOMPILED(0x001a6cb0);
-    return -1.f;
+    FAbstractSource* Source = IMuseFindSource(State->Handle);
+    return Source ? static_cast<FLOAT>(Source->StartTime) : -1.f;
 }
 
 // 0x001a6de9
@@ -378,7 +412,7 @@ UBOOL IMuseInit()
 }
 
 // glue: the level's music state decides what plays. every entry point checks that iMUSE runs and the level has a state.
-static UBOOL GIMuseBlockStart;       // 0x004ab454
+UBOOL GIMuseBlockStart;       // 0x004ab454
 static UBOOL GIMuseRestartBattle;    // 0x004ab455
 static FLOAT GIMuseBattleEndTime;    // 0x004ab468
 

@@ -85,8 +85,14 @@ public:
 
     // index of SubStr, searching from the end when Right is set; -1 if missing
     INT InStr(const TCHAR* SubStr, UBOOL Right = 0) const;
+    INT InStr(TCHAR Ch, UBOOL Right = 0) const;
     FString Left(INT Count) const;
     FString Mid(INT Start, INT Count = 0x7FFFFFFF) const;
+    UBOOL Split(const FString& InS, FString* LeftS, FString* RightS, UBOOL Right = 0) const;
+    INT ParseIntoArray(const TCHAR* Delim, TArray<FString>* InArray) const;
+    FString Replace(const FString& Find, const FString& With) const;
+    FString ReplaceMark(const FString& With) const;
+    FString ReplaceMark(INT With) const;
     FString Right(INT Count) const;
     // uppercased with appToUpper
     FString Caps() const;
@@ -119,14 +125,17 @@ UBOOL ParseParam(const TCHAR* Stream, const TCHAR* Param);
 UBOOL Parse(const TCHAR* Stream, const TCHAR* Match, TCHAR* Value, INT MaxLen);
 UBOOL Parse(const TCHAR* Stream, const TCHAR* Match, FString& Value);
 UBOOL Parse(const TCHAR* Stream, const TCHAR* Match, INT& Value);
+UBOOL Parse(const TCHAR* Stream, const TCHAR* Match, BYTE& Value);
 UBOOL Parse(const TCHAR* Stream, const TCHAR* Match, FLOAT& Value);
 // 0x0003537d
 UBOOL Parse(const TCHAR* Stream, const TCHAR* Match, class FName& Name);
+UBOOL Parse(const TCHAR* Stream, const TCHAR* Match, struct FGuid& Guid);
 // 0x0003547d. the parsed word is true when it is On, True, the localized True, or 1 (name invented).
 UBOOL ParseBool(const TCHAR* Stream, const TCHAR* Match, UBOOL& Value);
 // the next word, or quoted string, of Str; moves Str past it. false if there was none.
 UBOOL ParseToken(const TCHAR*& Str, TCHAR* Result, INT MaxLen, UBOOL UseEscape);
 UBOOL ParseToken(const TCHAR*& Str, class FString& Arg, UBOOL UseEscape);
+class FString ParseToken(const TCHAR*& Str, UBOOL UseEscape);
 // 0x00035597. whether Stream starts with the command word Match; moves Stream past it and the spaces after.
 UBOOL ParseCommand(const TCHAR** Stream, const TCHAR* Match);
 // 0x00035754. the next line of Stream into Result; unless Exact, // starts a comment and | ends the line.
@@ -143,12 +152,16 @@ void appSetBaseDir(const TCHAR* Dir);
 
 // seconds since some fixed point, for timing
 DOUBLE appSeconds();
+// 0x0003b53a
+void appSleep(FLOAT Seconds);
 // the cycle counter; GSecondsPerCycle converts it to seconds. the xbox reads the cpu's timestamp counter.
 DWORD appCycles();
 // 0x00430fc0
 extern DOUBLE GSecondsPerCycle;
 const TCHAR* appTimestamp(UBOOL Date, UBOOL Time);
 void appSystemTime(INT& Year, INT& Month, INT& DayOfWeek, INT& Day, INT& Hour, INT& Min, INT& Sec, INT& MSec);
+// 0x0003b5af. a time from FFileManager::GetFileTime as local date and time.
+void appFileTimeToLocal(QWORD Time, INT& Year, INT& Month, INT& DayOfWeek, INT& Day, INT& Hour, INT& Min, INT& Sec, INT& MSec);
 
 // with everything statically linked this just returns a non-null handle, as on the xbox
 void* appGetDllHandle(const TCHAR* Filename);

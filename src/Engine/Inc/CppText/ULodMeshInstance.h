@@ -41,6 +41,8 @@
     FPlayAnim GetActiveAnim(FName Bone) override;
     // 0x0003fbee
     FMatrix MeshToWorld() override;
+    // 0x0003fb56
+    UMaterial* GetMaterial(INT Index, AActor* Owner);
     // 0x00038d1e
     virtual void IgnoreMeshOffset(UBOOL bIgnore)
     {

@@ -21,6 +21,60 @@ FString GMachineCPU;
 TCHAR GModDir[256];
 
 // 0x00036f4b
+// 0x00036c0c
+UBOOL appLoadFileToArray(TArray<BYTE>& Result, const TCHAR* Filename, FFileManager* FileManager)
+{
+    FArchive* Reader = FileManager->CreateFileReader(Filename, 0, GLogDetail);
+    if (!Reader)
+        return 0;
+    Result.Empty();
+    const INT Size = Reader->TotalSize();
+    Result.Add(Size);
+    Reader->Serialize(Result.GetData(), Result.Num());
+    const UBOOL Success = Reader->Close();
+    delete Reader;
+    return Success;
+}
+
+// the xbox's latin-1 upper case map: a-z, 0xe0-0xef, 0xf1-0xf6, 0xf8-0xfd drop 0x20; 0x9a, 0x9e drop 0x10; 0xde becomes 0xfe.
+static signed char LatinUpper(signed char Ch)
+{
+    if ((Ch >= 'a' && Ch <= 'z') || (Ch >= -0x20 && Ch <= -0x11) || (Ch >= -0x0f && Ch <= -0x0a) || (Ch >= -8 && Ch <= -3))
+        return Ch - 0x20;
+    if (Ch == -0x66 || Ch == -0x62)
+        return Ch - 0x10;
+    if (Ch == -0x22)
+        return -2;
+    return Ch;
+}
+
+// 0x0003507b. zero when String starts with Prefix.
+INT appLatinPrefixCompare(const ANSICHAR* String, const ANSICHAR* Prefix)
+{
+    while (*Prefix)
+    {
+        const signed char A = LatinUpper(*String);
+        const signed char B = LatinUpper(*Prefix);
+        if (A != B)
+            return B - A;
+        String++;
+        Prefix++;
+    }
+    return 0;
+}
+
+// 0x00034efd. with no dot this returns the whole name after the path, as the xbox does.
+const TCHAR* appFExt(const TCHAR* Filename)
+{
+    if (appStrstr(Filename, TEXT(":")))
+        Filename = appStrstr(Filename, TEXT(":")) + 1;
+    while (appStrstr(Filename, TEXT("/")))
+        Filename = appStrstr(Filename, TEXT("/")) + 1;
+    while (appStrstr(Filename, TEXT(".")))
+        Filename = appStrstr(Filename, TEXT(".")) + 1;
+    return Filename;
+}
+
 UBOOL appLoadFileToString(FString& Result, const TCHAR* Filename, FFileManager* FileManager)
 {
     FArchive* Reader = FileManager->CreateFileReader(Filename, 0, GLogDetail);
@@ -229,6 +283,7 @@ void appInit(const TCHAR* InCmdLine, FOutputDevice* InLog, FOutputDeviceError* I
 
     UObject::StaticInit();
     GMem.Init(65536);
+    GSceneMem.Init(65536);
     appPlatformInit();
 
     if (ParseParam(GCmdLine, TEXT("nolinear")))
@@ -387,6 +442,68 @@ void appMD5Decode(DWORD* Output, const BYTE* Input, INT Len)
         Output[i] = static_cast<DWORD>(Input[j]) | (static_cast<DWORD>(Input[j + 1]) << 8) | (static_cast<DWORD>(Input[j + 2]) << 16) | (static_cast<DWORD>(Input[j + 3]) << 24);
 }
 
+// 0x0003583e. writes the next free PatternNNNNN.bmp, 24 bits per pixel, bottom row first.
+UBOOL appCreateBitmap(const TCHAR* Pattern, INT Width, INT Height, DWORD* Data, FFileManager* FileManager)
+{
+    if (!FileManager)
+        FileManager = GFileManager;
+
+    static INT Next = -1;
+    TCHAR File[64];
+    if (Next == -1)
+    {
+        for (INT i = 0; i < 0x10000; i++)
+        {
+            appSprintf(File, TEXT("%s%05i.bmp"), Pattern, i);
+            if (FileManager->FileSize(File) < 0)
+            {
+                Next = i;
+                break;
+            }
+        }
+    }
+    appSprintf(File, TEXT("%s%05i.bmp"), Pattern, Next++);
+    if (FileManager->FileSize(File) >= 0)
+        return 0;
+    FArchive* Ar = FileManager->CreateFileWriter(File, 0, GLogDetail);
+    if (!Ar)
+        return 0;
+
+    const INT Size = Width * Height * 3;
+    const auto Put16 = [](BYTE* To, _WORD Value)
+    {
+        To[0] = static_cast<BYTE>(Value);
+        To[1] = static_cast<BYTE>(Value >> 8);
+    };
+    const auto Put32 = [](BYTE* To, DWORD Value)
+    {
+        for (INT i = 0; i < 4; i++)
+            To[i] = static_cast<BYTE>(Value >> (i * 8));
+    };
+
+    BYTE FileHeader[14] = {};
+    Put16(FileHeader, 0x4d42);
+    Put32(FileHeader + 2, Size + 0x36);
+    Put32(FileHeader + 10, 0x36);
+    Ar->Serialize(FileHeader, sizeof(FileHeader));
+
+    BYTE InfoHeader[40] = {};
+    Put32(InfoHeader, sizeof(InfoHeader));
+    Put32(InfoHeader + 4, Width);
+    Put32(InfoHeader + 8, Height);
+    Put16(InfoHeader + 12, 1);
+    Put16(InfoHeader + 14, 24);
+    Put32(InfoHeader + 20, Size);
+    Ar->Serialize(InfoHeader, sizeof(InfoHeader));
+
+    for (INT Y = Height - 1; Y >= 0; Y--)
+        for (INT X = 0; X < Width; X++)
+            Ar->Serialize(&Data[Y * Width + X], 3);
+
+    delete Ar;
+    return 1;
+}
+
 // 0x000368ea. the xbox also frees a lock pool and a network lock that appInit makes there; the port's
 // appInit does not make them yet.
 void appPreExit()
@@ -400,6 +517,7 @@ void appPreExit()
     }
     UObject::StaticExit();
     GMem.Exit();
+    GSceneMem.Exit();
 }
 
 void appRequestExit(UBOOL Force)
@@ -425,4 +543,24 @@ FString FFileStats::Describe() const
 {
     return FString::Printf(TEXT("Opens %i, Seeks %i, Skips %i, Reads %i KB / %i, Serialize %i KB / %i"), Opens, Seeks, Skips,
         ReadBytes / 1024, Reads, SerializeBytes / 1024, Serializes);
+}
+
+// 0x000354ed
+UBOOL Parse(const TCHAR* Stream, const TCHAR* Match, FGuid& Guid)
+{
+    TCHAR Temp[256];
+    if (!Parse(Stream, Match, Temp, 256))
+        return 0;
+    Guid.A = Guid.B = Guid.C = Guid.D = 0;
+    if (appStrlen(Temp) == 32)
+    {
+        Guid.D = strtoul(Temp + 24, nullptr, 16);
+        Temp[24] = 0;
+        Guid.C = strtoul(Temp + 16, nullptr, 16);
+        Temp[16] = 0;
+        Guid.B = strtoul(Temp + 8, nullptr, 16);
+        Temp[8] = 0;
+        Guid.A = strtoul(Temp, nullptr, 16);
+    }
+    return 1;
 }
