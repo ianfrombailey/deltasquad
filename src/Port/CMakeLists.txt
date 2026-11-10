@@ -2,6 +2,7 @@ enable_language(OBJCXX)
 
 add_library(MacDrv STATIC
     Mac/UnMacClient.cpp
+    Mac/MacAutoTest.cpp
     Mac/UnMacAudio.cpp
     Mac/MacAudio.cpp
     Mac/UnMacMovie.cpp

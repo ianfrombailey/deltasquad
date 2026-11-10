@@ -148,6 +148,8 @@ UBOOL UMacClient::UpdateMovie()
     return 1;
 }
 
+void RunAutoTest(UEngine* Engine, UViewport* Viewport);
+
 // dev aid: DELTASQUAD_EXEC_SEQ="SAVEGAME a@20,OPEN ?load=a@40" runs console commands at times in seconds
 static void RunExecSequence(UEngine* Engine)
 {
@@ -555,6 +557,7 @@ void UMacClient::Tick()
         Engine->Draw(Viewport, i == DrawList.Num() - 1, nullptr, nullptr);
     }
     RunExecSequence(Engine);
+    RunAutoTest(Engine, Viewports.Num() ? Viewports[0] : nullptr);
 }
 
 UViewport* UMacClient::NewViewport(const FName Name)

@@ -21,6 +21,8 @@ using namespace port::gfx;
 }
 @end
 
+extern bool GMetalDumpRequest;
+
 namespace {
 
 const char* const GShaderSource = R"(
@@ -417,14 +419,16 @@ void EnsureEncoder()
     GEncoder = [GCommands renderCommandEncoderWithDescriptor:Pass];
 }
 
-// dev aid: DELTASQUAD_DUMP_DIR writes every 30th frame as a ppm
+// dev aid: DELTASQUAD_DUMP_DIR writes every 30th frame as a ppm, or every DELTASQUAD_DUMP_EVERY, or on request
 void DumpFrame()
 {
     static const char* Dir = getenv("DELTASQUAD_DUMP_DIR");
     static int Frame = 0;
+    static const int Every = getenv("DELTASQUAD_DUMP_EVERY") ? atoi(getenv("DELTASQUAD_DUMP_EVERY")) : 30;
     int Index = Frame++;
-    if (!Dir || !GBackBuffer || Index % 30)
+    if (!Dir || !GBackBuffer || (Index % Every && !GMetalDumpRequest))
         return;
+    GMetalDumpRequest = false;
     id<MTLTexture> Texture = GBackBuffer;
     NSUInteger Width = Texture.width, Height = Texture.height;
     id<MTLBuffer> Buffer = [GMetalDevice newBufferWithLength:Width * Height * 4 options:MTLResourceStorageModeShared];

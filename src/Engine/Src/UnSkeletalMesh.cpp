@@ -2991,7 +2991,7 @@ void USkeletalMesh::Destroy()
             }
         }
     }
-    if (!GExitPurge && KarmaProps)
+    if (!GIsGarbageCollecting && KarmaProps)
     {
         delete KarmaProps;
         KarmaProps = nullptr;

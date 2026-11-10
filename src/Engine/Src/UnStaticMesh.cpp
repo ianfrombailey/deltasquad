@@ -1137,7 +1137,7 @@ void UStaticMesh::Rename(const TCHAR* NewName, UObject* NewOuter)
 void UStaticMesh::Destroy()
 {
     KTermStaticMeshKarma(this);
-    if (KarmaProps && !GExitPurge)
+    if (KarmaProps && !GIsGarbageCollecting)
     {
         delete KarmaProps;
         KarmaProps = nullptr;

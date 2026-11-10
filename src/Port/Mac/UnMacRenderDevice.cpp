@@ -2077,6 +2077,9 @@ void FMacRenderInterface::SetupPushPasses(INT* Passes, UBOOL bSorted)
         const DWORD Header = *Word++;
         const DWORD Method = Header & 0x1fff;
         const DWORD Count = (Header >> 18) & 0x7ff;
+        // set_begin_end 0 closes the draw. the buffer size has one spare word after it, never written
+        if (Method == 0x17fc && Word[0] == 0)
+            break;
         if (Method == 0x1800)
         {
             for (DWORD i = 0; i < Count; i++)

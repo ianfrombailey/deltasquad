@@ -1859,7 +1859,7 @@ void ACTBot::TickAuthoritative(FLOAT DeltaSeconds)
 // 0x0020f536
 void ACTBot::Destroy()
 {
-    if (!GExitPurge)
+    if (!GIsGarbageCollecting)
         PostDiedOrIncapacitatedCleanup();
     SetEnemy(nullptr);
     CurrentState = nullptr;

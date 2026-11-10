@@ -7264,9 +7264,9 @@ void APlayerController::execGetMissionStart(FFrame& Stack, RESULT_DECL)
 void APlayerController::execGetNextLevel(FFrame& Stack, RESULT_DECL)
 {
     P_GET_INT(Index);
-    P_GET_STRUCT_REF(FString, Unused);
+    P_GET_STRUCT_REF(FString, NextLevel);
     P_FINISH;
-    *(FString*)Result = Cast<UGameEngine>(GEngine)->eventGetNextLevel(Index);
+    *NextLevel = Cast<UGameEngine>(GEngine)->eventGetNextLevel(Index);
 }
 
 // 0x00103417. back to the entry level's front end menu.
