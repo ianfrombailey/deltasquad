@@ -1,6 +1,9 @@
 #import <Cocoa/Cocoa.h>
 #import <GameController/GameController.h>
+#include <execinfo.h>
 #include <pthread.h>
+#include <signal.h>
+#include <unistd.h>
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
@@ -131,8 +134,25 @@ bool port::QuitRequested()
     return GQuitRequested;
 }
 
+// dev aid: a crash prints its stack to stderr, since the system does not always write a report
+static void CrashHandler(int Signal)
+{
+    void* Frames[64];
+    const int Count = backtrace(Frames, 64);
+    const char Header[] = "crash backtrace:\n";
+    write(STDERR_FILENO, Header, sizeof(Header) - 1);
+    backtrace_symbols_fd(Frames, Count, STDERR_FILENO);
+    signal(Signal, SIG_DFL);
+    raise(Signal);
+}
+
 int port::RunApp(int (*game)(int, char**), int argc, char** argv)
 {
+#if !__has_feature(address_sanitizer)
+    // asan reports these itself
+    signal(SIGSEGV, CrashHandler);
+    signal(SIGBUS, CrashHandler);
+#endif
     GGame = game;
     GArgc = argc;
     GArgv = argv;

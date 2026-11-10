@@ -134,6 +134,13 @@ void UViewport::ExecMacro(const TCHAR* Filename, FOutputDevice& Ar)
     delete Text;
 }
 
+// 0x000af510. the xbox also serializes an object at +0x6c, between Console and Canvas, which has no member here.
+void UViewport::Serialize(FArchive& Ar)
+{
+    UObject::Serialize(Ar);
+    Ar << Console << Canvas << RenDev << Input;
+}
+
 // 0x000afdf7. faithful bug: LANSPEED stores into ConfiguredInternetSpeed, as the xbox does.
 UBOOL UViewport::Exec(const TCHAR* Cmd, FOutputDevice& Ar)
 {

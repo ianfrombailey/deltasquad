@@ -1647,6 +1647,19 @@ namespace
         SetFrameTarget(RI, GFrameScene);
     }
 
+    // 0x001436c9
+    void EndFrameScene(FRenderInterface* RI)
+    {
+        RI->PopState(0);
+    }
+
+    // 0x001436d7. the anti aliased frame goes to its own target.
+    void ResolveFrameSceneAA(FRenderInterface* RI)
+    {
+        if (GFrameSceneAA)
+            RI->CopyBackBufferToTarget(GFrameSceneAA);
+    }
+
     // 0x001442ef. makes the targets and materials this frame needs.
     void UpdateFrameFX(UFrameFX* FX, UViewport* Viewport, FRenderInterface* RI, AZoneInfo* Zone, INT FSAA)
     {
@@ -2138,8 +2151,6 @@ namespace
             V2 = V2 * V2;
         }
 
-        // port: no xbox call in this path restores the screen target, which is what this draw needs
-        RI->SetRenderTarget(&Viewport->RenderTarget, 1);
         static FCanvasUtil Canvas(&Viewport->RenderTarget, RI);
         Canvas.SetupCanvas(&Viewport->RenderTarget, RI);
         Canvas.DrawTile_TriHack(static_cast<FLOAT>(-Viewport->SizeX), 0.f, static_cast<FLOAT>(Viewport->SizeX),
@@ -5089,12 +5100,12 @@ static void DrawHelmetHUD(UHelmet* Helmet, UViewport* Viewport, FRenderInterface
             if (Helmet->HealthFlashTime > 0.f)
                 Bright = static_cast<FLOAT>((static_cast<DWORD>(static_cast<INT>(Helmet->HealthFlashTime / Helmet->HealthFlashDuration * -45.f)) & 0xff) + 0x50);
             Light->LightBrightness = Bright;
-            Light->SetLocation(FVector(Helmet->LastHealth * 10.f + Owner->Location.X + 5.f, Owner->Location.Y, Owner->Location.Z), 0);
+            Light->SetLocation(FVector(Helmet->LastHealth * 10.f + HUD->Location.X + 5.f, HUD->Location.Y, HUD->Location.Z), 0);
         }
         if (ALight* Light = Helmet->InteriorShieldLight)
         {
             Light->LightBrightness = Helmet->LastShield * 70.f;
-            Light->SetLocation(FVector(Helmet->LastShield * 10.f + Owner->Location.X, Owner->Location.Y, Owner->Location.Z), 0);
+            Light->SetLocation(FVector(Helmet->LastShield * 10.f + HUD->Location.X, HUD->Location.Y, HUD->Location.Z), 0);
         }
 
         UCanvas* Canvas = Viewport->Canvas;
@@ -5114,7 +5125,8 @@ static void DrawHelmetHUD(UHelmet* Helmet, UViewport* Viewport, FRenderInterface
             Viewport->SizeX = 640;
             Viewport->SizeY = 480;
         }
-        FActorSceneNode Node(Viewport, &Viewport->RenderTarget, Owner, ViewActor, ViewLocation, ViewRotation, 84.0f, 1);
+        // the helmet is the hud actor's own static mesh
+        FActorSceneNode Node(Viewport, &Viewport->RenderTarget, HUD, ViewActor, ViewLocation, ViewRotation, 84.0f, 1);
         if (!bSplit)
         {
             Viewport->SizeX = OldSizeX;
@@ -5939,15 +5951,22 @@ void FPlayerSceneNode::Render(FRenderInterface* RI)
     {
         if (Helmet)
             UpdateHelmetAmmo(Helmet, Viewport);
-        RI->Clear(0, FColor(0, 0, 0, 255), 1, 1.f, 0, ~static_cast<DWORD>(Actor->RendMap == 8 ? 15 : 0));
+        // the distortion pass at the end of the level still needs the scene's depth
+        if (!LevelHasDistortion())
+            RI->Clear(0, FColor(0, 0, 0, 255), 1, 1.f, 0, ~static_cast<DWORD>(Actor->RendMap == 8 ? 15 : 0));
         Actor->myHUD->eventPostRender(Viewport->Canvas);
     }
     if (Actor->myHUD)
         Actor->myHUD->eventPostRenderMenus(Viewport->Canvas);
     if (Actor->RendMap == 8)
         DrawOverdrawLegend(Viewport, RI);
+    if (bUseFrameFX && !FSAA)
+        EndFrameScene(RI);
+    Viewport->EndRenderEvent();
     if (bUseFrameFX)
     {
+        if (FSAA)
+            ResolveFrameSceneAA(RI);
         Viewport->BeginRenderEvent(TEXT("Accumulate WorkingTarget"), 0xff, 0xff, 0, 0xff);
         AccumulateFrameFX(FrameFX, Viewport, RI);
         Viewport->EndRenderEvent();
@@ -5955,27 +5974,37 @@ void FPlayerSceneNode::Render(FRenderInterface* RI)
         MipFrameFX(FrameFX, Viewport, RI);
         Viewport->EndRenderEvent();
     }
-    Viewport->EndRenderEvent();
 
+    const DWORD StencilKeep = ~static_cast<DWORD>(Actor->RendMap == 8 ? 15 : 0);
     Viewport->BeginRenderEvent(TEXT("Draw To Front Buffer"), 0xff, 0xff, 0, 0xff);
     if (bUseFrameFX)
     {
         PresentFrameFX(FrameFX, Viewport, RI);
         EndLevelRender();
+        RI->Clear(0, FColor(0, 0, 0, 255), 1, 1.f, 0, StencilKeep);
     }
     Viewport->EndRenderEvent();
     if (Viewport->InteractionMaster)
         Viewport->InteractionMaster->MasterProcessPreRender(Viewport->Canvas);
     if (Helmet)
         UpdateHelmetVision(Helmet, Viewport);
+    // the status display goes to the scene target, which the helmet's interior shows
     if (bHelmetHUD && FrameFX)
     {
         Viewport->BeginRenderEvent(TEXT("Draw HUD To WorkingTarget"), 0xff, 0xff, 0, 0xff);
         BeginFrameScene(RI);
+        RI->Clear(1, FColor(0, 0, 0, 0), 1, 1.f, 0, StencilKeep);
+        if (!bNoHUD && Helmet)
+            DrawHelmetStatus(Helmet, Viewport);
+        EndFrameScene(RI);
+        Viewport->EndRenderEvent();
     }
     Viewport->BeginRenderEvent(TEXT("Draw Helmet To Back Buffer"), 0xff, 0xff, 0, 0xff);
     if (!bNoHUD && Helmet)
+    {
+        RI->Clear(0, FColor(0, 0, 0, 255), 1, 1.f, 0, StencilKeep);
         DrawHelmetHUD(Helmet, Viewport, RI);
+    }
     Viewport->EndRenderEvent();
 
     Viewport->BeginRenderEvent(TEXT("Draw Additional UI"), 0xff, 0xff, 0, 0xff);

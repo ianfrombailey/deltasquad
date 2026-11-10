@@ -244,6 +244,13 @@ UClient::UClient()
     UTexture::__Client = this;
 }
 
+// 0x0007d246
+void UClient::Serialize(FArchive& Ar)
+{
+    UObject::Serialize(Ar);
+    Ar << Viewports;
+}
+
 // 0x0007c3c1
 void UClient::StaticConstructor()
 {

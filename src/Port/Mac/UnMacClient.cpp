@@ -74,6 +74,7 @@ public:
     QWORD GetXboxLiveDiscSpaceRequired() override { return 0x64000; }
     DWORD GetSaveGamePadSize() const override { return 0xeffd8; }
     UBOOL CheckPad(BYTE Pad) override { return port::PadConnected(Pad); }
+    void DisassociateViewportPads() override;
     void GetPadState(BYTE Pad, TArray<BYTE>& Buttons, FVector& LeftStick, FVector& RightStick) override;
     UBOOL Exec(const TCHAR* Cmd, FOutputDevice& Ar) override;
 
@@ -748,12 +749,59 @@ static void ApplyStickCurve(FLOAT& Value, FLOAT Direction, const FLOAT* Points, 
     Value = Magnitude * Sign * Dir * Scale;
 }
 
-// the xbox pad read at 0x2384b7 for the viewport's own pad, without the claim-a-pad step
+// as the xbox's 0x00235c22: frees the controllers that viewports claim, for pad selection to run again
+void UMacClient::DisassociateViewportPads()
+{
+    for (INT i = 0; i < Viewports.Num(); i++)
+    {
+        UViewport* Viewport = Viewports[i];
+        if (Viewport->GamePadIndex < 0xfb)
+        {
+            for (INT j = 0; j < 16; j++)
+                Pads[Viewport->GamePadIndex].Buttons[j] = 0;
+            Viewport->GamePadIndex -= 5;
+        }
+        else
+        {
+            Viewport->GamePadIndex = 0xff;
+        }
+    }
+}
+
+// the xbox pad read at 0x2384b7. an unclaimed view (above 0xfa) is claimed by the first pad with a button down;
+// a pad that was just let go (marked as its index minus 5) must release every button before it claims again.
 void UMacViewport::UpdateInput(UBOOL Reset, FLOAT DeltaSeconds)
 {
-    if (!Input->Viewport || !Actor || !Actor->PlayerInput || GamePadIndex >= 4)
+    if (!Input->Viewport || !Actor || !Actor->PlayerInput)
         return;
     UMacClient* Client = static_cast<UMacClient*>(GetOuter());
+    if (GamePadIndex > 0xfa)
+    {
+        for (INT Index = 0; Index < 4; Index++)
+        {
+            const BYTE Released = static_cast<BYTE>(Index - 5);
+            UBOOL bPressed = 0;
+            if (port::PadConnected(Index))
+            {
+                port::PadState Probe;
+                port::ReadPad(Index, &Probe);
+                bPressed = Probe.Digital != 0;
+                for (INT i = 0; i < 8 && !bPressed; i++)
+                    bPressed = Probe.Analog[i] != 0;
+                if (bPressed && GamePadIndex != Released)
+                    GamePadIndex = static_cast<BYTE>(Index);
+            }
+            if (GamePadIndex < 0xfb)
+            {
+                memset(Client->Pads[Index].Buttons, 0, sizeof(Client->Pads[Index].Buttons));
+                break;
+            }
+            if (GamePadIndex == Released && !bPressed)
+                GamePadIndex = 0xff;
+        }
+    }
+    if (GamePadIndex >= 4)
+        return;
     UMacClient::FPad& State = Client->Pads[GamePadIndex];
     UPlayerInput* Player = Actor->PlayerInput;
 
@@ -846,7 +894,13 @@ void UMacViewport::OpenWindow(DWORD ParentWindow, UBOOL Temporary, INT NewX, INT
         GError->Logf(TEXT("Couldn't create render device!"));
     else if (GIsRunning)
         Actor->XLevel->DetailChange(RenDev->SuperHighDetailActors ? 2 : (RenDev->HighDetailActors != 0));
-    GamePadIndex = 0;
+    // as the xbox's 0x00238b71: the first pad pressed claims the view, unless the command line names one
+    INT Index = INDEX_NONE;
+    Client->Viewports.FindItem(this, Index);
+    GamePadIndex = 0xff;
+    INT Pad = 0;
+    if (Parse(appCmdLine(), *FString::Printf(TEXT("VP%d="), Index), Pad))
+        GamePadIndex = (BYTE)Pad;
 }
 
 // InternalConstruct skips abstract classes without a word

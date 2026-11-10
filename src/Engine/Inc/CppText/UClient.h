@@ -55,6 +55,8 @@
 
     // 0x0007c3c1
     void StaticConstructor();
+    // 0x0007d246. the viewports, so garbage collection keeps every one of them.
+    void Serialize(FArchive& Ar) override;
     // 0x0007c29b. the detail setting for LODSet, with the middle of ETextureDetail as zero.
     INT GetTextureLODBias(BYTE LODSet);
 

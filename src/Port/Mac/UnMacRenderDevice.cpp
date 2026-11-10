@@ -18,6 +18,7 @@
 using namespace port::gfx;
 
 class UMacRenderDevice;
+UViewport* LockedViewportOf(UMacRenderDevice* Device);
 class FMovie;
 FMovie* NewMacMovie(const FString& Filename, UBOOL bUseSound);
 
@@ -63,6 +64,10 @@ struct FFlatMaterial
     INT EnvSource = 0;
     FBaseTexture* EnvTexture = nullptr;
     float EnvUV[6] = {1.f, 0.f, 0.f, 1.f, 0.f, 0.f};
+    // a terrain layer: coordinates from the world position through TerrainMatrix, its weight map in MaskTexture
+    bool bTerrain = false;
+    INT TerrainWeight = 0;
+    FMatrix TerrainMatrix;
 };
 
 // level time for the texture modifiers of the material being flattened
@@ -92,18 +97,19 @@ void ApplyUVMatrix(FFlatMaterial& Out, const FMatrix& M)
     memcpy(Out.UV, Result, sizeof(Out.UV));
 }
 
+// as 0x0026d37a
 Blend FinalBlendMode(BYTE Mode, bool& DepthWrite)
 {
     switch (Mode)
     {
-    case 1: DepthWrite = false; return Blend::Modulate;
+    case 1: DepthWrite = false; return Blend::Modulate2X;
     case 2: DepthWrite = false; return Blend::Alpha;
-    case 3: DepthWrite = false; return Blend::Modulate;
+    case 3: DepthWrite = false; return Blend::Premultiplied;
     case 4: DepthWrite = false; return Blend::Add;
-    case 5: DepthWrite = false; return Blend::Modulate;
-    case 6: DepthWrite = false; return Blend::Add;
+    case 5: DepthWrite = false; return Blend::Darken;
+    case 6: DepthWrite = false; return Blend::Screen;
     case 7: DepthWrite = false; return Blend::Invisible;
-    case 8: DepthWrite = false; return Blend::Alpha;
+    case 8: DepthWrite = false; return Blend::AlphaAdd;
     default: return Blend::Opaque;
     }
 }
@@ -181,6 +187,34 @@ void Flatten(UMaterial* Material, FFlatMaterial& Out, INT Depth = 0)
         }
         return;
     }
+    // follows 0x00277cf1 with one layer a pass. methods 0 and 1 add each layer scaled by its weight over a first pass
+    // that replaces; method 2 blends a transparent layer by its alpha map
+    if (UTerrainMaterial* Terrain = Cast<UTerrainMaterial>(Material))
+    {
+        if (!Terrain->Layers.Num())
+            return;
+        const FTerrainMaterialLayer& Layer = Terrain->Layers[0];
+        Flatten(Layer.Texture, Out, Depth + 1);
+        Out.Texture2 = nullptr;
+        Out.CombineOp = -1;
+        Out.bTerrain = true;
+        Out.TerrainMatrix = Layer.TextureMatrix;
+        Out.MaskTexture = Layer.AlphaWeight ? Layer.AlphaWeight->GetRenderInterface() : nullptr;
+        Out.TerrainWeight = Terrain->RenderMethod == 2 ? 2 : 1;
+        Out.bHasBlend = true;
+        Out.AlphaRef = -1.f;
+        if (Terrain->FirstPass)
+        {
+            Out.BlendMode = Blend::Opaque;
+            Out.DepthWrite = true;
+        }
+        else
+        {
+            Out.BlendMode = Terrain->RenderMethod == 2 ? Blend::Alpha : Blend::Add;
+            Out.DepthWrite = false;
+        }
+        return;
+    }
     if (UFinalBlend* Final = Cast<UFinalBlend>(Material))
     {
         bool Write = Final->ZWrite != 0;
@@ -208,6 +242,22 @@ void Flatten(UMaterial* Material, FFlatMaterial& Out, INT Depth = 0)
     }
     else if (UModifier* Modifier = Cast<UModifier>(Material))
     {
+        // the modifier walk collects the colour as a constant factor, blended by its alpha when asked
+        if (UColorModifier* ColorModifier = Cast<UColorModifier>(Modifier))
+        {
+            Out.Tint[0] *= ColorModifier->Color.R / 255.f;
+            Out.Tint[1] *= ColorModifier->Color.G / 255.f;
+            Out.Tint[2] *= ColorModifier->Color.B / 255.f;
+            Out.Tint[3] *= ColorModifier->Color.A / 255.f;
+            if (ColorModifier->RenderTwoSided)
+                Out.TwoSided = true;
+            if (ColorModifier->AlphaBlend && !Out.bHasBlend)
+            {
+                Out.BlendMode = Blend::Alpha;
+                Out.DepthWrite = false;
+                Out.bHasBlend = true;
+            }
+        }
         UTexModifier* TexModifier = Cast<UTexModifier>(Modifier);
         if (UTexEnvMap* EnvMap = Cast<UTexEnvMap>(TexModifier))
         {
@@ -329,6 +379,14 @@ void Flatten(UMaterial* Material, FFlatMaterial& Out, INT Depth = 0)
         Out.Tint[1] = Constant->Color.G / 255.f;
         Out.Tint[2] = Constant->Color.B / 255.f;
         Out.Tint[3] = Constant->Color.A / 255.f;
+    }
+    else if (UFadeColor* Fade = Cast<UFadeColor>(Material))
+    {
+        const FColor Color = Fade->GetColor(GFlattenTime);
+        Out.Tint[0] = Color.R / 255.f;
+        Out.Tint[1] = Color.G / 255.f;
+        Out.Tint[2] = Color.B / 255.f;
+        Out.Tint[3] = Color.A / 255.f;
     }
     else if (UHsHologram* Hologram = Cast<UHsHologram>(Material))
     {
@@ -514,6 +572,10 @@ public:
     FMatrix GetTransform(ETransformType Type) const override { return State.Transforms[Type]; }
     void SetMaterial(UMaterial* Material, FString* ErrorString, UMaterial** ErrorMaterial, INT* NumPasses) override
     {
+        // as 0x002671f0: sequences and their children advance to the level time first
+        UViewport* Viewport = LockedViewportOf(Device);
+        if (Material && Viewport && Viewport->Actor)
+            Material->CheckFallback()->PreSetMaterial(Viewport->Actor->Level->TimeSeconds);
         State.Material = FFlatMaterial();
         GFlattenTime = CurrentLevelTime();
         Flatten(Material, State.Material);
@@ -803,6 +865,11 @@ public:
 
 IMPLEMENT_CLASS(UMacRenderDevice, MacDrv)
 
+UViewport* LockedViewportOf(UMacRenderDevice* Device)
+{
+    return Device ? Device->LockedViewport : nullptr;
+}
+
 void FMacRenderInterface::Reset()
 {
     FrameIndex++;
@@ -822,7 +889,13 @@ UBOOL FMacRenderInterface::SetRenderTarget(FRenderTarget* RenderTarget, UBOOL bO
     State.Target = Target;
     port::gfx::SetRenderTarget(Target);
     State.ViewX = State.ViewY = 0;
-    if (RenderTarget)
+    // the locked viewport's own target is its part of the window when the screen is split
+    if (RenderTarget && !Target && Device->LockedViewport)
+    {
+        UViewport* Viewport = Device->LockedViewport;
+        SetViewport(Viewport->Unknown88, Viewport->Unknown8C, Viewport->SizeX, Viewport->SizeY);
+    }
+    else if (RenderTarget)
     {
         State.ViewW = RenderTarget->GetWidth();
         State.ViewH = RenderTarget->GetHeight();
@@ -933,6 +1006,18 @@ void FMacRenderInterface::BuildHwInputs(INT First, INT Count)
                 case CT_Float3: memcpy(Out, Base, 12); break;
                 case CT_Float2: memcpy(Out, Base, 8); break;
                 case CT_Float1: memcpy(Out, Base, 4); break;
+                case CT_PackedNormal:
+                {
+                    // the xbox unpacks these in the vertex fetch
+                    FPackedNormal Packed;
+                    memcpy(&Packed.Packed, Base, 4);
+                    const FVector N = Packed.Unpack();
+                    Out[0] = N.X;
+                    Out[1] = N.Y;
+                    Out[2] = N.Z;
+                    Out[3] = 1.f;
+                    break;
+                }
                 default:
                     Out[0] = Base[2] / 255.f;
                     Out[1] = Base[1] / 255.f;
@@ -1287,6 +1372,13 @@ void FMacRenderInterface::BuildVertices(INT First, INT Count)
                 memcpy(&Normal, Base + View.Offsets[FVF_Normal], 12);
                 bHasNormal = true;
             }
+            else if (View.Offsets[FVF_Normal] != -1 && View.Types[FVF_Normal] == CT_PackedNormal)
+            {
+                FPackedNormal Packed;
+                memcpy(&Packed.Packed, Base + View.Offsets[FVF_Normal], 4);
+                Normal = Packed.Unpack();
+                bHasNormal = true;
+            }
             if (View.Offsets[FVF_TexCoord0] != -1)
                 memcpy(&Out.U, Base + View.Offsets[FVF_TexCoord0], 8);
             if (State.Material.bStaticProjector && View.Offsets[FVF_TexCoord0] != -1)
@@ -1311,6 +1403,16 @@ void FMacRenderInterface::BuildVertices(INT First, INT Count)
             : bHasDiffuse ? Diffuse : (bHasSpecular && State.bStaticLight) ? (Specular | 0xff000000) : 0xffffffff;
 
         Out.Atten = 1.f;
+        if (State.Material.bTerrain)
+        {
+            // texture coordinate source 8, world coordinates; the weight map keeps the stream's
+            const FVector World = State.Transforms[TT_LocalToWorld].TransformFVector(FVector(Out.X, Out.Y, Out.Z));
+            const FMatrix& M = State.Material.TerrainMatrix;
+            Out.U2 = Out.U;
+            Out.V2 = Out.V;
+            Out.U = World.X * M.M[0][0] + World.Y * M.M[1][0] + World.Z * M.M[2][0] + M.M[3][0];
+            Out.V = World.X * M.M[0][1] + World.Y * M.M[1][1] + World.Z * M.M[2][1] + M.M[3][1];
+        }
         if (State.Material.ProjectorFB >= 0)
         {
             if (bHasStaticProjection)
@@ -1451,16 +1553,21 @@ void* FMacRenderInterface::ResolveTexture(FBaseTexture* Base, bool& ClampU, bool
     if (SourceFormat == 3) { Target = Format::DXT1; BlockBytes = 8; }
     else if (SourceFormat == 7) { Target = Format::DXT3; BlockBytes = 16; }
     else if (SourceFormat == 8) { Target = Format::DXT5; BlockBytes = 16; }
-    else if (SourceFormat != 0 && SourceFormat != 5) return nullptr;
+    else if (SourceFormat == 12) Target = Format::V8U8;
+    // format 10, 16 bit grey, is expanded to rgba by the static texture
+    else if (SourceFormat != 0 && SourceFormat != 5 && SourceFormat != 10) return nullptr;
+    // uncompressed data comes as rgba, except V8U8, which is copied as it is
+    const INT TexelBytes = SourceFormat == 12 ? 2 : 4;
+    const BYTE RawFormat = SourceFormat == 12 ? 12 : 5;
 
     std::vector<BYTE> Buffer;
     const auto MipHasData = [&](INT Mip)
     {
         const INT W = Max(Base->GetWidth() >> Mip, 1);
         const INT H = Max(Base->GetHeight() >> Mip, 1);
-        const INT Row = BlockBytes ? (Max(W, 4) / 4) * BlockBytes : W * 4;
+        const INT Row = BlockBytes ? (Max(W, 4) / 4) * BlockBytes : W * TexelBytes;
         Buffer.resize(Row * (BlockBytes ? Max(H, 4) / 4 : H));
-        return Source->GetTextureData(Mip, Buffer.data(), Row, BlockBytes ? SourceFormat : 5, 0, 0) != 0;
+        return Source->GetTextureData(Mip, Buffer.data(), Row, BlockBytes ? SourceFormat : RawFormat, 0, 0) != 0;
     };
 
     // cooked packages keep only some mips, so start at the nearest one the engine's choice can use
@@ -1495,9 +1602,9 @@ void* FMacRenderInterface::ResolveTexture(FBaseTexture* Base, bool& ClampU, bool
         const INT H = Max(Height >> Level, 1);
         const INT BlocksWide = Max(W, 4) / 4;
         const INT BlocksHigh = Max(H, 4) / 4;
-        const INT Row = BlockBytes ? BlocksWide * BlockBytes : W * 4;
+        const INT Row = BlockBytes ? BlocksWide * BlockBytes : W * TexelBytes;
         Buffer.resize(Row * (BlockBytes ? BlocksHigh : H));
-        const UBOOL bGot = Source->GetTextureData(First + Level, Buffer.data(), Row, BlockBytes ? SourceFormat : 5, 0, 0);
+        const UBOOL bGot = Source->GetTextureData(First + Level, Buffer.data(), Row, BlockBytes ? SourceFormat : RawFormat, 0, 0);
         if (bGot)
             UploadTexture(Cached.Handle, Level, W, H, Buffer.data(), Row);
         else if (Level == 0)
@@ -1641,7 +1748,8 @@ void FMacRenderInterface::Submit(EPrimitiveType Type, INT NumPrimitives, const u
     Draw.EmissiveMask = ResolveTexture(State.Material.EmissiveMask, CombineClampU, CombineClampV);
 
     // additive surfaces fade to black and modulated ones to white, so fog does not brighten them
-    const bool bFogBlack = State.Material.BlendMode == Blend::Add;
+    const bool bFogBlack = State.Material.BlendMode == Blend::Add || State.Material.BlendMode == Blend::Premultiplied
+        || State.Material.BlendMode == Blend::Darken || State.Material.BlendMode == Blend::Screen || State.Material.BlendMode == Blend::AlphaAdd;
     const bool bFogWhite = State.Material.BlendMode == Blend::Modulate;
     Draw.Cube = ResolveCubemap(State.Material.Cube);
     Draw.CubeMask = ResolveTexture(State.Material.CubeMask, CombineClampU, CombineClampV);
@@ -1677,6 +1785,7 @@ void FMacRenderInterface::Submit(EPrimitiveType Type, INT NumPrimitives, const u
     Draw.ProjectorFB = State.Material.ProjectorFB;
     Draw.ProjectorBase = State.Material.ProjectorBase;
     Draw.Gradient = State.Material.Gradient ? ResolveTexture(State.Material.Gradient, CombineClampU, CombineClampV) : nullptr;
+    Draw.TerrainWeight = State.Material.TerrainWeight;
 
     // dev aid: DELTASQUAD_GPU_LOG=n logs every draw of the first frame after n that draws anything
     if (Logging())

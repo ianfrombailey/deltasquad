@@ -8264,3 +8264,9 @@ void EndLevelRender()
     delete GTopLevelState;
     GTopLevelState = nullptr;
 }
+
+// 0x0016f9ea. the top level view still has actors for the distortion pass.
+UBOOL LevelHasDistortion()
+{
+    return GTopLevelState->DistortionActors != nullptr;
+}

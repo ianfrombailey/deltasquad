@@ -5,9 +5,10 @@
 
 namespace port::gfx {
 
-enum class Blend { Opaque, Alpha, Add, Modulate, Modulate2X, Invisible, Premultiplied };
+// Darken is zero and inverse source colour, Screen one and inverse source colour, AlphaAdd source alpha and one
+enum class Blend { Opaque, Alpha, Add, Modulate, Modulate2X, Invisible, Premultiplied, Darken, Screen, AlphaAdd, Count };
 enum class Prim { Points, Lines, LineStrip, Triangles, TriangleStrip };
-enum class Format { BGRA8, DXT1, DXT3, DXT5 };
+enum class Format { BGRA8, DXT1, DXT3, DXT5, V8U8 }; // V8U8 is two signed bytes, the bump offset format
 
 struct Vertex
 {
@@ -60,6 +61,7 @@ struct DrawState
     int ProjectorFB;  // negative when this is not a projector, otherwise the engine's projector blending
     int ProjectorBase; // the engine's blending of the projected texture over Texture2
     void* Gradient;
+    int TerrainWeight; // 1 scales the colour, 2 the alpha, by MaskTexture's alpha at the second coordinates
 };
 
 // makes the window and its drawing surface
