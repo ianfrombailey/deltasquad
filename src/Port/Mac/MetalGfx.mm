@@ -27,10 +27,10 @@ const char* const GShaderSource = R"(
 #include <metal_stdlib>
 using namespace metal;
 struct VIn { float3 pos [[attribute(0)]]; float4 color [[attribute(1)]]; float2 uv [[attribute(2)]]; float2 uv2 [[attribute(3)]]; float3 refl [[attribute(4)]]; float3 proj [[attribute(5)]]; float2 grad [[attribute(6)]]; float atten [[attribute(7)]]; };
-struct VOut { float4 pos [[position]]; float4 color; float2 uv; float2 uv2; float2 uvB; float2 uvM; float2 uvE; float2 uvEM; float2 uvCM; float3 refl; float viewW; float3 proj; float2 grad; float atten; };
-struct VU { float4x4 m; float4 tint; float4 uvU; float4 uvV; float4 bU; float4 bV; float4 mU; float4 mV; float4 eU; float4 eV; float4 emU; float4 emV; float4 cmU; float4 cmV; };
+struct VOut { float4 pos [[position]]; float4 color; float2 uv; float2 uv2; float2 uvB; float2 uvM; float2 uvE; float2 uvEM; float2 uvCM; float3 refl; float viewW; float3 proj; float2 grad; float atten; float2 uvD; float2 uvO; };
+struct VU { float4x4 m; float4 tint; float4 uvU; float4 uvV; float4 bU; float4 bV; float4 mU; float4 mV; float4 eU; float4 eV; float4 emU; float4 emV; float4 cmU; float4 cmV; float4 dU; float4 dV; float4 oU; float4 oV; };
 struct FU { float alphaRef; int hasTex; int hasLightmap; int modulate2x; int combineOp; int alphaOp; int invertMask; int hasMask; float combineScale;
-    float fogStart; float fogEnd; int useFog; float4 fogColor; int hasEmissive; int hasEmissiveMask; int hasCube; int hasCubeMask; int projFB; int projBase; int hasGradient; int hasBase; int hasEnv; int terrainWeight; };
+    float fogStart; float fogEnd; int useFog; float4 fogColor; int hasEmissive; int hasEmissiveMask; int hasCube; int hasCubeMask; int projFB; int projBase; int hasGradient; int hasBase; int hasEnv; int terrainWeight; int hasDetail; int hasOpacity; int ignoreTexAlpha; int maskSource; float maskConstant; int particleMode; };
 vertex VOut vs(VIn i [[stage_in]], constant VU& u [[buffer(1)]])
 {
     VOut o;
@@ -43,6 +43,8 @@ vertex VOut vs(VIn i [[stage_in]], constant VU& u [[buffer(1)]])
     o.uvE = float2(dot(t, u.eU.xyz), dot(t, u.eV.xyz));
     o.uvEM = float2(dot(t, u.emU.xyz), dot(t, u.emV.xyz));
     o.uvCM = float2(dot(t, u.cmU.xyz), dot(t, u.cmV.xyz));
+    o.uvD = float2(dot(t, u.dU.xyz), dot(t, u.dV.xyz));
+    o.uvO = float2(dot(t, u.oU.xyz), dot(t, u.oV.xyz));
     o.refl = i.refl;
     o.viewW = o.pos.w;
     o.uv2 = i.uv2;
@@ -61,7 +63,9 @@ fragment float4 fs(VOut i [[stage_in]], constant FU& u [[buffer(0)]], texture2d<
     texturecube<float> ct [[texture(6)]], sampler cs [[sampler(6)]],
     texture2d<float> cmt [[texture(7)]], sampler cms [[sampler(7)]],
     texture2d<float> gt [[texture(8)]], sampler gs [[sampler(8)]],
-    texture2d<float> st [[texture(9)]], sampler ss [[sampler(9)]])
+    texture2d<float> st [[texture(9)]], sampler ss [[sampler(9)]],
+    texture2d<float> dt [[texture(10)]], sampler ds [[sampler(10)]],
+    texture2d<float> ot [[texture(11)]], sampler os [[sampler(11)]])
 {
     if (u.projFB >= 0)
     {
@@ -110,9 +114,17 @@ fragment float4 fs(VOut i [[stage_in]], constant FU& u [[buffer(0)]], texture2d<
         if (u.combineOp >= 0)
         {
             const float4 b = t2.sample(s2, i.uvB);
-            float4 m = u.hasMask ? mt.sample(ms, i.uvM) : float4(1.0);
-            if (u.invertMask)
-                m = 1.0 - m;
+            float4 m = i.color;
+            if (u.maskSource == 2)
+                m = float4(u.maskConstant);
+            else if (u.maskSource == 3)
+                m = a;
+            else if (u.maskSource == 0)
+            {
+                m = u.hasMask ? mt.sample(ms, i.uvM) : float4(1.0);
+                if (u.invertMask)
+                    m = 1.0 - m;
+            }
             float3 rgb = a.rgb;
             switch (u.combineOp)
             {
@@ -120,7 +132,7 @@ fragment float4 fs(VOut i [[stage_in]], constant FU& u [[buffer(0)]], texture2d<
             case 2: rgb = a.rgb * b.rgb; break;
             case 3: rgb = a.rgb + b.rgb; break;
             case 4: rgb = a.rgb - b.rgb; break;
-            case 5: rgb = mix(b.rgb, a.rgb, m.a); break;
+            case 5: rgb = mix(a.rgb, b.rgb, m.a); break;
             case 6: rgb = a.rgb + b.rgb * m.a; break;
             case 7: rgb = m.rgb; break;
             default: break;
@@ -132,11 +144,25 @@ fragment float4 fs(VOut i [[stage_in]], constant FU& u [[buffer(0)]], texture2d<
             case 2: alpha = a.a + b.a; break;
             case 3: alpha = a.a; break;
             case 4: alpha = b.a; break;
-            case 5: alpha = mix(b.a, a.a, m.a); break;
+            case 5: alpha = mix(a.a, b.a, m.a); break;
             default: break;
             }
             a = float4(rgb * u.combineScale, alpha);
         }
+        if (u.particleMode == 2)
+        {
+            a = mix(a, t.sample(s, i.uv2), i.color.a);
+            c.a = 1.0;
+        }
+        else if (u.particleMode == 1)
+        {
+            a.rgb = mix(i.color.rgb, a.rgb, i.color.a);
+            c.rgb = float3(1.0);
+        }
+        if (u.hasOpacity)
+            a.a = ot.sample(os, i.uvO).a;
+        else if (u.ignoreTexAlpha)
+            a.a = 1.0;
         c *= a;
     }
     if (u.terrainWeight != 0 && u.hasMask)
@@ -151,6 +177,8 @@ fragment float4 fs(VOut i [[stage_in]], constant FU& u [[buffer(0)]], texture2d<
         c.rgb *= lm.sample(ls, i.uv2).rgb;
     if (u.modulate2x)
         c.rgb *= 2.0;
+    if (u.hasDetail)
+        c.rgb = saturate(c.rgb * dt.sample(ds, i.uvD).rgb * 2.0);
     if (u.hasEmissive)
     {
         const float amount = u.hasEmissiveMask ? emt.sample(ems, i.uvEM).a : 1.0;
@@ -168,9 +196,9 @@ fragment float4 fs(VOut i [[stage_in]], constant FU& u [[buffer(0)]], texture2d<
 }
 )";
 
-struct VertexUniforms { float Matrix[16]; float Tint[4]; float UVU[4]; float UVV[4]; float BU[4]; float BV[4]; float MU[4]; float MV[4]; float EU[4]; float EV[4]; float EMU[4]; float EMV[4]; float CMU[4]; float CMV[4]; };
+struct VertexUniforms { float Matrix[16]; float Tint[4]; float UVU[4]; float UVV[4]; float BU[4]; float BV[4]; float MU[4]; float MV[4]; float EU[4]; float EV[4]; float EMU[4]; float EMV[4]; float CMU[4]; float CMV[4]; float DU[4]; float DV[4]; float OU[4]; float OV[4]; };
 struct FragmentUniforms { float AlphaRef; int HasTexture; int HasLightmap; int Modulate2X; int CombineOp; int AlphaOp; int InvertMask; int HasMask; float CombineScale;
-    float FogStart; float FogEnd; int UseFog; float FogColor[4]; int HasEmissive; int HasEmissiveMask; int HasCube; int HasCubeMask; int ProjFB; int ProjBase; int HasGradient; int HasBase; int HasEnv; int TerrainWeight; };
+    float FogStart; float FogEnd; int UseFog; float FogColor[4]; int HasEmissive; int HasEmissiveMask; int HasCube; int HasCubeMask; int ProjFB; int ProjBase; int HasGradient; int HasBase; int HasEnv; int TerrainWeight; int HasDetail; int HasOpacity; int IgnoreTexAlpha; int MaskSource; float MaskConstant; int ParticleMode; };
 
 // the shader wants a coordinate's u and v rows of the three by two matrix
 void SplitUV(const float UV[6], float U[4], float V[4])
@@ -834,6 +862,8 @@ void port::gfx::Draw(const DrawState& state, Prim prim, const Vertex* vertices, 
     SplitUV(state.EmissiveUV, VU.EU, VU.EV);
     SplitUV(state.EmissiveMaskUV, VU.EMU, VU.EMV);
     SplitUV(state.CubeMaskUV, VU.CMU, VU.CMV);
+    SplitUV(state.DetailUV, VU.DU, VU.DV);
+    SplitUV(state.OpacityUV, VU.OU, VU.OV);
     [GEncoder setVertexBytes:&VU length:sizeof(VU) atIndex:1];
     // a combiner whose second input did not resolve falls back to its first
     const int CombineOp = state.Texture2 ? state.CombineOp : -1;
@@ -841,12 +871,22 @@ void port::gfx::Draw(const DrawState& state, Prim prim, const Vertex* vertices, 
         CombineOp, state.AlphaOp, state.InvertMask, state.MaskTexture != nullptr, state.CombineScale,
         state.FogStart, state.FogEnd, state.Fog, {state.FogColor[0], state.FogColor[1], state.FogColor[2], 1.f},
         state.Emissive != nullptr, state.EmissiveMask != nullptr, state.Cube != nullptr, state.CubeMask != nullptr,
-        state.ProjectorFB, state.ProjectorBase, state.Gradient != nullptr, state.Texture2 != nullptr, state.EnvTexture != nullptr, state.TerrainWeight};
+        state.ProjectorFB, state.ProjectorBase, state.Gradient != nullptr, state.Texture2 != nullptr, state.EnvTexture != nullptr, state.TerrainWeight, state.Detail != nullptr, state.Opacity != nullptr, state.IgnoreTextureAlpha, state.MaskSource, state.MaskConstant, state.ParticleMode};
     [GEncoder setFragmentBytes:&FU length:sizeof(FU) atIndex:0];
     if (state.Texture)
     {
         [GEncoder setFragmentTexture:(__bridge id<MTLTexture>)state.Texture atIndex:0];
         [GEncoder setFragmentSamplerState:GSamplers[(state.ClampU ? 1 : 0) | (state.ClampV ? 2 : 0)] atIndex:0];
+    }
+    if (state.Detail)
+    {
+        [GEncoder setFragmentTexture:(__bridge id<MTLTexture>)state.Detail atIndex:10];
+        [GEncoder setFragmentSamplerState:GSamplers[0] atIndex:10];
+    }
+    if (state.Opacity)
+    {
+        [GEncoder setFragmentTexture:(__bridge id<MTLTexture>)state.Opacity atIndex:11];
+        [GEncoder setFragmentSamplerState:GSamplers[0] atIndex:11];
     }
     if (state.Lightmap)
     {

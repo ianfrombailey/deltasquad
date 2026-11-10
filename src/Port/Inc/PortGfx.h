@@ -61,6 +61,14 @@ struct DrawState
     int ProjectorFB;  // negative when this is not a projector, otherwise the engine's projector blending
     int ProjectorBase; // the engine's blending of the projected texture over Texture2
     void* Gradient;
+    int ParticleMode;  // 1 fades the texture into the vertex colour by vertex alpha, 2 crossfades Texture at both coordinates by it
+    int MaskSource;    // 0 MaskTexture, 1 vertex alpha, 2 MaskConstant, 3 the first input's alpha
+    float MaskConstant;
+    void* Detail;      // multiplied in 2X after the lighting
+    float DetailUV[6];
+    void* Opacity;     // its alpha replaces the base texture's
+    float OpacityUV[6];
+    bool IgnoreTextureAlpha; // alpha comes from the vertex colour and tint alone
     int TerrainWeight; // 1 scales the colour, 2 the alpha, by MaskTexture's alpha at the second coordinates
 };
 

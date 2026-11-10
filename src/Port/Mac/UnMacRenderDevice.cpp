@@ -64,6 +64,15 @@ struct FFlatMaterial
     INT EnvSource = 0;
     FBaseTexture* EnvTexture = nullptr;
     float EnvUV[6] = {1.f, 0.f, 0.f, 1.f, 0.f, 0.f};
+    INT ParticleMode = 0;
+    bool bUseGlobalColor = false;
+    INT MaskSource = 0;
+    float MaskConstant = 1.f;
+    FBaseTexture* Detail = nullptr;
+    float DetailUV[6] = {1.f, 0.f, 0.f, 1.f, 0.f, 0.f};
+    FBaseTexture* Opacity = nullptr;
+    float OpacityUV[6] = {1.f, 0.f, 0.f, 1.f, 0.f, 0.f};
+    bool bIgnoreTextureAlpha = false;
     // a terrain layer: coordinates from the world position through TerrainMatrix, its weight map in MaskTexture
     bool bTerrain = false;
     INT TerrainWeight = 0;
@@ -280,12 +289,13 @@ void Flatten(UMaterial* Material, FFlatMaterial& Out, INT Depth = 0)
         {
             switch (Shader->OutputBlending)
             {
-            case 1: Out.AlphaRef = 0.5f; break;
-            case 2: Out.BlendMode = Blend::Modulate; Out.DepthWrite = false; Out.bHasBlend = true; break;
+            // as the end of 0x0027622c
+            case 1: Out.AlphaRef = 127.f / 255.f; break;
+            case 2: Out.BlendMode = Blend::Modulate2X; Out.DepthWrite = false; Out.bHasBlend = true; break;
             case 3: Out.BlendMode = Blend::Add; Out.DepthWrite = false; Out.bHasBlend = true; break;
             case 4: Out.BlendMode = Blend::Invisible; Out.DepthWrite = false; Out.bHasBlend = true; break;
-            case 5: Out.BlendMode = Blend::Add; Out.DepthWrite = false; Out.bHasBlend = true; break;
-            case 6: Out.BlendMode = Blend::Modulate; Out.DepthWrite = false; Out.bHasBlend = true; break;
+            case 5: Out.BlendMode = Blend::Screen; Out.DepthWrite = false; Out.bHasBlend = true; break;
+            case 6: Out.BlendMode = Blend::Darken; Out.DepthWrite = false; Out.bHasBlend = true; break;
             default:
                 if (Shader->Opacity)
                 {
@@ -301,7 +311,29 @@ void Flatten(UMaterial* Material, FFlatMaterial& Out, INT Depth = 0)
         memcpy(EmissiveMask.UV, Out.UV, sizeof(Out.UV));
         FFlatMaterial SpecularMask;
         memcpy(SpecularMask.UV, Out.UV, sizeof(Out.UV));
+        FFlatMaterial OpacityFlat;
+        memcpy(OpacityFlat.UV, Out.UV, sizeof(Out.UV));
         Flatten(Shader->Diffuse, Out, Depth + 1);
+        // 0x0027622c: an opacity other than the diffuse is a bitmap, a constant or the vertex colour
+        if (Shader->Opacity && Shader->Opacity != Shader->Diffuse)
+        {
+            if (Cast<UVertexColor>(Shader->Opacity))
+                Out.bIgnoreTextureAlpha = true;
+            else if (UConstantMaterial* Constant = Cast<UConstantMaterial>(Shader->Opacity))
+            {
+                Out.Tint[3] *= Constant->GetColor(GFlattenTime).A / 255.f;
+                Out.bIgnoreTextureAlpha = true;
+            }
+            else
+            {
+                Flatten(Shader->Opacity, OpacityFlat, Depth + 1);
+                if (OpacityFlat.Texture && OpacityFlat.Texture != Out.Texture)
+                {
+                    Out.Opacity = OpacityFlat.Texture;
+                    memcpy(Out.OpacityUV, OpacityFlat.UV, sizeof(Out.OpacityUV));
+                }
+            }
+        }
         if (Shader->Specular)
         {
             FFlatMaterial Specular;
@@ -345,7 +377,18 @@ void Flatten(UMaterial* Material, FFlatMaterial& Out, INT Depth = 0)
         if (Combiner->Material1 && Combiner->Material2)
         {
             Flatten(Combiner->Material2, Second, Depth + 1);
-            Flatten(Combiner->Mask, Mask, Depth + 1);
+            // as 0x0027044f: a bitmap, the vertex colour, a constant, or with no mask the first input's alpha
+            if (!Combiner->Mask)
+                Out.MaskSource = 3;
+            else if (Cast<UVertexColor>(Combiner->Mask))
+                Out.MaskSource = 1;
+            else if (UConstantMaterial* Constant = Cast<UConstantMaterial>(Combiner->Mask))
+            {
+                Out.MaskSource = 2;
+                Out.MaskConstant = Constant->GetColor(GFlattenTime).A / 255.f;
+            }
+            else
+                Flatten(Combiner->Mask, Mask, Depth + 1);
             Out.Texture2 = Second.Texture;
             Out.MaskTexture = Mask.Texture;
             memcpy(Out.UV2, Second.UV, sizeof(Out.UV2));
@@ -353,7 +396,8 @@ void Flatten(UMaterial* Material, FFlatMaterial& Out, INT Depth = 0)
             Out.CombineOp = Combiner->CombineOperation;
             Out.AlphaOp = Combiner->AlphaOperation;
             Out.InvertMask = Combiner->InvertMask != 0;
-            Out.CombineScale = Combiner->Modulate4X ? 4.f : Combiner->Modulate2X ? 2.f : 1.f;
+            // only the multiply stage has the 2x and 4x forms
+            Out.CombineScale = Combiner->CombineOperation != 2 ? 1.f : Combiner->Modulate4X ? 4.f : Combiner->Modulate2X ? 2.f : 1.f;
         }
     }
     else if (UParticleMaterial* Particle = Cast<UParticleMaterial>(Material))
@@ -366,11 +410,19 @@ void Flatten(UMaterial* Material, FFlatMaterial& Out, INT Depth = 0)
             Out.AlphaRef = Particle->AlphaRef / 255.f;
         switch (Particle->ParticleBlending)
         {
-        case 1: case 4: Out.BlendMode = Blend::Alpha; break;
-        case 2: case 5: Out.BlendMode = Blend::Modulate; break;
-        case 3: case 6: Out.BlendMode = Blend::Add; break;
+        // as 0x0026dec1
+        case 1: Out.BlendMode = Blend::Alpha; break;
+        case 2: Out.BlendMode = Blend::Modulate2X; Out.ParticleMode = 1; break;
+        case 3: Out.BlendMode = Blend::Add; break;
+        case 4: Out.BlendMode = Blend::Premultiplied; break;
+        case 5: Out.BlendMode = Blend::Darken; break;
+        case 6: Out.BlendMode = Blend::Screen; break;
         default: Out.BlendMode = Blend::Opaque; break;
         }
+        // blending between frames carries the fraction in the vertex alpha
+        if (Particle->BlendBetweenSubdivisions)
+            Out.ParticleMode = 2;
+        Out.bUseGlobalColor = Particle->UseTFactor != 0;
         Flatten(Particle->BitmapMaterial, Out, Depth + 1);
     }
     else if (UConstantColor* Constant = Cast<UConstantColor>(Material))
@@ -445,20 +497,78 @@ void Flatten(UMaterial* Material, FFlatMaterial& Out, INT Depth = 0)
                 Out.UV[Row * 2 + 1] *= InvH;
             }
         }
-        if (UTexture* Texture = Cast<UTexture>(Bitmap))
-        {
-            if (!Out.bHasBlend)
-            {
-                if (Texture->bMasked)
-                    Out.AlphaRef = 0.5f;
-                else if (Texture->bAlphaTexture)
-                {
-                    Out.BlendMode = Blend::Alpha;
-                    Out.DepthWrite = false;
-                }
-            }
-        }
     }
+}
+
+// 0x0027256f: a texture's own flags count only when it is the whole material and nothing above set a blend
+void ApplyTextureFlags(UMaterial* Material, FFlatMaterial& Out)
+{
+    if (Out.bHasBlend)
+        return;
+    while (UModifier* Modifier = Cast<UModifier>(Material))
+        Material = Modifier->Material;
+    UTexture* Texture = Cast<UTexture>(Material);
+    if (!Texture)
+        return;
+    if (Texture->bMasked)
+        Out.AlphaRef = 127.f / 255.f;
+    else if (Texture->bAlphaTexture)
+    {
+        Out.BlendMode = Blend::Alpha;
+        Out.DepthWrite = false;
+    }
+    if (Texture->bTwoSided)
+        Out.TwoSided = true;
+}
+
+// the base texture under any modifiers, as 0x0026f7e4 walks them
+UTexture* BaseTextureOf(UMaterial* Material)
+{
+    while (UModifier* Modifier = Cast<UModifier>(Material))
+        Material = Modifier->Material;
+    return Cast<UTexture>(Material);
+}
+
+// 0x0027622c and 0x0027256f: the shader's detail or else its base texture's, at coordinates scaled by the detail scale
+void ResolveDetail(UMaterial* Material, FFlatMaterial& Out)
+{
+    UClient* Client = UTexture::__Client;
+    if (!Client || !Client->Engine || !Client->Engine->GRenDev || !Client->Engine->GRenDev->DetailTextures)
+        return;
+    FFlatMaterial Flat;
+    while (UModifier* Modifier = Cast<UModifier>(Material))
+    {
+        UTexModifier* TexModifier = Cast<UTexModifier>(Modifier);
+        if (TexModifier && !Cast<UTexEnvMap>(TexModifier))
+        {
+            if (FMatrix* Matrix = TexModifier->GetMatrix(GFlattenTime))
+                ApplyUVMatrix(Flat, *Matrix);
+        }
+        Material = Modifier->Material;
+    }
+    UMaterial* Detail = nullptr;
+    FLOAT Scale = 1.f;
+    if (UShader* Shader = Cast<UShader>(Material))
+    {
+        Detail = Shader->Detail;
+        Scale = Shader->DetailScale;
+        if (!Detail)
+            Material = Shader->Diffuse;
+    }
+    if (!Detail)
+    {
+        UTexture* Base = BaseTextureOf(Material);
+        if (!Base || !Base->Detail)
+            return;
+        Detail = Base->Detail;
+        Scale = Base->DetailScale;
+    }
+    FMatrix ScaleMatrix = FMatrix::Identity;
+    ScaleMatrix.M[0][0] = ScaleMatrix.M[1][1] = Scale;
+    ApplyUVMatrix(Flat, ScaleMatrix);
+    Flatten(Detail, Flat, 1);
+    Out.Detail = Flat.Texture;
+    memcpy(Out.DetailUV, Flat.UV, sizeof(Out.DetailUV));
 }
 
 // one stream's bytes and where each vertex function sits in them
@@ -567,7 +677,7 @@ public:
         State.FogEnd = FogEnd;
         State.FogColor = Color;
     }
-    void SetGlobalColor(FColor Color) override {}
+    void SetGlobalColor(FColor Color) override { State.GlobalColor = Color; }
     void SetTransform(ETransformType Type, const FMatrix& Matrix) override { State.Transforms[Type] = Matrix; }
     FMatrix GetTransform(ETransformType Type) const override { return State.Transforms[Type]; }
     void SetMaterial(UMaterial* Material, FString* ErrorString, UMaterial** ErrorMaterial, INT* NumPasses) override
@@ -579,6 +689,8 @@ public:
         State.Material = FFlatMaterial();
         GFlattenTime = CurrentLevelTime();
         Flatten(Material, State.Material);
+        ApplyTextureFlags(Material, State.Material);
+        ResolveDetail(Material, State.Material);
         State.Hardware = nullptr;
         State.HwProgram = nullptr;
         if (UHardwareShaderWrapper* Wrapper = Cast<UHardwareShaderWrapper>(Material))
@@ -724,6 +836,7 @@ private:
         FDynamicLight* Lights[MaxLightsInState] = {};
         FLOAT LightScales[MaxLightsInState] = {};
         FColor Ambient = FColor(0, 0, 0, 255);
+        FColor GlobalColor = FColor(255, 255, 255, 255);
         bool bFog = false;
         FLOAT FogStart = 0.f, FogEnd = 0.f;
         FColor FogColor = FColor(0, 0, 0, 255);
@@ -1402,6 +1515,8 @@ void FMacRenderInterface::BuildVertices(INT First, INT Count)
         Out.Color = State.Material.bIgnoreVertexColor ? 0xffffffff
             : bHasDiffuse ? Diffuse : (bHasSpecular && State.bStaticLight) ? (Specular | 0xff000000) : 0xffffffff;
 
+        if (State.Material.bUseGlobalColor)
+            memcpy(&Out.Color, &State.GlobalColor, 4);
         Out.Atten = 1.f;
         if (State.Material.bTerrain)
         {
@@ -1786,6 +1901,17 @@ void FMacRenderInterface::Submit(EPrimitiveType Type, INT NumPrimitives, const u
     Draw.ProjectorBase = State.Material.ProjectorBase;
     Draw.Gradient = State.Material.Gradient ? ResolveTexture(State.Material.Gradient, CombineClampU, CombineClampV) : nullptr;
     Draw.TerrainWeight = State.Material.TerrainWeight;
+    Draw.ParticleMode = State.Material.ParticleMode;
+    Draw.MaskSource = State.Material.MaskSource;
+    Draw.MaskConstant = State.Material.MaskConstant;
+    {
+        bool DetailClampU, DetailClampV;
+        Draw.Detail = ResolveTexture(State.Material.Detail, DetailClampU, DetailClampV);
+        Draw.Opacity = ResolveTexture(State.Material.Opacity, DetailClampU, DetailClampV);
+    }
+    memcpy(Draw.DetailUV, State.Material.DetailUV, sizeof(Draw.DetailUV));
+    memcpy(Draw.OpacityUV, State.Material.OpacityUV, sizeof(Draw.OpacityUV));
+    Draw.IgnoreTextureAlpha = State.Material.bIgnoreTextureAlpha;
 
     // dev aid: DELTASQUAD_GPU_LOG=n logs every draw of the first frame after n that draws anything
     if (Logging())

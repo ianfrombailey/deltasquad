@@ -6295,7 +6295,9 @@ void RenderLevel(FLevelSceneNode* SceneNode, FRenderInterface* RI)
         RenderChildNodes(State, RI);
     }
 
-    GOcclusion.IssueQueries(SceneNode);
+    // child views have mode 0: their queries would be drawn with the wrong camera
+    if (OcclusionMode)
+        GOcclusion.IssueQueries(SceneNode);
     RenderDecoLayers(State, SceneNode, RI);
     RenderTranslucents(State, SceneNode, RI, SavedShadows);
 
