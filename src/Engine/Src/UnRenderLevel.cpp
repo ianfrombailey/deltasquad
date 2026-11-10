@@ -2779,7 +2779,7 @@ namespace
                 const UBOOL bReport = !Viewport->Unknown18C && Cast<UClient>(Viewport->GetOuter())->ReportDynamicUploads;
                 const INT Uploaded = RI->SetVertexStreams(VS_FixedFunction, &Stream, 1);
                 if (Uploaded && bReport)
-                    GLog->Logf(TEXT("Uploading Batched StaticMesh: Actor=[%s] StaticMesh=[%s], Size=[%i]"), *Actor->GetPathName(), *Mesh->GetPathName(), Uploaded);
+                    GLog->Logf(TEXT("Uploading Batched StaticMesh: Actor=[%s] StaticMesh=[%s], Size=[%i]"), Actor->GetPathName(), Mesh->GetPathName(), Uploaded);
 
                 const FStaticMeshBatchElement& Element = Batch.Elements[Reference.ElementIndex];
                 if (Element.NumTriangles <= 0)
@@ -2885,7 +2885,7 @@ namespace
         const UBOOL bReport = !Viewport->Unknown18C && Cast<UClient>(Viewport->GetOuter())->ReportDynamicUploads;
         const INT Uploaded = RI->SetVertexStreams(static_cast<EVertexShader>(bHardwareShader != 0), Streams, NumStreams);
         if (Uploaded && bReport)
-            GLog->Logf(TEXT("Uploading StaticMesh: Actor=[%s] StaticMesh=[%s], Size=[%i]"), *Actor->GetPathName(), *Mesh->GetPathName(), Uploaded);
+            GLog->Logf(TEXT("Uploading StaticMesh: Actor=[%s] StaticMesh=[%s], Size=[%i]"), Actor->GetPathName(), Mesh->GetPathName(), Uploaded);
 
         // the skins, sorted skins, then each frame effect over the top
         UFrameFX* FrameFX = Viewport->Actor->FrameFX;
@@ -6834,7 +6834,7 @@ void USkeletalMeshInstance::Render(FActorRenderData* Data, FLevelSceneNode* Scen
     AActor* Owner = Data->Actor;
     if (!SkelMesh->LODModels.Num())
     {
-        GLog->Logf(TEXT("No renderable data available for mesh [%s]"), *SkelMesh->GetPathName());
+        GLog->Logf(TEXT("No renderable data available for mesh [%s]"), SkelMesh->GetPathName());
         return;
     }
     UViewport* Viewport = SceneNode->Viewport;

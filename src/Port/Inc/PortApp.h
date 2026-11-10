@@ -41,7 +41,9 @@ struct PadState
     int16_t LeftX, LeftY, RightX, RightY;
 };
 
-void ReadPad(PadState* state);
+// pads 0 to 3. pad 0 always exists, since the keyboard is part of it.
+void ReadPad(int index, PadState* state);
+bool PadConnected(int index);
 
 // true once the host has asked the app to quit. the game thread polls it and shuts down the normal way.
 bool QuitRequested();

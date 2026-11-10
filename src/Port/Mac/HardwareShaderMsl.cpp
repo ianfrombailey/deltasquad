@@ -465,7 +465,7 @@ bool TranslateHardwareShader(const std::string& VertexText, const std::string& P
         return false;
 
     OutSource = GHeader;
-    OutSource += R"(vertex VOut vsmain(uint vid [[vertex_id]], constant float4* input [[buffer(0)]], constant float4* c [[buffer(1)]], constant int& inputCount [[buffer(2)]])
+    OutSource += R"(vertex VOut vsmain(uint vid [[vertex_id]], constant float4* input [[buffer(0)]], constant float4* c [[buffer(1)]], constant int& inputCount [[buffer(2)]], constant float2& halfPixel [[buffer(3)]])
 {
     VOut o = {};
     float4 v[16] = {};
@@ -478,6 +478,7 @@ bool TranslateHardwareShader(const std::string& VertexText, const std::string& P
     OutSource += VertexBody;
     OutSource += R"(    (void)unusedFog;
     (void)unusedPts;
+    o.pos.xy += float2(halfPixel.x, -halfPixel.y) * o.pos.w;
     return o;
 }
 fragment float4 fsmain(VOut i [[stage_in]], constant float4* c [[buffer(0)]], constant float& alphaRef [[buffer(1)]], constant int* linear [[buffer(2)]])";

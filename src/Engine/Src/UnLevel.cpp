@@ -2586,15 +2586,15 @@ UBOOL ULevel::NotifyAcceptingChannel(UChannel* Channel)
     }
     if (Channel->ChIndex == 0 && Channel->ChType == 1)
     {
-        GLog->Logf(NAME_DevNet, TEXT("NotifyAcceptingChannel Control %i server %s: Accepted"), Channel->ChIndex, *GetFullName());
+        GLog->Logf(NAME_DevNet, TEXT("NotifyAcceptingChannel Control %i server %s: Accepted"), Channel->ChIndex, GetFullName());
         return 1;
     }
     if (Channel->ChType == 3)
     {
-        GLog->Logf(NAME_DevNet, TEXT("NotifyAcceptingChannel File %i server %s: Accepted"), Channel->ChIndex, *GetFullName());
+        GLog->Logf(NAME_DevNet, TEXT("NotifyAcceptingChannel File %i server %s: Accepted"), Channel->ChIndex, GetFullName());
         return 1;
     }
-    GLog->Logf(NAME_DevNet, TEXT("NotifyAcceptingChannel %i %i server %s: Refused"), Channel->ChType, Channel->ChIndex, *GetFullName());
+    GLog->Logf(NAME_DevNet, TEXT("NotifyAcceptingChannel %i %i server %s: Refused"), Channel->ChType, Channel->ChIndex, GetFullName());
     return 0;
 }
 

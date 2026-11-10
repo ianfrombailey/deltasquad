@@ -4,6 +4,7 @@
 #include "UnAudio.h"
 #include "PortAudio.h"
 #include "XboxAdpcm.h"
+#include "I3DL2Reverb.h"
 #include <algorithm>
 #include <atomic>
 #include <cctype>
@@ -155,6 +156,9 @@ struct FMixVoice
     std::atomic<float> Left{ 0.f };
     std::atomic<float> Right{ 0.f };
     std::atomic<float> Step{ 1.f };
+    // what positional voices feed the reverb, 0 for the rest
+    std::atomic<float> Send{ 0.f };
+    float CurrentSend = 0.f;
 
     // the first sample of the block after this one, for interpolating across the seam
     int NextBlockSample(int Channel) const
@@ -169,8 +173,12 @@ struct FMixVoice
         return static_cast<int16_t>(ReadU16(Wave->Data + Next * 36 * Wave->Channels + Channel * 4));
     }
 
-    void Mix(float* Out, int Frames)
+    void Mix(float* Out, float* SendOut, int Frames)
     {
+        const float TargetSend = Send.load(std::memory_order_relaxed);
+        const float RampSend = (TargetSend - CurrentSend) / Frames;
+        if (TargetSend == 0.f && CurrentSend == 0.f)
+            SendOut = nullptr;
         const float TargetLeft = Left.load(std::memory_order_relaxed);
         const float TargetRight = Right.load(std::memory_order_relaxed);
         const float RampLeft = (TargetLeft - CurrentLeft) / Frames;
@@ -193,6 +201,12 @@ struct FMixVoice
                 Channel[1] = Channel[0];
             Out[i * 2] += Channel[0] * CurrentLeft;
             Out[i * 2 + 1] += Channel[1] * CurrentRight;
+            CurrentSend += RampSend;
+            if (SendOut)
+            {
+                SendOut[i * 2] += Channel[0] * CurrentSend;
+                SendOut[i * 2 + 1] += Channel[1] * CurrentSend;
+            }
 
             Position += Rate;
             while (Position >= SamplesPerBlock)
@@ -255,6 +269,10 @@ public:
     std::unordered_map<std::string, int> BankByPackage;
     std::mutex MixerLock;
     bool bOutputStarted = false;
+    // the zone's reverb and what positional voices send it. changed only with the mixer lock held.
+    FI3DL2Reverb Reverb{ OutputRate };
+    FLOAT RoomRolloff = 0.f;
+    std::vector<float> SendBuffer;
     // a playing movie's sound, stereo floats. changed only with the mixer lock held.
     std::vector<float> MovieSamples;
     size_t MovieRead = 0;
@@ -310,9 +328,11 @@ public:
         // the game thread holds this only to start or stop a voice, so missing it costs one quiet buffer at most
         if (!Self->MixerLock.try_lock())
             return;
+        Self->SendBuffer.assign(Frames * 2, 0.f);
         for (FMacSource* Source : Self->Voices)
             Self->MixVoice(Source, Out, Frames);
         Self->MixVoice(Self->Transient, Out, Frames);
+        Self->Reverb.Process(Self->SendBuffer.data(), Out, Frames);
         Self->MixMovie(Out, Frames);
         Self->MixerLock.unlock();
         for (int i = 0; i < Frames * 2; i++)
@@ -330,7 +350,7 @@ public:
     void MixVoice(FMacSource* Source, float* Out, int Frames)
     {
         if (Source->Voice.Wave && !Source->Voice.bPaused.load())
-            Source->Voice.Mix(Out, Frames);
+            Source->Voice.Mix(Out, SendBuffer.data(), Frames);
     }
 
     // the bank for a package, opened the first time. file names are upper case on the disc.
@@ -463,7 +483,7 @@ public:
     void UpdateListener(FListener* Listener) override {}
     void SetVoiceNetRate(INT Rate) override {}
     INT GetVoiceNetRate() override { return 0; }
-    void SetEnvironmentEffect(UI3DL2Listener* Effect, UI3DL2Listener* EffectXBox) override {}
+    void SetEnvironmentEffect(UI3DL2Listener* Effect, UI3DL2Listener* EffectXBox) override;
     FListener* GetListener(INT ViewportIndex) override { return &MacListeners[ViewportIndex]; }
 };
 
@@ -505,6 +525,44 @@ UBOOL FMacSource::Play()
     return 1;
 }
 
+// as the xbox's 0x002469d0: the xbox effect when given, clamped into an i3dl2 listener with the room level at full
+void UMacAudioSubsystem::SetEnvironmentEffect(UI3DL2Listener* Effect, UI3DL2Listener* EffectXBox)
+{
+    UI3DL2Listener* Listener = EffectXBox ? EffectXBox : Effect;
+    if (Listener == CurrentEffect)
+        return;
+    FI3DL2Params P;
+    if (!Listener)
+    {
+        P.Room = P.RoomHF = P.Reflections = P.Reverb = -10000;
+        P.DecayTime = 0.1f;
+        P.DecayHFRatio = 0.5f;
+        P.HFReference = 5000.f;
+    }
+    else
+    {
+        P.Room = 0;
+        P.RoomHF = Clamp(Listener->RoomHF, -10000, 0);
+        P.RoomRolloffFactor = Clamp(Listener->RoomRolloffFactor, 0.f, 9.999f);
+        P.DecayTime = Clamp(Listener->DecayTime, 0.1f, 20.f);
+        P.DecayHFRatio = Clamp(Listener->DecayHFRatio, 0.1f, 2.f);
+        P.Reflections = Clamp(Listener->Reflections, -10000, 1000);
+        P.ReflectionsDelay = Clamp(Listener->ReflectionsDelay, 0.f, 0.2999f);
+        P.Reverb = Clamp(Listener->Reverb, -10000, 2000);
+        P.ReverbDelay = Clamp(Listener->ReverbDelay, 0.f, 0.1f);
+        P.Diffusion = Clamp(Listener->EnvironmentDiffusion, 0.f, 100.f);
+        P.Density = Clamp(Listener->Density, 0.f, 100.f);
+        P.HFReference = Clamp(Listener->HFReference, 20.f, 20000.f);
+    }
+    {
+        std::lock_guard<std::mutex> Lock(MixerLock);
+        Reverb.SetParams(P);
+    }
+    RoomRolloff = P.RoomRolloffFactor;
+    CurrentEffect = Listener;
+    GLog->Logf(TEXT("MacAudio: reverb %s"), Listener ? Listener->GetPathName() : TEXT("off"));
+}
+
 // volume by category, then a distance falloff and a pan for sounds with a place. the falloff and pan are the port's own.
 void FMacSource::UpdateGains()
 {
@@ -513,6 +571,7 @@ void FMacSource::UpdateGains()
     const FLOAT Master = Audio->GetMasterVolumeMultiplier(Sound->GetParams()->Category);
     FLOAT Left = Volume * Master;
     FLOAT Right = Left;
+    FLOAT SendGain = 0.f;
     if (!(Flags & 0x100))
     {
         FListener* Listener = Audio->GetListener(ViewportIndex);
@@ -521,9 +580,14 @@ void FMacSource::UpdateGains()
         if (!(Flags & 0x1000))
         {
             const FLOAT Attenuation = Clamp(1.f - Distance / (SmoothedRadius * 100.f), 0.f, 1.f);
+            // the reverb falls off with distance by the room rolloff factor, and stops past the radius
+            const FLOAT Rolloff = Min(static_cast<UMacAudioSubsystem*>(Audio)->RoomRolloff, 1.f);
+            SendGain = Attenuation > 0.f ? Left * (1.f + (Attenuation - 1.f) * Rolloff) : 0.f;
             Left *= Attenuation;
             Right *= Attenuation;
         }
+        else
+            SendGain = Left;
         if (Distance > 1.f)
         {
             const FLOAT Pan = Clamp(Relative.X / Distance, -1.f, 1.f);
@@ -534,6 +598,7 @@ void FMacSource::UpdateGains()
     const FXactWave* Wave = static_cast<UMacAudioSubsystem*>(Audio)->WaveFor(Sound);
     Voice.Left.store(Left, std::memory_order_relaxed);
     Voice.Right.store(Right, std::memory_order_relaxed);
+    Voice.Send.store(SendGain, std::memory_order_relaxed);
     if (Wave)
         Voice.Step.store(Pitch * Wave->Rate / OutputRate, std::memory_order_relaxed);
 }

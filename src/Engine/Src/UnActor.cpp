@@ -262,6 +262,12 @@ UPrimitive* AProjector::GetPrimitive()
     return GProjectorPrimitive;
 }
 
+void UProjectorPrimitive::Destroy()
+{
+    GProjectorPrimitive = nullptr;
+    Super::Destroy();
+}
+
 UPrimitive* ATerrainInfo::GetPrimitive()
 {
     if (!Sectors.Num())
@@ -4993,6 +4999,12 @@ namespace
     }
 }
 
+void AProjector::Destroy()
+{
+    Detach(1);
+    Super::Destroy();
+}
+
 void AProjector::Detach(UBOOL Force)
 {
     if (!RenderInfo)
@@ -7653,7 +7665,7 @@ UBOOL APawn::UpdateAim(FLOAT DeltaTime)
     return bEnableAim && bPlaced;
 }
 
-void APawn::UpdateAnimation(FLOAT DeltaSeconds)
+void APawn::TickSpecial(FLOAT DeltaSeconds)
 {
     if (!bInterpolating && Mesh)
     {

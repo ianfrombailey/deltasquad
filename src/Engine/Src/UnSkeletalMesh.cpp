@@ -1172,6 +1172,15 @@ FPlayAnim ULodMeshInstance::GetActiveAnim(FName Bone)
     return Anim;
 }
 
+void KTermSkeletonKarma(USkeletalMeshInstance* Inst);
+
+// 0x00041f58. the xbox calls UObject's version directly
+void USkeletalMeshInstance::Destroy()
+{
+    KTermSkeletonKarma(this);
+    UObject::Destroy();
+}
+
 USkeletalMeshInstance::USkeletalMeshInstance()
     : LastHitBone(-1)
 {

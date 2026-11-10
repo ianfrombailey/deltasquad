@@ -1624,6 +1624,17 @@ static void ApplyPivot(UMaterial* Material, FMatrix& M, FLOAT UOffset, FLOAT VOf
     M = ToOrigin * M * FromOrigin;
 }
 
+// 0x0002cb42. old packages flagged constant rotation, which is now a rotation type
+void UTexRotator::PostLoad()
+{
+    UObject::PostLoad();
+    if (ConstantRotation)
+    {
+        ConstantRotation = 0;
+        TexRotationType = 1;
+    }
+}
+
 // 0x0009e0a3. the phase is a rotator field added to the fraction unscaled, as on the xbox.
 FMatrix* UTexRotator::GetMatrix(FLOAT TimeSeconds)
 {

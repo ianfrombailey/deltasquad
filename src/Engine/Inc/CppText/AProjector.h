@@ -1,3 +1,5 @@
+    // 0x00032971
+    void Destroy() override;
     // 0x00032911
     void PostEditMove() override;
     // 0x0012e783

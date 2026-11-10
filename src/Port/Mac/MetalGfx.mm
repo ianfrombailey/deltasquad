@@ -30,7 +30,7 @@ struct VIn { float3 pos [[attribute(0)]]; float4 color [[attribute(1)]]; float2 
 struct VOut { float4 pos [[position]]; float4 color; float2 uv; float2 uv2; float2 uvB; float2 uvM; float2 uvE; float2 uvEM; float2 uvCM; float3 refl; float viewW; float3 proj; float2 grad; float atten; };
 struct VU { float4x4 m; float4 tint; float4 uvU; float4 uvV; float4 bU; float4 bV; float4 mU; float4 mV; float4 eU; float4 eV; float4 emU; float4 emV; float4 cmU; float4 cmV; };
 struct FU { float alphaRef; int hasTex; int hasLightmap; int modulate2x; int combineOp; int alphaOp; int invertMask; int hasMask; float combineScale;
-    float fogStart; float fogEnd; int useFog; float4 fogColor; int hasEmissive; int hasEmissiveMask; int hasCube; int hasCubeMask; int projFB; int projBase; int hasGradient; int hasBase; };
+    float fogStart; float fogEnd; int useFog; float4 fogColor; int hasEmissive; int hasEmissiveMask; int hasCube; int hasCubeMask; int projFB; int projBase; int hasGradient; int hasBase; int hasEnv; };
 vertex VOut vs(VIn i [[stage_in]], constant VU& u [[buffer(1)]])
 {
     VOut o;
@@ -60,7 +60,8 @@ fragment float4 fs(VOut i [[stage_in]], constant FU& u [[buffer(0)]], texture2d<
     texture2d<float> emt [[texture(5)]], sampler ems [[sampler(5)]],
     texturecube<float> ct [[texture(6)]], sampler cs [[sampler(6)]],
     texture2d<float> cmt [[texture(7)]], sampler cms [[sampler(7)]],
-    texture2d<float> gt [[texture(8)]], sampler gs [[sampler(8)]])
+    texture2d<float> gt [[texture(8)]], sampler gs [[sampler(8)]],
+    texture2d<float> st [[texture(9)]], sampler ss [[sampler(9)]])
 {
     if (u.projFB >= 0)
     {
@@ -149,6 +150,8 @@ fragment float4 fs(VOut i [[stage_in]], constant FU& u [[buffer(0)]], texture2d<
     }
     if (u.hasCube)
         c.rgb += ct.sample(cs, i.refl).rgb * (u.hasCubeMask ? cmt.sample(cms, i.uvCM).a : 1.0);
+    if (u.hasEnv)
+        c.rgb += st.sample(ss, i.refl.xy).rgb * (u.hasCubeMask ? cmt.sample(cms, i.uvCM).a : 1.0);
     if (u.useFog)
         c.rgb = mix(u.fogColor.rgb, c.rgb, clamp((u.fogEnd - i.viewW) / max(u.fogEnd - u.fogStart, 0.001), 0.0, 1.0));
     if (u.alphaRef >= 0.0 && c.a < u.alphaRef)
@@ -159,7 +162,7 @@ fragment float4 fs(VOut i [[stage_in]], constant FU& u [[buffer(0)]], texture2d<
 
 struct VertexUniforms { float Matrix[16]; float Tint[4]; float UVU[4]; float UVV[4]; float BU[4]; float BV[4]; float MU[4]; float MV[4]; float EU[4]; float EV[4]; float EMU[4]; float EMV[4]; float CMU[4]; float CMV[4]; };
 struct FragmentUniforms { float AlphaRef; int HasTexture; int HasLightmap; int Modulate2X; int CombineOp; int AlphaOp; int InvertMask; int HasMask; float CombineScale;
-    float FogStart; float FogEnd; int UseFog; float FogColor[4]; int HasEmissive; int HasEmissiveMask; int HasCube; int HasCubeMask; int ProjFB; int ProjBase; int HasGradient; int HasBase; };
+    float FogStart; float FogEnd; int UseFog; float FogColor[4]; int HasEmissive; int HasEmissiveMask; int HasCube; int HasCubeMask; int ProjFB; int ProjBase; int HasGradient; int HasBase; int HasEnv; };
 
 // the shader wants a coordinate's u and v rows of the three by two matrix
 void SplitUV(const float UV[6], float U[4], float V[4])
@@ -528,6 +531,49 @@ void port::gfx::SetViewport(int x, int y, int width, int height)
 
 void port::gfx::Clear(bool color, float r, float g, float b, float a, bool depth, float z, bool stencil, unsigned stencilValue)
 {
+    // a d3d clear stays inside the viewport. a split screen view covers part of the target, so it clears with a quad.
+    const int TargetW = GCurrentTarget ? GCurrentTarget->Width : GTargetWidth;
+    const int TargetH = GCurrentTarget ? GCurrentTarget->Height : GTargetHeight;
+    if (GViewportX != 0 || GViewportY != 0 || GViewportW != TargetW || GViewportH != TargetH)
+    {
+        if (!color && !depth && !stencil)
+            return;
+        DrawState State = {};
+        // an oversized quad in clip space, so the half pixel shift still leaves the whole viewport covered
+        State.Matrix[0] = State.Matrix[5] = State.Matrix[10] = State.Matrix[15] = 1.f;
+        State.Tint[0] = r;
+        State.Tint[1] = g;
+        State.Tint[2] = b;
+        State.Tint[3] = a;
+        const float Identity[6] = { 1.f, 0.f, 0.f, 1.f, 0.f, 0.f };
+        memcpy(State.UV, Identity, sizeof(Identity));
+        memcpy(State.UV2, Identity, sizeof(Identity));
+        memcpy(State.MaskUV, Identity, sizeof(Identity));
+        State.CombineOp = -1;
+        State.CombineScale = 1.f;
+        State.BlendMode = color ? Blend::Opaque : Blend::Invisible;
+        State.DepthTest = false;
+        State.DepthWrite = depth;
+        State.AlphaRef = -1.f;
+        State.ProjectorFB = -1;
+        State.StencilTest = 8;
+        State.StencilFail = State.StencilZFail = 1;
+        State.StencilPass = stencil ? 3 : 1;
+        State.StencilRef = stencilValue & 0xff;
+        State.StencilMask = 0xff;
+        State.StencilWriteMask = stencil ? 0xff : 0;
+        Vertex Quad[4] = {};
+        const float Corners[4][2] = { { -2.f, 2.f }, { 2.f, 2.f }, { -2.f, -2.f }, { 2.f, -2.f } };
+        for (int i = 0; i < 4; i++)
+        {
+            Quad[i].X = Corners[i][0];
+            Quad[i].Y = Corners[i][1];
+            Quad[i].Z = depth ? z : 0.f;
+            Quad[i].Color = 0xffffffff;
+        }
+        Draw(State, Prim::TriangleStrip, Quad, 4, nullptr, 0);
+        return;
+    }
     if (stencil)
     {
         GClearStencil = true;
@@ -667,6 +713,8 @@ void port::gfx::DrawHw(const HwDrawState& state, Prim prim, const float* inputs,
     [GEncoder setVertexBuffer:Inputs offset:0 atIndex:0];
     [GEncoder setVertexBytes:state.VertexConstants length:sizeof(state.VertexConstants) atIndex:1];
     [GEncoder setVertexBytes:&inputsPerVertex length:sizeof(int) atIndex:2];
+    const float HalfPixel[2] = {1.f / static_cast<float>(GViewportW), 1.f / static_cast<float>(GViewportH)};
+    [GEncoder setVertexBytes:HalfPixel length:sizeof(HalfPixel) atIndex:3];
     [GEncoder setFragmentBytes:state.PixelConstants length:sizeof(state.PixelConstants) atIndex:0];
     const float AlphaRef = state.Base.AlphaRef;
     [GEncoder setFragmentBytes:&AlphaRef length:sizeof(float) atIndex:1];
@@ -745,6 +793,12 @@ void port::gfx::Draw(const DrawState& state, Prim prim, const Vertex* vertices, 
 
     VertexUniforms VU;
     memcpy(VU.Matrix, state.Matrix, sizeof(VU.Matrix));
+    // xbox pixel centres sit on whole coordinates and metal's on halves: move everything half a pixel right and down
+    for (int Col = 0; Col < 4; Col++)
+    {
+        VU.Matrix[Col * 4 + 0] += VU.Matrix[Col * 4 + 3] / static_cast<float>(GViewportW);
+        VU.Matrix[Col * 4 + 1] -= VU.Matrix[Col * 4 + 3] / static_cast<float>(GViewportH);
+    }
     memcpy(VU.Tint, state.Tint, sizeof(VU.Tint));
     SplitUV(state.UV, VU.UVU, VU.UVV);
     SplitUV(state.UV2, VU.BU, VU.BV);
@@ -759,7 +813,7 @@ void port::gfx::Draw(const DrawState& state, Prim prim, const Vertex* vertices, 
         CombineOp, state.AlphaOp, state.InvertMask, state.MaskTexture != nullptr, state.CombineScale,
         state.FogStart, state.FogEnd, state.Fog, {state.FogColor[0], state.FogColor[1], state.FogColor[2], 1.f},
         state.Emissive != nullptr, state.EmissiveMask != nullptr, state.Cube != nullptr, state.CubeMask != nullptr,
-        state.ProjectorFB, state.ProjectorBase, state.Gradient != nullptr, state.Texture2 != nullptr};
+        state.ProjectorFB, state.ProjectorBase, state.Gradient != nullptr, state.Texture2 != nullptr, state.EnvTexture != nullptr};
     [GEncoder setFragmentBytes:&FU length:sizeof(FU) atIndex:0];
     if (state.Texture)
     {
@@ -806,6 +860,11 @@ void port::gfx::Draw(const DrawState& state, Prim prim, const Vertex* vertices, 
     {
         [GEncoder setFragmentTexture:(__bridge id<MTLTexture>)state.Gradient atIndex:8];
         [GEncoder setFragmentSamplerState:GSamplers[3] atIndex:8];
+    }
+    if (state.EnvTexture)
+    {
+        [GEncoder setFragmentTexture:(__bridge id<MTLTexture>)state.EnvTexture atIndex:9];
+        [GEncoder setFragmentSamplerState:GSamplers[0] atIndex:9];
     }
 
     id<MTLBuffer> VertexBuffer = [GMetalDevice newBufferWithBytes:vertices length:vertexCount * sizeof(Vertex) options:MTLResourceStorageModeShared];

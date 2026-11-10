@@ -1,4 +1,4 @@
-// the mac viewport manager. single viewport, no window or input yet.
+// the mac viewport manager: one window, split between up to four views as the xbox splits its screen.
 #include "EngineClasses.h"
 #include "UnRender.h"
 #include "UnEngineGlobals.h"
@@ -17,13 +17,21 @@ class UMacClient : public UClient
 {
     DECLARE_CLASS(UMacClient, UClient, 0xc, UObject)
 public:
-    BYTE PadButtons[16];
-    FVector PadLeftStick;
-    FVector PadRightStick;
+    // each pad's buttons and sticks: read by the viewport that owns the pad, else by Tick, as the xbox does
+    struct FPad
+    {
+        BYTE Buttons[16];
+        FVector LeftStick;
+        FVector RightStick;
+    };
+    FPad Pads[4];
+    // -1 for the split layout, else the one view shown over the whole window
+    INT FullscreenViewport = -1;
+    UBOOL bDrawingFullscreenMenu = 0;
     FMovie* FullscreenMovie = nullptr;
     std::vector<BYTE> MoviePixels;
 
-    UMacClient() { memset(PadButtons, 0, sizeof(PadButtons)); }
+    UMacClient() { memset(static_cast<void*>(Pads), 0, sizeof(Pads)); }
     void Destroy() override
     {
         StopMovie();
@@ -65,8 +73,13 @@ public:
     QWORD GetProfileDiscSpaceRequired() override { return 0xc000; }
     QWORD GetXboxLiveDiscSpaceRequired() override { return 0x64000; }
     DWORD GetSaveGamePadSize() const override { return 0xeffd8; }
-    UBOOL CheckPad(BYTE Pad) override { return Pad == 0; }
+    UBOOL CheckPad(BYTE Pad) override { return port::PadConnected(Pad); }
     void GetPadState(BYTE Pad, TArray<BYTE>& Buttons, FVector& LeftStick, FVector& RightStick) override;
+    UBOOL Exec(const TCHAR* Cmd, FOutputDevice& Ar) override;
+
+    void OpenNewViewport(const FURL& URL);
+    void LayoutSplitScreen(UBOOL bSideBySide);
+    void UpdateViewports();
 };
 
 class UMacViewport : public UViewport
@@ -162,15 +175,383 @@ static void RunExecSequence(UEngine* Engine)
     }
 }
 
+// 0x002350fc, eventHandleInputBack
+static void MenuHandleInputBack(AMenu* Menu)
+{
+    Menu->ProcessEvent(Menu->FindFunctionChecked(NAME_HandleInputBack), nullptr);
+}
+
+// 0x00234f29, eventRemoveInteraction
+static void RemoveInteraction(UInteractionMaster* Master, UConsole* Console)
+{
+    static FName NAME_RemoveInteraction(TEXT("RemoveInteraction"), FNAME_Intrinsic);
+    struct { UConsole* Interaction; } Parms{Console};
+    Master->ProcessEvent(Master->FindFunctionChecked(NAME_RemoveInteraction), &Parms);
+}
+
+// 0x00234ff8. name invented. detail settings for one player.
+static void SetFullScreenDetail(UViewport* Viewport)
+{
+    GLog->Logf(TEXT("SetFullScreenDetail!"));
+    UClient* Client = static_cast<UClient*>(Viewport->GetOuter());
+    Client->DropLODBy = 1;
+    Client->NoDynamicLights = 0;
+    Client->Coronas = 1;
+    Client->Decals = 1;
+    Viewport->RenDev->DetailTextures = 1;
+    Client->DecoLayers = 1;
+}
+
+// 0x0023502e. name invented. detail settings for split screen.
+static void SetSplitScreenDetail(UViewport* Viewport)
+{
+    GLog->Logf(TEXT("SetSplitScreenDetail!"));
+    UClient* Client = static_cast<UClient*>(Viewport->GetOuter());
+    Client->DropLODBy = 1;
+    Client->Coronas = 0;
+    Client->NoDynamicLights = 1;
+    Client->Decals = 0;
+    Viewport->RenDev->DetailTextures = 0;
+    Client->DecoLayers = 0;
+}
+
+// screen area and text inset of one split view
+static void SetSplitView(UViewport* Viewport, BYTE Region, INT SizeX, INT SizeY, INT OriginX, INT OriginY, FLOAT InsetX, FLOAT InsetY)
+{
+    Viewport->UnknownDC = Region;
+    Viewport->SizeX = SizeX;
+    Viewport->SizeY = SizeY;
+    Viewport->Unknown88 = OriginX;
+    Viewport->Unknown8C = OriginY;
+    Viewport->UnknownD0 = SizeX * InsetX;
+    Viewport->UnknownD4 = SizeY * InsetY;
+}
+
+// as the xbox's 0x00235181
+void UMacClient::LayoutSplitScreen(UBOOL bSideBySide)
+{
+    const FLOAT Near = 0.075f;
+    const FLOAT Far = -0.075f;
+    const FLOAT Side = 0.05f;
+    const FLOAT OtherSide = -0.05f;
+
+    INT Active[4] = { 0, 1, 2, 3 };
+    INT ActiveCount = 0;
+    INT MenuIndex = -1;
+    for (INT i = 0; i < Viewports.Num(); i++)
+    {
+        Viewports[i]->UnknownDC = 0;
+        UConsole* Console = Cast<UConsole>(Viewports[i]->Console);
+        if (Console && Console->CurMenu && Console->CurMenu->bFullscreenOnly)
+            MenuIndex = i;
+    }
+    for (INT i = 0; i < Viewports.Num() && ActiveCount < 4; i++)
+    {
+        if (Viewports[i]->UnknownD8 == 0)
+            Active[ActiveCount++] = i;
+    }
+    if (MenuIndex >= 0)
+    {
+        // faithful: indexes the active list by viewport number, not by its position in that list
+        Active[0] = Active[Min(MenuIndex, 3)];
+        ActiveCount = 1;
+    }
+
+    const INT W = WindowedViewportX;
+    const INT H = WindowedViewportY;
+    UViewport* A = ActiveCount > 0 ? Viewports[Active[0]] : nullptr;
+    UViewport* B = ActiveCount > 1 ? Viewports[Active[1]] : nullptr;
+    UViewport* C = ActiveCount > 2 ? Viewports[Active[2]] : nullptr;
+    UViewport* D = ActiveCount > 3 ? Viewports[Active[3]] : nullptr;
+
+    if (ActiveCount == 1)
+    {
+        SetSplitView(A, 1, W, H, 0, 0, 0.f, 0.f);
+    }
+    else if (ActiveCount == 2)
+    {
+        if (!bSideBySide)
+        {
+            SetSplitView(A, 2, W, H / 2, 0, 0, 0.f, Near);
+            SetSplitView(B, 5, W, H / 2, 0, H / 2, 0.f, Far);
+        }
+        else
+        {
+            SetSplitView(A, 8, W / 2, H, 0, 0, 0.f, Near);
+            SetSplitView(B, 9, W / 2, H, W / 2, 0, 0.f, Far);
+        }
+    }
+    else if (ActiveCount == 3)
+    {
+        if (!bSideBySide)
+        {
+            SetSplitView(A, 2, W, H / 2, 0, 0, 0.f, Near);
+            SetSplitView(B, 6, W / 2, H / 2, 0, H / 2, Side, Far);
+            SetSplitView(C, 7, W / 2, H / 2, W / 2, H / 2, OtherSide, Far);
+        }
+        else
+        {
+            SetSplitView(A, 8, W / 2, H, 0, 0, 0.f, Near);
+            SetSplitView(B, 7, W / 2, H / 2, W / 2, H / 2, Side, Far);
+            SetSplitView(C, 4, W / 2, H / 2, W / 2, 0, OtherSide, Far);
+        }
+    }
+    else if (ActiveCount == 4)
+    {
+        SetSplitView(A, 3, W / 2, H / 2, 0, 0, Side, Near);
+        SetSplitView(D, 4, W / 2, H / 2, W / 2, 0, OtherSide, Near);
+        SetSplitView(B, 6, W / 2, H / 2, 0, H / 2, Side, Far);
+        SetSplitView(C, 7, W / 2, H / 2, W / 2, H / 2, OtherSide, Far);
+    }
+}
+
+// as the xbox's 0x00235ae1
+void UMacClient::UpdateViewports()
+{
+    if (GIsRunning && Viewports[0]->Actor)
+    {
+        const INT Count = Viewports.Num();
+        if (Count == 1 && Coronas != 1)
+            SetFullScreenDetail(Viewports[0]);
+        else if (Count > 1 && Coronas != 0)
+            SetSplitScreenDetail(Viewports[0]);
+    }
+    if (FullscreenViewport == -1)
+    {
+        LayoutSplitScreen((FLOAT)WindowedViewportX > 640.f);
+        return;
+    }
+    for (INT i = 0; i < Viewports.Num(); i++)
+    {
+        UViewport* Viewport = Viewports[i];
+        if (i == FullscreenViewport)
+        {
+            Viewport->SizeX = WindowedViewportX;
+            Viewport->SizeY = WindowedViewportY;
+            Viewport->UnknownDC = 1;
+        }
+        else
+        {
+            Viewport->SizeX = 0;
+            Viewport->SizeY = 0;
+            Viewport->UnknownDC = 0;
+        }
+        Viewport->Unknown88 = 0;
+        Viewport->Unknown8C = 0;
+        Viewport->UnknownD0 = 0.f;
+        Viewport->UnknownD4 = 0.f;
+    }
+}
+
+// as the xbox's 0x002366fe
+void UMacClient::OpenNewViewport(const FURL& URL)
+{
+    UGameEngine* GameEngine = Cast<UGameEngine>(Engine);
+    if (GameEngine->GLevel->GetLevelInfo()->NetMode == 3 /* NM_Client */)
+    {
+        GLog->Logf(TEXT("UXboxClient::OpenNewViewport with NM_Client!"));
+        UViewport* Client2 = NewViewport(NAME_None);
+        Client2->RenDev = Viewports[0]->RenDev;
+        return;
+    }
+    UViewport* Viewport = NewViewport(NAME_None);
+    Viewport->RenDev = Viewports[0]->RenDev;
+    FString Error;
+    if (!GameEngine->GLevel->SpawnPlayActor(Viewport, 2, URL, Error))
+        GError->Logf(TEXT("%s"), *Error);
+    Viewport->Input->Init(Viewport);
+    Viewport->OpenWindow(1, 0, -1, -1, -1, -1);
+    UInteraction* Console = InteractionMaster->eventAddInteraction(TEXT("ini:Engine.Engine.Console"), Viewport);
+    if (Console)
+    {
+        Viewport->Console = Cast<UConsole>(Console);
+        Console->ViewportOwner = Viewport;
+    }
+}
+
+// the split screen commands of the xbox's 0x0023712e; the rest go to the base
+UBOOL UMacClient::Exec(const TCHAR* Cmd, FOutputDevice& Ar)
+{
+    const TCHAR* Str = Cmd;
+    if (ParseCommand(&Str, TEXT("ADDSPLIT")))
+    {
+        INT Index = 0;
+        if (!Parse(Str, TEXT("INDEX="), Index))
+        {
+            GLog->Logf(TEXT("ADDSPLIT failed, gamepad index not specified!"));
+            return 1;
+        }
+        ULevel* Level = Cast<UGameEngine>(Engine)->GLevel;
+        if (Level->GetLevelInfo()->NetMode == 3 /* NM_Client */)
+        {
+            GLog->Logf(TEXT("UXboxClient::OpenNewViewport with NM_Client!"));
+            Level->Exec(*FString::Printf(TEXT("NETSPLIT GAMEPAD=%d"), Index), *GLog);
+            return 1;
+        }
+        FURL DefaultURL(nullptr);
+        DefaultURL.LoadURLConfig(TEXT("DefaultPlayer"), TEXT("User"));
+        FURL URL(&DefaultURL, Str, TRAVEL_Partial);
+        URL.AddOption(TEXT("WasInvited=true"));
+        OpenNewViewport(URL);
+        Viewports[Viewports.Num() - 1]->GamePadIndex = (BYTE)Index;
+        UpdateViewports();
+        return 1;
+    }
+    if (ParseCommand(&Str, TEXT("CLEARSPLIT")))
+    {
+        FullscreenViewport = -1;
+        for (INT i = 1; i < Viewports.Num(); i++)
+            Viewports[i]->UnknownD8 = 1;
+        return 1;
+    }
+    if (ParseCommand(&Str, TEXT("DEFAULTGAMEPAD")))
+    {
+        Ar.Logf(TEXT("%u"), (DWORD)Viewports[0]->GamePadIndex);
+        return 1;
+    }
+    if (ParseCommand(&Str, TEXT("FULLSCREENVIEWPORT")))
+    {
+        FullscreenViewport = appAtoi(Str);
+        UpdateViewports();
+        return 1;
+    }
+    if (ParseCommand(&Str, TEXT("NUMVIEWPORTS")))
+    {
+        Ar.Logf(TEXT("%u"), (DWORD)Viewports.Num());
+        return 1;
+    }
+    return UClient::Exec(Cmd, Ar);
+}
+
+// as the xbox's 0x00237dd8: pads no view owns are read here, views marked for removal go, and the views draw
+// with fullscreen menus over the plain ones, presenting after the last
 void UMacClient::Tick()
 {
     if (port::QuitRequested() && !GIsRequestingExit)
         appRequestExit(0);
+
+    for (INT Pad = 0; Pad < 4; Pad++)
+    {
+        UBOOL bOwned = 0;
+        for (INT i = 0; i < Viewports.Num(); i++)
+        {
+            if (Viewports[i]->GamePadIndex == Pad)
+                bOwned = 1;
+        }
+        if (bOwned)
+            continue;
+        port::PadState State;
+        port::ReadPad(Pad, &State);
+        const FLOAT Scale = 1.f / 32768.f;
+        Pads[Pad].LeftStick = FVector(State.LeftX * Scale, State.LeftY * Scale, 0.f);
+        Pads[Pad].RightStick = FVector(State.RightX * Scale, State.RightY * Scale, 0.f);
+        for (INT i = 0; i < 8; i++)
+            Pads[Pad].Buttons[i] = State.Analog[i];
+        for (INT i = 0; i < 8; i++)
+            Pads[Pad].Buttons[8 + i] = (State.Digital & (1 << i)) ? 0xff : 0;
+    }
+
+    if (Viewports.Num() > 1)
+    {
+        UBOOL bFullscreenMenu = 0;
+        for (INT i = 0; i < Viewports.Num(); i++)
+        {
+            UViewport* Viewport = Viewports[i];
+            if (i != 0 && Viewport->UnknownD8 == 1)
+            {
+                Viewport->RenDev = nullptr;
+                GLog->Logf(TEXT("!! Destroying viewport %d !!"), i);
+                if (Viewport->Console)
+                {
+                    AMenu* Menu = Viewport->Console->CurMenu;
+                    if (Menu)
+                        Menu->XLevel->DestroyActor(Menu, 0);
+                    RemoveInteraction(InteractionMaster, Viewport->Console);
+                }
+                delete Viewport;
+                i--;
+                UpdateViewports();
+                if (Viewports.Num() > 0 && Viewports[0]->Actor && Viewports[0]->Actor->PlayerReplicationInfo)
+                {
+                    UGameEngine* GameEngine = CastChecked<UGameEngine>(Engine);
+                    APlayerReplicationInfo* PRI = Viewports[0]->Actor->PlayerReplicationInfo;
+                    GameEngine->LastURL.AddOption(*FString::Printf(TEXT("Character=%s"), *PRI->CharacterName));
+                    GLog->Logf(TEXT("Updating LASTURL with new character: %s"), *PRI->CharacterName);
+                }
+                continue;
+            }
+            if (!bDrawingFullscreenMenu && Viewport->SizeX == WindowedViewportX && Viewport->SizeY == WindowedViewportY && Viewports.Num() > 1)
+            {
+                GLog->Logf(TEXT("*** Doh!  Lost a switch to mbDrawingFullscreenMenu!"));
+                bDrawingFullscreenMenu = 1;
+            }
+            UConsole* Console = Viewports[i]->Console;
+            if (bFullscreenMenu || (Console && Console->CurMenu && Console->CurMenu->bFullscreenOnly))
+                bFullscreenMenu = 1;
+        }
+        if (bFullscreenMenu != bDrawingFullscreenMenu)
+        {
+            UpdateViewports();
+            bDrawingFullscreenMenu = bFullscreenMenu;
+        }
+    }
+
+    TArray<UViewport*> DrawList;
     for (INT i = 0; i < Viewports.Num(); i++)
     {
         UViewport* Viewport = Viewports[i];
-        if (Viewport->Actor && Viewport->SizeX && Viewport->SizeY)
-            Engine->Draw(Viewport, 1, nullptr, nullptr);
+        if (!Viewport->Actor || !Viewport->SizeX || !Viewport->SizeY || Viewport->UnknownD8 == 1)
+            continue;
+        UConsole* Console = Cast<UConsole>(Viewport->Console);
+        AMenu* Menu = Console ? Console->CurMenu : nullptr;
+        if (!Menu || !Menu->bFullscreenOnly)
+        {
+            DrawList.Insert(0, 1, sizeof(UViewport*));
+            DrawList[0] = Viewport;
+            continue;
+        }
+        INT Slot = 0;
+        for (; Slot < DrawList.Num(); Slot++)
+        {
+            UConsole* OtherConsole = Cast<UConsole>(DrawList[Slot]->Console);
+            AMenu* Other = OtherConsole ? OtherConsole->CurMenu : nullptr;
+            if (!Other || !Other->bFullscreenOnly)
+                continue;
+            if (Other->FullscreenPriority == Menu->FullscreenPriority && Other->FullscreenPriority < 0)
+            {
+                if (Other->FullScreenOnlyTime > Menu->FullScreenOnlyTime)
+                {
+                    MenuHandleInputBack(Menu);
+                    DrawList.Insert(0, 1, sizeof(UViewport*));
+                    DrawList[0] = Viewport;
+                }
+                else
+                {
+                    MenuHandleInputBack(Other);
+                    DrawList.AddItem(Viewport);
+                }
+                break;
+            }
+            if (Other->FullscreenPriority > Menu->FullscreenPriority)
+            {
+                DrawList.Insert(Slot, 1, sizeof(UViewport*));
+                DrawList[Slot] = Viewport;
+                break;
+            }
+        }
+        if (Slot == DrawList.Num())
+            DrawList.AddItem(Viewport);
+    }
+
+    for (INT i = 0; i < DrawList.Num(); i++)
+    {
+        UViewport* Viewport = DrawList[i];
+        Viewport->UnknownDD = 0;
+        if (i == 0)
+            Viewport->UnknownDD = 1;
+        if (i == DrawList.Num() - 1)
+            Viewport->UnknownDD |= 4;
+        Engine->Draw(Viewport, i == DrawList.Num() - 1, nullptr, nullptr);
     }
     RunExecSequence(Engine);
 }
@@ -306,14 +687,14 @@ UBOOL UMacClient::DeleteSaveAndContainer(FString Name)
 
 void UMacClient::GetPadState(BYTE Pad, TArray<BYTE>& Buttons, FVector& LeftStick, FVector& RightStick)
 {
-    if (Pad != 0)
+    if (Pad >= 4 || !port::PadConnected(Pad))
         return;
     if (Buttons.Num() < 16)
         Buttons.AddZeroed(16 - Buttons.Num());
     for (INT i = 0; i < 16; i++)
-        Buttons[i] = PadButtons[i];
-    LeftStick = PadLeftStick;
-    RightStick = PadRightStick;
+        Buttons[i] = Pads[Pad].Buttons[i];
+    LeftStick = Pads[Pad].LeftStick;
+    RightStick = Pads[Pad].RightStick;
 }
 
 // the xbox stick response at 0x23830d: dead zone, then eight (x, y) pairs, then exponent and scale
@@ -367,16 +748,17 @@ static void ApplyStickCurve(FLOAT& Value, FLOAT Direction, const FLOAT* Points, 
     Value = Magnitude * Sign * Dir * Scale;
 }
 
-// the xbox pad read at 0x2384b7, for one pad and without the claim-a-pad step
+// the xbox pad read at 0x2384b7 for the viewport's own pad, without the claim-a-pad step
 void UMacViewport::UpdateInput(UBOOL Reset, FLOAT DeltaSeconds)
 {
-    if (!Input->Viewport || !Actor || !Actor->PlayerInput)
+    if (!Input->Viewport || !Actor || !Actor->PlayerInput || GamePadIndex >= 4)
         return;
     UMacClient* Client = static_cast<UMacClient*>(GetOuter());
+    UMacClient::FPad& State = Client->Pads[GamePadIndex];
     UPlayerInput* Player = Actor->PlayerInput;
 
     port::PadState Pad;
-    port::ReadPad(&Pad);
+    port::ReadPad(GamePadIndex, &Pad);
 
     for (INT Key = 0; Key < 16; Key++)
     {
@@ -391,13 +773,13 @@ void UMacViewport::UpdateInput(UBOOL Reset, FLOAT DeltaSeconds)
             bDown = (Pad.Digital & (1 << (Key - 8))) != 0;
         }
 
-        BYTE& Previous = Client->PadButtons[Key];
+        BYTE& Previous = State.Buttons[Key];
         if (!Previous)
         {
             if (!bDown)
                 continue;
             // only one dpad direction at a time
-            if (Key >= 8 && Key < 12 && (Client->PadButtons[8] || Client->PadButtons[9] || Client->PadButtons[10] || Client->PadButtons[11]))
+            if (Key >= 8 && Key < 12 && (State.Buttons[8] || State.Buttons[9] || State.Buttons[10] || State.Buttons[11]))
                 continue;
             if (!bIgnoreInput)
                 Client->Engine->InputEvent(this, 200 + Key, 1, DeltaSeconds);
@@ -412,15 +794,15 @@ void UMacViewport::UpdateInput(UBOOL Reset, FLOAT DeltaSeconds)
     }
 
     const FLOAT Scale = 1.f / 32768.f;
-    Client->PadLeftStick = FVector(Pad.LeftX * Scale, Pad.LeftY * Scale, 0.f);
-    Client->PadRightStick = FVector(Pad.RightX * Scale, Pad.RightY * Scale, 0.f);
+    State.LeftStick = FVector(Pad.LeftX * Scale, Pad.LeftY * Scale, 0.f);
+    State.RightStick = FVector(Pad.RightX * Scale, Pad.RightY * Scale, 0.f);
 
     Player->JoyMaxTimerX += DeltaSeconds;
     Player->JoyMaxTimerY += DeltaSeconds;
     Player->JoyMaxTimerU += DeltaSeconds;
     Player->JoyMaxTimerV += DeltaSeconds;
 
-    FVector Left = Client->PadLeftStick;
+    FVector Left = State.LeftStick;
     FVector Direction = FVector(Left.X, Left.Y, 0.f).SafeNormal();
     FLOAT X = Left.X, Y = Left.Y;
     ApplyStickCurve(X, Direction.X, Player->JoyResponseCurveX, Player->JoyDeadZone, Player->JoyTimeToMaxX, &Player->JoyMaxTimerX, Player->JoyAccelX, Player->JoySensitivityXY);
@@ -431,7 +813,7 @@ void UMacViewport::UpdateInput(UBOOL Reset, FLOAT DeltaSeconds)
         Client->Engine->InputEvent(this, 0xf1, 8, Y);
     }
 
-    FVector Right = Client->PadRightStick;
+    FVector Right = State.RightStick;
     Direction = FVector(Right.X, Right.Y, 0.f).SafeNormal();
     FLOAT U = Right.X, V = Right.Y;
     ApplyStickCurve(U, Direction.X, Player->JoyResponseCurveU, Player->JoyDeadZone, Player->JoyTimeToMaxU, &Player->JoyMaxTimerU, Player->JoyAccelU, Player->JoySensitivityUV);

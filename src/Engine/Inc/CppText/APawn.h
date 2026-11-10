@@ -194,7 +194,7 @@
         return Parms.ReturnValue;
     }
     // 0x0013270c
-    void UpdateAnimation(FLOAT DeltaSeconds) override;
+    void TickSpecial(FLOAT DeltaSeconds) override;
     // 0x000f016e. aims the spine and the neck at the view. true when a bone was turned.
     UBOOL UpdateAim(FLOAT DeltaTime);
     // 0x000f2179. picks the movement animation for this tick.

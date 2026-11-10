@@ -43,6 +43,7 @@ struct DrawState
     void* Cube;       // added by reflection, scaled by the mask's alpha
     void* CubeMask;
     float CubeMaskUV[6];
+    void* EnvTexture; // a 2d specular added like Cube, at generated coordinates carried in the reflection
     // compare and op values use the engine's numbering, which is D3D's
     int StencilTest, StencilFail, StencilZFail, StencilPass;
     unsigned StencilRef, StencilMask, StencilWriteMask;

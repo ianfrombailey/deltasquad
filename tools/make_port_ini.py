@@ -30,9 +30,11 @@ done = set()
 for line in data.splitlines(keepends=True):
     body = line.rstrip("\r\n")
     ending = line[len(body):]
-    # the client reads its config under its own class name
+    # the client and render device read their config under their own class names
     if section_of(body) == "xboxdrv.xboxclient":
         body = "[MacDrv.MacClient]"
+    if section_of(body) == "d3ddrv.d3drenderdevice":
+        body = "[MacDrv.MacRenderDevice]"
     if section_of(body) is not None:
         section = section_of(body)
     elif "=" in body and not body.startswith(";"):

@@ -59,6 +59,10 @@ struct FFlatMaterial
     FBaseTexture* Cube = nullptr;
     FBaseTexture* CubeMask = nullptr;
     float CubeMaskUV[6] = {1.f, 0.f, 0.f, 1.f, 0.f, 0.f};
+    // the innermost env map's coordinate source (0 for none), and a 2d specular texture it maps
+    INT EnvSource = 0;
+    FBaseTexture* EnvTexture = nullptr;
+    float EnvUV[6] = {1.f, 0.f, 0.f, 1.f, 0.f, 0.f};
 };
 
 // level time for the texture modifiers of the material being flattened
@@ -144,6 +148,39 @@ void Flatten(UMaterial* Material, FFlatMaterial& Out, INT Depth = 0)
         }
         return;
     }
+    // the caller draws until the entries run out, so each set material consumes one. the xbox packs several per pass
+    if (UProjectorMultiMaterial* Multi = Cast<UProjectorMultiMaterial>(Material))
+    {
+        Out.bHasBlend = true;
+        Out.DepthWrite = false;
+        Out.AlphaRef = -1.f;
+        if (Multi->RemainingEntries <= 0)
+        {
+            Out.BlendMode = Blend::Invisible;
+            return;
+        }
+        const FProjectorRenderEntry& Entry = Multi->RenderEntries[Multi->RenderEntries.Num() - Multi->RemainingEntries];
+        Multi->RemainingEntries--;
+        Flatten(Entry.ProjectedTexture, Out, Depth + 1);
+        Out.Texture2 = nullptr;
+        Out.CombineOp = -1;
+        Out.bHasBlend = true;
+        Out.DepthWrite = false;
+        Out.AlphaRef = -1.f;
+        Out.ProjectorFB = Multi->FrameBufferBlending;
+        Out.bProjected = Entry.Matrix.M[0][2] != 0.f || Entry.Matrix.M[1][2] != 0.f || Entry.Matrix.M[2][2] != 0.f || Entry.Matrix.M[3][2] != 0.f;
+        Out.bBackfaces = Entry.bProjectOnBackfaces != 0;
+        Out.ProjectorMatrix = Entry.Matrix;
+        Out.bIgnoreVertexColor = true;
+        switch (Multi->FrameBufferBlending)
+        {
+        case 2: Out.BlendMode = Blend::Alpha; break;
+        case 3: Out.BlendMode = Blend::Add; break;
+        case 4: Out.BlendMode = Blend::Premultiplied; break;
+        default: Out.BlendMode = Blend::Modulate2X; break;
+        }
+        return;
+    }
     if (UFinalBlend* Final = Cast<UFinalBlend>(Material))
     {
         bool Write = Final->ZWrite != 0;
@@ -171,9 +208,14 @@ void Flatten(UMaterial* Material, FFlatMaterial& Out, INT Depth = 0)
     }
     else if (UModifier* Modifier = Cast<UModifier>(Material))
     {
-        // env maps need generated coordinates, which the backend does not have yet
         UTexModifier* TexModifier = Cast<UTexModifier>(Modifier);
-        if (TexModifier && !Cast<UTexEnvMap>(TexModifier))
+        if (UTexEnvMap* EnvMap = Cast<UTexEnvMap>(TexModifier))
+        {
+            // GetMatrix sets the coordinate source; walking outside in, the one nearest the texture wins
+            EnvMap->GetMatrix(GFlattenTime);
+            Out.EnvSource = EnvMap->TexCoordSource;
+        }
+        else if (TexModifier)
         {
             if (FMatrix* Matrix = TexModifier->GetMatrix(GFlattenTime))
                 ApplyUVMatrix(Out, *Matrix);
@@ -218,6 +260,17 @@ void Flatten(UMaterial* Material, FFlatMaterial& Out, INT Depth = 0)
             {
                 Flatten(Shader->SpecularityMask, SpecularMask, Depth + 1);
                 Out.Cube = Specular.Texture;
+                Out.CubeMask = SpecularMask.Texture;
+                memcpy(Out.CubeMaskUV, SpecularMask.UV, sizeof(Out.CubeMaskUV));
+                Out.EnvSource = Specular.EnvSource;
+            }
+            else if (Specular.Texture && Specular.EnvSource)
+            {
+                // a 2d texture under an env map: coordinates generated as 0x0026d61c sets them up
+                Flatten(Shader->SpecularityMask, SpecularMask, Depth + 1);
+                Out.EnvTexture = Specular.Texture;
+                Out.EnvSource = Specular.EnvSource;
+                memcpy(Out.EnvUV, Specular.UV, sizeof(Out.EnvUV));
                 Out.CubeMask = SpecularMask.Texture;
                 memcpy(Out.CubeMaskUV, SpecularMask.UV, sizeof(Out.CubeMaskUV));
             }
@@ -323,6 +376,17 @@ void Flatten(UMaterial* Material, FFlatMaterial& Out, INT Depth = 0)
             }
         }
         Out.Texture = Bitmap->GetRenderInterface();
+        // movie textures are linear on the xbox, so their coordinates come in texels
+        if (Out.Texture && Out.Texture->GetFormat() == 13 && Out.Texture->GetWidth() > 0 && Out.Texture->GetHeight() > 0)
+        {
+            const float InvW = 1.f / static_cast<float>(Out.Texture->GetWidth());
+            const float InvH = 1.f / static_cast<float>(Out.Texture->GetHeight());
+            for (INT Row = 0; Row < 3; Row++)
+            {
+                Out.UV[Row * 2] *= InvW;
+                Out.UV[Row * 2 + 1] *= InvH;
+            }
+        }
         if (UTexture* Texture = Cast<UTexture>(Bitmap))
         {
             if (!Out.bHasBlend)
@@ -618,6 +682,8 @@ private:
     void* TargetHandle(FBaseTexture* Target);
     void* ResolveComposite(FBaseTexture* Base, FCompositeTexture* Composite);
     void* ResolveCubemap(FBaseTexture* Base);
+    void EnvMapCoords(INT Source, const FMatrix& CameraToWorld, const FVector& Local, const FVector& LocalNormal, float& S, float& T);
+    FVector EnvMapVector(INT Source, const FMatrix& CameraToWorld, const FVector& Local, const FVector& LocalNormal);
     void* ResolveHwStage(INT Stage, bool& ClampU, bool& ClampV);
     const BYTE* CachedStream(FVertexStream* Stream);
 
@@ -706,7 +772,8 @@ public:
     {
         LockedViewport = Viewport;
         RenderInterface->Reset();
-        RenderInterface->SetViewport(0, 0, Viewport->SizeX, Viewport->SizeY);
+        // a split screen view draws into its own part of the window
+        RenderInterface->SetViewport(Viewport->Unknown88, Viewport->Unknown8C, Viewport->SizeX, Viewport->SizeY);
         // the game locks more than once per frame, and only the last present ends it
         if (!bFrameOpen)
         {
@@ -1147,6 +1214,41 @@ INT FMacRenderInterface::SetDynamicIndexBuffer(FIndexBuffer* IndexBuffer, INT Ba
     return 0;
 }
 
+// env map texture coordinates for a vertex, from the texture coordinate source as 0x0026d61c sets up texgen.
+// generated vectors are taken as directions, so the inverse view's translation does not move them (port choice).
+void FMacRenderInterface::EnvMapCoords(INT Source, const FMatrix& CameraToWorld, const FVector& Local, const FVector& LocalNormal, float& S, float& T)
+{
+    const FVector V = EnvMapVector(Source, CameraToWorld, Local, LocalNormal);
+    if (Source == 0xe || Source == 0x12 || Source == 0xf || Source == 0x13)
+    {
+        S = 0.5f * V.X + 0.5f;
+        T = -0.5f * V.Y + 0.5f;
+    }
+    else
+    {
+        S = V.X;
+        T = V.Y;
+    }
+}
+
+// the generated vector before any sphere mapping: a reflection or normal, in camera or world space
+FVector FMacRenderInterface::EnvMapVector(INT Source, const FMatrix& CameraToWorld, const FVector& Local, const FVector& LocalNormal)
+{
+    const FMatrix& LocalToWorld = State.Transforms[TT_LocalToWorld];
+    const FMatrix& WorldToCamera = State.Transforms[TT_WorldToCamera];
+    const FVector CameraPos = WorldToCamera.TransformFVector(LocalToWorld.TransformFVector(Local));
+    const FVector CameraNormal = WorldToCamera.TransformNormal(LocalToWorld.TransformNormal(LocalNormal)).SafeNormal();
+    const FVector Incident = CameraPos.SafeNormal();
+    const FVector CameraReflect = Incident - CameraNormal * (2.f * (Incident | CameraNormal));
+    // 0x10 to 0x13 take the normal where 10, 11, 14 and 15 take the reflection
+    const bool bNormal = Source >= 0x10 && Source <= 0x13;
+    FVector V = bNormal ? CameraNormal : CameraReflect;
+    // world space sources rotate back by the view's inverse (its transpose for directions)
+    if (Source == 10 || Source == 0x10 || Source == 0xe || Source == 0x12)
+        V = CameraToWorld.TransformNormal(V);
+    return V;
+}
+
 // the vertices First to First + Count - 1 in the port's own layout
 void FMacRenderInterface::BuildVertices(INT First, INT Count)
 {
@@ -1157,6 +1259,11 @@ void FMacRenderInterface::BuildVertices(INT First, INT Count)
         const FMatrix CameraToWorld = State.Transforms[TT_WorldToCamera].Inverse();
         Eye = FVector(CameraToWorld.M[3][0], CameraToWorld.M[3][1], CameraToWorld.M[3][2]);
     }
+    // a 2d specular under an env map, or an env mapped base texture that is not a cubemap
+    const bool bEnvCoords = State.Material.EnvSource
+        && (State.Material.EnvTexture || (!State.Material.Cube && State.Material.Texture && !State.Material.Texture->GetCubemapInterface()));
+    const bool bCubeSource = State.Material.Cube && State.Material.EnvSource;
+    const FMatrix EnvCameraToWorld = bEnvCoords || bCubeSource ? State.Transforms[TT_WorldToCamera].Inverse() : FMatrix::Identity;
     for (INT i = 0; i < Count; i++)
     {
         Vertex& Out = Vertices[i];
@@ -1238,10 +1345,30 @@ void FMacRenderInterface::BuildVertices(INT First, INT Count)
             const FMatrix& LocalToWorld = State.Transforms[TT_LocalToWorld];
             const FVector ToVertex = (LocalToWorld.TransformFVector(FVector(Out.X, Out.Y, Out.Z)) - Eye).SafeNormal();
             const FVector WorldNormal = LocalToWorld.TransformNormal(Normal).SafeNormal();
-            const FVector Reflected = ToVertex - WorldNormal * (2.f * (ToVertex | WorldNormal));
+            FVector Reflected = ToVertex - WorldNormal * (2.f * (ToVertex | WorldNormal));
+            // an env map picks camera space or the normal; the sphere scale does not apply to a cube lookup
+            if (bCubeSource)
+                Reflected = EnvMapVector(State.Material.EnvSource, EnvCameraToWorld, FVector(Out.X, Out.Y, Out.Z), Normal);
             Out.RX = Reflected.X;
             Out.RY = Reflected.Y;
             Out.RZ = Reflected.Z;
+        }
+        if (bEnvCoords && bHasNormal)
+        {
+            float S, T;
+            EnvMapCoords(State.Material.EnvSource, EnvCameraToWorld, FVector(Out.X, Out.Y, Out.Z), Normal, S, T);
+            if (State.Material.EnvTexture)
+            {
+                const float* M = State.Material.EnvUV;
+                Out.RX = M[0] * S + M[2] * T + M[4];
+                Out.RY = M[1] * S + M[3] * T + M[5];
+                Out.RZ = 0.f;
+            }
+            else
+            {
+                Out.U = S;
+                Out.V = T;
+            }
         }
 
         if (State.bDynamicLight && bHasNormal && !State.Material.bIgnoreVertexColor)
@@ -1518,6 +1645,10 @@ void FMacRenderInterface::Submit(EPrimitiveType Type, INT NumPrimitives, const u
     const bool bFogWhite = State.Material.BlendMode == Blend::Modulate;
     Draw.Cube = ResolveCubemap(State.Material.Cube);
     Draw.CubeMask = ResolveTexture(State.Material.CubeMask, CombineClampU, CombineClampV);
+    {
+        bool EnvClampU, EnvClampV;
+        Draw.EnvTexture = ResolveTexture(State.Material.EnvTexture, EnvClampU, EnvClampV);
+    }
     memcpy(Draw.CubeMaskUV, State.Material.CubeMaskUV, sizeof(Draw.CubeMaskUV));
     Draw.StencilTest = State.StencilTest;
     Draw.StencilFail = State.StencilFail;
@@ -1559,8 +1690,7 @@ void FMacRenderInterface::Submit(EPrimitiveType Type, INT NumPrimitives, const u
         const float C[4] = {V.X * M[0] + V.Y * M[4] + V.Z * M[8] + M[12], V.X * M[1] + V.Y * M[5] + V.Z * M[9] + M[13],
             V.X * M[2] + V.Y * M[6] + V.Z * M[10] + M[14], V.X * M[3] + V.Y * M[7] + V.Z * M[11] + M[15]};
         fprintf(stderr, "  target %p view %d %d %d %d clip %.3f %.3f %.3f color %08x tint %.2f %.2f %.2f %.2f ref %.2f\n", State.Target, State.ViewX, State.ViewY, State.ViewW, State.ViewH,
-            C[0] / C[3], C[1] / C[3], C[2] / C[3], V.Color, Draw.Tint[0], Draw.Tint[1], Draw.Tint[2], Draw.Tint[3], Draw.AlphaRef);
-    }
+            C[0] / C[3], C[1] / C[3], C[2] / C[3], V.Color, Draw.Tint[0], Draw.Tint[1], Draw.Tint[2], Draw.Tint[3], Draw.AlphaRef);    }
 
     Prim Output = Prim::Triangles;
     INT IndexCount = 0;
@@ -1618,7 +1748,7 @@ void FMacRenderInterface::Submit(EPrimitiveType Type, INT NumPrimitives, const u
         {
             Hw.Textures[i] = ResolveHwStage(i, Hw.ClampU[i], Hw.ClampV[i]);
             FBaseTexture* Base = State.HwTextures[i] ? State.HwTextures[i]->GetRenderInterface() : nullptr;
-            Hw.Linear[i] = Base && Base->GetRenderTargetInterface() ? 1 : 0;
+            Hw.Linear[i] = Base && (Base->GetRenderTargetInterface() || Base->GetFormat() == 13) ? 1 : 0;
         }
         if (!Remapped.empty())
             port::gfx::DrawHw(Hw, Output, HwInputs.data(), VertexCount, HwInputsPerVertex, Remapped.data(), static_cast<int>(Remapped.size()));

@@ -1143,7 +1143,10 @@ void UStaticMesh::Destroy()
         KarmaProps = nullptr;
     }
     for (INT i = 0; i < Sections.Num(); i++)
+    {
         delete static_cast<FCompiledPushBuffer*>(Sections[i].Unknown14);
+        Sections[i].Unknown14 = nullptr;
+    }
     UObject::Destroy();
 }
 

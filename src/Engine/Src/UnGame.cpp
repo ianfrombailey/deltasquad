@@ -1742,6 +1742,20 @@ ULevel* UGameEngine::LoadMap(const FURL& URL, UPendingLevel* Pending, const TMap
         }
     }
 
+    // 0x00124de2: the client's package map is computed now that its packages are loaded, and the server is told
+    // of any package generation that differs from its own, unless this is a lone player
+    if (Pending)
+    {
+        UPendingLevel* Teller = Pending->LonePlayer ? nullptr : Pending;
+        PendingMap->Compute();
+        for (INT i = 0; i < PendingMap->List.Num(); i++)
+        {
+            const FPackageInfo& Info = PendingMap->List[i];
+            if (Info.LocalGeneration != Info.RemoteGeneration && Teller)
+                Teller->GetDriver()->ServerConnection->Logf(TEXT("HAVE GUID=%s GEN=%i"), Info.Guid.String(), Info.LocalGeneration);
+        }
+    }
+
     ALevelInfo* Info = GLevel->GetLevelInfo();
     Info->ComputerName = appComputerName();
     Info->DeterminePlatform();
