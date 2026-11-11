@@ -8,6 +8,7 @@
 #include <set>
 #include <string>
 #include <vector>
+#include <unistd.h>
 
 bool GMetalDumpRequest = false;
 
@@ -36,7 +37,10 @@ struct FAutoTest
     double LevelSeconds = 0.0;
     ULevel* Level = nullptr;
     std::string LevelName;
-    double LevelStart = 0.0, NextStep = 0.0, NextSolve = 0.0, NextKill = 0.0, NextHealth = 0.0;
+    double LevelStart = 0.0, NextStep = 0.0, NextSolve = 0.0, NextKill = 0.0, NextHealth = 0.0, NextExit = 0.0;
+    double WalkUntil = 0.0, NextSave = 0.0;
+    FVector WalkDir = FVector(0, 0, 0);
+    INT ExitTries = 0;
     bool bCheats = false, bFinished = false;
     INT Team = 0;
     INT Travels = 0;
@@ -46,6 +50,22 @@ struct FAutoTest
     std::vector<AActor*> Markers;
     std::map<std::string, double> EventTimes;
     std::set<std::string> Reported;
+
+    FVector LastTeleport = FVector(0, 0, 0);
+    bool bTeleported = false;
+
+    // a player far below where it was put either went through a floor or was put over a void
+    void CheckFall(APawn* Pawn)
+    {
+        if (!bTeleported || Pawn->Location.Z > LastTeleport.Z - 1500.f || fabsf(Pawn->Location.X - LastTeleport.X) > 400.f || fabsf(Pawn->Location.Y - LastTeleport.Y) > 400.f)
+            return;
+        bTeleported = false;
+        FCheckResult Hit(1.f);
+        const FVector Start = LastTeleport + FVector(0, 0, 90.f);
+        Level->SingleLineCheck(Hit, Pawn, Start - FVector(0, 0, 20000.f), Start, 0xdf);
+        GLog->Logf(TEXT("AT: fell map=%s from=%.0f,%.0f,%.0f now=%.0f floor=%s floorz=%.0f"), LevelName.c_str(), LastTeleport.X, LastTeleport.Y, LastTeleport.Z, Pawn->Location.Z,
+                   Hit.Actor ? Hit.Actor->GetName() : "none", Hit.Location.Z);
+    }
 
     void Exec(UViewport* Viewport, const std::string& Command_)
     {
@@ -61,9 +81,20 @@ struct FAutoTest
 
     void Teleport(UViewport* Viewport, const FVector& Where)
     {
+        // markers and air nodes can sit over a void, where the player would just fall out of the level
+        FCheckResult Floor(1.f);
+        const FVector Top = Where + FVector(0, 0, 90.f);
+        Level->SingleLineCheck(Floor, Viewport->Actor->Pawn, Top - FVector(0, 0, 1000.f), Top, 0xdf);
+        if (!Floor.Actor)
+        {
+            GLog->Logf(TEXT("AT: skip void at %.0f,%.0f,%.0f"), Where.X, Where.Y, Where.Z);
+            return;
+        }
         char Text[128];
         snprintf(Text, sizeof(Text), "SetCoords %f %f %f", Where.X, Where.Y, Where.Z + 90.f);
         Exec(Viewport, Text);
+        LastTeleport = Where;
+        bTeleported = true;
     }
 
     void BeginLevel(ULevel* NewLevel)
@@ -78,7 +109,7 @@ struct FAutoTest
         }
         GLog->Logf(TEXT("AT: level %s"), LevelName.c_str());
         LevelStart = appSeconds();
-        NextStep = NextSolve = NextKill = NextHealth = 0.0;
+        NextStep = NextSolve = NextKill = NextHealth = NextExit = WalkUntil = 0.0;
         bCheats = bHolding = false;
         Command = Tour = Marker = ModeStep = 0;
         Stops.clear();
@@ -111,6 +142,7 @@ struct FAutoTest
             Markers = Some;
         }
         GLog->Logf(TEXT("AT: paths %d stops %d markers %d"), (INT)Paths.size(), (INT)Stops.size(), (INT)Markers.size());
+        ReportEndPath();
     }
 
     UViewport* Viewport_ = nullptr;
@@ -197,6 +229,75 @@ struct FAutoTest
         LastWaiting = Waiting;
     }
 
+
+    // true for a collision action aimed at a teleporter that leaves the level
+    bool TargetsExit(UObject* Action)
+    {
+        if (!IsA(Action, "ACTION_SetCollision"))
+            return false;
+        const FName Target = *FieldPtr<FName>(Action, TEXT("CollideActorTag"));
+        for (INT i = 0; i < Level->Actors.Num(); i++)
+        {
+            AActor* Actor = Level->Actors[i];
+            FString* Url = Actor && IsA(Actor, "Teleporter") ? FieldPtr<FString>(Actor, TEXT("URL")) : nullptr;
+            if (Url && strpbrk(**Url, "/#") && Actor->Tag == Target)
+                return true;
+        }
+        return false;
+    }
+
+    // reports where each script that ends the level has got to
+    void ReportEndPath()
+    {
+        INT Sequences = 0;
+        for (INT i = 0; i < Level->Actors.Num(); i++)
+        {
+            AActor* Actor = Level->Actors[i];
+            if (!Actor || Actor->bDeleteMe || !IsA(Actor, "ScriptedSequence"))
+                continue;
+            TArray<UObject*>* Actions = FieldPtr<TArray<UObject*>>(Actor, TEXT("Actions"));
+            INT End = -1;
+            for (INT j = 0; Actions && j < Actions->Num(); j++)
+            {
+                if ((*Actions)[j] && (IsA((*Actions)[j], "ACTION_ChangeLevel") || TargetsExit((*Actions)[j])))
+                    End = j;
+            }
+            if (End < 0)
+                continue;
+            Sequences++;
+            std::string Line = std::string("end script ") + Actor->GetName() + " tag=" + *Actor->Tag + " actions=" + std::to_string(Actions->Num()) + " exitaction=" + std::to_string(End);
+            INT Runners = 0;
+            for (INT k = 0; k < Level->Actors.Num(); k++)
+            {
+                AActor* Runner = Level->Actors[k];
+                if (!Runner || Runner->bDeleteMe || !IsA(Runner, "ScriptedController") || *FieldPtr<AActor*>(Runner, TEXT("SequenceScript")) != Actor)
+                    continue;
+                Runners++;
+                UObject* Current = *FieldPtr<UObject*>(Runner, TEXT("CurrentAction"));
+                Line += " at=" + std::to_string(*FieldPtr<INT>(Runner, TEXT("ActionNum"))) + " " + (Current ? Current->GetClass()->GetName() : "none");
+                FName* Event = Current ? FieldPtr<FName>(Current, TEXT("ExternalEvent")) : nullptr;
+                if (Event)
+                    Line += std::string(":") + **Event;
+            }
+            if (!Runners)
+                Line += " not running";
+            FString* Url = FieldPtr<FString>((*Actions)[End], TEXT("URL"));
+            if (Url)
+                Line += std::string(" url=") + **Url;
+            Report(Line);
+        }
+        for (INT i = 0; i < Level->Actors.Num(); i++)
+        {
+            AActor* Actor = Level->Actors[i];
+            FString* Url = Actor && !Actor->bDeleteMe && IsA(Actor, "Teleporter") ? FieldPtr<FString>(Actor, TEXT("URL")) : nullptr;
+            if (!Url || !strpbrk(**Url, "/#"))
+                continue;
+            Sequences++;
+            Report(std::string("end teleporter ") + Actor->GetName() + " url=" + **Url + " enabled=" + std::to_string(BoolField(Actor, TEXT("bEnabled"))) + " collide=" + std::to_string((INT)Actor->bCollideActors) + " static=" + std::to_string((INT)Actor->bStatic) + " world=" + std::to_string((INT)Actor->bWorldGeometry) + " nze=" + std::to_string((INT)Actor->bBlockNonZeroExtentTraces) + " pawnsonly=" + std::to_string((INT)Actor->bOnlyAffectPawns) + " r=" + std::to_string((INT)Actor->CollisionRadius) + " h=" + std::to_string((INT)Actor->CollisionHeight));
+        }
+        if (!Sequences)
+            Report("end script none");
+    }
 
     // logs the state a save has to bring back
     void LogState(const char* Label, APlayerController* PC)
@@ -459,6 +560,131 @@ struct FAutoTest
 
     std::string LastWaiting;
 
+    const char* StateName(AActor* Actor)
+    {
+        const FStateFrame* Frame = Actor->GetStateFrame();
+        return Frame && Frame->StateNode ? Frame->StateNode->GetName() : "none";
+    }
+
+    bool MovePawn(APawn* Pawn, const FVector& Where)
+    {
+        struct
+        {
+            FVector Location;
+            UBOOL ReturnValue;
+        } Params = {Where + FVector(0, 0, 60.f), 0};
+        Pawn->ProcessEvent(Pawn->FindFunctionChecked(FName(TEXT("SetLocation"), FNAME_Intrinsic)), &Params);
+        GLog->Logf(TEXT("AT: team move %s to %.0f,%.0f,%.0f ok=%d"), Pawn->GetName(), Where.X, Where.Y, Where.Z, Params.ReturnValue);
+        return Params.ReturnValue != 0;
+    }
+
+    void KillPawn(APawn* Victim, APawn* Killer)
+    {
+        static UClass* Damage = Cast<UClass>(UObject::StaticFindObject(UClass::StaticClass(), ANY_PACKAGE, TEXT("DamageType"), 0));
+        GLog->Logf(TEXT("AT: team kill %s by %s"), Victim->GetName(), Killer->GetName());
+        Victim->eventTakeDamage(1000000.f, Killer, Victim->Location, FVector(0, 0, 0), Damage, NAME_None);
+    }
+
+    static INT BoolField(UObject* Object, const TCHAR* Name)
+    {
+        UBoolProperty* Property = FindField<UBoolProperty>(Object->GetClass(), Name);
+        return Property ? (*reinterpret_cast<DWORD*>(reinterpret_cast<BYTE*>(Object) + Property->Offset) & Property->BitMask()) != 0 : -1;
+    }
+
+    static INT TeamOf(AActor* Controller_)
+    {
+        UObject* Info = *FieldPtr<UObject*>(Controller_, TEXT("PlayerReplicationInfo"));
+        UObject* Team = Info ? *FieldPtr<UObject*>(Info, TEXT("Team")) : nullptr;
+        return Team ? *FieldPtr<INT>(Team, TEXT("TeamIndex")) : -1;
+    }
+
+    // two real players on opposite teams. the host moves and kills both pawns, the client only reports what replicates.
+    void RunTeam(UEngine* Engine, UViewport* Viewport, APlayerController* PC, bool bHost, double Now, double Age)
+    {
+        AActor* Info = nullptr;
+        AActor* Game = nullptr;
+        AActor* Flags[2] = {nullptr, nullptr};
+        std::vector<APlayerController*> Players;
+        for (INT i = 0; i < Level->Actors.Num(); i++)
+        {
+            AActor* Actor = Level->Actors[i];
+            if (!Actor || Actor->bDeleteMe)
+                continue;
+            if (IsA(Actor, "GameReplicationInfo"))
+                Info = Actor;
+            else if (IsA(Actor, "GameInfo"))
+                Game = Actor;
+            else if (IsA(Actor, "CTFFlag"))
+                Flags[*FieldPtr<BYTE>(Actor, TEXT("TeamNum")) & 1] = Actor;
+            else if (IsA(Actor, "PlayerController"))
+                Players.push_back(static_cast<APlayerController*>(Actor));
+        }
+        UObject** Teams = Info ? FieldPtr<UObject*>(Info, TEXT("Teams")) : nullptr;
+        char Line[256];
+        snprintf(Line, sizeof(Line), "team status score=%.0f,%.0f flags=%s,%s held=%d,%d game=%s pc=%s", Teams && Teams[0] ? *FieldPtr<FLOAT>(Teams[0], TEXT("Score")) : -1.f,
+                 Teams && Teams[1] ? *FieldPtr<FLOAT>(Teams[1], TEXT("Score")) : -1.f, Flags[0] ? StateName(Flags[0]) : "none", Flags[1] ? StateName(Flags[1]) : "none",
+                 Flags[0] ? BoolField(Flags[0], TEXT("bHeld")) : -1, Flags[1] ? BoolField(Flags[1], TEXT("bHeld")) : -1, Game ? StateName(Game) : "client", StateName(PC));
+        Report(Line);
+        // the client outlasts the host so it sees the whole match and the travel
+        if (Age >= LevelSeconds + (bHost ? 0.0 : 40.0) || (Travels >= (bHost ? 1 : 2) && Age >= 40.0))
+        {
+            if (!bFinished)
+            {
+                bFinished = true;
+                GLog->Logf(TEXT("AT: team end %s"), Line);
+                Engine->Exec(TEXT("EXIT"), *GLog);
+            }
+            return;
+        }
+        if (!PC->Pawn && Age >= 12.0 && Now >= NextHealth)
+        {
+            NextHealth = Now + 3.0;
+            // the team menu takes the pad script's A, whose default is auto select
+            if (strcmp(StateName(PC), "ChooseTeam"))
+                Exec(Viewport, "Fire");
+        }
+        if (!bHost || !Game || !strcmp(StateName(Game), "MatchOver") || Now < NextStep || Age < 16.0)
+            return;
+        APlayerController* Other = nullptr;
+        for (APlayerController* Player : Players)
+        {
+            if (Player != PC)
+                Other = Player;
+        }
+        const INT HostTeam = TeamOf(PC);
+        const INT OtherTeam = Other ? TeamOf(Other) : -1;
+        if (!Other || HostTeam < 0 || OtherTeam < 0 || HostTeam == OtherTeam || !PC->Pawn || !Other->Pawn)
+        {
+            char Wait[96];
+            snprintf(Wait, sizeof(Wait), "team waiting players=%d teams=%d,%d", (INT)Players.size(), HostTeam, OtherTeam);
+            Report(Wait);
+            return;
+        }
+        NextStep = Now + 3.0;
+        const size_t Step = ModeStep++;
+        if (!Flags[0] || !Flags[1])
+        {
+            // team deathmatch: three kills each way, then the host wins it
+            if (Step >= 3 && Step < 6)
+                KillPawn(PC->Pawn, Other->Pawn);
+            else
+                KillPawn(Other->Pawn, PC->Pawn);
+            return;
+        }
+        // both captures, a dropped flag returned by its team, then host captures until the match ends
+        switch (Step)
+        {
+        case 0: MovePawn(PC->Pawn, Flags[OtherTeam]->Location); break;
+        case 1: MovePawn(PC->Pawn, Flags[HostTeam]->Location); break;
+        case 2: MovePawn(Other->Pawn, Flags[HostTeam]->Location); break;
+        case 3: MovePawn(Other->Pawn, Flags[OtherTeam]->Location); break;
+        case 4: MovePawn(PC->Pawn, Flags[OtherTeam]->Location); break;
+        case 5: KillPawn(PC->Pawn, Other->Pawn); break;
+        case 6: MovePawn(Other->Pawn, Flags[OtherTeam]->Location); break;
+        default: MovePawn(PC->Pawn, Flags[(Step & 1) ? OtherTeam : HostTeam]->Location); break;
+        }
+    }
+
     void Tick(UEngine* Engine, UViewport* Viewport)
     {
         Viewport_ = Viewport;
@@ -471,6 +697,12 @@ struct FAutoTest
         APlayerController* PC = Viewport->Actor;
         const double Now = appSeconds();
         const double Age = Now - LevelStart;
+        static const char* const TeamMode = getenv("DELTASQUAD_AUTOTEST_MODE");
+        if (PC && TeamMode && (!strcmp(TeamMode, "teamhost") || !strcmp(TeamMode, "teamclient")))
+        {
+            RunTeam(Engine, Viewport, PC, !strcmp(TeamMode, "teamhost"), Now, Age);
+            return;
+        }
         if (PC && !PC->Pawn && Age >= 12.0 && Now >= NextStep)
         {
             // multiplayer starts as a waiting player, and a dead one restarts the same way
@@ -481,6 +713,15 @@ struct FAutoTest
             if (!strcmp(State, "ChooseTeam") || (Team++ % 2) == 0)
                 Exec(Viewport, "ChangeTeam 0");
             Exec(Viewport, "Fire");
+        }
+        // the campaign ends on Entry, which has no pawn to reach the timeout below
+        static const char* const TravelLimit = getenv("DELTASQUAD_AUTOTEST_TRAVELS");
+        if (TravelLimit && Travels >= atoi(TravelLimit) && LevelName == "Entry" && Age >= 10.0 && !bFinished)
+        {
+            bFinished = true;
+            GLog->Logf(TEXT("AT: finished on Entry"));
+            Engine->Exec(TEXT("EXIT"), *GLog);
+            return;
         }
         if (!PC || !PC->Pawn)
             return;
@@ -588,8 +829,8 @@ struct FAutoTest
                 AWeapon* Weapon = Pawn->Weapon;
                 AActor* Ammo = Weapon ? *FieldPtr<AActor*>(Weapon, TEXT("AmmoType")) : nullptr;
                 INT* Count = Ammo ? FieldPtr<INT>(Ammo, TEXT("AmmoAmount")) : nullptr;
-                GLog->Logf(TEXT("AT: pad t=%.0f pos=%.0f,%.0f,%.0f yaw=%d weapon=%s ammo=%d phys=%d crouch=%d state=%s"), Age, Pawn->Location.X, Pawn->Location.Y, Pawn->Location.Z,
-                           PC->Rotation.Yaw & 0xffff, Weapon ? Weapon->GetClass()->GetName() : "none", Count ? *Count : -1, (INT)Pawn->Physics, (INT)Pawn->bIsCrouched,
+                GLog->Logf(TEXT("AT: pad t=%.0f pos=%.0f,%.0f,%.0f yaw=%d pitch=%d weapon=%s ammo=%d phys=%d crouch=%d state=%s"), Age, Pawn->Location.X, Pawn->Location.Y, Pawn->Location.Z,
+                           PC->Rotation.Yaw & 0xffff, PC->Rotation.Pitch & 0xffff, Weapon ? Weapon->GetClass()->GetName() : "none", Count ? *Count : -1, (INT)Pawn->Physics, (INT)Pawn->bIsCrouched,
                            PC->GetStateFrame() && PC->GetStateFrame()->StateNode ? PC->GetStateFrame()->StateNode->GetName() : "none");
             }
             return;
@@ -599,10 +840,22 @@ struct FAutoTest
             RunMode(Mode, Engine, Viewport, PC, Age);
             return;
         }
+        CheckFall(PC->Pawn);
+        // stress for saves during play: DELTASQUAD_AUTOTEST_SAVEEVERY=<seconds>
+        static const char* const SaveEvery = getenv("DELTASQUAD_AUTOTEST_SAVEEVERY");
+        if (SaveEvery && Now >= NextSave)
+        {
+            NextSave = Now + atof(SaveEvery);
+            char Command_[64];
+            snprintf(Command_, sizeof(Command_), "SaveGame atstress%d", (INT)getpid());
+            GLog->Logf(TEXT("AT: stress save"));
+            Engine->Exec(Command_, *GLog);
+        }
         if (Now >= NextHealth)
         {
             NextHealth = Now + 6.0;
             CheckPawns();
+            ReportEndPath();
         }
         static const char* const MaxTravels = getenv("DELTASQUAD_AUTOTEST_TRAVELS");
         if (Age >= LevelSeconds || (MaxTravels && Travels >= atoi(MaxTravels) && Age >= 40.0))
@@ -610,6 +863,7 @@ struct FAutoTest
             if (!bFinished)
             {
                 bFinished = true;
+                ReportEndPath();
                 GLog->Logf(TEXT("AT: timeout %s waiting %s"), LevelName.c_str(), LastWaiting.c_str());
                 Engine->Exec(TEXT("EXIT"), *GLog);
             }
@@ -653,6 +907,50 @@ struct FAutoTest
                         bHolding = true;
                         NextStep = Now + 7.0;
                     }
+                }
+            }
+        }
+        if (Now < WalkUntil)
+        {
+            PC->Pawn->Velocity = FVector(WalkDir.X * 440.f, WalkDir.Y * 440.f, PC->Pawn->Velocity.Z);
+            PC->Pawn->Acceleration = WalkDir * 2048.f;
+        }
+        static const bool bExitFirst = getenv("DELTASQUAD_AUTOTEST_EXITFIRST") != nullptr;
+        if (Now >= NextExit && ((Tour >= Stops.size() && Marker >= Markers.size()) || (bExitFirst && Age >= 20.0)))
+        {
+            NextExit = Now + 10.0;
+            for (INT i = 0; i < Level->Actors.Num(); i++)
+            {
+                AActor* Actor = Level->Actors[i];
+                FString* Url = Actor && !Actor->bDeleteMe && IsA(Actor, "Teleporter") ? FieldPtr<FString>(Actor, TEXT("URL")) : nullptr;
+                if (Url && strpbrk(**Url, "/#") && BoolField(Actor, TEXT("bEnabled")) == 1 && Actor->bCollideActors)
+                {
+                    // starting inside a trigger never touches it. even tries drop the pawn in from above, at rings
+                    // inside its radius since exits can be wide triggers around solid scenery; odd tries walk it in.
+                    bool bMoved = false;
+                    if (ExitTries++ % 2 == 0)
+                    {
+                        for (FLOAT Ring = 0.f; Ring <= 0.9f && !bMoved; Ring += 0.15f)
+                        {
+                            for (INT Angle = 0; Angle < 8 && !bMoved; Angle++)
+                                bMoved = MovePawn(PC->Pawn, Actor->Location + FVector(cosf(Angle * 0.785398f), sinf(Angle * 0.785398f), 0) * Actor->CollisionRadius * Ring + FVector(0, 0, Actor->CollisionHeight + 100.f));
+                        }
+                    }
+                    else
+                    {
+                        const FLOAT Out = Actor->CollisionRadius + PC->Pawn->CollisionRadius + 40.f;
+                        for (INT Angle = 0; Angle < 8 && !bMoved; Angle++)
+                        {
+                            const FVector Dir(cosf(Angle * 0.785398f), sinf(Angle * 0.785398f), 0);
+                            bMoved = MovePawn(PC->Pawn, Actor->Location + Dir * Out);
+                            if (bMoved)
+                            {
+                                WalkDir = -Dir;
+                                WalkUntil = Now + 2.0;
+                            }
+                        }
+                    }
+                    break;
                 }
             }
         }

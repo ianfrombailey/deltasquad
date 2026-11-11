@@ -7434,7 +7434,7 @@ void APawn::UpdateMovementAnimation(FLOAT DeltaTime)
         else
         {
             {
-                struct { UClass* DamageType; FVector HitLocation; DWORD Unknown; } Parms = { HitDamageType, TakeHitLocation, 0 };
+                struct { UClass* DamageType; FVector HitLocation; FName BoneName; } Parms = { HitDamageType, TakeHitLocation, FName(NAME_None) };
                 ProcessEvent(FindFunctionChecked(FName(TEXT("PlayDying"), FNAME_Intrinsic)), &Parms);
             }
         }

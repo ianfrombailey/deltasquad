@@ -679,7 +679,7 @@ void ACTBot::DoStep(INT Dir, UBOOL bAimOnly, UGoalQueue* Queue)
     if (bAimOnly)
         Queue->AddGoal(new(GetOuter()) UGOAL_ChangeAimTurn(Focus, 1, 1, 0, 0));
     Queue->AddGoal(new(GetOuter()) UGOAL_ChangePhysics((BYTE)2));
-    Queue->AddGoal(new(GetOuter()) UGOAL_WaitForLanding());
+    Queue->AddGoal(new(GetOuter()) UGOAL_WaitForLanding);
 }
 
 INT ACTBot::DoCornerStep(INT Dir, UGoalQueue* Queue)

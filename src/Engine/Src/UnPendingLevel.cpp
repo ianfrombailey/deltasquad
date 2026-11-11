@@ -2135,7 +2135,7 @@ void UActorChannel::ReceivedBunch(FInBunch& Bunch)
             }
             It->NetSerializeItem(Bunch, Connection->PackageMap, Dest);
             if (RecentData)
-                It->CopyCompleteValue(RecentData + Offset, Dest, nullptr);
+                It->CopySingleValue(RecentData + Offset, Dest, nullptr);
             Mark.Pop();
             GLog->Logf(NAME_DevNetTraffic, TEXT("         %s"), *It->GetFName());
 
@@ -3013,7 +3013,7 @@ void UActorChannel::ReplicateActor()
             if (!bSerialized)
                 Retry.AddUniqueItem(*It);
             else
-                Prop->CopyCompleteValue(Recent.GetData() + Offset, (BYTE*)Actor + Offset, nullptr);
+                Prop->CopySingleValue(Recent.GetData() + Offset, (BYTE*)Actor + Offset, nullptr);
         }
         GEngineStats.StatNet_Reps.Count++;
     }
