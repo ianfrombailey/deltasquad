@@ -44,7 +44,7 @@ struct VU { float4x4 m; float4 tint; float4 uvU; float4 uvV; float4 bU; float4 b
 struct FU { float alphaRef; int hasTex; int hasLightmap; int modulate2x; int combineOp; int alphaOp; int invertMask; int hasMask; float combineScale;
     float fogStart; float fogEnd; int useFog; float4 fogColor; int hasEmissive; int hasEmissiveMask; int hasCube; int hasCubeMask; int projFB; int projBase; int hasGradient; int hasBase; int hasEnv; int terrainWeight; int hasDetail; int hasOpacity; int ignoreTexAlpha; int maskSource; float maskConstant; int particleMode;
     int hasDEnv; int dEnvCube; int dEnvOp; int hasBump; float bumpScale; int bumpLuma; float lumaScale; float lumaOffset;
-    int hasSEnv; int sEnvCube; int sOp; float sBumpScale; float sLumaScale; float sLumaOffset; int hasSMask; int sMaskFromBase; int hasEmissiveColor; float emissiveR; float emissiveG; float emissiveB; };
+    int hasSEnv; int sEnvCube; int sOp; float sBumpScale; float sLumaScale; float sLumaOffset; int hasSMask; int sMaskFromBase; int hasEmissiveColor; float emissiveR; float emissiveG; float emissiveB; int maskEmission; };
 vertex VOut vs(VIn i [[stage_in]], constant VU& u [[buffer(1)]])
 {
     VOut o;
@@ -131,6 +131,8 @@ fragment float4 fs(VOut i [[stage_in]], constant FU& u [[buffer(0)]], texture2d<
     }
     float4 c = i.color;
     float baseAlpha = 1.0;
+    float emission = 0.0;
+    float3 unlit = float3(0.0);
     if (u.hasTex)
     {
         float4 a = t.sample(s, i.uv);
@@ -172,6 +174,8 @@ fragment float4 fs(VOut i [[stage_in]], constant FU& u [[buffer(0)]], texture2d<
             default: break;
             }
             a = float4(rgb * u.combineScale, alpha);
+            emission = m.a;
+            unlit = a.rgb;
         }
         if (u.particleMode == 2)
         {
@@ -201,6 +205,8 @@ fragment float4 fs(VOut i [[stage_in]], constant FU& u [[buffer(0)]], texture2d<
         c.rgb *= lm.sample(ls, i.uv2).rgb;
     if (u.modulate2x)
         c.rgb *= 2.0;
+    if (u.maskEmission)
+        c.rgb = mix(c.rgb, unlit, emission);
     if (u.hasDEnv)
     {
         // a bump map moves the env map's coordinates by its signed (du, dv) and scales it by its luminance
@@ -248,7 +254,7 @@ struct VertexUniforms { float Matrix[16]; float Tint[4]; float UVU[4]; float UVV
 struct FragmentUniforms { float AlphaRef; int HasTexture; int HasLightmap; int Modulate2X; int CombineOp; int AlphaOp; int InvertMask; int HasMask; float CombineScale;
     float FogStart; float FogEnd; int UseFog; float FogColor[4]; int HasEmissive; int HasEmissiveMask; int HasCube; int HasCubeMask; int ProjFB; int ProjBase; int HasGradient; int HasBase; int HasEnv; int TerrainWeight; int HasDetail; int HasOpacity; int IgnoreTexAlpha; int MaskSource; float MaskConstant; int ParticleMode;
     int HasDEnv; int DEnvCube; int DEnvOp; int HasBump; float BumpScale; int BumpLuma; float LumaScale; float LumaOffset;
-    int HasSEnv; int SEnvCube; int SOp; float SBumpScale; float SLumaScale; float SLumaOffset; int HasSMask; int SMaskFromBase; int HasEmissiveColor; float EmissiveR; float EmissiveG; float EmissiveB; };
+    int HasSEnv; int SEnvCube; int SOp; float SBumpScale; float SLumaScale; float SLumaOffset; int HasSMask; int SMaskFromBase; int HasEmissiveColor; float EmissiveR; float EmissiveG; float EmissiveB; int MaskEmission; };
 
 // the shader wants a coordinate's u and v rows of the three by two matrix
 void SplitUV(const float UV[6], float U[4], float V[4])
@@ -1030,7 +1036,7 @@ void port::gfx::Draw(const DrawState& state, Prim prim, const Vertex* vertices, 
         state.ProjectorFB, state.ProjectorBase, state.Gradient != nullptr, state.Texture2 != nullptr, state.EnvTexture != nullptr, state.TerrainWeight, state.Detail != nullptr, state.Opacity != nullptr, state.IgnoreTextureAlpha, state.MaskSource, state.MaskConstant, state.ParticleMode,
         state.DiffuseEnv != nullptr, state.DiffuseEnvCube, state.DiffuseEnvOp, state.Bump != nullptr, state.BumpScale, state.BumpLuma, state.LumaScale, state.LumaOffset,
         state.SpecEnv != nullptr, state.SpecEnvCube, state.SpecOp, state.SpecBumpScale, state.SpecLumaScale, state.SpecLumaOffset, state.SpecMask != nullptr, state.SpecMaskFromBase,
-        state.EmissiveColorEnable, state.EmissiveColor[0], state.EmissiveColor[1], state.EmissiveColor[2]};
+        state.EmissiveColorEnable, state.EmissiveColor[0], state.EmissiveColor[1], state.EmissiveColor[2], state.MaskEmission};
     [GEncoder setFragmentBytes:&FU length:sizeof(FU) atIndex:0];
     if (state.Texture)
     {

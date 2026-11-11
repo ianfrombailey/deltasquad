@@ -90,6 +90,7 @@ struct DrawState
     void* SpecMask;    // the mask's alpha, or the base texture's when SpecMaskFromBase
     float SpecMaskUV[6];
     bool SpecMaskFromBase;
+    bool MaskEmission;  // lit: the combiner mask's alpha keeps that much of the texture unlit
     bool EmissiveColorEnable; // a constant self illumination with no mask replaces the colour, unlit
     float EmissiveColor[3];
 };

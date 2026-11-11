@@ -101,8 +101,14 @@ struct FFlatMaterial
     bool bSpecMaskFromBase = false;
     // 0x0027622c: a self illumination with no mask is drawn instead of the diffuse, unlit; a constant one is a colour
     bool bEmissiveColor = false;
+    // a lit root combiner without LightBothMaterials keeps its mask's share unlit (mask, or Material1 for the mask ops)
+    bool bMaskEmission = false;
     float EmissiveColor[3] = {0.f, 0.f, 0.f};
 };
+
+// 0x0025f022's d3d light for a slot: 0 none (a shader light), 1 point 1 / (a0 + a1 d + a2 d^2) within range,
+// 2 directional scaled by 1.75, 3 the engine's own falloff (spot lights, not written)
+struct FLightFit { INT Type = 0; FLOAT A0 = 1.f, A1 = 0.f, A2 = 0.f, Range = 0.f; };
 
 // level time for the texture modifiers of the material being flattened
 FLOAT GFlattenTime = 0.f;
@@ -437,6 +443,8 @@ void Flatten(UMaterial* Material, FFlatMaterial& Out, INT Depth = 0)
             Out.InvertMask = Combiner->InvertMask != 0;
             // only the multiply stage has the 2x and 4x forms
             Out.CombineScale = Combiner->CombineOperation != 2 ? 1.f : Combiner->Modulate4X ? 4.f : Combiner->Modulate2X ? 2.f : 1.f;
+            Out.bMaskEmission = Depth == 0 && !Combiner->LightBothMaterials
+                && (Combiner->Mask || Combiner->CombineOperation >= 5 || Combiner->AlphaOperation == 0 || Combiner->AlphaOperation == 5);
         }
     }
     else if (UParticleMaterial* Particle = Cast<UParticleMaterial>(Material))
@@ -813,6 +821,7 @@ public:
         State.NumLights = 0;
         State.bModulate2X = Modulate2X != 0;
         State.Lightmap = Lightmap;
+        State.LitSphere = LitSphere;
     }
     void SetLight(INT LightIndex, FDynamicLight* Light, FLOAT Scale) override
     {
@@ -821,7 +830,69 @@ public:
         State.Lights[LightIndex] = Light;
         // as 0x0025f022: under modulate 2x the light's diffuse is halved, since the pixel stage doubles it
         State.LightScales[LightIndex] = State.bModulate2X ? Scale * 0.5f : Scale;
+        State.LightFits[LightIndex] = Light ? FitLight(Light) : FLightFit();
         State.NumLights = Max(State.NumLights, LightIndex + 1);
+    }
+    // 0x0025f022's light model: a point light's attenuation is fitted to twice the engine's linear falloff at the near
+    // and far side of the lit sphere; effect 0x14, or no sphere, is quadratic to the radius; the sun is directional
+    FLightFit FitLight(const FDynamicLight* Light) const
+    {
+        FLightFit Fit;
+        const AActor* Actor = Light->Actor;
+        const FLOAT R = Light->Radius, Inner = Light->InnerRadius;
+        if (Actor && Actor->LightEffect == 0x13)
+        {
+            Fit.Type = 2;
+            return Fit;
+        }
+        if ((Actor && Actor->LightEffect == 0x14) || State.LitSphere.W == -1.f)
+        {
+            Fit.Type = 1;
+            Fit.A0 = Fit.A1 = 0.f;
+            Fit.A2 = 8.f / (R * R);
+            Fit.Range = R;
+            return Fit;
+        }
+        if (Actor && Actor->LightCone)
+        {
+            Fit.Type = 3;
+            return Fit;
+        }
+        const auto Falloff = [&](FLOAT X)
+        {
+            if (R < X)
+                return 0.f;
+            return Clamp(1.f - (X - Inner) / (R - Inner), 0.f, 1.f) * 2.f;
+        };
+        const FVector Center(State.LitSphere.X, State.LitSphere.Y, State.LitSphere.Z);
+        FLOAT Distance = (Center - Light->Position).Size();
+        if (Distance <= 0.1f)
+            Distance = 0.1f;
+        FLOAT Far = R * 0.05f;
+        if (Far <= State.LitSphere.W + Distance)
+            Far = Min(State.LitSphere.W + Distance, R * 0.9f);
+        FLOAT Near = R * 0.1f;
+        if (Near <= Distance - State.LitSphere.W)
+            Near = Min(Distance - State.LitSphere.W, R * 0.95f);
+        const FLOAT AtNear = 1.f / Falloff(Near);
+        const FLOAT AtFar = 1.f / Falloff(Far);
+        Fit.Type = 1;
+        if (Abs(AtNear - AtFar) >= 1e-8f)
+        {
+            Fit.A0 = Max(AtNear - ((AtFar - AtNear) / (Far - Near)) * Near, 0.01f);
+            Fit.A1 = Max((AtNear - Fit.A0) / Near, 0.f);
+        }
+        else
+        {
+            Fit.A0 = AtNear;
+            Fit.A1 = 0.f;
+        }
+        Fit.A2 = 0.f;
+        Fit.Range = (256.f - Fit.A0) / Max(Fit.A1, 0.01f);
+        // an unlit near side leaves an infinite attenuation: the light adds nothing
+        if (!std::isfinite(Fit.A0) || !std::isfinite(Fit.Range))
+            Fit.Type = 0;
+        return Fit;
     }
     // as 0x0025b2e2: only the light is kept, the scale is ignored
     void SetShaderLight(INT LightIndex, FDynamicLight* Light, FLOAT Scale) override
@@ -830,6 +901,8 @@ public:
             return;
         State.Lights[LightIndex] = Light;
         State.LightScales[LightIndex] = 1.f;
+        // no d3d light is set, so fixed function lighting leaves it out
+        State.LightFits[LightIndex] = FLightFit();
         State.NumLights = Max(State.NumLights, LightIndex + 1);
     }
     void SetDistanceFog(UBOOL Enable, FLOAT FogStart, FLOAT FogEnd, FColor Color) override
@@ -1021,6 +1094,8 @@ private:
         INT NumLights = 0;
         FDynamicLight* Lights[MaxLightsInState] = {};
         FLOAT LightScales[MaxLightsInState] = {};
+        FLightFit LightFits[MaxLightsInState];
+        FSphere LitSphere = FSphere(FVector(0.f, 0.f, 0.f), 0.f);
         FColor Ambient = FColor(0, 0, 0, 255);
         FColor GlobalColor = FColor(255, 255, 255, 255);
         bool bFog = false;
@@ -1844,7 +1919,21 @@ void FMacRenderInterface::BuildVertices(INT First, INT Count)
                 const FDynamicLight* Source = State.Lights[Light];
                 if (!Source)
                     continue;
-                const FLOAT Intensity = Source->SampleIntensity(World, WorldNormal, 0) * State.LightScales[Light];
+                // as 0x0025f022: the colour is scaled by the light's visibility fade, attenuated as its d3d light
+                const FLightFit& Fit = State.LightFits[Light];
+                FLOAT Atten = 0.f;
+                if (Fit.Type == 1)
+                {
+                    const FVector ToLight = Source->Position - World;
+                    const FLOAT Distance = ToLight.Size();
+                    if (Distance < Fit.Range && Distance > 0.f)
+                        Atten = Max(0.f, (ToLight | WorldNormal) / Distance) / (Fit.A0 + Fit.A1 * Distance + Fit.A2 * Distance * Distance);
+                }
+                else if (Fit.Type == 2)
+                    Atten = Max(0.f, -(Source->Direction | WorldNormal)) * 1.75f;
+                else if (Fit.Type == 3)
+                    Atten = Source->SampleIntensity(World, WorldNormal, 0);
+                const FLOAT Intensity = Atten * Source->Alpha * State.LightScales[Light];
                 R += Source->Color.X * Intensity;
                 G += Source->Color.Y * Intensity;
                 B += Source->Color.Z * Intensity;
@@ -2189,6 +2278,7 @@ void FMacRenderInterface::Submit(EPrimitiveType Type, INT NumPrimitives, const u
     Draw.ParticleMode = State.Material.ParticleMode;
     Draw.MaskSource = State.Material.MaskSource;
     Draw.MaskConstant = State.Material.MaskConstant;
+    Draw.MaskEmission = State.Material.bMaskEmission && (State.bDynamicLight || State.bStaticLight || State.Lightmap);
     {
         bool DetailClampU, DetailClampV;
         Draw.Detail = ResolveTexture(State.Material.Detail, DetailClampU, DetailClampV);

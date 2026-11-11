@@ -156,7 +156,7 @@ std::string SourceExpression(std::string Text, bool bPixel)
             return std::string();
     }
 
-    bool bBias = false, bBx2 = false;
+    bool bBias = false, bBx2 = false, bSat = false;
     const size_t Under = Text.find('_');
     if (Under != std::string::npos)
     {
@@ -166,6 +166,9 @@ std::string SourceExpression(std::string Text, bool bPixel)
             bBias = true;
         else if (Modifier == "bx2")
             bBx2 = true;
+        // the xbox assembler also clamps a source register to 0..1
+        else if (Modifier == "sat")
+            bSat = true;
         else
             return std::string();
     }
@@ -183,6 +186,8 @@ std::string SourceExpression(std::string Text, bool bPixel)
             Swizzle += Swizzle.back();
         Result = "(" + Result + ")." + Swizzle;
     }
+    if (bSat)
+        Result = "saturate(" + Result + ")";
     if (bBias)
         Result = "(" + Result + " - float4(0.5))";
     if (bBx2)
