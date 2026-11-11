@@ -151,6 +151,8 @@ class UFunction : public UStruct
 public:
     void Serialize(FArchive& Ar) override;
     void Bind() override;
+    // 0x00070cad. parameters keep one dword per bool
+    UBOOL MergeBools() override { return 0; }
     // 0x00070cad. an overriding function lays out its own parameters and locals from offset 0.
     UStruct* GetInheritanceSuper() override { return nullptr; }
 

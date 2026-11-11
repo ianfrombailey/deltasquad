@@ -74,6 +74,12 @@ struct DrawState
 
 // makes the window and its drawing surface
 void Open(int width, int height);
+// changes the size the game draws at. the window shows the image scaled to fit.
+void Resize(int width, int height);
+void SetFullscreen(bool fullscreen);
+bool IsFullscreen();
+// waits for the display's refresh before showing each frame
+void SetVSync(bool vsync);
 void BeginFrame();
 void SetViewport(int x, int y, int width, int height);
 void Clear(bool color, float r, float g, float b, float a, bool depth, float z, bool stencil, unsigned stencilValue);
@@ -101,6 +107,8 @@ void* CreateCubeTexture(Format format, int size);
 void UploadCubeFace(void* texture, int face, int size, const void* data, int bytesPerRow);
 // a render target owns a colour texture and a depth buffer. null names the window.
 void* CreateRenderTarget(int width, int height);
+// new contents at a new size, under the same handle
+void ResizeRenderTarget(void* target, int width, int height);
 void SetRenderTarget(void* target);
 void* RenderTargetColor(void* target);
 // indices may be null

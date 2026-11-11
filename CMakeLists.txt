@@ -24,6 +24,7 @@ add_subdirectory(src/XInterface)
 add_subdirectory(src/XInterfaceLive)
 add_subdirectory(src/TextRows)
 add_subdirectory(src/Launch)
+add_subdirectory(src/Ucc)
 
 enable_testing()
 add_subdirectory(src/Tests)

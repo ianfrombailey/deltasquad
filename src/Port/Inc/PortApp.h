@@ -45,6 +45,28 @@ struct PadState
 void ReadPad(int index, PadState* state);
 bool PadConnected(int index);
 
+// bits of MouseState::Buttons
+enum MouseButton
+{
+    MOUSE_Left = 1,
+    MOUSE_Right = 2,
+    MOUSE_Middle = 4,
+};
+
+struct MouseState
+{
+    // 0 to 1 across the drawn game image, from its top left
+    float X, Y;
+    int Buttons;
+    // wheel notches since the last read, away from the user positive
+    int Wheel;
+    // false while the pointer is outside the game image
+    bool Inside;
+};
+
+// the host pointer. the wheel count is taken by the read, so one caller reads it each frame.
+void ReadMouse(MouseState* state);
+
 // true once the host has asked the app to quit. the game thread polls it and shuts down the normal way.
 bool QuitRequested();
 

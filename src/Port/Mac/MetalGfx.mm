@@ -12,12 +12,22 @@ using namespace port::gfx;
 @interface PortWindowDelegate : NSObject <NSWindowDelegate>
 @end
 
+std::atomic<bool> GWindowFullscreen{false};
+
 @implementation PortWindowDelegate
 - (BOOL)windowShouldClose:(NSWindow*)sender
 {
     // the app delegate turns this into a request the game thread acts on
     [NSApp terminate:nil];
     return NO;
+}
+- (void)windowDidEnterFullScreen:(NSNotification*)notification
+{
+    GWindowFullscreen = true;
+}
+- (void)windowDidExitFullScreen:(NSNotification*)notification
+{
+    GWindowFullscreen = false;
 }
 @end
 
@@ -456,6 +466,79 @@ void DumpFrame()
 
 }
 
+namespace {
+
+// the window's content becomes the largest whole multiple of the image in points that fits most of the screen, or
+// smaller than one when even that does not fit. main thread only.
+void FitWindow(int Width, int Height)
+{
+    if (!GWindow || (GWindow.styleMask & NSWindowStyleMaskFullScreen))
+        return;
+    const NSRect Screen = (GWindow.screen ?: NSScreen.mainScreen).visibleFrame;
+    const CGFloat Room = fmin(Screen.size.width * 0.8 / Width, Screen.size.height * 0.8 / Height);
+    const CGFloat Scale = Room >= 1.0 ? floor(Room) : Room;
+    NSRect Frame = [GWindow frameRectForContentRect:NSMakeRect(0, 0, Width * Scale, Height * Scale)];
+    const NSRect Old = GWindow.frame;
+    // grow or shrink about the old centre, kept on screen
+    Frame.origin.x = fmax(Screen.origin.x, NSMidX(Old) - Frame.size.width * 0.5);
+    Frame.origin.y = fmax(Screen.origin.y, NSMidY(Old) - Frame.size.height * 0.5);
+    [GWindow setFrame:Frame display:YES];
+}
+
+id<MTLTexture> MakeDepthTexture(int Width, int Height)
+{
+    MTLTextureDescriptor* Depth = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float_Stencil8 width:Width height:Height mipmapped:NO];
+    Depth.usage = MTLTextureUsageRenderTarget;
+    Depth.storageMode = MTLStorageModePrivate;
+    return [GMetalDevice newTextureWithDescriptor:Depth];
+}
+
+}
+
+void port::gfx::Resize(int width, int height)
+{
+    if (width == GTargetWidth && height == GTargetHeight)
+        return;
+    GTargetWidth = width;
+    GTargetHeight = height;
+    GDepthTexture = MakeDepthTexture(width, height);
+    if (NoPresent())
+    {
+        MTLTextureDescriptor* Color = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:width height:height mipmapped:NO];
+        Color.usage = MTLTextureUsageRenderTarget;
+        GOffscreen = [GMetalDevice newTextureWithDescriptor:Color];
+        return;
+    }
+    dispatch_sync(dispatch_get_main_queue(), ^{
+        GLayer.drawableSize = CGSizeMake(width, height);
+        FitWindow(width, height);
+    });
+}
+
+void port::gfx::SetFullscreen(bool fullscreen)
+{
+    if (NoPresent())
+        return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (((GWindow.styleMask & NSWindowStyleMaskFullScreen) != 0) != fullscreen)
+            [GWindow toggleFullScreen:nil];
+    });
+}
+
+bool port::gfx::IsFullscreen()
+{
+    return GWindowFullscreen;
+}
+
+void port::gfx::SetVSync(bool vsync)
+{
+    if (NoPresent())
+        return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        GLayer.displaySyncEnabled = vsync;
+    });
+}
+
 void port::gfx::Open(int width, int height)
 {
     GTargetWidth = width;
@@ -482,10 +565,7 @@ void port::gfx::Open(int width, int height)
             GSamplers[i] = [GMetalDevice newSamplerStateWithDescriptor:Desc];
         }
 
-        MTLTextureDescriptor* Depth = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float_Stencil8 width:width height:height mipmapped:NO];
-        Depth.usage = MTLTextureUsageRenderTarget;
-        Depth.storageMode = MTLStorageModePrivate;
-        GDepthTexture = [GMetalDevice newTextureWithDescriptor:Depth];
+        GDepthTexture = MakeDepthTexture(width, height);
 
         if (NoPresent())
         {
@@ -495,25 +575,33 @@ void port::gfx::Open(int width, int height)
             return;
         }
 
-        NSRect Rect = NSMakeRect(0, 0, width * 2, height * 2);
-        GWindow = [[NSWindow alloc] initWithContentRect:Rect
+        GWindow = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, width, height)
                                               styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable
+                                                        | NSWindowStyleMaskResizable
                                                 backing:NSBackingStoreBuffered
                                                   defer:NO];
         GDelegate = [PortWindowDelegate new];
         GWindow.delegate = GDelegate;
         GWindow.title = @"Delta Squad";
+        GWindow.acceptsMouseMovedEvents = YES;
+        GWindow.collectionBehavior = NSWindowCollectionBehaviorFullScreenPrimary;
+        GWindow.contentMinSize = NSMakeSize(320, 240);
+        GWindow.backgroundColor = NSColor.blackColor;
 
         GLayer = [CAMetalLayer layer];
         GLayer.device = GMetalDevice;
         GLayer.pixelFormat = MTLPixelFormatBGRA8Unorm;
         GLayer.drawableSize = CGSizeMake(width, height);
         GLayer.framebufferOnly = NO;
+        // the image keeps its shape in any window, with black bars around it
+        GLayer.contentsGravity = kCAGravityResizeAspect;
+        GLayer.backgroundColor = CGColorGetConstantColor(kCGColorBlack);
 
         NSView* View = GWindow.contentView;
         View.wantsLayer = YES;
         View.layer = GLayer;
 
+        FitWindow(width, height);
         [GWindow center];
         [GWindow makeKeyAndOrderFront:nil];
         [NSApp activateIgnoringOtherApps:YES];
@@ -538,25 +626,42 @@ void port::gfx::BeginFrame()
     GCurrentTarget = nullptr;
 }
 
-void* port::gfx::CreateRenderTarget(int width, int height)
+namespace {
+
+void MakeTargetTextures(FTarget* Target, int Width, int Height)
 {
-    FTarget* Target = new FTarget;
-    Target->Width = width;
-    Target->Height = height;
-    MTLTextureDescriptor* Color = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:width height:height mipmapped:NO];
+    Target->Width = Width;
+    Target->Height = Height;
+    MTLTextureDescriptor* Color = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:Width height:Height mipmapped:NO];
     Color.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
     Target->Color = [GMetalDevice newTextureWithDescriptor:Color];
     // d3d keeps one depth stencil surface for every target its size, so the frame start stencil clear covers the FrameFX scene
-    if (width == GTargetWidth && height == GTargetHeight && GDepthTexture)
-    {
-        Target->Depth = GDepthTexture;
-        return Target;
-    }
-    MTLTextureDescriptor* Depth = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float_Stencil8 width:width height:height mipmapped:NO];
-    Depth.usage = MTLTextureUsageRenderTarget;
-    Depth.storageMode = MTLStorageModePrivate;
-    Target->Depth = [GMetalDevice newTextureWithDescriptor:Depth];
+    Target->Depth = Width == GTargetWidth && Height == GTargetHeight && GDepthTexture ? GDepthTexture : MakeDepthTexture(Width, Height);
+}
+
+}
+
+void* port::gfx::CreateRenderTarget(int width, int height)
+{
+    FTarget* Target = new FTarget;
+    MakeTargetTextures(Target, width, height);
     return Target;
+}
+
+void port::gfx::ResizeRenderTarget(void* target, int width, int height)
+{
+    FTarget* Target = static_cast<FTarget*>(target);
+    if (Target == GCurrentTarget)
+    {
+        // finish with the old textures; the next SetRenderTarget binds the new ones
+        if (GClearColor || GClearDepth || GClearStencil)
+            EnsureEncoder();
+        EndEncoder();
+        GCurrentTarget = nullptr;
+        GTarget = GBackBuffer;
+        GCurrentDepth = GDepthTexture;
+    }
+    MakeTargetTextures(Target, width, height);
 }
 
 void port::gfx::SetRenderTarget(void* target)

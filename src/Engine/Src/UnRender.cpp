@@ -163,7 +163,19 @@ void FCameraSceneNode::UpdateMatrices()
             FovX = (Width / ((Width / Client->FullscreenViewportX) * 640.f)) * FovY;
             FovY = (Height / ((Height / Client->FullscreenViewportY) * 480.f)) * FovY;
         }
-        CameraToScreen = PerspectiveMatrix(FovX, FovY, 1.f, Width / Height, 10.f, 65536.f);
+        // port: a screen wider than the xbox's 4:3 keeps the 4:3 view's height and shows more at the sides.
+        // a split view keeps the share of that height the xbox gave it.
+        FLOAT MultX = 1.f, MultY = Width / Height;
+        if (Client && Client->WindowedViewportY > 0)
+        {
+            const FLOAT ScreenAspect = static_cast<FLOAT>(Client->WindowedViewportX) / Client->WindowedViewportY;
+            if (ScreenAspect > 4.f / 3.f)
+            {
+                MultX = (4.f / 3.f) / ScreenAspect;
+                MultY *= MultX;
+            }
+        }
+        CameraToScreen = PerspectiveMatrix(FovX, FovY, MultX, MultY, 10.f, 65536.f);
     }
     else
     {

@@ -3,6 +3,7 @@
 #include "UnRender.h"
 #include "UnEngineGlobals.h"
 #include "PortApp.h"
+#include "PortGfx.h"
 #include "UnMovie.h"
 #include <cmath>
 #include <cstdlib>
@@ -23,6 +24,12 @@ public:
         BYTE Buttons[16];
         FVector LeftStick;
         FVector RightStick;
+        // port: host mouse buttons last sent, only on pad 0, and the pad key a click on a menu hint is holding
+        INT MouseButtons;
+        INT HintKey;
+        // port: whether each stick sent a nonzero value last frame
+        UBOOL bLeftSent;
+        UBOOL bRightSent;
     };
     FPad Pads[4];
     // -1 for the split layout, else the one view shown over the whole window
@@ -30,6 +37,9 @@ public:
     UBOOL bDrawingFullscreenMenu = 0;
     FMovie* FullscreenMovie = nullptr;
     std::vector<BYTE> MoviePixels;
+    // port: frames per second the main loop keeps to, 0 for no limit, and when the last frame ended
+    INT FrameLimit = 0;
+    DOUBLE LastFrameEnd = 0.0;
 
     UMacClient() { memset(static_cast<void*>(Pads), 0, sizeof(Pads)); }
     void Destroy() override
@@ -81,6 +91,12 @@ public:
     void OpenNewViewport(const FURL& URL);
     void LayoutSplitScreen(UBOOL bSideBySide);
     void UpdateViewports();
+
+    // port: the video options menu's settings
+    void LoadVideoSettings();
+    FString GetVideoSetting(const FString& Key);
+    void SetVideoSetting(const FString& Key, const FString& Value);
+    void SetResolution(INT X, INT Y);
 };
 
 class UMacViewport : public UViewport
@@ -97,6 +113,7 @@ public:
     void OpenWindow(DWORD ParentWindow, UBOOL Temporary, INT NewX, INT NewY, INT OpenX, INT OpenY) override;
     void Serialize(const TCHAR* Data, EName MsgType) override { GLog->Serialize(Data, MsgType); }
     void UpdateInput(UBOOL Reset, FLOAT DeltaSeconds) override;
+    void UpdateMouse(UMacClient::FPad* State, FLOAT DeltaSeconds);
     void IgnoreInput(bool Ignore) override { bIgnoreInput = Ignore; }
     bool IgnoringInput() override { return bIgnoreInput != 0; }
     const TCHAR* GetLocalizedKeyName(BYTE Key) override { return TEXT(""); }
@@ -373,6 +390,147 @@ void UMacClient::OpenNewViewport(const FURL& URL)
 }
 
 // the split screen commands of the xbox's 0x0023712e; the rest go to the base
+// port: the video settings, kept in PortSettings.ini beside the game's ini files
+static const TCHAR* const GVideoSection = TEXT("Video");
+
+static FString Trimmed(const TCHAR* Str)
+{
+    while (*Str == ' ')
+        Str++;
+    FString Result(Str);
+    while (Result.Len() && Result.Right(1) == TEXT(" "))
+        Result = Result.Left(Result.Len() - 1);
+    return Result;
+}
+
+// the file is made before the config cache first reads it: a missing file is cached as one never to save
+static FString VideoIni()
+{
+    const FString Path = FString(appBaseDir()) + TEXT("PortSettings.ini");
+    if (GFileManager->FileSize(*Path) < 0)
+        appSaveStringToFile(FString(TEXT("[Video]\r\n")), *Path);
+    return Path;
+}
+
+// the resolutions the options menu offers for each aspect ratio
+static const struct
+{
+    const TCHAR* Aspect;
+    INT Sizes[8][2];
+} GVideoModes[] = {
+    {TEXT("4:3"), {{640, 480}, {800, 600}, {1024, 768}, {1280, 960}, {1440, 1080}, {1600, 1200}, {1920, 1440}, {2048, 1536}}},
+    {TEXT("16:10"), {{1280, 800}, {1440, 900}, {1680, 1050}, {1920, 1200}, {2560, 1600}, {2880, 1800}}},
+    {TEXT("16:9"), {{1280, 720}, {1366, 768}, {1600, 900}, {1920, 1080}, {2560, 1440}, {3200, 1800}, {3840, 2160}}},
+    {TEXT("21:9"), {{2560, 1080}, {3440, 1440}, {5120, 2160}}},
+};
+
+static FString VideoResolutions(const FString& Aspect)
+{
+    FString List;
+    for (const auto& Mode : GVideoModes)
+    {
+        if (Aspect != Mode.Aspect)
+            continue;
+        for (const auto& Size : Mode.Sizes)
+        {
+            if (!Size[0])
+                break;
+            List += FString::Printf(TEXT("%s%d X %d"), List.Len() ? TEXT(",") : TEXT(""), Size[0], Size[1]);
+        }
+    }
+    return List;
+}
+
+static FString ReadVideoSetting(const TCHAR* Key, const TCHAR* Default)
+{
+    FString Value;
+    if (!GConfig->GetString(GVideoSection, Key, Value, *VideoIni()))
+        Value = Default;
+    return Value;
+}
+
+// the config cache would write a changed ini to the xbox's override directory, so the file is written here
+static void WriteVideoSetting(const TCHAR* Key, const FString& Value)
+{
+    const FString Path = VideoIni();
+    // the cache keeps an old value that reads as the same number ("16:9" and "16:10" both read as 16), so it is
+    // cleared first
+    GConfig->SetString(GVideoSection, Key, TEXT(""), *Path);
+    GConfig->SetString(GVideoSection, Key, *Value, *Path);
+    FString Text = FString::Printf(TEXT("[%s]\r\n"), GVideoSection);
+    for (const TCHAR* Name : {TEXT("DisplayMode"), TEXT("AspectRatio"), TEXT("ResX"), TEXT("ResY"), TEXT("FrameLimit"), TEXT("VSync")})
+    {
+        FString Saved;
+        if (GConfig->GetString(GVideoSection, Name, Saved, *Path))
+            Text += FString::Printf(TEXT("%s=%s\r\n"), Name, *Saved);
+    }
+    appSaveStringToFile(Text, *Path);
+}
+
+void UMacClient::SetResolution(INT X, INT Y)
+{
+    if (X < 320 || Y < 240 || !Viewports.Num() || !Engine->GRenDev)
+        return;
+    Engine->GRenDev->SetRes(Viewports[0], X, Y, 1, 0, 1);
+    UpdateViewports();
+}
+
+// applies what the last session saved. the window opens at the saved size, so only the rest is set here.
+void UMacClient::LoadVideoSettings()
+{
+    FrameLimit = appAtoi(*ReadVideoSetting(TEXT("FrameLimit"), TEXT("0")));
+    port::gfx::SetVSync(ReadVideoSetting(TEXT("VSync"), TEXT("ON")) == TEXT("ON"));
+    if (ReadVideoSetting(TEXT("DisplayMode"), TEXT("WINDOWED")) == TEXT("FULLSCREEN"))
+        port::gfx::SetFullscreen(true);
+}
+
+FString UMacClient::GetVideoSetting(const FString& Key)
+{
+    if (Key == TEXT("DisplayMode"))
+        return port::gfx::IsFullscreen() ? TEXT("FULLSCREEN") : TEXT("WINDOWED");
+    if (Key == TEXT("AspectRatio"))
+        return ReadVideoSetting(TEXT("AspectRatio"), TEXT("4:3"));
+    if (Key == TEXT("Resolution"))
+        return FString::Printf(TEXT("%d X %d"), WindowedViewportX, WindowedViewportY);
+    if (Key == TEXT("FrameLimit"))
+        return FrameLimit ? FString::Printf(TEXT("%d"), FrameLimit) : FString(TEXT("UNLIMITED"));
+    if (Key == TEXT("VSync"))
+        return ReadVideoSetting(TEXT("VSync"), TEXT("ON"));
+    return TEXT("");
+}
+
+void UMacClient::SetVideoSetting(const FString& Key, const FString& Value)
+{
+    if (Key == TEXT("DisplayMode"))
+    {
+        port::gfx::SetFullscreen(Value == TEXT("FULLSCREEN"));
+        WriteVideoSetting(TEXT("DisplayMode"), Value);
+    }
+    else if (Key == TEXT("AspectRatio"))
+    {
+        WriteVideoSetting(TEXT("AspectRatio"), Value);
+    }
+    else if (Key == TEXT("Resolution"))
+    {
+        const INT X = appAtoi(*Value);
+        const INT Split = Value.InStr(TEXT("X"));
+        const INT Y = Split >= 0 ? appAtoi(*Value.Mid(Split + 1)) : 0;
+        SetResolution(X, Y);
+        WriteVideoSetting(TEXT("ResX"), FString::Printf(TEXT("%d"), X));
+        WriteVideoSetting(TEXT("ResY"), FString::Printf(TEXT("%d"), Y));
+    }
+    else if (Key == TEXT("FrameLimit"))
+    {
+        FrameLimit = appAtoi(*Value);
+        WriteVideoSetting(TEXT("FrameLimit"), FString::Printf(TEXT("%d"), FrameLimit));
+    }
+    else if (Key == TEXT("VSync"))
+    {
+        port::gfx::SetVSync(Value == TEXT("ON"));
+        WriteVideoSetting(TEXT("VSync"), Value);
+    }
+}
+
 UBOOL UMacClient::Exec(const TCHAR* Cmd, FOutputDevice& Ar)
 {
     const TCHAR* Str = Cmd;
@@ -421,6 +579,44 @@ UBOOL UMacClient::Exec(const TCHAR* Cmd, FOutputDevice& Ar)
     if (ParseCommand(&Str, TEXT("NUMVIEWPORTS")))
     {
         Ar.Logf(TEXT("%u"), (DWORD)Viewports.Num());
+        return 1;
+    }
+    // port: the size the game draws at, as "SETRES 1280x720"; the window scales the image to fit
+    if (ParseCommand(&Str, TEXT("SETRES")))
+    {
+        const INT X = appAtoi(Str);
+        const TCHAR* Text = appStrchr(Str, 'x');
+        if (!Text)
+            Text = appStrchr(Str, 'X');
+        const INT Y = Text ? appAtoi(Text + 1) : 0;
+        SetResolution(X, Y);
+        return 1;
+    }
+    // port: what the video options menu reads and changes. GET answers with the value as the menu shows it.
+    if (ParseCommand(&Str, TEXT("PORTVIDEO")))
+    {
+        if (ParseCommand(&Str, TEXT("GET")))
+        {
+            Ar.Log(*GetVideoSetting(Trimmed(Str)));
+            return 1;
+        }
+        if (ParseCommand(&Str, TEXT("SET")))
+        {
+            FString Key;
+            if (ParseToken(Str, Key, 0))
+                SetVideoSetting(Key, Trimmed(Str));
+            return 1;
+        }
+        if (ParseCommand(&Str, TEXT("RESOLUTIONS")))
+        {
+            Ar.Log(*VideoResolutions(Trimmed(Str)));
+            return 1;
+        }
+        return 0;
+    }
+    if (ParseCommand(&Str, TEXT("TOGGLEFULLSCREEN")))
+    {
+        port::gfx::SetFullscreen(!port::gfx::IsFullscreen());
         return 1;
     }
     return UClient::Exec(Cmd, Ar);
@@ -558,6 +754,16 @@ void UMacClient::Tick()
     }
     RunExecSequence(Engine);
     RunAutoTest(Engine, Viewports.Num() ? Viewports[0] : nullptr);
+
+    // port: the frame rate limit sleeps out the rest of each frame's time
+    if (FrameLimit > 0)
+    {
+        const DOUBLE Target = LastFrameEnd + 1.0 / FrameLimit;
+        const DOUBLE Now = appSeconds();
+        if (Now < Target)
+            appSleep(static_cast<FLOAT>(Target - Now));
+    }
+    LastFrameEnd = appSeconds();
 }
 
 UViewport* UMacClient::NewViewport(const FName Name)
@@ -771,6 +977,55 @@ void UMacClient::DisassociateViewportPads()
     }
 }
 
+// port: the host pointer in this view's canvas pixels. a view no pad holds yet gets only the position, so the menu
+// under it is in step before the click that claims it.
+void UMacViewport::UpdateMouse(UMacClient::FPad* State, FLOAT DeltaSeconds)
+{
+    UMacClient* Client = static_cast<UMacClient*>(GetOuter());
+    port::MouseState Mouse;
+    port::ReadMouse(&Mouse);
+    if (bIgnoreInput)
+        return;
+    if (Mouse.Inside)
+    {
+        const FLOAT X = Mouse.X * Client->WindowedViewportX - Unknown88;
+        const FLOAT Y = Mouse.Y * Client->WindowedViewportY - Unknown8C;
+        if (X != WindowsMouseX || Y != WindowsMouseY)
+            Client->Engine->MousePosition(this, Mouse.Buttons, X, Y);
+    }
+    if (!State)
+        return;
+    // keys 1, 2 and 4 are the left, right and middle buttons; 236 and 237 the wheel. 1 presses, 5 releases.
+    static const struct { INT Bit; BYTE Key; } Buttons[] = {
+        {port::MOUSE_Left, 1}, {port::MOUSE_Right, 2}, {port::MOUSE_Middle, 4},
+    };
+    for (const auto& Button : Buttons)
+    {
+        const UBOOL bDown = (Mouse.Buttons & Button.Bit) != 0;
+        if (bDown == ((State->MouseButtons & Button.Bit) != 0))
+            continue;
+        State->MouseButtons ^= Button.Bit;
+        // a left click on a menu's A, B, X or Y hint is that pad button
+        INT PadKey = 0;
+        if (Button.Bit == port::MOUSE_Left && bDown && GMenuPadHintAt && GMenuPadHintAt(this, WindowsMouseX, WindowsMouseY, PadKey))
+            State->HintKey = PadKey;
+        if (Button.Bit == port::MOUSE_Left && State->HintKey)
+        {
+            Client->Engine->InputEvent(this, State->HintKey, bDown ? 1 : 5, DeltaSeconds);
+            if (!bDown)
+                State->HintKey = 0;
+            continue;
+        }
+        Client->Engine->InputEvent(this, Button.Key, bDown ? 1 : 5, DeltaSeconds);
+    }
+    for (INT i = 0; i < abs(Mouse.Wheel); i++)
+    {
+        const BYTE Key = Mouse.Wheel > 0 ? 236 : 237;
+        Client->Engine->InputEvent(this, Key, 1, DeltaSeconds);
+        Client->Engine->InputEvent(this, Key, 5, DeltaSeconds);
+    }
+}
+
 // the xbox pad read at 0x2384b7. an unclaimed view (above 0xfa) is claimed by the first pad with a button down;
 // a pad that was just let go (marked as its index minus 5) must release every button before it claims again.
 void UMacViewport::UpdateInput(UBOOL Reset, FLOAT DeltaSeconds)
@@ -791,6 +1046,13 @@ void UMacViewport::UpdateInput(UBOOL Reset, FLOAT DeltaSeconds)
                 bPressed = Probe.Digital != 0;
                 for (INT i = 0; i < 8 && !bPressed; i++)
                     bPressed = Probe.Analog[i] != 0;
+                // port: a click claims the view for pad 0, as a button would
+                if (Index == 0 && !bPressed)
+                {
+                    port::MouseState Mouse;
+                    port::ReadMouse(&Mouse);
+                    bPressed = Mouse.Buttons != 0;
+                }
                 if (bPressed && GamePadIndex != Released)
                     GamePadIndex = static_cast<BYTE>(Index);
             }
@@ -803,6 +1065,11 @@ void UMacViewport::UpdateInput(UBOOL Reset, FLOAT DeltaSeconds)
                 GamePadIndex = 0xff;
         }
     }
+    // port: the pc build's windows mouse path drives the menus. the pointer belongs to the view pad 0 plays, or to the
+    // first view while no pad holds it.
+    bWindowsMouseAvailable = GamePadIndex == 0 || (GamePadIndex >= 4 && Client->Viewports[0] == this);
+    if (bWindowsMouseAvailable)
+        UpdateMouse(GamePadIndex == 0 ? &Client->Pads[0] : nullptr, DeltaSeconds);
     if (GamePadIndex >= 4)
         return;
     UMacClient::FPad& State = Client->Pads[GamePadIndex];
@@ -858,22 +1125,28 @@ void UMacViewport::UpdateInput(UBOOL Reset, FLOAT DeltaSeconds)
     FLOAT X = Left.X, Y = Left.Y;
     ApplyStickCurve(X, Direction.X, Player->JoyResponseCurveX, Player->JoyDeadZone, Player->JoyTimeToMaxX, &Player->JoyMaxTimerX, Player->JoyAccelX, Player->JoySensitivityXY);
     ApplyStickCurve(Y, Direction.Y, Player->JoyResponseCurveY, Player->JoyDeadZone, Player->JoyTimeToMaxY, &Player->JoyMaxTimerY, Player->JoyAccelY, Player->JoySensitivityXY);
-    if ((X != 0.f || Y != 0.f) && !bIgnoreInput)
+    // port: a key drops the stick from full to zero in one frame, where a real stick passes through small values on
+    // its way back; the menus need one of those to see the release, so a release sends one zero
+    const UBOOL bLeftMoved = X != 0.f || Y != 0.f;
+    if ((bLeftMoved || State.bLeftSent) && !bIgnoreInput)
     {
         Client->Engine->InputEvent(this, 0xf0, 8, X);
         Client->Engine->InputEvent(this, 0xf1, 8, Y);
     }
+    State.bLeftSent = bLeftMoved;
 
     FVector Right = State.RightStick;
     Direction = FVector(Right.X, Right.Y, 0.f).SafeNormal();
     FLOAT U = Right.X, V = Right.Y;
     ApplyStickCurve(U, Direction.X, Player->JoyResponseCurveU, Player->JoyDeadZone, Player->JoyTimeToMaxU, &Player->JoyMaxTimerU, Player->JoyAccelU, Player->JoySensitivityUV);
     ApplyStickCurve(V, Direction.Y, Player->JoyResponseCurveV, Player->JoyDeadZone, Player->JoyTimeToMaxV, &Player->JoyMaxTimerV, Player->JoyAccelV, Player->JoySensitivityUV);
-    if ((U != 0.f || V != 0.f) && !bIgnoreInput)
+    const UBOOL bRightMoved = U != 0.f || V != 0.f;
+    if ((bRightMoved || State.bRightSent) && !bIgnoreInput)
     {
         Client->Engine->InputEvent(this, 0xe8, 8, U);
         Client->Engine->InputEvent(this, 0xe9, 8, V);
     }
+    State.bRightSent = bRightMoved;
 }
 
 void UMacViewport::ResizeViewport(DWORD BlitFlags, INT NewX, INT NewY, INT NewFullscreen)
@@ -889,14 +1162,21 @@ void UMacViewport::ResizeViewport(DWORD BlitFlags, INT NewX, INT NewY, INT NewFu
 
 void UMacViewport::OpenWindow(DWORD ParentWindow, UBOOL Temporary, INT NewX, INT NewY, INT OpenX, INT OpenY)
 {
-    UClient* Client = static_cast<UClient*>(GetOuter());
+    UMacClient* Client = static_cast<UMacClient*>(GetOuter());
     RenDev = Client->Engine->GRenDev;
     if (ParentWindow == 1)
         return;
-    if (!RenDev->Init() || !RenDev->SetRes(this, 640, 480, 1, 0, 1))
+    // port: the window opens at the size the video options saved
+    const INT ResX = Max(320, appAtoi(*ReadVideoSetting(TEXT("ResX"), TEXT("640"))));
+    const INT ResY = Max(240, appAtoi(*ReadVideoSetting(TEXT("ResY"), TEXT("480"))));
+    if (!RenDev->Init() || !RenDev->SetRes(this, ResX, ResY, 1, 0, 1))
         GError->Logf(TEXT("Couldn't create render device!"));
-    else if (GIsRunning)
-        Actor->XLevel->DetailChange(RenDev->SuperHighDetailActors ? 2 : (RenDev->HighDetailActors != 0));
+    else
+    {
+        Client->LoadVideoSettings();
+        if (GIsRunning)
+            Actor->XLevel->DetailChange(RenDev->SuperHighDetailActors ? 2 : (RenDev->HighDetailActors != 0));
+    }
     // as the xbox's 0x00238b71: the first pad pressed claims the view, unless the command line names one
     INT Index = INDEX_NONE;
     Client->Viewports.FindItem(this, Index);

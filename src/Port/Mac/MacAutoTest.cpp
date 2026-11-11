@@ -46,6 +46,7 @@ struct FAutoTest
     INT Travels = 0;
     size_t Command = 0, Tour = 0, Marker = 0;
     bool bHolding = false;
+    bool bAimed = false;
     std::vector<FVector> Stops;
     std::vector<AActor*> Markers;
     std::map<std::string, double> EventTimes;
@@ -110,7 +111,7 @@ struct FAutoTest
         GLog->Logf(TEXT("AT: level %s"), LevelName.c_str());
         LevelStart = appSeconds();
         NextStep = NextSolve = NextKill = NextHealth = NextExit = WalkUntil = 0.0;
-        bCheats = bHolding = false;
+        bCheats = bHolding = bAimed = false;
         Command = Tour = Marker = ModeStep = 0;
         Stops.clear();
         Markers.clear();
@@ -141,6 +142,15 @@ struct FAutoTest
                 Some.push_back(Markers[i]);
             Markers = Some;
         }
+        // explosive charge spots (barricades, doors) always get used, and first, since exits can sit behind them
+        std::vector<AActor*> Charges;
+        for (INT i = 0; i < Level->Actors.Num(); i++)
+        {
+            AActor* Actor = Level->Actors[i];
+            if (Actor && IsA(Actor, "ExplosiveCharge"))
+                Charges.push_back(Actor);
+        }
+        Markers.insert(Markers.begin(), Charges.begin(), Charges.end());
         GLog->Logf(TEXT("AT: paths %d stops %d markers %d"), (INT)Paths.size(), (INT)Stops.size(), (INT)Markers.size());
         ReportEndPath();
     }
@@ -294,6 +304,12 @@ struct FAutoTest
                 continue;
             Sequences++;
             Report(std::string("end teleporter ") + Actor->GetName() + " url=" + **Url + " enabled=" + std::to_string(BoolField(Actor, TEXT("bEnabled"))) + " collide=" + std::to_string((INT)Actor->bCollideActors) + " static=" + std::to_string((INT)Actor->bStatic) + " world=" + std::to_string((INT)Actor->bWorldGeometry) + " nze=" + std::to_string((INT)Actor->bBlockNonZeroExtentTraces) + " pawnsonly=" + std::to_string((INT)Actor->bOnlyAffectPawns) + " r=" + std::to_string((INT)Actor->CollisionRadius) + " h=" + std::to_string((INT)Actor->CollisionHeight));
+        }
+        for (INT i = 0; i < Level->Actors.Num(); i++)
+        {
+            AActor* Actor = Level->Actors[i];
+            if (Actor && IsA(Actor, "ExplosiveCharge"))
+                Report(std::string("end charge ") + Actor->GetName() + " state=" + StateName(Actor) + " deleted=" + std::to_string((INT)Actor->bDeleteMe));
         }
         if (!Sequences)
             Report("end script none");
@@ -571,8 +587,9 @@ struct FAutoTest
         struct
         {
             FVector Location;
+            UBOOL bNoCheck;
             UBOOL ReturnValue;
-        } Params = {Where + FVector(0, 0, 60.f), 0};
+        } Params = {Where + FVector(0, 0, 60.f), 0, 0};
         Pawn->ProcessEvent(Pawn->FindFunctionChecked(FName(TEXT("SetLocation"), FNAME_Intrinsic)), &Params);
         GLog->Logf(TEXT("AT: team move %s to %.0f,%.0f,%.0f ok=%d"), Pawn->GetName(), Where.X, Where.Y, Where.Z, Params.ReturnValue);
         return Params.ReturnValue != 0;
@@ -888,9 +905,28 @@ struct FAutoTest
             {
                 if (bHolding)
                 {
+                    AActor* Target = Markers[Marker];
+                    FLOAT* Fraction = Target && !Target->bDeleteMe ? FieldPtr<FLOAT>(Target, TEXT("FractionComplete")) : nullptr;
+                    GLog->Logf(TEXT("AT: used %s target=%d fraction=%.2f state=%s"), Target ? Target->GetName() : TEXT("none"), (INT)*FieldPtr<BYTE>(PC, TEXT("TargetType")),
+                        Fraction ? *Fraction : -1.f, Target ? StateName(Target) : "");
                     Exec(Viewport, "StopUse");
                     bHolding = false;
+                    bAimed = false;
                     Marker++;
+                }
+                else if (bAimed)
+                {
+                    // the player picks its target in its own tick, so Use waits a moment after aiming
+                    AActor* Aimed = Markers[Marker];
+                    AActor* Picked = *FieldPtr<AActor*>(PC, TEXT("Target"));
+                    GLog->Logf(TEXT("AT: use %s target=%d picked=%s dist=%.0f r=%.0f h=%.0f collide=%d zero=%d hidden=%d hit=%.0f"), Aimed->GetName(),
+                        (INT)*FieldPtr<BYTE>(PC, TEXT("TargetType")), Picked ? Picked->GetName() : TEXT("none"), (Aimed->Location - PC->Pawn->Location).Size(),
+                        Aimed->CollisionRadius, Aimed->CollisionHeight, (INT)Aimed->bCollideActors, (INT)Aimed->bBlockZeroExtentTraces, (INT)Aimed->bHidden,
+                        (FieldPtr<FVector>(PC, TEXT("HitLocation"))->operator-(Aimed->Location)).Size());
+                    Exec(Viewport, "Use");
+                    bHolding = true;
+                    // a charge is placed and then armed in one long use; the hold ends early once it is armed
+                    NextStep = Now + (IsA(Aimed, "ExplosiveCharge") ? 25.0 : 7.0);
                 }
                 else
                 {
@@ -902,13 +938,45 @@ struct FAutoTest
                         Marker++;
                     else
                     {
-                        Teleport(Viewport, Target->Location);
-                        Exec(Viewport, "Use");
-                        bHolding = true;
-                        NextStep = Now + 7.0;
+                        // stand a little off and face it, since activate items check the player looks at them
+                        FVector Away = PC->Pawn->Location - Target->Location;
+                        Away.Z = 0.f;
+                        Away = Away.SizeSquared() > 1.f ? Away.SafeNormal() : FVector(1, 0, 0);
+                        // activate items are used from their front (SelectTargetType compares view with their facing)
+                        if (IsA(Target, "ActivateItem"))
+                        {
+                            Away = Target->Rotation.Vector();
+                            Away.Z = 0.f;
+                            Away = Away.SafeNormal();
+                        }
+                        Teleport(Viewport, Target->Location + Away * 90.f);
+                        PC->SetRotation((Target->Location - (PC->Pawn->Location + FVector(0, 0, PC->Pawn->BaseEyeHeight))).Rotation());
+                        bAimed = true;
+                        NextStep = Now + 0.5;
                     }
                 }
             }
+        }
+        if (WalkUntil > 0.0 && Now >= WalkUntil)
+        {
+            std::string Names;
+            for (INT i = 0; i < PC->Pawn->Touching.Num(); i++)
+                Names += std::string(PC->Pawn->Touching[i] ? PC->Pawn->Touching[i]->GetClass()->GetName() : "null") + " ";
+            GLog->Logf(TEXT("AT: walked to %.0f,%.0f,%.0f phys=%d touching %s"), PC->Pawn->Location.X, PC->Pawn->Location.Y, PC->Pawn->Location.Z, (INT)PC->Pawn->Physics, Names.c_str());
+            WalkUntil = 0.0;
+        }
+        if (bHolding && Marker < Markers.size() && Markers[Marker] && IsA(Markers[Marker], "ExplosiveCharge"))
+        {
+            const std::string State = StateName(Markers[Marker]);
+            if (State == "Armed" || State == "Explode")
+                NextStep = Min(NextStep, Now);
+        }
+        // the player turns its own view each tick, so the aim at a marker being used is kept up every frame
+        if ((bAimed || bHolding) && Marker < Markers.size() && Markers[Marker] && !Markers[Marker]->bDeleteMe && PC->Pawn)
+        {
+            const FRotator Aim = (Markers[Marker]->Location - (PC->Pawn->Location + FVector(0, 0, PC->Pawn->BaseEyeHeight))).Rotation();
+            PC->SetRotation(Aim);
+            PC->Pawn->SetRotation(FRotator(0, Aim.Yaw, 0));
         }
         if (Now < WalkUntil)
         {
@@ -938,16 +1006,27 @@ struct FAutoTest
                     }
                     else
                     {
-                        const FLOAT Out = Actor->CollisionRadius + PC->Pawn->CollisionRadius + 40.f;
-                        for (INT Angle = 0; Angle < 8 && !bMoved; Angle++)
+                        // walk in from the closest path node, at floor level as a player would
+                        AActor* Start = nullptr;
+                        FLOAT Best = 1500.f;
+                        for (INT k = 0; k < Level->Actors.Num(); k++)
                         {
-                            const FVector Dir(cosf(Angle * 0.785398f), sinf(Angle * 0.785398f), 0);
-                            bMoved = MovePawn(PC->Pawn, Actor->Location + Dir * Out);
-                            if (bMoved)
+                            AActor* Node = Level->Actors[k];
+                            if (!Node || Node == Actor || !IsA(Node, "NavigationPoint"))
+                                continue;
+                            const FLOAT Dist = (Node->Location - Actor->Location).Size();
+                            if (Dist < Best && Dist > Actor->CollisionRadius)
                             {
-                                WalkDir = -Dir;
-                                WalkUntil = Now + 2.0;
+                                Best = Dist;
+                                Start = Node;
                             }
+                        }
+                        if (Start && MovePawn(PC->Pawn, Start->Location))
+                        {
+                            FVector Dir = Actor->Location - Start->Location;
+                            Dir.Z = 0.f;
+                            WalkDir = Dir.SafeNormal();
+                            WalkUntil = Now + Dir.Size() / 440.0 + 1.0;
                         }
                     }
                     break;

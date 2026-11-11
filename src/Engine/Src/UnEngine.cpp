@@ -7,6 +7,7 @@ FMemCache           GCache;
 UEngine*            GEngine;
 UCubemapManager*    GCubemapManager;
 UAudioSubsystem*    GAudioSubsystem;
+UBOOL (*GMenuPadHintAt)(UViewport* Viewport, FLOAT X, FLOAT Y, INT& PadKey) = nullptr;
 UBOOL               GIMuseStarted;
 ALevelInfo*         GIMuseLevelInfo;
 APawn*              GIMusePlayerPawn;

@@ -1,5 +1,6 @@
 #import <Cocoa/Cocoa.h>
 #import <GameController/GameController.h>
+#import <QuartzCore/CAMetalLayer.h>
 #include <execinfo.h>
 #include <pthread.h>
 #include <signal.h>
@@ -7,6 +8,7 @@
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <string>
 #include <vector>
 #include "PortApp.h"
@@ -47,6 +49,101 @@ void InstallKeyMonitor()
         GKeys[Code] = Event.type == NSEventTypeKeyDown;
         return nil;
     }];
+}
+
+std::mutex GMouseLock;
+MouseState GMouse;
+float GWheelRest;
+
+// the part of the view the game image covers, as the layer's gravity places it
+NSRect ImageRect(NSView* View)
+{
+    const NSRect Bounds = View.bounds;
+    CALayer* Layer = View.layer;
+    if (![Layer isKindOfClass:[CAMetalLayer class]] || ![Layer.contentsGravity isEqualToString:kCAGravityResizeAspect])
+        return Bounds;
+    const CGSize Size = static_cast<CAMetalLayer*>(Layer).drawableSize;
+    if (Size.width <= 0 || Size.height <= 0)
+        return Bounds;
+    const CGFloat Scale = fmin(Bounds.size.width / Size.width, Bounds.size.height / Size.height);
+    const CGFloat W = Size.width * Scale, H = Size.height * Scale;
+    return NSMakeRect(Bounds.origin.x + (Bounds.size.width - W) * 0.5, Bounds.origin.y + (Bounds.size.height - H) * 0.5, W, H);
+}
+
+void InstallMouseMonitor()
+{
+    NSEventMask Mask = NSEventMaskMouseMoved | NSEventMaskLeftMouseDragged | NSEventMaskRightMouseDragged | NSEventMaskOtherMouseDragged
+        | NSEventMaskLeftMouseDown | NSEventMaskLeftMouseUp | NSEventMaskRightMouseDown | NSEventMaskRightMouseUp
+        | NSEventMaskOtherMouseDown | NSEventMaskOtherMouseUp | NSEventMaskScrollWheel;
+    [NSEvent addLocalMonitorForEventsMatchingMask:Mask handler:^NSEvent*(NSEvent* Event) {
+        NSView* View = Event.window.contentView;
+        if (!View.layer)
+            return Event;
+        const NSPoint Point = [View convertPoint:Event.locationInWindow fromView:nil];
+        const NSRect Image = ImageRect(View);
+        std::lock_guard<std::mutex> Guard(GMouseLock);
+        GMouse.X = (Point.x - Image.origin.x) / Image.size.width;
+        GMouse.Y = 1.f - (Point.y - Image.origin.y) / Image.size.height;
+        GMouse.Inside = GMouse.X >= 0.f && GMouse.X < 1.f && GMouse.Y >= 0.f && GMouse.Y < 1.f;
+        const int Bit = Event.type == NSEventTypeLeftMouseDown || Event.type == NSEventTypeLeftMouseUp ? MOUSE_Left
+            : Event.type == NSEventTypeRightMouseDown || Event.type == NSEventTypeRightMouseUp ? MOUSE_Right : MOUSE_Middle;
+        switch (Event.type)
+        {
+        case NSEventTypeLeftMouseDown:
+        case NSEventTypeRightMouseDown:
+        case NSEventTypeOtherMouseDown:
+            // a press on the title bar or the bars beside the image is not the game's
+            if (GMouse.Inside)
+                GMouse.Buttons |= Bit;
+            break;
+        case NSEventTypeLeftMouseUp:
+        case NSEventTypeRightMouseUp:
+        case NSEventTypeOtherMouseUp:
+            GMouse.Buttons &= ~Bit;
+            break;
+        case NSEventTypeScrollWheel:
+        {
+            // trackpads send many small precise deltas; about 16 points make one notch
+            GWheelRest += Event.hasPreciseScrollingDeltas ? Event.scrollingDeltaY / 16.f : Event.scrollingDeltaY;
+            const int Notches = static_cast<int>(GWheelRest);
+            GMouse.Wheel += Notches;
+            GWheelRest -= Notches;
+            break;
+        }
+        default:
+            break;
+        }
+        return Event;
+    }];
+}
+
+// the standard menus: the app menu, full screen in View, and the Window menu
+void BuildMenuBar()
+{
+    NSMenu* Bar = [NSMenu new];
+    auto AddMenu = [&](NSString* Title) {
+        NSMenuItem* Item = [Bar addItemWithTitle:Title action:nil keyEquivalent:@""];
+        NSMenu* Menu = [[NSMenu alloc] initWithTitle:Title];
+        Item.submenu = Menu;
+        return Menu;
+    };
+    NSMenu* App = AddMenu(@"Delta Squad");
+    [App addItemWithTitle:@"Hide Delta Squad" action:@selector(hide:) keyEquivalent:@"h"];
+    NSMenuItem* HideOthers = [App addItemWithTitle:@"Hide Others" action:@selector(hideOtherApplications:) keyEquivalent:@"h"];
+    HideOthers.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagOption;
+    [App addItemWithTitle:@"Show All" action:@selector(unhideAllApplications:) keyEquivalent:@""];
+    [App addItem:[NSMenuItem separatorItem]];
+    [App addItemWithTitle:@"Quit Delta Squad" action:@selector(terminate:) keyEquivalent:@"q"];
+
+    NSMenu* View = AddMenu(@"View");
+    NSMenuItem* Full = [View addItemWithTitle:@"Enter Full Screen" action:@selector(toggleFullScreen:) keyEquivalent:@"f"];
+    Full.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagControl;
+
+    NSMenu* Window = AddMenu(@"Window");
+    [Window addItemWithTitle:@"Minimize" action:@selector(performMiniaturize:) keyEquivalent:@"m"];
+    [Window addItemWithTitle:@"Zoom" action:@selector(performZoom:) keyEquivalent:@""];
+    NSApp.windowsMenu = Window;
+    NSApp.mainMenu = Bar;
 }
 
 // dev aid: DELTASQUAD_PAD_SEQ="a@5-5.2,ly+@10-14" holds a control between two times in seconds. a "1:" prefix
@@ -162,7 +259,9 @@ int port::RunApp(int (*game)(int, char**), int argc, char** argv)
     [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
     static FAppDelegate* Delegate = [[FAppDelegate alloc] init];
     NSApp.delegate = Delegate;
+    BuildMenuBar();
     InstallKeyMonitor();
+    InstallMouseMonitor();
 
     pthread_attr_t Attr;
     pthread_attr_init(&Attr);
@@ -172,6 +271,46 @@ int port::RunApp(int (*game)(int, char**), int argc, char** argv)
 
     [NSApp run];
     return 0;
+}
+
+void port::ReadMouse(MouseState* State)
+{
+    {
+        std::lock_guard<std::mutex> Guard(GMouseLock);
+        *State = GMouse;
+        GMouse.Wheel = 0;
+    }
+    // dev aid: DELTASQUAD_MOUSE_SEQ="0.5,0.4@30-31,0.5,0.4:l@31-31.2" puts the pointer at x,y of the image between two
+    // times, holding l, r or m when named
+    static const std::vector<std::pair<std::string, std::pair<double, double>>> Items = [] {
+        std::vector<std::pair<std::string, std::pair<double, double>>> Out;
+        const char* Text = getenv("DELTASQUAD_MOUSE_SEQ");
+        std::string Rest = Text ? Text : "";
+        while (!Rest.empty())
+        {
+            const size_t At = Rest.find('@');
+            const size_t Dash = Rest.find('-', At);
+            if (At == std::string::npos || Dash == std::string::npos)
+                break;
+            size_t Next = Rest.find(',', Dash);
+            Out.push_back({Rest.substr(0, At), {atof(Rest.c_str() + At + 1), atof(Rest.c_str() + Dash + 1)}});
+            Rest = Next == std::string::npos ? "" : Rest.substr(Next + 1);
+        }
+        return Out;
+    }();
+    const double Now = -[GStartTime timeIntervalSinceNow];
+    for (const auto& Item : Items)
+    {
+        if (Now < Item.second.first || Now >= Item.second.second)
+            continue;
+        const std::string& Body = Item.first;
+        State->X = atof(Body.c_str());
+        State->Y = atof(Body.c_str() + Body.find(',') + 1);
+        State->Inside = true;
+        const size_t Colon = Body.find(':');
+        if (Colon != std::string::npos)
+            State->Buttons |= Body[Colon + 1] == 'l' ? MOUSE_Left : Body[Colon + 1] == 'r' ? MOUSE_Right : MOUSE_Middle;
+    }
 }
 
 bool port::PadConnected(int Index)

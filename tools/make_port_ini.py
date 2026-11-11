@@ -13,6 +13,8 @@ def section_of(line):
 
 
 overrides = {}
+# Key+=Value lines go in ahead of the game's own lines for that key, so the port's search paths come first
+inserts = {}
 section = None
 for line in (ROOT / "src" / "Port" / "Mac" / "MacPort.ini").read_text().splitlines():
     if line.startswith(";") or not line.strip():
@@ -21,6 +23,9 @@ for line in (ROOT / "src" / "Port" / "Mac" / "MacPort.ini").read_text().splitlin
         section = section_of(line)
         continue
     key, value = line.split("=", 1)
+    if key.endswith("+"):
+        inserts.setdefault((section, key[:-1].lower()), []).append(key + "=" + value)
+        continue
     overrides[(section, key.lower())] = value
 
 data = (SYSTEM / "System.ini").read_bytes().decode("latin-1")
@@ -40,12 +45,16 @@ for line in data.splitlines(keepends=True):
     elif "=" in body and not body.startswith(";"):
         key = body.split("=", 1)[0]
         name = (section, key.lower())
+        base = (section, key.rstrip("+").lower())
+        if base in inserts and base not in done:
+            output += [extra + ending for extra in inserts[base]]
+            done.add(base)
         if name in overrides and name not in done:
             body = key + "=" + overrides[name]
             done.add(name)
     output.append(body + ending)
 
-missing = set(overrides) - done
+missing = (set(overrides) | set(inserts)) - done
 if missing:
     sys.exit(f"keys not found in System.ini: {sorted(missing)}")
 (SYSTEM / "MacPort.ini").write_bytes("".join(output).encode("latin-1"))

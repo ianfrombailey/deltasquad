@@ -878,6 +878,7 @@ private:
     void BuildHwInputs(INT First, INT Count);
     void FillHwConstants(port::gfx::HwDrawState& Hw);
     std::map<QWORD, void*> RenderTargets;
+    std::map<QWORD, std::pair<INT, INT>> RenderTargetSizes;
 
     const BYTE* Indices = nullptr;
     INT IndexSize = 2;
@@ -933,6 +934,8 @@ public:
             port::gfx::Open(NewX, NewY);
             bOpen = 1;
         }
+        else
+            port::gfx::Resize(NewX, NewY);
         Viewport->ResizeViewport(0x10, NewX, NewY, 1);
         return 1;
     }
@@ -1020,8 +1023,14 @@ UBOOL FMacRenderInterface::SetRenderTarget(FRenderTarget* RenderTarget, UBOOL bO
 void* FMacRenderInterface::TargetHandle(FBaseTexture* Target)
 {
     void*& Handle = RenderTargets[Target->GetCacheId()];
+    // the frame targets keep their cache id when the screen size changes
+    std::pair<INT, INT>& Size = RenderTargetSizes[Target->GetCacheId()];
+    const std::pair<INT, INT> Wanted(Target->GetWidth(), Target->GetHeight());
     if (!Handle)
-        Handle = CreateRenderTarget(Target->GetWidth(), Target->GetHeight());
+        Handle = CreateRenderTarget(Wanted.first, Wanted.second);
+    else if (Size != Wanted)
+        port::gfx::ResizeRenderTarget(Handle, Wanted.first, Wanted.second);
+    Size = Wanted;
     return Handle;
 }
 
