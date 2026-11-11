@@ -108,7 +108,8 @@ struct FFlatMaterial
 
 // 0x0025f022's d3d light for a slot: 0 none (a shader light), 1 point 1 / (a0 + a1 d + a2 d^2) within range,
 // 2 directional scaled by 1.75, 3 the engine's own falloff (spot lights, not written)
-struct FLightFit { INT Type = 0; FLOAT A0 = 1.f, A1 = 0.f, A2 = 0.f, Range = 0.f; };
+// a d3d light: 1 point, 2 directional, 4 spot (cosines of half the inner and outer cone)
+struct FLightFit { INT Type = 0; FLOAT A0 = 1.f, A1 = 0.f, A2 = 0.f, Range = 0.f, CosTheta = 1.f, CosPhi = 1.f; };
 
 // level time for the texture modifiers of the material being flattened
 FLOAT GFlattenTime = 0.f;
@@ -853,10 +854,14 @@ public:
             Fit.Range = R;
             return Fit;
         }
-        if (Actor && Actor->LightCone)
+        // a cone makes a d3d spot: falloff 1, phi = 1.15 acos((1 - cone/256)^2), theta = phi / 20, then the point fit
+        const UBOOL bSpot = Actor && Actor->LightCone;
+        if (bSpot)
         {
-            Fit.Type = 3;
-            return Fit;
+            const FLOAT Edge = 1.f - Actor->LightCone * 0.00390625f;
+            const FLOAT Phi = acosf(Edge * Edge) * 1.15f;
+            Fit.CosPhi = cosf(Phi * 0.5f);
+            Fit.CosTheta = cosf(Phi * 0.05f * 0.5f);
         }
         const auto Falloff = [&](FLOAT X)
         {
@@ -876,7 +881,7 @@ public:
             Near = Min(Distance - State.LitSphere.W, R * 0.95f);
         const FLOAT AtNear = 1.f / Falloff(Near);
         const FLOAT AtFar = 1.f / Falloff(Far);
-        Fit.Type = 1;
+        Fit.Type = bSpot ? 4 : 1;
         if (Abs(AtNear - AtFar) >= 1e-8f)
         {
             Fit.A0 = Max(AtNear - ((AtFar - AtNear) / (Far - Near)) * Near, 0.01f);
@@ -1135,6 +1140,8 @@ private:
     std::map<QWORD, FCachedBytes> IndexCache;
     std::map<QWORD, FCachedTexture> TextureCache;
     std::map<UHardwareShader*, void*> HwPrograms;
+    // the stages each program was translated to sample as cubes
+    std::map<UHardwareShader*, unsigned> HwCubeStages;
     std::vector<float> HwInputs;
     INT HwInputsPerVertex = 0;
     void* GetHwProgram(UHardwareShader* Shader);
@@ -1365,11 +1372,27 @@ void* FMacRenderInterface::GetHwProgram(UHardwareShader* Shader)
         if (Base && Base->GetCubemapInterface())
             CubeStages |= 1u << i;
     }
-    if (Shader->StreamMapping.Num() > 0 && TranslateHardwareShader(*Shader->VertexShaderText, *Shader->PixelShaderText, Macros ? *Macros->Macros : "", CubeStages, Source))
-        Program = port::gfx::CreateHwProgram(Source.c_str());
+    // as 0x0026aba2 and 0x00268f1e: the xbox texts win when they hold more than one character.
+    // when the translator cannot take an xbox text, the pc text is tried.
+    const TCHAR* MacroText = Macros ? *Macros->Macros : "";
+    const UBOOL bXboxVertex = Shader->XVertexShaderText.Len() > 1;
+    const UBOOL bXboxPixel = Shader->XPixelShaderText.Len() > 1;
+    UBOOL bUsedXbox = 0;
+    if (Shader->StreamMapping.Num() > 0)
+    {
+        if ((bXboxVertex || bXboxPixel) && TranslateHardwareShader(bXboxVertex ? *Shader->XVertexShaderText : *Shader->VertexShaderText,
+            bXboxPixel ? *Shader->XPixelShaderText : *Shader->PixelShaderText, MacroText, CubeStages, Source))
+        {
+            Program = port::gfx::CreateHwProgram(Source.c_str());
+            bUsedXbox = Program != nullptr;
+        }
+        if (!Program && TranslateHardwareShader(*Shader->VertexShaderText, *Shader->PixelShaderText, MacroText, CubeStages, Source))
+            Program = port::gfx::CreateHwProgram(Source.c_str());
+    }
     if (getenv("DELTASQUAD_TEX_LOG"))
-        fprintf(stderr, "hwshader %s %s\n", Shader->GetName(), Program ? "translated" : "stand-in");
+        fprintf(stderr, "hwshader %s %s\n", Shader->GetName(), !Program ? "stand-in" : bUsedXbox ? "translated xbox" : (bXboxVertex || bXboxPixel) ? "translated pc, xbox failed" : "translated");
     HwPrograms[Shader] = Program;
+    HwCubeStages[Shader] = CubeStages;
     return Program;
 }
 
@@ -1922,17 +1945,24 @@ void FMacRenderInterface::BuildVertices(INT First, INT Count)
                 // as 0x0025f022: the colour is scaled by the light's visibility fade, attenuated as its d3d light
                 const FLightFit& Fit = State.LightFits[Light];
                 FLOAT Atten = 0.f;
-                if (Fit.Type == 1)
+                if (Fit.Type == 1 || Fit.Type == 4)
                 {
                     const FVector ToLight = Source->Position - World;
                     const FLOAT Distance = ToLight.Size();
                     if (Distance < Fit.Range && Distance > 0.f)
                         Atten = Max(0.f, (ToLight | WorldNormal) / Distance) / (Fit.A0 + Fit.A1 * Distance + Fit.A2 * Distance * Distance);
+                    // the d3d spot factor, with falloff 1
+                    if (Fit.Type == 4 && Atten > 0.f)
+                    {
+                        const FLOAT Rho = -(ToLight | Source->Direction.SafeNormal()) / Distance;
+                        if (Rho <= Fit.CosPhi)
+                            Atten = 0.f;
+                        else if (Rho < Fit.CosTheta)
+                            Atten *= (Rho - Fit.CosPhi) / (Fit.CosTheta - Fit.CosPhi);
+                    }
                 }
                 else if (Fit.Type == 2)
                     Atten = Max(0.f, -(Source->Direction | WorldNormal)) * 1.75f;
-                else if (Fit.Type == 3)
-                    Atten = Source->SampleIntensity(World, WorldNormal, 0);
                 const FLOAT Intensity = Atten * Source->Alpha * State.LightScales[Light];
                 R += Source->Color.X * Intensity;
                 G += Source->Color.Y * Intensity;
@@ -2363,6 +2393,7 @@ void FMacRenderInterface::Submit(EPrimitiveType Type, INT NumPrimitives, const u
             Hw.Linear[i] = Base && (Base->GetRenderTargetInterface() || Base->GetFormat() == 13) ? 1 : 0;
             Hw.BumpScale[i] = State.HwBump[i];
         }
+        Hw.CubeStages = HwCubeStages[State.Hardware];
         if (!Remapped.empty())
             port::gfx::DrawHw(Hw, Output, HwInputs.data(), VertexCount, HwInputsPerVertex, Remapped.data(), static_cast<int>(Remapped.size()));
         else if (SourceIndices)

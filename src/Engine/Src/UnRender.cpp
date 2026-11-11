@@ -418,7 +418,7 @@ static UBOOL ActorIsTranslucent(AActor* Actor)
             if (Actor->Skins[i] && Actor->Skins[i]->RequiresSorting())
                 return 1;
     for (INT i = 0; i < Actor->Attached.Num(); i++)
-        if (Actor->Attached[i] && !Actor->Attached[i]->bUseLightingFromBase && ActorIsTranslucent(Actor->Attached[i]))
+        if (Actor->Attached[i] && !Actor->Attached[i]->bCriticalAttachment && ActorIsTranslucent(Actor->Attached[i]))
             return 1;
     return 0;
 }
@@ -5128,22 +5128,10 @@ static void DrawHelmetHUD(UHelmet* Helmet, UViewport* Viewport, FRenderInterface
         FVector ViewLocation = Player->Location;
         FRotator ViewRotation = Player->Rotation;
         CallPlayerCalcView(Player, ViewActor, ViewLocation, ViewRotation);
-        const INT OldSizeX = Viewport->SizeX;
-        const INT OldSizeY = Viewport->SizeY;
-        if (!bSplit)
-        {
-            Viewport->RenderTarget.GetWidth();
-            Viewport->RenderTarget.GetHeight();
-            Viewport->SizeX = 640;
-            Viewport->SizeY = 480;
-        }
+        // port: the xbox sizes the viewport 640x480 for this node, so the helmet is always a 4:3 view.
+        // the port keeps the window's size, so at widescreen the helmet widens with the world's hor+ view.
         // the helmet is the hud actor's own static mesh
         FActorSceneNode Node(Viewport, &Viewport->RenderTarget, HUD, ViewActor, ViewLocation, ViewRotation, 84.0f, 1);
-        if (!bSplit)
-        {
-            Viewport->SizeX = OldSizeX;
-            Viewport->SizeY = OldSizeY;
-        }
         if (Helmet->InteriorHealthLight)
             Helmet->InteriorHealthLight->LightType = 1;
         if (Helmet->InteriorShieldLight)
@@ -5845,7 +5833,7 @@ static void DrawHelmetHUD(UHelmet* Helmet, UViewport* Viewport, FRenderInterface
             if (Helmet->FadeTime <= 0.f)
             {
                 if (Helmet->ElapsedFadeTime < 0.f - Helmet->FadeTime)
-                    FadeAlpha = static_cast<BYTE>(0xff - static_cast<INT>(Helmet->ElapsedFadeTime / Helmet->FadeTime * 255.f));
+                    FadeAlpha = static_cast<BYTE>(0xff - static_cast<INT>(-(Helmet->ElapsedFadeTime / Helmet->FadeTime) * 255.f));
                 else
                     Helmet->bDoingFade = 0;
             }
@@ -5860,8 +5848,9 @@ static void DrawHelmetHUD(UHelmet* Helmet, UViewport* Viewport, FRenderInterface
         }
         if (Helmet->bDoingFade)
         {
-            // the xbox leaves stale bytes in the fade colour's rgb
-            Util->SetIconColor(FColor(0, 0, 0, FadeAlpha));
+            FColor FadeColor = Helmet->FadeColor;
+            FadeColor.A = FadeAlpha;
+            Util->SetIconColor(FadeColor);
             UBitmapMaterial* Clone = static_cast<UBitmapMaterial*>(Helmet->CloneVisorIcons);
             const FLOAT U = 241.f / Clone->USize;
             const FLOAT V = 503.f / Clone->VSize;

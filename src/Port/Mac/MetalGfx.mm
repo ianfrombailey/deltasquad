@@ -923,6 +923,8 @@ void port::gfx::DrawHw(const HwDrawState& state, Prim prim, const float* inputs,
     [GEncoder setStencilReferenceValue:state.Base.StencilRef & 0xff];
     [GEncoder setCullMode:state.Base.Cull == 0 ? MTLCullModeNone : MTLCullModeBack];
     [GEncoder setFrontFacingWinding:state.Base.Cull == 2 ? MTLWindingClockwise : MTLWindingCounterClockwise];
+    // the encoder keeps the last draw's bias, so a hardware shader sets its own
+    [GEncoder setDepthBias:state.Base.ZBias ? -2.f * state.Base.ZBias : 0.f slopeScale:state.Base.ZBias ? -1.f : 0.f clamp:0.f];
 
     id<MTLBuffer> Inputs = [GMetalDevice newBufferWithBytes:inputs length:vertexCount * inputsPerVertex * 16 options:MTLResourceStorageModeShared];
     [GEncoder setVertexBuffer:Inputs offset:0 atIndex:0];
@@ -935,11 +937,25 @@ void port::gfx::DrawHw(const HwDrawState& state, Prim prim, const float* inputs,
     [GEncoder setFragmentBytes:&AlphaRef length:sizeof(float) atIndex:1];
     [GEncoder setFragmentBytes:state.Linear length:sizeof(state.Linear) atIndex:2];
     [GEncoder setFragmentBytes:state.BumpScale length:sizeof(state.BumpScale) atIndex:3];
+    // an empty stage reads (0, 0, 0, 1) as on d3d, not the texture the last draw left bound
+    static id<MTLTexture> Empty = nil, EmptyCube = nil;
+    if (!Empty)
+    {
+        const uint32_t Black = 0xff000000;
+        MTLTextureDescriptor* Desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:1 height:1 mipmapped:NO];
+        Desc.usage = MTLTextureUsageShaderRead;
+        Empty = [GMetalDevice newTextureWithDescriptor:Desc];
+        [Empty replaceRegion:MTLRegionMake2D(0, 0, 1, 1) mipmapLevel:0 withBytes:&Black bytesPerRow:4];
+        MTLTextureDescriptor* CubeDesc = [MTLTextureDescriptor textureCubeDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm size:1 mipmapped:NO];
+        CubeDesc.usage = MTLTextureUsageShaderRead;
+        EmptyCube = [GMetalDevice newTextureWithDescriptor:CubeDesc];
+        for (int Face = 0; Face < 6; Face++)
+            [EmptyCube replaceRegion:MTLRegionMake2D(0, 0, 1, 1) mipmapLevel:0 slice:Face withBytes:&Black bytesPerRow:4 bytesPerImage:4];
+    }
     for (int i = 0; i < 4; i++)
     {
-        if (!state.Textures[i])
-            continue;
-        [GEncoder setFragmentTexture:(__bridge id<MTLTexture>)state.Textures[i] atIndex:i];
+        id<MTLTexture> Texture = state.Textures[i] ? (__bridge id<MTLTexture>)state.Textures[i] : (state.CubeStages & (1u << i)) ? EmptyCube : Empty;
+        [GEncoder setFragmentTexture:Texture atIndex:i];
         [GEncoder setFragmentSamplerState:GSamplers[(state.ClampU[i] ? 1 : 0) | (state.ClampV[i] ? 2 : 0)] atIndex:i];
     }
 

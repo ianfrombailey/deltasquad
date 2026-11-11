@@ -120,6 +120,7 @@ struct HwDrawState
     bool ClampU[4], ClampV[4];
     int Linear[4];    // set for render targets, whose coordinates are in texels
     float BumpScale[4]; // the diagonal of a texbem stage's bump matrix, in that stage's coordinates
+    unsigned CubeStages; // the stages the program samples as cubes
     bool BlendEnable;
     int SrcBlend, DestBlend; // the engine's numbering, which is D3D's
 };

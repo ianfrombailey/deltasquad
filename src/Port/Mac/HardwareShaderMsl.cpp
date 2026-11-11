@@ -108,6 +108,14 @@ bool IsNumber(const std::string& Text)
 // a source register as a float4 expression, or empty if the register is not allowed here
 std::string RegisterExpression(const std::string& Name, bool bPixel)
 {
+    // the xbox final combiner's inputs; this path has no fog, so its factor stays 1
+    if (bPixel)
+    {
+        if (Name == "zero") return "float4(0.0)";
+        if (Name == "fog") return "float4(0.0, 0.0, 0.0, 1.0)";
+        if (Name == "sum") return "(r[0] + i.d1)";
+        if (Name == "prod") return "xfcProd";
+    }
     if (Name.size() < 2 || !IsNumber(Name.substr(1)))
         return std::string();
     const int Index = atoi(Name.c_str() + 1);
@@ -300,9 +308,10 @@ bool TranslateVertex(const std::string& Text, std::string& Body)
     bool bHeader = false;
     for (const FLine& Line : ParseLines(Text))
     {
-        if (Line.Op.compare(0, 3, "vs.") == 0)
+        // the xbox texts name their version xvs
+        if (Line.Op.compare(0, 3, "vs.") == 0 || Line.Op.compare(0, 4, "xvs.") == 0)
         {
-            if (Line.Op.compare(0, 5, "vs.1.") != 0)
+            if (Line.Op.compare(0, 5, "vs.1.") != 0 && Line.Op.compare(0, 6, "xvs.1.") != 0)
                 return false;
             bHeader = true;
             continue;
@@ -347,9 +356,9 @@ bool TranslatePixel(const std::string& Text, unsigned CubeStages, std::string& B
     int Pads = 0;
     for (const FLine& Line : ParseLines(Text))
     {
-        if (Line.Op.compare(0, 3, "ps.") == 0)
+        if (Line.Op.compare(0, 3, "ps.") == 0 || Line.Op.compare(0, 4, "xps.") == 0)
         {
-            if (Line.Op.compare(0, 5, "ps.1.") != 0)
+            if (Line.Op.compare(0, 5, "ps.1.") != 0 && Line.Op.compare(0, 6, "xps.1.") != 0)
                 return false;
             bHeader = true;
             continue;
@@ -444,6 +453,61 @@ bool TranslatePixel(const std::string& Text, unsigned CubeStages, std::string& B
             else if (Modifier == "d2") Scale *= 0.5;
             else if (Modifier == "sat") bSaturate = true;
             else return false;
+        }
+
+        // xbox combiner ops: two products (or dot products) and, for xmma and xmmc, their sum or a choice by r0.a
+        if (Op == "xmma" || Op == "xmmc" || Op == "xdm" || Op == "xdd")
+        {
+            const size_t Dests = Op == "xmma" || Op == "xmmc" ? 3 : 2;
+            if (Line.Args.size() != Dests + 4)
+                return false;
+            std::string S[4];
+            for (int i = 0; i < 4; i++)
+            {
+                S[i] = SourceExpression(Line.Args[Dests + i], true);
+                if (S[i].empty())
+                    return false;
+            }
+            const auto Dot = [](const std::string& A, const std::string& B) { return "float4(dot((" + A + ").xyz, (" + B + ").xyz))"; };
+            std::string Results[3] = {Op == "xdm" || Op == "xdd" ? Dot(S[0], S[1]) : S[0] + " * " + S[1], Op == "xdd" ? Dot(S[2], S[3]) : S[2] + " * " + S[3], ""};
+            Body += "    { float4 p0 = " + Results[0] + "; float4 p1 = " + Results[1] + ";\n";
+            Results[0] = "p0";
+            Results[1] = "p1";
+            Results[2] = Op == "xmma" ? "p0 + p1" : "(r[0].a > 0.5 ? p1 : p0)";
+            for (size_t d = 0; d < Dests; d++)
+            {
+                if (Line.Args[d] == "discard")
+                    continue;
+                std::string Name, Mask;
+                if (!ParseDestination(Line.Args[d], true, Name, Mask))
+                    return false;
+                std::string Expression = Results[d];
+                if (Scale != 1.0)
+                    Expression = "(" + Expression + ") * " + std::to_string(Scale);
+                if (bSaturate)
+                    Expression = "saturate(" + Expression + ")";
+                Body += "  ";
+                WriteAssignment(Body, Name, Mask, Expression);
+            }
+            Body += "    }\n";
+            continue;
+        }
+        // the xbox final combiner: rgb = A*B + (1-A)*C + D, alpha = G, inputs and result clamped to 0..1
+        if (Op == "xfc")
+        {
+            if (Line.Args.size() != 7)
+                return false;
+            std::string S[7];
+            for (int i = 0; i < 7; i++)
+            {
+                S[i] = SourceExpression(Line.Args[i], true);
+                if (S[i].empty())
+                    return false;
+                S[i] = "saturate(" + S[i] + ")";
+            }
+            Body += "    { float4 xfcProd = " + S[4] + " * " + S[5] + ";\n";
+            Body += "      r[0] = saturate(float4((" + S[0] + " * " + S[1] + " + (float4(1.0) - " + S[0] + ") * " + S[2] + " + " + S[3] + ").rgb, (" + S[6] + ").a)); }\n";
+            continue;
         }
 
         std::string Name, Mask;
