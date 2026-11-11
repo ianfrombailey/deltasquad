@@ -369,6 +369,18 @@ bool TranslatePixel(const std::string& Text, unsigned CubeStages, std::string& B
                 Body += "    t[" + N + "] = tex" + N + ".sample(s" + N + ", linear[" + N + "] ? i.t" + N + ".xy / float2(tex" + N + ".get_width(), tex" + N + ".get_height()) : i.t" + N + ".xy);\n";
             continue;
         }
+        if (Line.Op == "texbem")
+        {
+            // the stage's coordinates moved by an earlier stage's signed (du, dv) through a diagonal bump matrix
+            const int Stage = Line.Args.size() == 2 ? TextureStage(Line.Args[0]) : -1;
+            const int From = Line.Args.size() == 2 ? TextureStage(Line.Args[1]) : -1;
+            if (Stage < 0 || From < 0 || From >= Stage || (CubeStages & (1u << Stage)))
+                return false;
+            const std::string N = std::to_string(Stage), F = std::to_string(From);
+            Body += "    { float2 uv = i.t" + N + ".xy + bump[" + N + "] * t[" + F + "].rg;\n";
+            Body += "      t[" + N + "] = tex" + N + ".sample(s" + N + ", linear[" + N + "] ? uv / float2(tex" + N + ".get_width(), tex" + N + ".get_height()) : uv); }\n";
+            continue;
+        }
         if (Line.Op == "texm3x2pad" || Line.Op == "texm3x3pad" || Line.Op == "texm3x2tex" || Line.Op == "texm3x3vspec" || Line.Op == "texreg2rgb")
         {
             const int Stage = Line.Args.size() == 2 ? TextureStage(Line.Args[0]) : -1;
@@ -481,7 +493,7 @@ bool TranslateHardwareShader(const std::string& VertexText, const std::string& P
     o.pos.xy += float2(halfPixel.x, -halfPixel.y) * o.pos.w;
     return o;
 }
-fragment float4 fsmain(VOut i [[stage_in]], constant float4* c [[buffer(0)]], constant float& alphaRef [[buffer(1)]], constant int* linear [[buffer(2)]])";
+fragment float4 fsmain(VOut i [[stage_in]], constant float4* c [[buffer(0)]], constant float& alphaRef [[buffer(1)]], constant int* linear [[buffer(2)]], constant float* bump [[buffer(3)]])";
     for (int Stage = 0; Stage < 4; Stage++)
     {
         const std::string N = std::to_string(Stage);

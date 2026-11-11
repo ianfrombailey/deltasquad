@@ -77,10 +77,38 @@ struct FFlatMaterial
     bool bTerrain = false;
     INT TerrainWeight = 0;
     FMatrix TerrainMatrix;
+    // 0x002718e2: a shader's diffuse env map, its coordinate source, and the matrix that aims it along the actor's light
+    FBaseTexture* DiffuseEnv = nullptr;
+    INT DiffuseEnvSource = 0;
+    bool bDiffuseEnvMatrix = false;
+    FMatrix DiffuseEnvMatrix;
+    INT DiffuseEnvOp = 0;
+    // the bump stage before it: offsets at BumpUV, the bump matrix diagonal, and the luminance scale and offset
+    FBaseTexture* Bump = nullptr;
+    float BumpUV[6] = {1.f, 0.f, 0.f, 1.f, 0.f, 0.f};
+    float BumpScale = 0.f;
+    float LumaScale = 0.f, LumaOffset = 0.f;
+    // its specular pass: the env map, how it is added, the luminance from the specular strengths, and the mask
+    FBaseTexture* SpecEnv = nullptr;
+    INT SpecEnvSource = 0;
+    bool bSpecEnvMatrix = false;
+    FMatrix SpecEnvMatrix;
+    INT SpecOp = 0;
+    float SpecBumpScale = 0.f;
+    float SpecLumaScale = 0.f, SpecLumaOffset = 0.f;
+    FBaseTexture* SpecMask = nullptr;
+    float SpecMaskUV[6] = {1.f, 0.f, 0.f, 1.f, 0.f, 0.f};
+    bool bSpecMaskFromBase = false;
+    // 0x0027622c: a self illumination with no mask is drawn instead of the diffuse, unlit; a constant one is a colour
+    bool bEmissiveColor = false;
+    float EmissiveColor[3] = {0.f, 0.f, 0.f};
 };
 
 // level time for the texture modifiers of the material being flattened
 FLOAT GFlattenTime = 0.f;
+// the render interface's lod fades (xbox 0x9d94 and 0x9d98) for the material being flattened
+FLOAT GFlattenDiffuseFade = 1.f;
+FLOAT GFlattenSpecularFade = 1.f;
 
 FLOAT CurrentLevelTime()
 {
@@ -122,6 +150,8 @@ Blend FinalBlendMode(BYTE Mode, bool& DepthWrite)
     default: return Blend::Opaque;
     }
 }
+
+bool FlattenShaderEnv(UShader* Shader, FFlatMaterial& Out, const float OuterUV[6], INT Depth);
 
 void Flatten(UMaterial* Material, FFlatMaterial& Out, INT Depth = 0)
 {
@@ -313,7 +343,11 @@ void Flatten(UMaterial* Material, FFlatMaterial& Out, INT Depth = 0)
         memcpy(SpecularMask.UV, Out.UV, sizeof(Out.UV));
         FFlatMaterial OpacityFlat;
         memcpy(OpacityFlat.UV, Out.UV, sizeof(Out.UV));
+        float OuterUV[6];
+        memcpy(OuterUV, Out.UV, sizeof(OuterUV));
         Flatten(Shader->Diffuse, Out, Depth + 1);
+        // 0x0027622c: when the bump mapped env path takes the shader, its own specular handling is skipped
+        const bool bShaderEnv = FlattenShaderEnv(Shader, Out, OuterUV, Depth);
         // 0x0027622c: an opacity other than the diffuse is a bitmap, a constant or the vertex colour
         if (Shader->Opacity && Shader->Opacity != Shader->Diffuse)
         {
@@ -334,7 +368,7 @@ void Flatten(UMaterial* Material, FFlatMaterial& Out, INT Depth = 0)
                 }
             }
         }
-        if (Shader->Specular)
+        if (Shader->Specular && !bShaderEnv)
         {
             FFlatMaterial Specular;
             Flatten(Shader->Specular, Specular, Depth + 1);
@@ -363,6 +397,11 @@ void Flatten(UMaterial* Material, FFlatMaterial& Out, INT Depth = 0)
             Flatten(Shader->SelfIlluminationMask, EmissiveMask, Depth + 1);
             Out.Emissive = Emissive.Texture;
             Out.EmissiveMask = EmissiveMask.Texture;
+            if (!Emissive.Texture && !Shader->SelfIlluminationMask)
+            {
+                Out.bEmissiveColor = true;
+                memcpy(Out.EmissiveColor, Emissive.Tint, sizeof(Out.EmissiveColor));
+            }
             memcpy(Out.EmissiveUV, Emissive.UV, sizeof(Out.EmissiveUV));
             memcpy(Out.EmissiveMaskUV, EmissiveMask.UV, sizeof(Out.EmissiveMaskUV));
         }
@@ -498,6 +537,120 @@ void Flatten(UMaterial* Material, FFlatMaterial& Out, INT Depth = 0)
             }
         }
     }
+}
+
+// one pass of 0x002718e2: the env map for the pass (the shader's own, else the manager's static one, aimed along the
+// actor's light), its coordinate source, and the bump stage before it. false when the pass has nothing to draw.
+bool FlattenEnvPass(UShader* Shader, INT Pass, const float OuterUV[6], INT Depth, FFlatMaterial& Out)
+{
+    const bool bDiffusePass = Pass == 0 || Pass == 3;
+    UMaterial* Own = bDiffusePass ? Shader->DiffuseEnvMap : Shader->Specular;
+    UBitmapMaterial* BumpBitmap = Cast<UBitmapMaterial>(Shader->Bumpmap);
+    FFlatMaterial Env;
+    if (Own)
+        Flatten(Own, Env, Depth + 1);
+    if (!Env.Texture && !BumpBitmap)
+        return false;
+
+    // a tex env map brings its own coordinate source; anything else asks the manager for the aim and the static map
+    const bool bTexEnvMap = Env.EnvSource != 0;
+    FMatrix Aim;
+    FMatrix* Transform = &Aim;
+    BYTE bAim = 0;
+    if (!bTexEnvMap)
+    {
+        UObject* Static = GCubemapManager->GetEnvmap(Pass, Shader, &Transform, &bAim);
+        if (!Env.Texture)
+        {
+            if (UBitmapMaterial* StaticBitmap = Cast<UBitmapMaterial>(Static))
+                Env.Texture = StaticBitmap->GetRenderInterface();
+        }
+    }
+    if (!Env.Texture)
+        return false;
+
+    INT Source;
+    if (bTexEnvMap)
+        Source = Env.EnvSource;
+    else if (Env.Texture->GetCubemapInterface())
+        Source = 10;
+    else
+        Source = Pass == 0 ? 0x12 : Pass == 1 ? 0xe : Pass == 3 ? 0x14 : 0x15;
+
+    // the bump stage: offsets from the stream's coordinates times BumpUVScale; the luminance from the pass's strengths
+    const bool bBump = BumpBitmap && GFlattenDiffuseFade > 0.f;
+    if (bBump)
+    {
+        Out.Bump = BumpBitmap->GetRenderInterface();
+        for (INT i = 0; i < 6; i++)
+            Out.BumpUV[i] = OuterUV[i] * Shader->BumpUVScale;
+    }
+    const FLOAT BumpScale = GCubemapManager->Unknown30 * Shader->BumpSize * (Pass == 0 ? GFlattenDiffuseFade : 1.f);
+    if (bDiffusePass)
+    {
+        Out.DiffuseEnv = Env.Texture;
+        Out.DiffuseEnvSource = Source;
+        Out.bDiffuseEnvMatrix = bAim && Transform;
+        Out.DiffuseEnvMatrix = Aim;
+        Out.DiffuseEnvOp = 0;
+        if (bBump)
+        {
+            Out.BumpScale = BumpScale;
+            Out.LumaOffset = Shader->DiffuseStrength * (1.f / 255.f);
+            Out.LumaScale = Shader->DiffuseMaskStrength * (1.f / 255.f);
+        }
+        return true;
+    }
+
+    Out.SpecEnv = Env.Texture;
+    Out.SpecEnvSource = Source;
+    Out.bSpecEnvMatrix = bAim && Transform;
+    Out.SpecEnvMatrix = Aim;
+    if (bBump)
+    {
+        Out.SpecBumpScale = BumpScale;
+        Out.SpecLumaOffset = Shader->SpecularStrength * GFlattenSpecularFade * (1.f / 255.f);
+        Out.SpecLumaScale = Shader->SpecularMaskStrength * GFlattenSpecularFade * (1.f / 255.f);
+    }
+    // with no mask it adds times the vertex lighting (multiply add), or plainly in the dark; a mask's alpha scales it
+    if (!Shader->SpecularityMask)
+        Out.SpecOp = (Pass == 4 || Shader->SpecularInTheDark) ? 1 : 0;
+    else
+    {
+        Out.SpecOp = 2;
+        if (Shader->SpecularityMask == Shader->Diffuse)
+            Out.bSpecMaskFromBase = true;
+        else
+        {
+            FFlatMaterial Mask;
+            memcpy(Mask.UV, OuterUV, sizeof(Mask.UV));
+            Flatten(Shader->SpecularityMask, Mask, Depth + 1);
+            Out.SpecMask = Mask.Texture;
+            memcpy(Out.SpecMaskUV, Mask.UV, sizeof(Out.SpecMaskUV));
+        }
+    }
+    return true;
+}
+
+// 0x002718e2: with bump mapping on, a shader's diffuse env map multiplies the lit diffuse 2X and its specular env map
+// is added. the combined types do the diffuse pass, then the specular one while the specular fade lasts and the
+// bump mapping quality is at least 2. true when the shader was taken this way.
+bool FlattenShaderEnv(UShader* Shader, FFlatMaterial& Out, const float OuterUV[6], INT Depth)
+{
+    if (!GCubemapManager || !(GCubemapManager->Unknown28 & 1))
+        return false;
+    const INT Type = Shader->BumpMapType;
+    if (Type == 2 || Type == 5)
+    {
+        const INT DiffusePass = Type == 2 ? 0 : 3;
+        if (!FlattenEnvPass(Shader, DiffusePass, OuterUV, Depth, Out))
+            return false;
+        const BYTE Quality = GEngine && GEngine->Client ? GEngine->Client->BumpmappingQuality : 0;
+        if (GFlattenSpecularFade > 0.f && Quality >= 2)
+            FlattenEnvPass(Shader, DiffusePass + 1, OuterUV, Depth, Out);
+        return true;
+    }
+    return FlattenEnvPass(Shader, Type, OuterUV, Depth, Out);
 }
 
 // 0x0027256f: a texture's own flags count only when it is the whole material and nothing above set a blend
@@ -666,10 +819,19 @@ public:
         if (LightIndex < 0 || LightIndex >= MaxLights)
             return;
         State.Lights[LightIndex] = Light;
-        State.LightScales[LightIndex] = Scale;
+        // as 0x0025f022: under modulate 2x the light's diffuse is halved, since the pixel stage doubles it
+        State.LightScales[LightIndex] = State.bModulate2X ? Scale * 0.5f : Scale;
         State.NumLights = Max(State.NumLights, LightIndex + 1);
     }
-    void SetShaderLight(INT LightIndex, FDynamicLight* Light, FLOAT Scale) override { SetLight(LightIndex, Light, Scale); }
+    // as 0x0025b2e2: only the light is kept, the scale is ignored
+    void SetShaderLight(INT LightIndex, FDynamicLight* Light, FLOAT Scale) override
+    {
+        if (LightIndex < 0 || LightIndex >= MaxLights)
+            return;
+        State.Lights[LightIndex] = Light;
+        State.LightScales[LightIndex] = 1.f;
+        State.NumLights = Max(State.NumLights, LightIndex + 1);
+    }
     void SetDistanceFog(UBOOL Enable, FLOAT FogStart, FLOAT FogEnd, FColor Color) override
     {
         State.bFog = Enable != 0;
@@ -688,6 +850,8 @@ public:
             Material->CheckFallback()->PreSetMaterial(Viewport->Actor->Level->TimeSeconds);
         State.Material = FFlatMaterial();
         GFlattenTime = CurrentLevelTime();
+        GFlattenDiffuseFade = DiffuseFade;
+        GFlattenSpecularFade = SpecularFade;
         Flatten(Material, State.Material);
         ApplyTextureFlags(Material, State.Material);
         ResolveDetail(Material, State.Material);
@@ -721,6 +885,16 @@ public:
             ResolveTexture(State.Material.EmissiveMask, ClampU, ClampV);
             ResolveCubemap(State.Material.Cube);
             ResolveTexture(State.Material.CubeMask, ClampU, ClampV);
+            if (State.Material.DiffuseEnv && State.Material.DiffuseEnv->GetCubemapInterface())
+                ResolveCubemap(State.Material.DiffuseEnv);
+            else
+                ResolveTexture(State.Material.DiffuseEnv, ClampU, ClampV);
+            ResolveTexture(State.Material.Bump, ClampU, ClampV);
+            if (State.Material.SpecEnv && State.Material.SpecEnv->GetCubemapInterface())
+                ResolveCubemap(State.Material.SpecEnv);
+            else
+                ResolveTexture(State.Material.SpecEnv, ClampU, ClampV);
+            ResolveTexture(State.Material.SpecMask, ClampU, ClampV);
             ResolveTexture(State.Material.Gradient, ClampU, ClampV);
             if (State.HwProgram)
             {
@@ -746,6 +920,14 @@ public:
             State.HwAlphaRef = Material->AlphaRef;
             State.HwSrcBlend = Material->SrcBlend;
             State.HwDestBlend = Material->DestBlend;
+            // as 0x0027023d's caller: a proxy's bump size counts in texels, at most 8
+            for (INT i = 0; i < 4; i++)
+            {
+                FLOAT Size = Material->BumpSettings[i].BumpSize;
+                if (UProxyBitmapMaterial* Proxy = Cast<UProxyBitmapMaterial>(Material->Textures[i]))
+                    Size = Min(Proxy->USize * Size, 8.f);
+                State.HwBump[i] = Size;
+            }
         }
         return 1;
     }
@@ -763,6 +945,9 @@ public:
     void EnableDepth(UBOOL Enable) override { State.bDepth = Enable != 0; }
     void SetPrecacheMode(INT PrecacheMode) override { bPrecaching = PrecacheMode != 0; }
     void SetZBias(INT ZBias) override { State.ZBias = ZBias; }
+    // as 0x002664b1 and 0x002664c2
+    void SetLODDiffuseFade(FLOAT Distance) override { DiffuseFade = Distance; }
+    void SetLODSpecularFade(FLOAT Distance) override { SpecularFade = Distance; }
     // the engine names a query only at its end, and the backend needs a slot at its start
     UBOOL BeginOcclusionQuery() override
     {
@@ -826,6 +1011,7 @@ private:
         FSConstantsInfo HwVS[96];
         FSConstantsInfo HwPS[8];
         UBitmapMaterial* HwTextures[4] = {};
+        FLOAT HwBump[4] = {};
         bool HwAlphaBlending = false, HwAlphaTest = false;
         BYTE HwAlphaRef = 0, HwSrcBlend = 0, HwDestBlend = 0;
         INT StencilTest = 8, StencilFail = 1, StencilZFail = 1, StencilPass = 1;
@@ -864,6 +1050,8 @@ private:
 
     UMacRenderDevice* Device;
     FState State;
+    FLOAT DiffuseFade = 1.f;
+    FLOAT SpecularFade = 1.f;
     std::vector<FState> Stack;
 
     std::vector<FStreamView> Views;
@@ -926,7 +1114,12 @@ public:
         Super::Destroy();
     }
 
-    UBOOL Init() override { return 1; }
+    UBOOL Init() override
+    {
+        // the device takes texbem, so distort vision modes use their full shaders as on the xbox
+        Unknown60 = 1;
+        return 1;
+    }
     UBOOL SetRes(UViewport* Viewport, INT NewX, INT NewY, UBOOL Fullscreen, INT ColorBytes, UBOOL bSaveSize) override
     {
         if (!bOpen)
@@ -1426,7 +1619,7 @@ INT FMacRenderInterface::SetDynamicIndexBuffer(FIndexBuffer* IndexBuffer, INT Ba
 void FMacRenderInterface::EnvMapCoords(INT Source, const FMatrix& CameraToWorld, const FVector& Local, const FVector& LocalNormal, float& S, float& T)
 {
     const FVector V = EnvMapVector(Source, CameraToWorld, Local, LocalNormal);
-    if (Source == 0xe || Source == 0x12 || Source == 0xf || Source == 0x13)
+    if (Source == 0xe || Source == 0x12 || Source == 0xf || Source == 0x13 || Source == 0x14 || Source == 0x15)
     {
         S = 0.5f * V.X + 0.5f;
         T = -0.5f * V.Y + 0.5f;
@@ -1447,8 +1640,8 @@ FVector FMacRenderInterface::EnvMapVector(INT Source, const FMatrix& CameraToWor
     const FVector CameraNormal = WorldToCamera.TransformNormal(LocalToWorld.TransformNormal(LocalNormal)).SafeNormal();
     const FVector Incident = CameraPos.SafeNormal();
     const FVector CameraReflect = Incident - CameraNormal * (2.f * (Incident | CameraNormal));
-    // 0x10 to 0x13 take the normal where 10, 11, 14 and 15 take the reflection
-    const bool bNormal = Source >= 0x10 && Source <= 0x13;
+    // 0x10 to 0x13 and 0x14 take the normal where 10, 11, 14, 15 and 0x15 take the reflection; 0x14 and 0x15 stay in camera space
+    const bool bNormal = (Source >= 0x10 && Source <= 0x13) || Source == 0x14;
     FVector V = bNormal ? CameraNormal : CameraReflect;
     // world space sources rotate back by the view's inverse (its transpose for directions)
     if (Source == 10 || Source == 0x10 || Source == 0xe || Source == 0x12)
@@ -1471,6 +1664,7 @@ void FMacRenderInterface::BuildVertices(INT First, INT Count)
         && (State.Material.EnvTexture || (!State.Material.Cube && State.Material.Texture && !State.Material.Texture->GetCubemapInterface()));
     const bool bCubeSource = State.Material.Cube && State.Material.EnvSource;
     const FMatrix EnvCameraToWorld = bEnvCoords || bCubeSource ? State.Transforms[TT_WorldToCamera].Inverse() : FMatrix::Identity;
+    const FMatrix DiffuseEnvCameraToWorld = State.Material.DiffuseEnv || State.Material.SpecEnv ? State.Transforms[TT_WorldToCamera].Inverse() : FMatrix::Identity;
     for (INT i = 0; i < Count; i++)
     {
         Vertex& Out = Vertices[i];
@@ -1579,6 +1773,40 @@ void FMacRenderInterface::BuildVertices(INT First, INT Count)
             Out.RY = Reflected.Y;
             Out.RZ = Reflected.Z;
         }
+        Out.EX = Out.EY = 0.5f;
+        Out.EZ = 0.f;
+        if (State.Material.DiffuseEnv && bHasNormal)
+        {
+            const INT Source = State.Material.DiffuseEnvSource;
+            FVector V = EnvMapVector(Source, DiffuseEnvCameraToWorld, FVector(Out.X, Out.Y, Out.Z), Normal);
+            if (State.Material.bDiffuseEnvMatrix)
+            {
+                const FMatrix& M = State.Material.DiffuseEnvMatrix;
+                V = FVector(V.X * M.M[0][0] + V.Y * M.M[1][0] + V.Z * M.M[2][0], V.X * M.M[0][1] + V.Y * M.M[1][1] + V.Z * M.M[2][1],
+                    V.X * M.M[0][2] + V.Y * M.M[1][2] + V.Z * M.M[2][2]);
+            }
+            const bool bSphere = Source == 0xe || Source == 0xf || (Source >= 0x12 && Source <= 0x15);
+            Out.EX = bSphere ? 0.5f * V.X + 0.5f : V.X;
+            Out.EY = bSphere ? -0.5f * V.Y + 0.5f : V.Y;
+            Out.EZ = bSphere ? 0.f : V.Z;
+        }
+        Out.SX = Out.SY = 0.5f;
+        Out.SZ = 0.f;
+        if (State.Material.SpecEnv && bHasNormal)
+        {
+            const INT Source = State.Material.SpecEnvSource;
+            FVector V = EnvMapVector(Source, DiffuseEnvCameraToWorld, FVector(Out.X, Out.Y, Out.Z), Normal);
+            if (State.Material.bSpecEnvMatrix)
+            {
+                const FMatrix& M = State.Material.SpecEnvMatrix;
+                V = FVector(V.X * M.M[0][0] + V.Y * M.M[1][0] + V.Z * M.M[2][0], V.X * M.M[0][1] + V.Y * M.M[1][1] + V.Z * M.M[2][1],
+                    V.X * M.M[0][2] + V.Y * M.M[1][2] + V.Z * M.M[2][2]);
+            }
+            const bool bSphere = Source == 0xe || Source == 0xf || (Source >= 0x12 && Source <= 0x15);
+            Out.SX = bSphere ? 0.5f * V.X + 0.5f : V.X;
+            Out.SY = bSphere ? -0.5f * V.Y + 0.5f : V.Y;
+            Out.SZ = bSphere ? 0.f : V.Z;
+        }
         if (bEnvCoords && bHasNormal)
         {
             float S, T;
@@ -1678,11 +1906,14 @@ void* FMacRenderInterface::ResolveTexture(FBaseTexture* Base, bool& ClampU, bool
     else if (SourceFormat == 7) { Target = Format::DXT3; BlockBytes = 16; }
     else if (SourceFormat == 8) { Target = Format::DXT5; BlockBytes = 16; }
     else if (SourceFormat == 12) Target = Format::V8U8;
+    // L6V5U5 is widened to four signed bytes: u, v, 0 and the luminance
+    else if (SourceFormat == 14) Target = Format::RGBA8Snorm;
     // format 10, 16 bit grey, is expanded to rgba by the static texture
     else if (SourceFormat != 0 && SourceFormat != 5 && SourceFormat != 10) return nullptr;
     // uncompressed data comes as rgba, except V8U8, which is copied as it is
-    const INT TexelBytes = SourceFormat == 12 ? 2 : 4;
-    const BYTE RawFormat = SourceFormat == 12 ? 12 : 5;
+    const INT TexelBytes = SourceFormat == 12 || SourceFormat == 14 ? 2 : 4;
+    const BYTE RawFormat = SourceFormat == 12 || SourceFormat == 14 ? SourceFormat : 5;
+    std::vector<BYTE> Widened;
 
     std::vector<BYTE> Buffer;
     const auto MipHasData = [&](INT Mip)
@@ -1729,7 +1960,28 @@ void* FMacRenderInterface::ResolveTexture(FBaseTexture* Base, bool& ClampU, bool
         const INT Row = BlockBytes ? BlocksWide * BlockBytes : W * TexelBytes;
         Buffer.resize(Row * (BlockBytes ? BlocksHigh : H));
         const UBOOL bGot = Source->GetTextureData(First + Level, Buffer.data(), Row, BlockBytes ? SourceFormat : RawFormat, 0, 0);
-        if (bGot)
+        if (bGot && SourceFormat == 14)
+        {
+            // u in bits 0 to 4 and v in 5 to 9, both signed; the luminance in 10 to 15
+            Widened.resize(W * H * 4);
+            for (INT y = 0; y < H; y++)
+            {
+                for (INT x = 0; x < W; x++)
+                {
+                    const _WORD Texel = *reinterpret_cast<const _WORD*>(&Buffer[y * Row + x * 2]);
+                    const INT U = static_cast<INT>(Texel << 27) >> 27;
+                    const INT V = static_cast<INT>((Texel >> 5) << 27) >> 27;
+                    const INT L = Texel >> 10;
+                    BYTE* Out = &Widened[(y * W + x) * 4];
+                    Out[0] = static_cast<BYTE>(static_cast<SBYTE>(Clamp(U * 127 / 15, -127, 127)));
+                    Out[1] = static_cast<BYTE>(static_cast<SBYTE>(Clamp(V * 127 / 15, -127, 127)));
+                    Out[2] = 0;
+                    Out[3] = static_cast<BYTE>(L * 127 / 63);
+                }
+            }
+            UploadTexture(Cached.Handle, Level, W, H, Widened.data(), W * 4);
+        }
+        else if (bGot)
             UploadTexture(Cached.Handle, Level, W, H, Buffer.data(), Row);
         else if (Level == 0)
         {
@@ -1852,7 +2104,7 @@ void FMacRenderInterface::Submit(EPrimitiveType Type, INT NumPrimitives, const u
 {
     if (Vertices.empty() || bPrecaching)
         return;
-    DrawState Draw;
+    DrawState Draw = {};
     const FMatrix Combined = State.Transforms[TT_LocalToWorld] * State.Transforms[TT_WorldToCamera] * State.Transforms[TT_CameraToScreen];
     memcpy(Draw.Matrix, &Combined, sizeof(Draw.Matrix));
     memcpy(Draw.Tint, State.Material.Tint, sizeof(Draw.Tint));
@@ -1882,6 +2134,30 @@ void FMacRenderInterface::Submit(EPrimitiveType Type, INT NumPrimitives, const u
         Draw.EnvTexture = ResolveTexture(State.Material.EnvTexture, EnvClampU, EnvClampV);
     }
     memcpy(Draw.CubeMaskUV, State.Material.CubeMaskUV, sizeof(Draw.CubeMaskUV));
+    {
+        bool EnvClampU, EnvClampV;
+        Draw.DiffuseEnvCube = State.Material.DiffuseEnv && State.Material.DiffuseEnv->GetCubemapInterface();
+        Draw.DiffuseEnv = Draw.DiffuseEnvCube ? ResolveCubemap(State.Material.DiffuseEnv) : ResolveTexture(State.Material.DiffuseEnv, EnvClampU, EnvClampV);
+        Draw.DiffuseEnvOp = State.Material.DiffuseEnvOp;
+        Draw.Bump = Draw.DiffuseEnv ? ResolveTexture(State.Material.Bump, EnvClampU, EnvClampV) : nullptr;
+        memcpy(Draw.BumpUV, State.Material.BumpUV, sizeof(Draw.BumpUV));
+        Draw.BumpScale = State.Material.BumpScale;
+        Draw.BumpLuma = Draw.Bump != nullptr;
+        Draw.LumaScale = State.Material.LumaScale;
+        Draw.LumaOffset = State.Material.LumaOffset;
+        Draw.SpecEnvCube = State.Material.SpecEnv && State.Material.SpecEnv->GetCubemapInterface();
+        Draw.SpecEnv = Draw.SpecEnvCube ? ResolveCubemap(State.Material.SpecEnv) : ResolveTexture(State.Material.SpecEnv, EnvClampU, EnvClampV);
+        if (Draw.SpecEnv && !Draw.Bump)
+            Draw.Bump = ResolveTexture(State.Material.Bump, EnvClampU, EnvClampV);
+        Draw.SpecOp = State.Material.SpecOp;
+        Draw.SpecBumpScale = State.Material.SpecBumpScale;
+        Draw.SpecLumaScale = State.Material.SpecLumaScale;
+        Draw.SpecLumaOffset = State.Material.SpecLumaOffset;
+        Draw.SpecMask = ResolveTexture(State.Material.SpecMask, EnvClampU, EnvClampV);
+        memcpy(Draw.SpecMaskUV, State.Material.SpecMaskUV, sizeof(Draw.SpecMaskUV));
+        Draw.SpecMaskFromBase = State.Material.bSpecMaskFromBase;
+        Draw.BumpLuma = Draw.Bump != nullptr && Draw.DiffuseEnv != nullptr;
+    }
     Draw.StencilTest = State.StencilTest;
     Draw.StencilFail = State.StencilFail;
     Draw.StencilZFail = State.StencilZFail;
@@ -1921,6 +2197,8 @@ void FMacRenderInterface::Submit(EPrimitiveType Type, INT NumPrimitives, const u
     memcpy(Draw.DetailUV, State.Material.DetailUV, sizeof(Draw.DetailUV));
     memcpy(Draw.OpacityUV, State.Material.OpacityUV, sizeof(Draw.OpacityUV));
     Draw.IgnoreTextureAlpha = State.Material.bIgnoreTextureAlpha;
+    Draw.EmissiveColorEnable = State.Material.bEmissiveColor;
+    memcpy(Draw.EmissiveColor, State.Material.EmissiveColor, sizeof(Draw.EmissiveColor));
 
     // dev aid: DELTASQUAD_GPU_LOG=n logs every draw of the first frame after n that draws anything
     if (Logging())
@@ -1993,6 +2271,7 @@ void FMacRenderInterface::Submit(EPrimitiveType Type, INT NumPrimitives, const u
             Hw.Textures[i] = ResolveHwStage(i, Hw.ClampU[i], Hw.ClampV[i]);
             FBaseTexture* Base = State.HwTextures[i] ? State.HwTextures[i]->GetRenderInterface() : nullptr;
             Hw.Linear[i] = Base && (Base->GetRenderTargetInterface() || Base->GetFormat() == 13) ? 1 : 0;
+            Hw.BumpScale[i] = State.HwBump[i];
         }
         if (!Remapped.empty())
             port::gfx::DrawHw(Hw, Output, HwInputs.data(), VertexCount, HwInputsPerVertex, Remapped.data(), static_cast<int>(Remapped.size()));

@@ -8,7 +8,7 @@ namespace port::gfx {
 // Darken is zero and inverse source colour, Screen one and inverse source colour, AlphaAdd source alpha and one
 enum class Blend { Opaque, Alpha, Add, Modulate, Modulate2X, Invisible, Premultiplied, Darken, Screen, AlphaAdd, Count };
 enum class Prim { Points, Lines, LineStrip, Triangles, TriangleStrip };
-enum class Format { BGRA8, DXT1, DXT3, DXT5, V8U8 }; // V8U8 is two signed bytes, the bump offset format
+enum class Format { BGRA8, DXT1, DXT3, DXT5, V8U8, RGBA8Snorm }; // V8U8 is two signed bytes, the bump offset format; RGBA8Snorm four
 
 struct Vertex
 {
@@ -20,6 +20,8 @@ struct Vertex
     float PS, PT, PQ; // projector coordinates, divided by PQ per pixel
     float GS, GT;     // projector gradient coordinates
     float Atten;      // projector directional attenuation
+    float EX, EY, EZ; // diffuse env map coordinates: a direction for a cube, else the first two
+    float SX, SY, SZ; // specular env map coordinates, the same way
 };
 
 struct DrawState
@@ -70,6 +72,26 @@ struct DrawState
     float OpacityUV[6];
     bool IgnoreTextureAlpha; // alpha comes from the vertex colour and tint alone
     int TerrainWeight; // 1 scales the colour, 2 the alpha, by MaskTexture's alpha at the second coordinates
+    // a shader's diffuse env map: the lit colour times it 2X, or plus it, after the lighting
+    void* DiffuseEnv;
+    bool DiffuseEnvCube;
+    int DiffuseEnvOp;  // 0 modulate 2x, 1 add
+    void* Bump;        // signed (du, dv) and luminance, moving the env map's coordinates
+    float BumpUV[6];
+    float BumpScale;   // the diagonal of the bump matrix
+    bool BumpLuma;     // the env map is scaled by saturate(luminance * LumaScale + LumaOffset)
+    float LumaScale, LumaOffset;
+    // a shader's specular env map, added after the diffuse one and moved by the same bump map
+    void* SpecEnv;
+    bool SpecEnvCube;
+    int SpecOp;        // 0 adds it times the vertex lighting, 1 adds it, 2 adds it times the mask's alpha
+    float SpecBumpScale;
+    float SpecLumaScale, SpecLumaOffset;
+    void* SpecMask;    // the mask's alpha, or the base texture's when SpecMaskFromBase
+    float SpecMaskUV[6];
+    bool SpecMaskFromBase;
+    bool EmissiveColorEnable; // a constant self illumination with no mask replaces the colour, unlit
+    float EmissiveColor[3];
 };
 
 // makes the window and its drawing surface
@@ -96,6 +118,7 @@ struct HwDrawState
     void* Textures[4];
     bool ClampU[4], ClampV[4];
     int Linear[4];    // set for render targets, whose coordinates are in texels
+    float BumpScale[4]; // the diagonal of a texbem stage's bump matrix, in that stage's coordinates
     bool BlendEnable;
     int SrcBlend, DestBlend; // the engine's numbering, which is D3D's
 };

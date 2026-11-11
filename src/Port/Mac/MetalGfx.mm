@@ -38,11 +38,13 @@ namespace {
 const char* const GShaderSource = R"(
 #include <metal_stdlib>
 using namespace metal;
-struct VIn { float3 pos [[attribute(0)]]; float4 color [[attribute(1)]]; float2 uv [[attribute(2)]]; float2 uv2 [[attribute(3)]]; float3 refl [[attribute(4)]]; float3 proj [[attribute(5)]]; float2 grad [[attribute(6)]]; float atten [[attribute(7)]]; };
-struct VOut { float4 pos [[position]]; float4 color; float2 uv; float2 uv2; float2 uvB; float2 uvM; float2 uvE; float2 uvEM; float2 uvCM; float3 refl; float viewW; float3 proj; float2 grad; float atten; float2 uvD; float2 uvO; };
-struct VU { float4x4 m; float4 tint; float4 uvU; float4 uvV; float4 bU; float4 bV; float4 mU; float4 mV; float4 eU; float4 eV; float4 emU; float4 emV; float4 cmU; float4 cmV; float4 dU; float4 dV; float4 oU; float4 oV; };
+struct VIn { float3 pos [[attribute(0)]]; float4 color [[attribute(1)]]; float2 uv [[attribute(2)]]; float2 uv2 [[attribute(3)]]; float3 refl [[attribute(4)]]; float3 proj [[attribute(5)]]; float2 grad [[attribute(6)]]; float atten [[attribute(7)]]; float3 env [[attribute(8)]]; float3 senv [[attribute(9)]]; };
+struct VOut { float4 pos [[position]]; float4 color; float2 uv; float2 uv2; float2 uvB; float2 uvM; float2 uvE; float2 uvEM; float2 uvCM; float3 refl; float viewW; float3 proj; float2 grad; float atten; float2 uvD; float2 uvO; float3 env; float2 uvBump; float3 senv; float2 uvSM; };
+struct VU { float4x4 m; float4 tint; float4 uvU; float4 uvV; float4 bU; float4 bV; float4 mU; float4 mV; float4 eU; float4 eV; float4 emU; float4 emV; float4 cmU; float4 cmV; float4 dU; float4 dV; float4 oU; float4 oV; float4 bmU; float4 bmV; float4 smU; float4 smV; };
 struct FU { float alphaRef; int hasTex; int hasLightmap; int modulate2x; int combineOp; int alphaOp; int invertMask; int hasMask; float combineScale;
-    float fogStart; float fogEnd; int useFog; float4 fogColor; int hasEmissive; int hasEmissiveMask; int hasCube; int hasCubeMask; int projFB; int projBase; int hasGradient; int hasBase; int hasEnv; int terrainWeight; int hasDetail; int hasOpacity; int ignoreTexAlpha; int maskSource; float maskConstant; int particleMode; };
+    float fogStart; float fogEnd; int useFog; float4 fogColor; int hasEmissive; int hasEmissiveMask; int hasCube; int hasCubeMask; int projFB; int projBase; int hasGradient; int hasBase; int hasEnv; int terrainWeight; int hasDetail; int hasOpacity; int ignoreTexAlpha; int maskSource; float maskConstant; int particleMode;
+    int hasDEnv; int dEnvCube; int dEnvOp; int hasBump; float bumpScale; int bumpLuma; float lumaScale; float lumaOffset;
+    int hasSEnv; int sEnvCube; int sOp; float sBumpScale; float sLumaScale; float sLumaOffset; int hasSMask; int sMaskFromBase; int hasEmissiveColor; float emissiveR; float emissiveG; float emissiveB; };
 vertex VOut vs(VIn i [[stage_in]], constant VU& u [[buffer(1)]])
 {
     VOut o;
@@ -57,6 +59,10 @@ vertex VOut vs(VIn i [[stage_in]], constant VU& u [[buffer(1)]])
     o.uvCM = float2(dot(t, u.cmU.xyz), dot(t, u.cmV.xyz));
     o.uvD = float2(dot(t, u.dU.xyz), dot(t, u.dV.xyz));
     o.uvO = float2(dot(t, u.oU.xyz), dot(t, u.oV.xyz));
+    o.uvBump = float2(dot(t, u.bmU.xyz), dot(t, u.bmV.xyz));
+    o.env = i.env;
+    o.senv = i.senv;
+    o.uvSM = float2(dot(t, u.smU.xyz), dot(t, u.smV.xyz));
     o.refl = i.refl;
     o.viewW = o.pos.w;
     o.uv2 = i.uv2;
@@ -77,7 +83,11 @@ fragment float4 fs(VOut i [[stage_in]], constant FU& u [[buffer(0)]], texture2d<
     texture2d<float> gt [[texture(8)]], sampler gs [[sampler(8)]],
     texture2d<float> st [[texture(9)]], sampler ss [[sampler(9)]],
     texture2d<float> dt [[texture(10)]], sampler ds [[sampler(10)]],
-    texture2d<float> ot [[texture(11)]], sampler os [[sampler(11)]])
+    texture2d<float> ot [[texture(11)]], sampler os [[sampler(11)]],
+    texture2d<float> det [[texture(12)]], sampler des [[sampler(12)]],
+    texturecube<float> dct [[texture(13)]], sampler dcs [[sampler(13)]],
+    texture2d<float> bt [[texture(14)]], sampler bs [[sampler(14)]],
+    texture2d<float> sst [[texture(15)]], texturecube<float> sct [[texture(16)]], texture2d<float> smt [[texture(17)]])
 {
     if (u.projFB >= 0)
     {
@@ -120,9 +130,11 @@ fragment float4 fs(VOut i [[stage_in]], constant FU& u [[buffer(0)]], texture2d<
         return out;
     }
     float4 c = i.color;
+    float baseAlpha = 1.0;
     if (u.hasTex)
     {
         float4 a = t.sample(s, i.uv);
+        baseAlpha = a.a;
         if (u.combineOp >= 0)
         {
             const float4 b = t2.sample(s2, i.uvB);
@@ -189,6 +201,28 @@ fragment float4 fs(VOut i [[stage_in]], constant FU& u [[buffer(0)]], texture2d<
         c.rgb *= lm.sample(ls, i.uv2).rgb;
     if (u.modulate2x)
         c.rgb *= 2.0;
+    if (u.hasDEnv)
+    {
+        // a bump map moves the env map's coordinates by its signed (du, dv) and scales it by its luminance
+        const float4 b = u.hasBump ? bt.sample(bs, i.uvBump) : float4(0.0, 0.0, 0.0, 1.0);
+        float3 e = u.dEnvCube ? dct.sample(dcs, i.env).rgb : det.sample(des, i.env.xy + b.rg * u.bumpScale).rgb;
+        if (u.bumpLuma)
+            e *= saturate(b.a * u.lumaScale + u.lumaOffset);
+        c.rgb = u.dEnvOp == 1 ? c.rgb + e : c.rgb * e * 2.0;
+    }
+    if (u.hasSEnv)
+    {
+        const float4 b = u.hasBump ? bt.sample(bs, i.uvBump) : float4(0.0, 0.0, 0.0, 1.0);
+        float3 e = u.sEnvCube ? sct.sample(dcs, i.senv).rgb : sst.sample(des, i.senv.xy + b.rg * u.sBumpScale).rgb;
+        if (u.hasBump)
+            e *= saturate(b.a * u.sLumaScale + u.sLumaOffset);
+        if (u.sOp == 0)
+            c.rgb += e * i.color.rgb;
+        else if (u.sOp == 1)
+            c.rgb += e;
+        else
+            c.rgb += e * (u.sMaskFromBase ? baseAlpha : u.hasSMask ? smt.sample(bs, i.uvSM).a : 1.0);
+    }
     if (u.hasDetail)
         c.rgb = saturate(c.rgb * dt.sample(ds, i.uvD).rgb * 2.0);
     if (u.hasEmissive)
@@ -196,6 +230,8 @@ fragment float4 fs(VOut i [[stage_in]], constant FU& u [[buffer(0)]], texture2d<
         const float amount = u.hasEmissiveMask ? emt.sample(ems, i.uvEM).a : 1.0;
         c.rgb = mix(c.rgb, et.sample(es, i.uvE).rgb, amount);
     }
+    if (u.hasEmissiveColor)
+        c.rgb = float3(u.emissiveR, u.emissiveG, u.emissiveB);
     if (u.hasCube)
         c.rgb += ct.sample(cs, i.refl).rgb * (u.hasCubeMask ? cmt.sample(cms, i.uvCM).a : 1.0);
     if (u.hasEnv)
@@ -208,9 +244,11 @@ fragment float4 fs(VOut i [[stage_in]], constant FU& u [[buffer(0)]], texture2d<
 }
 )";
 
-struct VertexUniforms { float Matrix[16]; float Tint[4]; float UVU[4]; float UVV[4]; float BU[4]; float BV[4]; float MU[4]; float MV[4]; float EU[4]; float EV[4]; float EMU[4]; float EMV[4]; float CMU[4]; float CMV[4]; float DU[4]; float DV[4]; float OU[4]; float OV[4]; };
+struct VertexUniforms { float Matrix[16]; float Tint[4]; float UVU[4]; float UVV[4]; float BU[4]; float BV[4]; float MU[4]; float MV[4]; float EU[4]; float EV[4]; float EMU[4]; float EMV[4]; float CMU[4]; float CMV[4]; float DU[4]; float DV[4]; float OU[4]; float OV[4]; float BMU[4]; float BMV[4]; float SMU[4]; float SMV[4]; };
 struct FragmentUniforms { float AlphaRef; int HasTexture; int HasLightmap; int Modulate2X; int CombineOp; int AlphaOp; int InvertMask; int HasMask; float CombineScale;
-    float FogStart; float FogEnd; int UseFog; float FogColor[4]; int HasEmissive; int HasEmissiveMask; int HasCube; int HasCubeMask; int ProjFB; int ProjBase; int HasGradient; int HasBase; int HasEnv; int TerrainWeight; int HasDetail; int HasOpacity; int IgnoreTexAlpha; int MaskSource; float MaskConstant; int ParticleMode; };
+    float FogStart; float FogEnd; int UseFog; float FogColor[4]; int HasEmissive; int HasEmissiveMask; int HasCube; int HasCubeMask; int ProjFB; int ProjBase; int HasGradient; int HasBase; int HasEnv; int TerrainWeight; int HasDetail; int HasOpacity; int IgnoreTexAlpha; int MaskSource; float MaskConstant; int ParticleMode;
+    int HasDEnv; int DEnvCube; int DEnvOp; int HasBump; float BumpScale; int BumpLuma; float LumaScale; float LumaOffset;
+    int HasSEnv; int SEnvCube; int SOp; float SBumpScale; float SLumaScale; float SLumaOffset; int HasSMask; int SMaskFromBase; int HasEmissiveColor; float EmissiveR; float EmissiveG; float EmissiveB; };
 
 // the shader wants a coordinate's u and v rows of the three by two matrix
 void SplitUV(const float UV[6], float U[4], float V[4])
@@ -278,6 +316,10 @@ id<MTLRenderPipelineState> MakePipeline(id<MTLLibrary> Library, Blend Mode)
     Vertices.attributes[6].offset = offsetof(Vertex, GS);
     Vertices.attributes[7].format = MTLVertexFormatFloat;
     Vertices.attributes[7].offset = offsetof(Vertex, Atten);
+    Vertices.attributes[8].format = MTLVertexFormatFloat3;
+    Vertices.attributes[8].offset = offsetof(Vertex, EX);
+    Vertices.attributes[9].format = MTLVertexFormatFloat3;
+    Vertices.attributes[9].offset = offsetof(Vertex, SX);
     Vertices.layouts[0].stride = sizeof(Vertex);
 
     MTLRenderPipelineDescriptor* Desc = [MTLRenderPipelineDescriptor new];
@@ -766,6 +808,8 @@ void* port::gfx::CreateTexture(Format format, int width, int height, int mips)
         Pixel = MTLPixelFormatBC3_RGBA;
     else if (format == Format::V8U8)
         Pixel = MTLPixelFormatRG8Snorm;
+    else if (format == Format::RGBA8Snorm)
+        Pixel = MTLPixelFormatRGBA8Snorm;
     MTLTextureDescriptor* Desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:Pixel width:width height:height mipmapped:mips > 1];
     Desc.mipmapLevelCount = mips;
     Desc.usage = MTLTextureUsageShaderRead;
@@ -884,6 +928,7 @@ void port::gfx::DrawHw(const HwDrawState& state, Prim prim, const float* inputs,
     const float AlphaRef = state.Base.AlphaRef;
     [GEncoder setFragmentBytes:&AlphaRef length:sizeof(float) atIndex:1];
     [GEncoder setFragmentBytes:state.Linear length:sizeof(state.Linear) atIndex:2];
+    [GEncoder setFragmentBytes:state.BumpScale length:sizeof(state.BumpScale) atIndex:3];
     for (int i = 0; i < 4; i++)
     {
         if (!state.Textures[i])
@@ -973,6 +1018,8 @@ void port::gfx::Draw(const DrawState& state, Prim prim, const Vertex* vertices, 
     SplitUV(state.CubeMaskUV, VU.CMU, VU.CMV);
     SplitUV(state.DetailUV, VU.DU, VU.DV);
     SplitUV(state.OpacityUV, VU.OU, VU.OV);
+    SplitUV(state.BumpUV, VU.BMU, VU.BMV);
+    SplitUV(state.SpecMaskUV, VU.SMU, VU.SMV);
     [GEncoder setVertexBytes:&VU length:sizeof(VU) atIndex:1];
     // a combiner whose second input did not resolve falls back to its first
     const int CombineOp = state.Texture2 ? state.CombineOp : -1;
@@ -980,7 +1027,10 @@ void port::gfx::Draw(const DrawState& state, Prim prim, const Vertex* vertices, 
         CombineOp, state.AlphaOp, state.InvertMask, state.MaskTexture != nullptr, state.CombineScale,
         state.FogStart, state.FogEnd, state.Fog, {state.FogColor[0], state.FogColor[1], state.FogColor[2], 1.f},
         state.Emissive != nullptr, state.EmissiveMask != nullptr, state.Cube != nullptr, state.CubeMask != nullptr,
-        state.ProjectorFB, state.ProjectorBase, state.Gradient != nullptr, state.Texture2 != nullptr, state.EnvTexture != nullptr, state.TerrainWeight, state.Detail != nullptr, state.Opacity != nullptr, state.IgnoreTextureAlpha, state.MaskSource, state.MaskConstant, state.ParticleMode};
+        state.ProjectorFB, state.ProjectorBase, state.Gradient != nullptr, state.Texture2 != nullptr, state.EnvTexture != nullptr, state.TerrainWeight, state.Detail != nullptr, state.Opacity != nullptr, state.IgnoreTextureAlpha, state.MaskSource, state.MaskConstant, state.ParticleMode,
+        state.DiffuseEnv != nullptr, state.DiffuseEnvCube, state.DiffuseEnvOp, state.Bump != nullptr, state.BumpScale, state.BumpLuma, state.LumaScale, state.LumaOffset,
+        state.SpecEnv != nullptr, state.SpecEnvCube, state.SpecOp, state.SpecBumpScale, state.SpecLumaScale, state.SpecLumaOffset, state.SpecMask != nullptr, state.SpecMaskFromBase,
+        state.EmissiveColorEnable, state.EmissiveColor[0], state.EmissiveColor[1], state.EmissiveColor[2]};
     [GEncoder setFragmentBytes:&FU length:sizeof(FU) atIndex:0];
     if (state.Texture)
     {
@@ -997,6 +1047,26 @@ void port::gfx::Draw(const DrawState& state, Prim prim, const Vertex* vertices, 
         [GEncoder setFragmentTexture:(__bridge id<MTLTexture>)state.Opacity atIndex:11];
         [GEncoder setFragmentSamplerState:GSamplers[0] atIndex:11];
     }
+    if (state.DiffuseEnv)
+    {
+        [GEncoder setFragmentTexture:(__bridge id<MTLTexture>)state.DiffuseEnv atIndex:state.DiffuseEnvCube ? 13 : 12];
+        [GEncoder setFragmentSamplerState:GSamplers[3] atIndex:state.DiffuseEnvCube ? 13 : 12];
+    }
+    if (state.Bump)
+    {
+        [GEncoder setFragmentTexture:(__bridge id<MTLTexture>)state.Bump atIndex:14];
+        [GEncoder setFragmentSamplerState:GSamplers[0] atIndex:14];
+    }
+    if (state.SpecEnv)
+    {
+        // the specular stage shares the env samplers (clamped) and the bump one (wrapped) for its mask
+        [GEncoder setFragmentTexture:(__bridge id<MTLTexture>)state.SpecEnv atIndex:state.SpecEnvCube ? 16 : 15];
+        [GEncoder setFragmentSamplerState:GSamplers[3] atIndex:12];
+        [GEncoder setFragmentSamplerState:GSamplers[3] atIndex:13];
+        [GEncoder setFragmentSamplerState:GSamplers[0] atIndex:14];
+    }
+    if (state.SpecMask)
+        [GEncoder setFragmentTexture:(__bridge id<MTLTexture>)state.SpecMask atIndex:17];
     if (state.Lightmap)
     {
         [GEncoder setFragmentTexture:(__bridge id<MTLTexture>)state.Lightmap atIndex:1];
