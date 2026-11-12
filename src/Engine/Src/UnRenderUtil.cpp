@@ -79,6 +79,38 @@ void FCanvasUtil::PortSetLayout(FLOAT LayoutW, FLOAT ScreenW)
             if (A.X1 <= B.X2 + Touch && B.X1 <= A.X2 + Touch && A.Y1 <= B.Y2 + Touch && B.Y1 <= A.Y2 + Touch)
                 Parent[Root(i)] = Root(j);
         }
+    // a caption or column header just above or below a piece that spans it belongs with that piece, unless either is
+    // part of a stretched block
+    TArray<FLOAT> RootW;
+    RootW.Add(Num);
+    {
+        TArray<FPortRect> Ext;
+        Ext.Add(Num);
+        for (INT i = 0; i < Num; i++)
+            Ext[i] = {1e30f, 1e30f, -1e30f, -1e30f};
+        for (INT i = 0; i < Num; i++)
+        {
+            FPortRect& E = Ext[Root(i)];
+            E.X1 = Min(E.X1, PortPieces[i].X1);
+            E.X2 = Max(E.X2, PortPieces[i].X2);
+        }
+        for (INT i = 0; i < Num; i++)
+            RootW[i] = Ext[Root(i)].X2 - Ext[Root(i)].X1;
+    }
+    for (INT i = 0; i < Num; i++)
+        for (INT j = i + 1; j < Num; j++)
+        {
+            const FPortRect& A = PortPieces[i];
+            const FPortRect& B = PortPieces[j];
+            if (RootW[i] >= PortLayoutW * 0.9f || RootW[j] >= PortLayoutW * 0.9f)
+                continue;
+            const bool bAWide = A.X2 - A.X1 >= B.X2 - B.X1;
+            const FPortRect& Wide = bAWide ? A : B;
+            const FPortRect& Narrow = bAWide ? B : A;
+            const FLOAT Gap = Max(A.Y1 - B.Y2, B.Y1 - A.Y2);
+            if (Narrow.X1 >= Wide.X1 && Narrow.X2 <= Wide.X2 && Gap <= Min(A.Y2 - A.Y1, B.Y2 - B.Y1))
+                Parent[Root(i)] = Root(j);
+        }
     PortBlocks.Empty();
     PortBlockShifts.Empty();
     PortBlockStretch.Empty();
@@ -142,7 +174,19 @@ void FCanvasUtil::PortPlace(const FPortRect& Piece, UBOOL bKeepShape, FLOAT& Shi
     }
     if (Best == INDEX_NONE)
     {
-        Shift = PortThirdsShift(Piece.X1, Piece.X2);
+        // a new caption takes the block it will join next frame, so it does not jump
+        FLOAT BestGap = Piece.Y2 - Piece.Y1;
+        for (INT i = 0; i < PortBlocks.Num(); i++)
+        {
+            const FPortRect& B = PortBlocks[i];
+            const FLOAT Gap = Max(B.Y1 - Piece.Y2, Piece.Y1 - B.Y2);
+            if (!PortBlockStretch[i] && Piece.X1 >= B.X1 && Piece.X2 <= B.X2 && Gap <= BestGap)
+            {
+                Best = i;
+                BestGap = Gap;
+            }
+        }
+        Shift = Best == INDEX_NONE ? PortThirdsShift(Piece.X1, Piece.X2) : PortBlockShifts[Best];
         return;
     }
     if (!PortBlockStretch[Best])
