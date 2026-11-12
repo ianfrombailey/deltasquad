@@ -98,6 +98,66 @@ public:
 
     static UBOOL CheckIfCubemap(UMaterial* InMaterial);
 
+    // port: re-anchors 2D on screens wider than the xbox's. the canvas lays out in a 4:3 width. pieces that touch
+    // join into one block, and each block moves to the left edge, the centre or the right edge by where its middle
+    // falls. a piece or block that spans the width stretches instead, and in a stretched block only wide pieces
+    // stretch while the rest keep their shape and move with it. blocks come from the last frame's pieces, since a
+    // piece is placed before the rest of the frame is drawn. only the UCanvas's util turns it on (PortLayoutW > 0).
+    struct FPortRect
+    {
+        FLOAT X1, Y1, X2, Y2;
+    };
+    FLOAT PortLayoutW = 0.f;
+    FLOAT PortScreenW = 0.f;
+    // first vertex and primitive count of the draw in progress
+    INT   PortDrawStart = 0;
+    INT   PortDrawPrims = 0;
+    // while measuring, draws only widen the extent and are dropped. in a group, every draw takes one placement.
+    UBOOL PortMeasuring = 0;
+    UBOOL PortInGroup = 0;
+    FPortRect PortExtent = {0.f, 0.f, 0.f, 0.f};
+    FLOAT PortGroupShift = 0.f;
+    UBOOL PortGroupStretch = 0;
+    // this frame's pieces, and the last frame's blocks with their shifts
+    TArray<FPortRect> PortPieces;
+    TArray<FPortRect> PortBlocks;
+    TArray<FLOAT> PortBlockShifts;
+    TArray<UBOOL> PortBlockStretch;
+    // the canvas updates more than once a frame, so blocks are rebuilt only when the frame counter moves
+    QWORD PortFrame = 0;
+
+    // the size to lay out in, and on a new frame the blocks from the frame before
+    void PortSetLayout(FLOAT LayoutW, FLOAT ScreenW);
+    FLOAT PortThirdsShift(FLOAT X1, FLOAT X2) const;
+    // bKeepShape: a string or a box of pieces, which never stretches in a stretched block
+    void PortPlace(const FPortRect& Piece, UBOOL bKeepShape, FLOAT& Shift, UBOOL& bStretch);
+    void PortEndDraw();
+    // a screen x back to the layout, for the pointer: through the last frame's block under it, else by thirds,
+    // where the gaps the thirds leave between them clamp to their edges
+    FLOAT PortScreenToLayoutX(FLOAT X, FLOAT Y) const;
+    // runs Draw so that everything it draws moves as one piece
+    template <typename F> void PortGroup(F&& Draw)
+    {
+        if (PortLayoutW <= 0.f || PortMeasuring || PortInGroup)
+        {
+            Draw();
+            return;
+        }
+        PortEndDraw();
+        PortMeasuring = 1;
+        PortExtent = {1e30f, 1e30f, -1e30f, -1e30f};
+        Draw();
+        PortEndDraw();
+        PortMeasuring = 0;
+        if (PortExtent.X1 > PortExtent.X2)
+            return;
+        PortPlace(PortExtent, 1, PortGroupShift, PortGroupStretch);
+        PortInGroup = 1;
+        Draw();
+        PortEndDraw();
+        PortInGroup = 0;
+    }
+
     // FVertexStream interface
     INT GetStride() override;
     INT GetSize() override;

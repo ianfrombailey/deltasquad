@@ -3882,7 +3882,8 @@ static void DrawHelmetStatus(UHelmet* Helmet, UViewport* Viewport)
     FCanvasUtil* Util = Canvas->pCanvasUtil;
     if (!bVisor)
         Util->bCurvedSurface = 1;
-    const FLOAT CanvasW = 800.0f / Viewport->SizeX;
+    // port: the canvas width, which is the 4:3 layout width on a wide screen
+    const FLOAT CanvasW = 800.0f / Viewport->Canvas->SizeX;
     const FLOAT CanvasH = 600.0f / Viewport->SizeY;
     const FLOAT ScaleX = 1.f / CanvasW;
     const FLOAT ScaleY = 1.f / CanvasH;
@@ -5059,7 +5060,8 @@ static void DrawHelmetHUD(UHelmet* Helmet, UViewport* Viewport, FRenderInterface
 
     if (!Helmet->bDraw)
     {
-        const FLOAT ScaleX = 1.f / (800.f / Viewport->SizeX);
+        // port: the canvas width, which is the 4:3 layout width on a wide screen
+        const FLOAT ScaleX = 1.f / (800.f / Viewport->Canvas->SizeX);
         const FLOAT ScaleY = 1.f / (600.f / Viewport->SizeY);
         Viewport->Canvas->eventReset();
         Helmet->bSubtitleTextLastFrame = DrawHelmetSubtitle(Helmet, Viewport, ScaleX, ScaleY, Helmet->bSubtitleTextLastFrame);
@@ -5151,7 +5153,8 @@ static void DrawHelmetHUD(UHelmet* Helmet, UViewport* Viewport, FRenderInterface
             Helmet->InteriorShieldLight->LightType = 0;
     }
 
-    const FLOAT CanvasW = 800.f / Viewport->SizeX;
+    // port: the canvas width, which is the 4:3 layout width on a wide screen
+    const FLOAT CanvasW = 800.f / Viewport->Canvas->SizeX;
     const FLOAT CanvasH = 600.f / Viewport->SizeY;
     const FLOAT ScaleX = 1.f / CanvasW;
     const FLOAT ScaleY = 1.f / CanvasH;

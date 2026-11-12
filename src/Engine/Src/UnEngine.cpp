@@ -384,7 +384,8 @@ void FStatGraph::Render(UViewport* Viewport, FRenderInterface* RI)
 {
     FCanvasUtil CanvasUtil(&Viewport->RenderTarget, RI);
     UCanvas* Canvas = Viewport->Canvas;
-    Canvas->SetClip(0, 0, Viewport->SizeX, Viewport->SizeY);
+    // port: the canvas width, which is the 4:3 layout width on a wide screen. this runs every frame before the hud.
+    Canvas->SetClip(0, 0, Canvas->SizeX, Viewport->SizeY);
 
     if (!bLineGraphHidden)
     {

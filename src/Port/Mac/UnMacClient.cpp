@@ -988,8 +988,11 @@ void UMacViewport::UpdateMouse(UMacClient::FPad* State, FLOAT DeltaSeconds)
         return;
     if (Mouse.Inside)
     {
-        const FLOAT X = Mouse.X * Client->WindowedViewportX - Unknown88;
+        FLOAT X = Mouse.X * Client->WindowedViewportX - Unknown88;
         const FLOAT Y = Mouse.Y * Client->WindowedViewportY - Unknown8C;
+        // the 2D is laid out in a 4:3 width and re-anchored on a wide screen
+        if (Canvas && Canvas->pCanvasUtil)
+            X = Canvas->pCanvasUtil->PortScreenToLayoutX(X, Y);
         if (X != WindowsMouseX || Y != WindowsMouseY)
             Client->Engine->MousePosition(this, Mouse.Buttons, X, Y);
     }
