@@ -276,25 +276,40 @@ public:
     // a playing movie's sound, stereo floats. changed only with the mixer lock held.
     std::vector<float> MovieSamples;
     size_t MovieRead = 0;
+    // voices to mix, a config property as on the xbox (0x2a0 there); no initializer, so the config value is kept
+    INT Channels;
+
+    // as xbox 0x002453c8: the settings are config properties, so the sound menu's set ini: and get ini: reach them.
+    // ReverseStereo, UsePrecache, DopplerFactor and RollOff are left out because the mac mixer has none of them.
+    void StaticConstructor()
+    {
+        UClass* Class = GetClass();
+        const auto Float = [&](const TCHAR* Name, FLOAT& Member)
+        {
+            new(Class, Name, RF_Public) UFloatProperty(static_cast<INT>(reinterpret_cast<BYTE*>(&Member) - reinterpret_cast<BYTE*>(static_cast<UObject*>(this))), TEXT("XBoxAudio"), CPF_Config);
+        };
+        Float(TEXT("MusicVolume"), MusicVolume);
+        Float(TEXT("SoundVolume"), SoundVolume);
+        Float(TEXT("VoiceVolume"), VoiceVolume);
+        new(Class, TEXT("Channels"), RF_Public) UIntProperty(static_cast<INT>(reinterpret_cast<BYTE*>(&Channels) - reinterpret_cast<BYTE*>(static_cast<UObject*>(this))), TEXT("XBoxAudio"), CPF_Config);
+        Float(TEXT("DuckMusicMultiplier"), DuckLevels[0]);
+        Float(TEXT("DuckVoiceMultiplier"), DuckLevels[1]);
+        Float(TEXT("DuckSFXMultiplier"), DuckLevels[2]);
+        Float(TEXT("DuckFadeIn"), DuckAttackTime);
+        Float(TEXT("DuckFadeOut"), DuckReleaseTime);
+        Float(TEXT("ForceClampSFXRadius"), MaxRadius[0]);
+        Float(TEXT("ForceClampAmbientRadius"), MaxRadius[1]);
+        Float(TEXT("ForceClampVoiceRadius"), MaxRadius[2]);
+    }
 
     UBOOL Init() override
     {
         for (INT i = 0; i < ARRAY_COUNT(MacListeners); i++)
             MacListeners[i].Init(this, i);
 
-        // the settings live under the xbox section of the ini
-        const TCHAR* Section = TEXT("XBoxAudio.XBoxAudioSubsystem");
-        INT Channels = 32;
-        GConfig->GetInt(Section, TEXT("Channels"), Channels);
-        GConfig->GetFloat(Section, TEXT("MusicVolume"), MusicVolume);
-        GConfig->GetFloat(Section, TEXT("SoundVolume"), SoundVolume);
-        GConfig->GetFloat(Section, TEXT("VoiceVolume"), VoiceVolume);
-        GConfig->GetFloat(Section, TEXT("DuckMusicMultiplier"), DuckLevels[0]);
-        GConfig->GetFloat(Section, TEXT("DuckVoiceMultiplier"), DuckLevels[1]);
-        GConfig->GetFloat(Section, TEXT("DuckSFXMultiplier"), DuckLevels[2]);
-        GConfig->GetFloat(Section, TEXT("DuckFadeIn"), DuckAttackTime);
-        GConfig->GetFloat(Section, TEXT("DuckFadeOut"), DuckReleaseTime);
-
+        // port: a missing Channels key would leave no voices
+        if (Channels <= 0)
+            Channels = 32;
         for (INT i = 0; i < Channels; i++)
             Voices.push_back(new FMacSource(this));
         Transient = new FMacSource(this);

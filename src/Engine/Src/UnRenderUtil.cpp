@@ -58,7 +58,12 @@ void FCanvasUtil::PortSetLayout(FLOAT LayoutW, FLOAT ScreenW)
     if (PortFrame == GFrameCounter)
         return;
     PortFrame = GFrameCounter;
+    PortBuildBlocks();
+}
 
+// port: the pieces collected so far join into blocks
+void FCanvasUtil::PortBuildBlocks()
+{
     const INT Num = PortPieces.Num();
     TArray<INT> Parent;
     Parent.Add(Num);
@@ -114,6 +119,7 @@ void FCanvasUtil::PortSetLayout(FLOAT LayoutW, FLOAT ScreenW)
     PortBlocks.Empty();
     PortBlockShifts.Empty();
     PortBlockStretch.Empty();
+    PortBlockSub.Empty();
     TArray<INT> BlockOf;
     BlockOf.Add(Num);
     for (INT i = 0; i < Num; i++)
@@ -134,8 +140,79 @@ void FCanvasUtil::PortSetLayout(FLOAT LayoutW, FLOAT ScreenW)
     {
         PortBlockShifts.AddItem(PortThirdsShift(PortBlocks[i].X1, PortBlocks[i].X2));
         PortBlockStretch.AddItem(PortBlocks[i].X2 - PortBlocks[i].X1 >= PortLayoutW * 0.9f);
+        PortBlockSub.AddItem(0);
     }
+    // in a stretched block, the pieces off the frame that touch form sub-blocks, which keep their shape and move to
+    // where the stretch puts their middle. a piece that carries on a frame piece's row stays with the frame.
+    const INT NumMain = PortBlocks.Num();
+    // icon art drawn at 1.2x leaves 2.4 pixel seams
+    const FLOAT SubTouch = 3.f;
+    TArray<INT> SubParent;
+    SubParent.Add(Num);
+    for (INT i = 0; i < Num; i++)
+        SubParent[i] = PortBlockStretch[BlockOf[Root(i)]] && !PortIsFrame(PortPieces[i]) ? i : INDEX_NONE;
+    for (INT i = 0; i < Num; i++)
+        for (INT j = 0; j < Num && SubParent[i] != INDEX_NONE; j++)
+        {
+            const FPortRect& A = PortPieces[i];
+            const FPortRect& F = PortPieces[j];
+            if (j != i && PortIsFrame(F) && Abs(A.Y1 - F.Y1) <= Touch && Abs(A.Y2 - F.Y2) <= Touch && A.X1 <= F.X2 + Touch
+                && F.X1 <= A.X2 + Touch)
+                SubParent[i] = INDEX_NONE;
+        }
+    const auto SubRoot = [&](INT i)
+    {
+        while (SubParent[i] != i)
+            i = SubParent[i] = SubParent[SubParent[i]];
+        return i;
+    };
+    for (INT i = 0; i < Num; i++)
+        for (INT j = i + 1; j < Num && SubParent[i] != INDEX_NONE; j++)
+        {
+            const FPortRect& A = PortPieces[i];
+            const FPortRect& B = PortPieces[j];
+            if (SubParent[j] != INDEX_NONE && BlockOf[Root(i)] == BlockOf[Root(j)] && A.X1 <= B.X2 + SubTouch
+                && B.X1 <= A.X2 + SubTouch && A.Y1 <= B.Y2 + SubTouch && B.Y1 <= A.Y2 + SubTouch)
+                SubParent[SubRoot(i)] = SubRoot(j);
+        }
+    TArray<INT> SubOf;
+    SubOf.Add(Num);
+    for (INT i = 0; i < Num; i++)
+        SubOf[i] = INDEX_NONE;
+    for (INT i = 0; i < Num; i++)
+    {
+        if (SubParent[i] == INDEX_NONE)
+            continue;
+        const INT R = SubRoot(i);
+        if (SubOf[R] == INDEX_NONE)
+        {
+            SubOf[R] = PortBlocks.Num();
+            PortBlocks.AddItem(PortPieces[i]);
+            PortBlockShifts.AddItem(0.f);
+            PortBlockStretch.AddItem(0);
+            PortBlockSub.AddItem(1);
+        }
+        FPortRect& B = PortBlocks[SubOf[R]];
+        const FPortRect& P = PortPieces[i];
+        B = {Min(B.X1, P.X1), Min(B.Y1, P.Y1), Max(B.X2, P.X2), Max(B.Y2, P.Y2)};
+    }
+    for (INT i = NumMain; i < PortBlocks.Num(); i++)
+        PortBlockShifts[i] = (PortBlocks[i].X1 + PortBlocks[i].X2) * 0.5f * (PortScreenW / PortLayoutW - 1.f);
     PortPieces.Empty();
+}
+
+// port: keeps a piece for the next blocks. a piece across the width stretches alone and joins nothing.
+void FCanvasUtil::PortRecord(const FPortRect& Piece)
+{
+    // a screen drawn without the engine ticking never starts a new frame, so stop collecting
+    if (Piece.X2 - Piece.X1 < PortLayoutW * 0.9f && PortPieces.Num() < 4096)
+        PortPieces.AddItem(Piece);
+}
+
+// port: a piece of a stretched block's frame: one at either edge or across the width
+UBOOL FCanvasUtil::PortIsFrame(const FPortRect& Piece) const
+{
+    return Piece.X1 <= PortLayoutW * 0.05f || Piece.X2 >= PortLayoutW * 0.95f || Piece.X2 - Piece.X1 >= PortLayoutW * 0.9f;
 }
 
 // port: the left third keeps its place against the left edge, the right third against the right, the middle is centred
@@ -153,17 +230,16 @@ void FCanvasUtil::PortPlace(const FPortRect& Piece, UBOOL bKeepShape, FLOAT& Shi
     bStretch = Piece.X2 - Piece.X1 >= PortLayoutW * 0.9f;
     if (bStretch)
         return;
-    // a screen drawn without the engine ticking never starts a new frame, so stop collecting
-    if (PortPieces.Num() < 4096)
-        PortPieces.AddItem(Piece);
+    PortRecord(Piece);
     const FLOAT CX = (Piece.X1 + Piece.X2) * 0.5f;
     const FLOAT CY = (Piece.Y1 + Piece.Y2) * 0.5f;
+    const UBOOL bFrame = PortIsFrame(Piece);
     INT Best = INDEX_NONE;
     FLOAT BestArea = 0.f;
     for (INT i = 0; i < PortBlocks.Num(); i++)
     {
         const FPortRect& B = PortBlocks[i];
-        if (CX < B.X1 || CX > B.X2 || CY < B.Y1 || CY > B.Y2)
+        if (CX < B.X1 || CX > B.X2 || CY < B.Y1 || CY > B.Y2 || (bFrame && PortBlockSub[i]))
             continue;
         const FLOAT Area = (B.X2 - B.X1) * (B.Y2 - B.Y1);
         if (Best == INDEX_NONE || Area < BestArea)
@@ -245,9 +321,12 @@ void FCanvasUtil::PortEndDraw()
             const FVector& P = Vertices[i].Position;
             Piece = {Min(Piece.X1, P.X), Min(Piece.Y1, P.Y), Max(Piece.X2, P.X), Max(Piece.Y2, P.Y)};
         }
-        if (PortMeasuring)
+        if (PortMeasuring || PortCollecting)
         {
-            PortExtent = {Min(PortExtent.X1, Piece.X1), Min(PortExtent.Y1, Piece.Y1), Max(PortExtent.X2, Piece.X2), Max(PortExtent.Y2, Piece.Y2)};
+            if (PortMeasuring)
+                PortExtent = {Min(PortExtent.X1, Piece.X1), Min(PortExtent.Y1, Piece.Y1), Max(PortExtent.X2, Piece.X2), Max(PortExtent.Y2, Piece.Y2)};
+            else
+                PortRecord(Piece);
             Vertices.Remove(PortDrawStart, End - PortDrawStart);
             NumPrimitives = PortDrawPrims;
         }

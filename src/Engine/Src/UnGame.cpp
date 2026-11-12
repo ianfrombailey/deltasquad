@@ -2207,6 +2207,8 @@ void UGameEngine::UpdateProgress()
         Viewport->Unknown8C = 0;
         Viewport->SizeX = Client->WindowedViewportX;
         Viewport->SizeY = Client->WindowedViewportY;
+        // port: an unseen pass first, so the menu is re-anchored by its own blocks and not the last screen's
+        Viewport->Canvas->pCanvasUtil->PortCollect([&] { Console->LoadingMenu->DrawMenu(Viewport->Canvas, 1); });
         Console->LoadingMenu->DrawMenu(Viewport->Canvas, 1);
         Viewport->Canvas->Flush();
         Viewport->Unknown184 = 0;

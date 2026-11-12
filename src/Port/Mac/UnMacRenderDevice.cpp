@@ -45,6 +45,8 @@ struct FFlatMaterial
     FMatrix GradientMatrix;
     float Tint[4] = {1.f, 1.f, 1.f, 1.f};
     float UV[6] = {1.f, 0.f, 0.f, 1.f, 0.f, 0.f};
+    // the stream the base coordinates come from: a tex modifier's TexCoordSource below 8 picks it (0x0026d61c)
+    BYTE UVSource = 0;
     FBaseTexture* Texture2 = nullptr;
     FBaseTexture* MaskTexture = nullptr;
     float UV2[6] = {1.f, 0.f, 0.f, 1.f, 0.f, 0.f};
@@ -315,6 +317,9 @@ void Flatten(UMaterial* Material, FFlatMaterial& Out, INT Depth = 0)
         {
             if (FMatrix* Matrix = TexModifier->GetMatrix(GFlattenTime))
                 ApplyUVMatrix(Out, *Matrix);
+            // as with env maps, the modifier nearest the texture wins
+            if (TexModifier->TexCoordSource < 8)
+                Out.UVSource = TexModifier->TexCoordSource;
         }
         Flatten(Modifier->Material, Out, Depth + 1);
     }
@@ -781,6 +786,15 @@ struct FCachedTexture
     void* Handle = nullptr;
 };
 
+// a translated hardware shader, keyed by its vertex resource's cache id like the xbox driver's shader cache
+struct FCachedHwProgram
+{
+    INT Revision = -1;
+    void* Program = nullptr;
+    // the stages the program was translated to sample as cubes
+    unsigned CubeStages = 0;
+};
+
 }
 
 class FMacRenderInterface : public FRenderInterface
@@ -987,7 +1001,7 @@ public:
     UBOOL SetHardwareShaderMaterial(UHardwareShader* Material, FString* ErrorString = nullptr, UMaterial** ErrorMaterial = nullptr) override
     {
         State.Hardware = Material;
-        State.HwProgram = Material ? GetHwProgram(Material) : nullptr;
+        State.HwProgram = Material ? GetHwProgram(Material).Program : nullptr;
         if (Material)
         {
             memcpy(State.HwVS, Material->VSConstants, sizeof(State.HwVS));
@@ -1064,6 +1078,8 @@ public:
     DWORD* BeginPush(DWORD Size, UBOOL SetupMaterial, UBOOL ResetTexCoords) override;
     void EndPush(DWORD* Push) override;
     void SetupPushPasses(INT* Passes, UBOOL bSorted) override;
+    // drops what the caches hold for a resource the engine is done with
+    void FlushResource(QWORD CacheId);
     INT CullOverride = -1;
 
     void Reset();
@@ -1139,12 +1155,10 @@ private:
     std::map<QWORD, FCachedBytes> StreamCache;
     std::map<QWORD, FCachedBytes> IndexCache;
     std::map<QWORD, FCachedTexture> TextureCache;
-    std::map<UHardwareShader*, void*> HwPrograms;
-    // the stages each program was translated to sample as cubes
-    std::map<UHardwareShader*, unsigned> HwCubeStages;
+    std::map<QWORD, FCachedHwProgram> HwPrograms;
     std::vector<float> HwInputs;
     INT HwInputsPerVertex = 0;
-    void* GetHwProgram(UHardwareShader* Shader);
+    FCachedHwProgram& GetHwProgram(UHardwareShader* Shader);
     void BuildHwInputs(INT First, INT Count);
     void FillHwConstants(port::gfx::HwDrawState& Hw);
     std::map<QWORD, void*> RenderTargets;
@@ -1216,7 +1230,12 @@ public:
     }
     void Exit(UViewport* Viewport) override {}
     void Flush(UViewport* Viewport) override {}
-    void FlushResource(QWORD CacheId) override {}
+    void FlushResource(QWORD CacheId) override
+    {
+        // the exit purge destroys the device before the textures, and nothing clears GRenDev
+        if (RenderInterface)
+            RenderInterface->FlushResource(CacheId);
+    }
     void UpdateGamma(UViewport* Viewport) override {}
     void RestoreGamma() override {}
     UBOOL VSyncEnabled() override { return 1; }
@@ -1349,6 +1368,20 @@ INT FMacRenderInterface::SetVertexStreams(EVertexShader Shader, FVertexStream** 
     return 0;
 }
 
+void FMacRenderInterface::FlushResource(QWORD CacheId)
+{
+    auto Texture = TextureCache.find(CacheId);
+    if (Texture != TextureCache.end())
+    {
+        if (Texture->second.Handle)
+            DestroyTexture(Texture->second.Handle);
+        TextureCache.erase(Texture);
+    }
+    StreamCache.erase(CacheId);
+    IndexCache.erase(CacheId);
+    HwPrograms.erase(CacheId);
+}
+
 INT FMacRenderInterface::SetDynamicStream(EVertexShader Shader, FVertexStream* Stream)
 {
     SetStreams(&Stream, 1, true);
@@ -1356,11 +1389,12 @@ INT FMacRenderInterface::SetDynamicStream(EVertexShader Shader, FVertexStream* S
 }
 
 // a program stays null when its text uses something the translator does not handle, and the stand-in draws instead
-void* FMacRenderInterface::GetHwProgram(UHardwareShader* Shader)
+FCachedHwProgram& FMacRenderInterface::GetHwProgram(UHardwareShader* Shader)
 {
-    auto Found = HwPrograms.find(Shader);
-    if (Found != HwPrograms.end())
-        return Found->second;
+    // keyed by the resource, not the object, so a shader freed at a level change never hands its program to a new one
+    FCachedHwProgram& Cached = HwPrograms[Shader->VertexShader->CacheId];
+    if (Cached.Revision == Shader->VertexShader->GetRevision())
+        return Cached;
     void* Program = nullptr;
     std::string Source;
     // the pc driver takes its macros from this engine setting
@@ -1391,9 +1425,10 @@ void* FMacRenderInterface::GetHwProgram(UHardwareShader* Shader)
     }
     if (getenv("DELTASQUAD_TEX_LOG"))
         fprintf(stderr, "hwshader %s %s\n", Shader->GetName(), !Program ? "stand-in" : bUsedXbox ? "translated xbox" : (bXboxVertex || bXboxPixel) ? "translated pc, xbox failed" : "translated");
-    HwPrograms[Shader] = Program;
-    HwCubeStages[Shader] = CubeStages;
-    return Program;
+    Cached.Revision = Shader->VertexShader->GetRevision();
+    Cached.Program = Program;
+    Cached.CubeStages = CubeStages;
+    return Cached;
 }
 
 void FMacRenderInterface::BuildHwInputs(INT First, INT Count)
@@ -1793,8 +1828,9 @@ void FMacRenderInterface::BuildVertices(INT First, INT Count)
                 Normal = Packed.Unpack();
                 bHasNormal = true;
             }
-            if (View.Offsets[FVF_TexCoord0] != -1)
-                memcpy(&Out.U, Base + View.Offsets[FVF_TexCoord0], 8);
+            const INT BaseUV = FVF_TexCoord0 + State.Material.UVSource;
+            if (View.Offsets[BaseUV] != -1)
+                memcpy(&Out.U, Base + View.Offsets[BaseUV], 8);
             if (State.Material.bStaticProjector && View.Offsets[FVF_TexCoord0] != -1)
             {
                 memcpy(&Out.PS, Base + View.Offsets[FVF_TexCoord0], 12);
@@ -2393,7 +2429,7 @@ void FMacRenderInterface::Submit(EPrimitiveType Type, INT NumPrimitives, const u
             Hw.Linear[i] = Base && (Base->GetRenderTargetInterface() || Base->GetFormat() == 13) ? 1 : 0;
             Hw.BumpScale[i] = State.HwBump[i];
         }
-        Hw.CubeStages = HwCubeStages[State.Hardware];
+        Hw.CubeStages = GetHwProgram(State.Hardware).CubeStages;
         if (!Remapped.empty())
             port::gfx::DrawHw(Hw, Output, HwInputs.data(), VertexCount, HwInputsPerVertex, Remapped.data(), static_cast<int>(Remapped.size()));
         else if (SourceIndices)

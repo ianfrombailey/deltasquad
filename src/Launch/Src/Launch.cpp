@@ -45,12 +45,20 @@ static int GameMain(int argc, char** argv)
     if (BaseDir)
         appSetBaseDir(BaseDir);
 
+    // as 0x00015281: the system ini is saved in the global settings save, found or made before appInit so the saved
+    // copy is read too. the folder is named like the mac client's save containers, the hex of the save name.
+    GGlobalSettingsSaveName = TEXT("GLOBAL SETTINGS");
+    FString SettingsFolder;
+    for (const TCHAR* C = *GGlobalSettingsSaveName; *C; C++)
+        SettingsFolder += FString::Printf(TEXT("%02x"), static_cast<BYTE>(*C));
+    GSystemIniDir = FString(TEXT("U:\\UDATA")) * *SettingsFolder;
+    GFileManager->MakeDirectory(*GSystemIniDir, 1);
+
     appInit(CmdLine, GLog, GError, GWarn, CreateConfigCacheIni, 0);
     // the game's main (0x00015281) from here. SERVER runs without a client: no viewport, rendering or sound.
     GIsServer = 1;
     GIsClient = !ParseParam(appCmdLine(), TEXT("SERVER"));
     GUseFrontEnd = !ParseParam(appCmdLine(), TEXT("NOUI"));
-    GGlobalSettingsSaveName = TEXT("GLOBAL SETTINGS");
 
     UClass* EngineClass = UObject::StaticLoadClass(UGameEngine::StaticClass(), nullptr, TEXT("ini:Engine.Engine.GameEngine"), nullptr, LOAD_NoFail, nullptr);
     GEngine = static_cast<UEngine*>(UObject::StaticConstructObject(EngineClass));
