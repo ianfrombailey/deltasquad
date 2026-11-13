@@ -131,6 +131,16 @@ public:
     TArray<UBOOL> PortBlockSub;
     // the canvas updates more than once a frame, so blocks are rebuilt only when the frame counter moves
     QWORD PortFrame = 0;
+    // the pieces placed since the last present and where they went, to check against the frame's own blocks
+    struct FPortPlaced
+    {
+        FPortRect Piece;
+        FLOAT Shift;
+        UBOOL bStretch;
+        UBOOL bKeepShape;
+    };
+    TArray<FPortPlaced> PortPlaced;
+    UBOOL PortSkipped = 0;
 
     // the size to lay out in, and on a new frame the blocks from the frame before
     void PortSetLayout(FLOAT LayoutW, FLOAT ScreenW);
@@ -140,10 +150,14 @@ public:
     UBOOL PortIsFrame(const FPortRect& Piece) const;
     // bKeepShape: a string or a box of pieces, which never stretches in a stretched block
     void PortPlace(const FPortRect& Piece, UBOOL bKeepShape, FLOAT& Shift, UBOOL& bStretch);
+    void PortFind(const FPortRect& Piece, UBOOL bKeepShape, FLOAT& Shift, UBOOL& bStretch) const;
     void PortEndDraw();
     // a screen x back to the layout, for the pointer: through the last frame's block under it, else by thirds,
     // where the gaps the thirds leave between them clamp to their edges
     FLOAT PortScreenToLayoutX(FLOAT X, FLOAT Y) const;
+    // at a present: whether to hide the frame, since most of its 2D sits elsewhere than its own blocks put it, as
+    // on the first frame of a new screen. never two frames in a row.
+    UBOOL PortTakeSkip();
     // runs Draw unseen and builds the blocks from what it draws, for a screen whose first frame must already be
     // placed right, like a loading menu drawn once while the engine does not tick
     template <typename F> void PortCollect(F&& Draw)

@@ -143,7 +143,7 @@ constexpr int MaxQueries = 0x1000;
 void BeginQuery(int slot);
 void EndQuery();
 bool QueryResult(int slot, unsigned& samples);
-// shows the frame
-void EndFrame();
+// shows the frame, or with show false finishes its work and keeps the last image up
+void EndFrame(bool show = true);
 
 }

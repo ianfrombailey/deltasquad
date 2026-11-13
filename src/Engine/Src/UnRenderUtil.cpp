@@ -223,14 +223,24 @@ FLOAT FCanvasUtil::PortThirdsShift(FLOAT X1, FLOAT X2) const
     return Mid < PortLayoutW / 3.f ? 0.f : (Mid > PortLayoutW * 2.f / 3.f ? Pad * 2.f : Pad);
 }
 
-// port: a piece takes the placement of the smallest last-frame block holding its middle, or its own if it is new
+// port: places a piece and keeps it for the blocks and the present check
 void FCanvasUtil::PortPlace(const FPortRect& Piece, UBOOL bKeepShape, FLOAT& Shift, UBOOL& bStretch)
+{
+    PortFind(Piece, bKeepShape, Shift, bStretch);
+    if (Piece.X2 - Piece.X1 >= PortLayoutW * 0.9f)
+        return;
+    PortRecord(Piece);
+    if (PortPlaced.Num() < 4096)
+        PortPlaced.AddItem({Piece, Shift, bStretch, bKeepShape});
+}
+
+// port: a piece takes the placement of the smallest block holding its middle, or its own if it is new
+void FCanvasUtil::PortFind(const FPortRect& Piece, UBOOL bKeepShape, FLOAT& Shift, UBOOL& bStretch) const
 {
     Shift = 0.f;
     bStretch = Piece.X2 - Piece.X1 >= PortLayoutW * 0.9f;
     if (bStretch)
         return;
-    PortRecord(Piece);
     const FLOAT CX = (Piece.X1 + Piece.X2) * 0.5f;
     const FLOAT CY = (Piece.Y1 + Piece.Y2) * 0.5f;
     const UBOOL bFrame = PortIsFrame(Piece);
@@ -274,6 +284,46 @@ void FCanvasUtil::PortPlace(const FPortRect& Piece, UBOOL bKeepShape, FLOAT& Shi
     bStretch = !bKeepShape && Piece.X2 - Piece.X1 >= PortLayoutW * 0.25f;
     if (!bStretch)
         Shift = CX * (PortScreenW / PortLayoutW - 1.f);
+}
+
+UBOOL FCanvasUtil::PortTakeSkip()
+{
+    FLOAT Moved = 0.f;
+    FLOAT All = 0.f;
+    if (PortLayoutW > 0.f && PortPlaced.Num())
+    {
+        // build blocks from the pieces placed since the last present (the frame counter turns over partway, so
+        // PortPieces may hold only part of them), then put everything back
+        const TArray<FPortRect> Pieces = PortPieces;
+        const TArray<FPortRect> Blocks = PortBlocks;
+        const TArray<FLOAT> Shifts = PortBlockShifts;
+        const TArray<UBOOL> Stretch = PortBlockStretch;
+        const TArray<UBOOL> Sub = PortBlockSub;
+        PortPieces.Empty();
+        for (INT i = 0; i < PortPlaced.Num(); i++)
+            PortPieces.AddItem(PortPlaced[i].Piece);
+        PortBuildBlocks();
+        for (INT i = 0; i < PortPlaced.Num(); i++)
+        {
+            const FPortPlaced& P = PortPlaced[i];
+            FLOAT Shift;
+            UBOOL bStretch;
+            PortFind(P.Piece, P.bKeepShape, Shift, bStretch);
+            const FLOAT Area = (P.Piece.X2 - P.Piece.X1) * (P.Piece.Y2 - P.Piece.Y1);
+            All += Area;
+            if (bStretch != P.bStretch || (!bStretch && Abs(Shift - P.Shift) > 0.5f))
+                Moved += Area;
+        }
+        PortPieces = Pieces;
+        PortBlocks = Blocks;
+        PortBlockShifts = Shifts;
+        PortBlockStretch = Stretch;
+        PortBlockSub = Sub;
+    }
+    const UBOOL bSkip = !PortSkipped && Moved > All * 0.5f;
+    PortSkipped = bSkip;
+    PortPlaced.Empty();
+    return bSkip;
 }
 
 FLOAT FCanvasUtil::PortScreenToLayoutX(FLOAT X, FLOAT Y) const

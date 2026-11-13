@@ -1263,7 +1263,9 @@ public:
             RenderInterface->bLogged = true;
         }
         RenderInterface->DrawCalls = 0;
-        port::gfx::EndFrame();
+        // a frame whose 2D mostly sits elsewhere than its own blocks put it stays hidden (widescreen re-anchoring)
+        FCanvasUtil* CanvasUtil = Viewport && Viewport->Canvas ? Viewport->Canvas->pCanvasUtil : nullptr;
+        port::gfx::EndFrame(!(CanvasUtil && CanvasUtil->PortTakeSkip()));
         bFrameOpen = 0;
     }
     void ReadPixels(UViewport* Viewport, FColor* Pixels) override {}

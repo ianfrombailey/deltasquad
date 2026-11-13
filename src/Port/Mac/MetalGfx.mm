@@ -1173,7 +1173,7 @@ bool port::gfx::QueryResult(int slot, unsigned& samples)
     return true;
 }
 
-void port::gfx::EndFrame()
+void port::gfx::EndFrame(bool show)
 {
     if (!GCommands)
         return;
@@ -1181,8 +1181,9 @@ void port::gfx::EndFrame()
     if (GClearColor || GClearDepth || GClearStencil)
         EnsureEncoder();
     EndEncoder();
-    DumpFrame();
-    if (GDrawable)
+    if (show)
+        DumpFrame();
+    if (GDrawable && show)
         [GCommands presentDrawable:GDrawable];
     const uint64_t Finished = GFrameNumber++;
     [GCommands addCompletedHandler:^(id<MTLCommandBuffer>) { GCompletedFrame.store(Finished); }];

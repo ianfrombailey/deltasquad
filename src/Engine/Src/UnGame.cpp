@@ -2517,7 +2517,8 @@ void UGameEngine::Draw(UViewport* Viewport, UBOOL Blit, BYTE* HitData, INT* HitS
     }
 
     LevelAction = SavedLevelAction;
-    Viewport->RenDev->Present(Viewport);
+    // the frame itself is presented at the start of the next draw (FramePresentPending)
+    Viewport->RenDev->RenderMovie(Viewport);
     if (GLevel && GLevel != GEntry)
         UObject::ResetLoaders(nullptr, 0, 0);
     if (bAutoSaveStats && bPrecached)
