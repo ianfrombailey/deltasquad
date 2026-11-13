@@ -1,4 +1,4 @@
-// the mac render device. the engine side of the backend, turning the game's draws into port::gfx calls.
+// the port render device. the engine side of the backend, turning the game's draws into port::gfx calls.
 #include "EngineClasses.h"
 #include "UnRender.h"
 #include "UnRenDev.h"
@@ -6,7 +6,6 @@
 #include "UnCamera.h"
 #include "UnPushBuffer.h"
 #include "PortGfx.h"
-#include "HardwareShaderMsl.h"
 
 #include <cmath>
 #include <cstdio>
@@ -17,10 +16,10 @@
 
 using namespace port::gfx;
 
-class UMacRenderDevice;
-UViewport* LockedViewportOf(UMacRenderDevice* Device);
+class UPortRenderDevice;
+UViewport* LockedViewportOf(UPortRenderDevice* Device);
 class FMovie;
-FMovie* NewMacMovie(const FString& Filename, UBOOL bUseSound);
+FMovie* NewPortMovie(const FString& Filename, UBOOL bUseSound);
 
 namespace {
 
@@ -797,10 +796,10 @@ struct FCachedHwProgram
 
 }
 
-class FMacRenderInterface : public FRenderInterface
+class FPortRenderInterface : public FRenderInterface
 {
 public:
-    explicit FMacRenderInterface(UMacRenderDevice* InDevice) : Device(InDevice) { Reset(); }
+    explicit FPortRenderInterface(UPortRenderDevice* InDevice) : Device(InDevice) { Reset(); }
 
     void PushState(DWORD Flags) override { Stack.push_back(State); }
     void PopState(DWORD Flags) override
@@ -1144,7 +1143,7 @@ private:
     void* ResolveHwStage(INT Stage, bool& ClampU, bool& ClampV);
     const BYTE* CachedStream(FVertexStream* Stream);
 
-    UMacRenderDevice* Device;
+    UPortRenderDevice* Device;
     FState State;
     FLOAT DiffuseFade = 1.f;
     FLOAT SpecularFade = 1.f;
@@ -1175,29 +1174,29 @@ private:
     std::vector<BYTE> PushVertices;
     std::vector<uint32_t> PushIndices;
 
-    friend class UMacRenderDevice;
+    friend class UPortRenderDevice;
 };
 
-class UMacRenderDevice : public URenderDevice
+class UPortRenderDevice : public URenderDevice
 {
-    DECLARE_CLASS(UMacRenderDevice, URenderDevice, 0x4, UObject)
+    DECLARE_CLASS(UPortRenderDevice, URenderDevice, 0x4, UObject)
 public:
     // codec 2 is xmv
     FMovie* GetNewMovie(INT Codec, FString Filename, UBOOL UseSound, INT FrameRate, INT Unknown) override
     {
         if (Codec == 2)
-            return NewMacMovie(Filename, UseSound);
+            return NewPortMovie(Filename, UseSound);
         return URenderDevice::GetNewMovie(Codec, Filename, UseSound, FrameRate, Unknown);
     }
-    FMacRenderInterface* RenderInterface = nullptr;
+    FPortRenderInterface* RenderInterface = nullptr;
     FRenderCaps Caps;
     UViewport* LockedViewport = nullptr;
     UBOOL bOpen = 0;
     UBOOL bFrameOpen = 0;
 
-    UMacRenderDevice()
+    UPortRenderDevice()
     {
-        RenderInterface = new FMacRenderInterface(this);
+        RenderInterface = new FPortRenderInterface(this);
         Caps.MaxSimultaneousTerrainLayers = 1;
         Caps.PixelShaderVersion = 0;
         Caps.HardwareTL = 1;
@@ -1275,14 +1274,14 @@ public:
     UBOOL SupportsTextureFormat(BYTE Format) override { return 1; }
 };
 
-IMPLEMENT_CLASS(UMacRenderDevice, MacDrv)
+IMPLEMENT_CLASS(UPortRenderDevice, PortDrv)
 
-UViewport* LockedViewportOf(UMacRenderDevice* Device)
+UViewport* LockedViewportOf(UPortRenderDevice* Device)
 {
     return Device ? Device->LockedViewport : nullptr;
 }
 
-void FMacRenderInterface::Reset()
+void FPortRenderInterface::Reset()
 {
     FrameIndex++;
     bPrecaching = false;
@@ -1293,7 +1292,7 @@ void FMacRenderInterface::Reset()
     Indices = nullptr;
 }
 
-UBOOL FMacRenderInterface::SetRenderTarget(FRenderTarget* RenderTarget, UBOOL bOwnDepthBuffer)
+UBOOL FPortRenderInterface::SetRenderTarget(FRenderTarget* RenderTarget, UBOOL bOwnDepthBuffer)
 {
     void* Target = nullptr;
     if (RenderTarget && Device->LockedViewport && RenderTarget != &Device->LockedViewport->RenderTarget)
@@ -1316,7 +1315,7 @@ UBOOL FMacRenderInterface::SetRenderTarget(FRenderTarget* RenderTarget, UBOOL bO
     return 1;
 }
 
-void* FMacRenderInterface::TargetHandle(FBaseTexture* Target)
+void* FPortRenderInterface::TargetHandle(FBaseTexture* Target)
 {
     void*& Handle = RenderTargets[Target->GetCacheId()];
     // the frame targets keep their cache id when the screen size changes
@@ -1330,7 +1329,7 @@ void* FMacRenderInterface::TargetHandle(FBaseTexture* Target)
     return Handle;
 }
 
-const BYTE* FMacRenderInterface::CachedStream(FVertexStream* Stream)
+const BYTE* FPortRenderInterface::CachedStream(FVertexStream* Stream)
 {
     FCachedBytes& Cached = StreamCache[Stream->GetCacheId()];
     if (Cached.Revision != Stream->GetRevision())
@@ -1342,7 +1341,7 @@ const BYTE* FMacRenderInterface::CachedStream(FVertexStream* Stream)
     return Cached.Bytes.data();
 }
 
-void FMacRenderInterface::SetStreams(FVertexStream** Streams, INT NumStreams, bool bDynamic)
+void FPortRenderInterface::SetStreams(FVertexStream** Streams, INT NumStreams, bool bDynamic)
 {
     Views.clear();
     DynamicCopies.clear();
@@ -1364,13 +1363,13 @@ void FMacRenderInterface::SetStreams(FVertexStream** Streams, INT NumStreams, bo
     }
 }
 
-INT FMacRenderInterface::SetVertexStreams(EVertexShader Shader, FVertexStream** Streams, INT NumStreams)
+INT FPortRenderInterface::SetVertexStreams(EVertexShader Shader, FVertexStream** Streams, INT NumStreams)
 {
     SetStreams(Streams, NumStreams, false);
     return 0;
 }
 
-void FMacRenderInterface::FlushResource(QWORD CacheId)
+void FPortRenderInterface::FlushResource(QWORD CacheId)
 {
     auto Texture = TextureCache.find(CacheId);
     if (Texture != TextureCache.end())
@@ -1384,21 +1383,20 @@ void FMacRenderInterface::FlushResource(QWORD CacheId)
     HwPrograms.erase(CacheId);
 }
 
-INT FMacRenderInterface::SetDynamicStream(EVertexShader Shader, FVertexStream* Stream)
+INT FPortRenderInterface::SetDynamicStream(EVertexShader Shader, FVertexStream* Stream)
 {
     SetStreams(&Stream, 1, true);
     return 0;
 }
 
 // a program stays null when its text uses something the translator does not handle, and the stand-in draws instead
-FCachedHwProgram& FMacRenderInterface::GetHwProgram(UHardwareShader* Shader)
+FCachedHwProgram& FPortRenderInterface::GetHwProgram(UHardwareShader* Shader)
 {
     // keyed by the resource, not the object, so a shader freed at a level change never hands its program to a new one
     FCachedHwProgram& Cached = HwPrograms[Shader->VertexShader->CacheId];
     if (Cached.Revision == Shader->VertexShader->GetRevision())
         return Cached;
     void* Program = nullptr;
-    std::string Source;
     // the pc driver takes its macros from this engine setting
     UHardwareShaderMacros* Macros = GEngine ? Cast<UHardwareShaderMacros>(GEngine->HBumpShaderMacros) : nullptr;
     unsigned CubeStages = 0;
@@ -1416,14 +1414,14 @@ FCachedHwProgram& FMacRenderInterface::GetHwProgram(UHardwareShader* Shader)
     UBOOL bUsedXbox = 0;
     if (Shader->StreamMapping.Num() > 0)
     {
-        if ((bXboxVertex || bXboxPixel) && TranslateHardwareShader(bXboxVertex ? *Shader->XVertexShaderText : *Shader->VertexShaderText,
-            bXboxPixel ? *Shader->XPixelShaderText : *Shader->PixelShaderText, MacroText, CubeStages, Source))
+        if (bXboxVertex || bXboxPixel)
         {
-            Program = port::gfx::CreateHwProgram(Source.c_str());
+            Program = port::gfx::CreateHwProgram(bXboxVertex ? *Shader->XVertexShaderText : *Shader->VertexShaderText,
+                bXboxPixel ? *Shader->XPixelShaderText : *Shader->PixelShaderText, MacroText, CubeStages);
             bUsedXbox = Program != nullptr;
         }
-        if (!Program && TranslateHardwareShader(*Shader->VertexShaderText, *Shader->PixelShaderText, MacroText, CubeStages, Source))
-            Program = port::gfx::CreateHwProgram(Source.c_str());
+        if (!Program)
+            Program = port::gfx::CreateHwProgram(*Shader->VertexShaderText, *Shader->PixelShaderText, MacroText, CubeStages);
     }
     if (getenv("DELTASQUAD_TEX_LOG"))
         fprintf(stderr, "hwshader %s %s\n", Shader->GetName(), !Program ? "stand-in" : bUsedXbox ? "translated xbox" : (bXboxVertex || bXboxPixel) ? "translated pc, xbox failed" : "translated");
@@ -1433,7 +1431,7 @@ FCachedHwProgram& FMacRenderInterface::GetHwProgram(UHardwareShader* Shader)
     return Cached;
 }
 
-void FMacRenderInterface::BuildHwInputs(INT First, INT Count)
+void FPortRenderInterface::BuildHwInputs(INT First, INT Count)
 {
     UHardwareShader* Shader = State.Hardware;
     HwInputsPerVertex = Min(Shader->StreamMapping.Num(), 16);
@@ -1482,7 +1480,7 @@ void FMacRenderInterface::BuildHwInputs(INT First, INT Count)
 }
 
 // matrices fill four registers as transposed rows; the numbering is the SDK's EVC list
-void FMacRenderInterface::FillHwConstants(port::gfx::HwDrawState& Hw)
+void FPortRenderInterface::FillHwConstants(port::gfx::HwDrawState& Hw)
 {
     const FMatrix& LocalToWorld = State.Transforms[TT_LocalToWorld];
     const FMatrix& WorldToCamera = State.Transforms[TT_WorldToCamera];
@@ -1653,13 +1651,13 @@ void FMacRenderInterface::FillHwConstants(port::gfx::HwDrawState& Hw)
 }
 
 // particles write nv2a words: decode them back into vertices and draw through the normal path
-DWORD* FMacRenderInterface::BeginPush(DWORD Size, UBOOL SetupMaterial, UBOOL ResetTexCoords)
+DWORD* FPortRenderInterface::BeginPush(DWORD Size, UBOOL SetupMaterial, UBOOL ResetTexCoords)
 {
     PushWords.resize(Size / sizeof(DWORD) + 16);
     return PushWords.data();
 }
 
-void FMacRenderInterface::EndPush(DWORD* Push)
+void FPortRenderInterface::EndPush(DWORD* Push)
 {
     if (Views.empty() || Views[0].Stride <= 0)
         return;
@@ -1710,7 +1708,7 @@ void FMacRenderInterface::EndPush(DWORD* Push)
     }
 }
 
-INT FMacRenderInterface::SetUserStream(EVertexShader Shader, FVertexStream* Stream)
+INT FPortRenderInterface::SetUserStream(EVertexShader Shader, FVertexStream* Stream)
 {
     Views.clear();
     FStreamView View;
@@ -1719,7 +1717,7 @@ INT FMacRenderInterface::SetUserStream(EVertexShader Shader, FVertexStream* Stre
     return 0;
 }
 
-INT FMacRenderInterface::SetIndexBuffer(FIndexBuffer* IndexBuffer, INT BaseIndex)
+INT FPortRenderInterface::SetIndexBuffer(FIndexBuffer* IndexBuffer, INT BaseIndex)
 {
     BaseVertex = BaseIndex;
     if (!IndexBuffer)
@@ -1739,7 +1737,7 @@ INT FMacRenderInterface::SetIndexBuffer(FIndexBuffer* IndexBuffer, INT BaseIndex
     return 0;
 }
 
-INT FMacRenderInterface::SetDynamicIndexBuffer(FIndexBuffer* IndexBuffer, INT BaseIndex)
+INT FPortRenderInterface::SetDynamicIndexBuffer(FIndexBuffer* IndexBuffer, INT BaseIndex)
 {
     BaseVertex = BaseIndex;
     DynamicIndices.resize(IndexBuffer->GetSize());
@@ -1751,7 +1749,7 @@ INT FMacRenderInterface::SetDynamicIndexBuffer(FIndexBuffer* IndexBuffer, INT Ba
 
 // env map texture coordinates for a vertex, from the texture coordinate source as 0x0026d61c sets up texgen.
 // generated vectors are taken as directions, so the inverse view's translation does not move them (port choice).
-void FMacRenderInterface::EnvMapCoords(INT Source, const FMatrix& CameraToWorld, const FVector& Local, const FVector& LocalNormal, float& S, float& T)
+void FPortRenderInterface::EnvMapCoords(INT Source, const FMatrix& CameraToWorld, const FVector& Local, const FVector& LocalNormal, float& S, float& T)
 {
     const FVector V = EnvMapVector(Source, CameraToWorld, Local, LocalNormal);
     if (Source == 0xe || Source == 0x12 || Source == 0xf || Source == 0x13 || Source == 0x14 || Source == 0x15)
@@ -1767,7 +1765,7 @@ void FMacRenderInterface::EnvMapCoords(INT Source, const FMatrix& CameraToWorld,
 }
 
 // the generated vector before any sphere mapping: a reflection or normal, in camera or world space
-FVector FMacRenderInterface::EnvMapVector(INT Source, const FMatrix& CameraToWorld, const FVector& Local, const FVector& LocalNormal)
+FVector FPortRenderInterface::EnvMapVector(INT Source, const FMatrix& CameraToWorld, const FVector& Local, const FVector& LocalNormal)
 {
     const FMatrix& LocalToWorld = State.Transforms[TT_LocalToWorld];
     const FMatrix& WorldToCamera = State.Transforms[TT_WorldToCamera];
@@ -1785,7 +1783,7 @@ FVector FMacRenderInterface::EnvMapVector(INT Source, const FMatrix& CameraToWor
 }
 
 // the vertices First to First + Count - 1 in the port's own layout
-void FMacRenderInterface::BuildVertices(INT First, INT Count)
+void FPortRenderInterface::BuildVertices(INT First, INT Count)
 {
     Vertices.resize(Count);
     FVector Eye(0.f, 0.f, 0.f);
@@ -2018,7 +2016,7 @@ void FMacRenderInterface::BuildVertices(INT First, INT Count)
         BuildHwInputs(First, Count);
 }
 
-void* FMacRenderInterface::ResolveTexture(FBaseTexture* Base, bool& ClampU, bool& ClampV)
+void* FPortRenderInterface::ResolveTexture(FBaseTexture* Base, bool& ClampU, bool& ClampV)
 {
     ClampU = ClampV = false;
     if (!Base)
@@ -2164,7 +2162,7 @@ void* FMacRenderInterface::ResolveTexture(FBaseTexture* Base, bool& ClampU, bool
 }
 
 // one mip of six static faces. faces rendered at runtime have no texels to read and leave it unbound.
-void* FMacRenderInterface::ResolveHwStage(INT Stage, bool& ClampU, bool& ClampV)
+void* FPortRenderInterface::ResolveHwStage(INT Stage, bool& ClampU, bool& ClampV)
 {
     FBaseTexture* Base = State.HwTextures[Stage] ? State.HwTextures[Stage]->GetRenderInterface() : nullptr;
     if (Base && Base->GetCubemapInterface())
@@ -2175,7 +2173,7 @@ void* FMacRenderInterface::ResolveHwStage(INT Stage, bool& ClampU, bool& ClampV)
     return ResolveTexture(Base, ClampU, ClampV);
 }
 
-void* FMacRenderInterface::ResolveCubemap(FBaseTexture* Base)
+void* FPortRenderInterface::ResolveCubemap(FBaseTexture* Base)
 {
     FCubemap* Cube = Base ? Base->GetCubemapInterface() : nullptr;
     if (!Cube)
@@ -2234,7 +2232,7 @@ void* FMacRenderInterface::ResolveCubemap(FBaseTexture* Base)
 }
 
 // a composite is a lightmap atlas: its children are pasted into one texture
-void* FMacRenderInterface::ResolveComposite(FBaseTexture* Base, FCompositeTexture* Composite)
+void* FPortRenderInterface::ResolveComposite(FBaseTexture* Base, FCompositeTexture* Composite)
 {
     FCachedTexture& Cached = TextureCache[Base->GetCacheId()];
     if (Cached.Revision == Base->GetRevision())
@@ -2257,7 +2255,7 @@ void* FMacRenderInterface::ResolveComposite(FBaseTexture* Base, FCompositeTextur
     return Cached.Handle;
 }
 
-void FMacRenderInterface::Submit(EPrimitiveType Type, INT NumPrimitives, const uint32_t* SourceIndices)
+void FPortRenderInterface::Submit(EPrimitiveType Type, INT NumPrimitives, const uint32_t* SourceIndices)
 {
     if (Vertices.empty() || bPrecaching)
         return;
@@ -2465,7 +2463,7 @@ static INT PrimitiveIndexCount(EPrimitiveType Type, INT NumPrimitives)
     }
 }
 
-void FMacRenderInterface::DrawPrimitive(EPrimitiveType PrimitiveType, INT FirstIndex, INT NumPrimitives, INT MinIndex, INT MaxIndex)
+void FPortRenderInterface::DrawPrimitive(EPrimitiveType PrimitiveType, INT FirstIndex, INT NumPrimitives, INT MinIndex, INT MaxIndex)
 {
     DrawCalls++;
     if (Logging())
@@ -2494,7 +2492,7 @@ void FMacRenderInterface::DrawPrimitive(EPrimitiveType PrimitiveType, INT FirstI
 }
 
 // rebases the indices so only the vertices they use are built
-void FMacRenderInterface::DrawIndices(EPrimitiveType Type, INT NumPrimitives, std::vector<uint32_t>& Source, INT Base)
+void FPortRenderInterface::DrawIndices(EPrimitiveType Type, INT NumPrimitives, std::vector<uint32_t>& Source, INT Base)
 {
     INT Lowest = INT_MAX, Highest = -1;
     for (uint32_t Value : Source)
@@ -2510,7 +2508,7 @@ void FMacRenderInterface::DrawIndices(EPrimitiveType Type, INT NumPrimitives, st
 
 // 0x00260877 runs a compiled draw once per material pass. materials flatten to one pass here, so this
 // reads the nv2a words back into indices. the indices are relative to the bound stream.
-void FMacRenderInterface::SetupPushPasses(INT* Passes, UBOOL bSorted)
+void FPortRenderInterface::SetupPushPasses(INT* Passes, UBOOL bSorted)
 {
     DrawCalls++;
     if (Views.empty())
@@ -2559,7 +2557,7 @@ void FMacRenderInterface::SetupPushPasses(INT* Passes, UBOOL bSorted)
     DrawIndices(PT_TriangleList, NumTriangles, Source, 0);
 }
 
-UBOOL FMacRenderInterface::DrawPrimitiveUP(INT NumPrimitives, INT Stride, void* Data, EPrimitiveType PrimitiveType)
+UBOOL FPortRenderInterface::DrawPrimitiveUP(INT NumPrimitives, INT Stride, void* Data, EPrimitiveType PrimitiveType)
 {
     DrawCalls++;
     if (Views.empty() || NumPrimitives <= 0)
@@ -2573,10 +2571,10 @@ UBOOL FMacRenderInterface::DrawPrimitiveUP(INT NumPrimitives, INT Stride, void* 
     return 1;
 }
 
-static_assert(!std::is_abstract_v<UMacRenderDevice> && !std::is_abstract_v<FMacRenderInterface>);
+static_assert(!std::is_abstract_v<UPortRenderDevice> && !std::is_abstract_v<FPortRenderInterface>);
 
 // a whole picture stretched over the window
-void MacDrawFullscreen(UViewport* Viewport, const BYTE* Pixels, INT Width, INT Height)
+void PortDrawFullscreen(UViewport* Viewport, const BYTE* Pixels, INT Width, INT Height)
 {
     using namespace port::gfx;
     static void* Texture = nullptr;

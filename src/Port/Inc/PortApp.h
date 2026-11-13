@@ -70,4 +70,11 @@ void ReadMouse(MouseState* state);
 // true once the host has asked the app to quit. the game thread polls it and shuts down the normal way.
 bool QuitRequested();
 
+// the port's ini in the System folder, written by tools/make_port_ini.py
+const char* IniName();
+
+// the video settings file in the System folder, and the size the game draws at until one is saved
+const char* SettingsName();
+void DefaultResolution(int& width, int& height);
+
 }

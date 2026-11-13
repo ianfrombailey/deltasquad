@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <map>
 #include "PortGfx.h"
+#include "HardwareShaderMsl.h"
 
 using namespace port::gfx;
 
@@ -882,10 +883,13 @@ id<MTLRenderPipelineState> HwPipeline(FHwProgram* Program, const port::gfx::HwDr
 
 }
 
-void* port::gfx::CreateHwProgram(const char* source)
+void* port::gfx::CreateHwProgram(const char* vertexText, const char* pixelText, const char* macros, unsigned cubeStages)
 {
+    std::string Source;
+    if (!TranslateHardwareShader(vertexText, pixelText, macros, cubeStages, Source))
+        return nullptr;
     NSError* Error = nil;
-    id<MTLLibrary> Library = [GMetalDevice newLibraryWithSource:[NSString stringWithUTF8String:source] options:nil error:&Error];
+    id<MTLLibrary> Library = [GMetalDevice newLibraryWithSource:[NSString stringWithUTF8String:Source.c_str()] options:nil error:&Error];
     if (!Library)
     {
         fprintf(stderr, "hardware shader compile failed: %s\n", Error.localizedDescription.UTF8String);

@@ -109,7 +109,7 @@ void Clear(bool color, float r, float g, float b, float a, bool depth, float z, 
 void* CreateTexture(Format format, int width, int height, int mips);
 void UploadTexture(void* texture, int mip, int width, int height, const void* data, int bytesPerRow);
 void DestroyTexture(void* texture);
-// a program built from backend source: the material's own vertex and pixel programs
+// a program built from a material's own vs.1.x and ps.1.x text, which each backend translates to its own language
 struct HwDrawState
 {
     DrawState Base;   // depth, stencil and cull
@@ -125,7 +125,9 @@ struct HwDrawState
     int SrcBlend, DestBlend; // the engine's numbering, which is D3D's
 };
 
-void* CreateHwProgram(const char* source);
+// macros holds the {NAME} blocks the vertex text pulls in; bit n of cubeStages marks stage n as a cubemap. null means
+// a program uses something the backend does not handle.
+void* CreateHwProgram(const char* vertexText, const char* pixelText, const char* macros, unsigned cubeStages);
 void DrawHw(const HwDrawState& state, Prim prim, const float* inputs, int vertexCount, int inputsPerVertex, const uint32_t* indices, int indexCount);
 
 void* CreateCubeTexture(Format format, int size);

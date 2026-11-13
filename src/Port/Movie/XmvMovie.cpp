@@ -5,7 +5,10 @@
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
+#include <new>
+#ifndef __vita__
 #include <sys/mman.h>
+#endif
 #include <sys/stat.h>
 #include <unistd.h>
 #include <vector>
@@ -1130,10 +1133,22 @@ bool FXmvMovie::Open(const char* Path)
         return false;
     struct stat Info;
     fstat(F, &Info);
+#ifdef __vita__
+    // the vita has no mmap, so the movie is read whole
+    uint8_t* Mapped = new (std::nothrow) uint8_t[Info.st_size];
+    const bool bRead = Mapped && read(F, Mapped, Info.st_size) == Info.st_size;
+    close(F);
+    if (!bRead)
+    {
+        delete[] Mapped;
+        return false;
+    }
+#else
     void* Mapped = mmap(nullptr, Info.st_size, PROT_READ, MAP_PRIVATE, F, 0);
     close(F);
     if (Mapped == MAP_FAILED)
         return false;
+#endif
     FImpl& M = *Impl;
     M.File = static_cast<const uint8_t*>(Mapped);
     M.FileSize = Info.st_size;
@@ -1161,8 +1176,12 @@ bool FXmvMovie::Open(const char* Path)
 void FXmvMovie::Close()
 {
     FImpl& M = *Impl;
+#ifdef __vita__
+    delete[] M.File;
+#else
     if (M.File)
         munmap(const_cast<uint8_t*>(M.File), M.FileSize);
+#endif
     M.File = nullptr;
 }
 

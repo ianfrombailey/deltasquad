@@ -26,7 +26,7 @@ static int GameMain(int argc, char** argv)
         strncat(CmdLine, argv[i], sizeof(CmdLine) - strlen(CmdLine) - 1);
     }
     char PortIni[4096];
-    snprintf(PortIni, sizeof(PortIni), "%sMacPort.ini", BaseDir ? BaseDir : "");
+    snprintf(PortIni, sizeof(PortIni), "%s%s", BaseDir ? BaseDir : "", port::IniName());
     if (FILE* File = fopen(PortIni, "rb"))
     {
         fclose(File);
@@ -37,7 +37,8 @@ static int GameMain(int argc, char** argv)
         return 1;
     }
     // the dash keeps it from being read as the map, which is the first word
-    strncat(CmdLine, " -INI=MacPort.ini", sizeof(CmdLine) - strlen(CmdLine) - 1);
+    strncat(CmdLine, " -INI=", sizeof(CmdLine) - strlen(CmdLine) - 1);
+    strncat(CmdLine, port::IniName(), sizeof(CmdLine) - strlen(CmdLine) - 1);
 
     GIsStarted = 1;
     GIsScriptable = 1;

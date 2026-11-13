@@ -1,10 +1,15 @@
 #include <chrono>
+#include <thread>
 #include <ctime>
 #include <cstring>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <unistd.h>
+#ifdef __vita__
+#include <psp2/kernel/clib.h>
+#include <psp2/rtc.h>
+#endif
 #if defined(__APPLE__)
 #include <malloc/malloc.h>
 #else
@@ -56,12 +61,22 @@ namespace
         return Buffer;
     }
 
+    // the vita's stdout never reaches its tty, so the log goes through the kernel's own printf there
+    void HostLog(const TCHAR* Prefix, const TCHAR* Text)
+    {
+#ifdef __vita__
+        sceClibPrintf("%s: %s\n", Prefix, Text);
+#else
+        printf("%s: %s\n", Prefix, Text);
+#endif
+    }
+
     class FOutputDeviceStdout : public FOutputDevice
     {
     public:
         void Serialize(const TCHAR* Text, EName Event) override
         {
-            printf("%s: %s\n", EventName(Event), Text);
+            HostLog(EventName(Event), Text);
         }
     };
 
@@ -70,7 +85,11 @@ namespace
     public:
         void Serialize(const TCHAR* Text, EName Event) override
         {
+#ifdef __vita__
+            HostLog(TEXT("Critical"), Text);
+#else
             fprintf(stderr, "Critical: %s\n", Text);
+#endif
             abort();
         }
     };
@@ -80,7 +99,7 @@ namespace
     public:
         void Serialize(const TCHAR* Text, EName Event) override
         {
-            printf("%s: %s\n", EventName(Event), Text);
+            HostLog(EventName(Event), Text);
         }
     };
 
@@ -155,15 +174,15 @@ const TCHAR* appTimestamp(UBOOL Date, UBOOL Time)
 {
     static TCHAR Result[64];
     Result[0] = 0;
-    const time_t Now = time(nullptr);
-    const tm* Local = localtime(&Now);
+    INT Year, Month, DayOfWeek, Day, Hour, Min, Sec, MSec;
+    appSystemTime(Year, Month, DayOfWeek, Day, Hour, Min, Sec, MSec);
     if (Date)
-        strftime(Result, sizeof(Result), "%m/%d/%y", Local);
+        snprintf(Result, sizeof(Result), "%02d/%02d/%02d", Month, Day, Year % 100);
     if (Time)
     {
         if (Date)
             strcat(Result, " ");
-        strftime(Result + strlen(Result), sizeof(Result) - strlen(Result), "%H:%M:%S", Local);
+        snprintf(Result + strlen(Result), sizeof(Result) - strlen(Result), "%02d:%02d:%02d", Hour, Min, Sec);
     }
     return Result;
 }
@@ -185,6 +204,19 @@ void appFileTimeToLocal(QWORD Time, INT& Year, INT& Month, INT& DayOfWeek, INT& 
 // 0x0003b552. the local date and time, as the xbox's GetLocalTime gives it.
 void appSystemTime(INT& Year, INT& Month, INT& DayOfWeek, INT& Day, INT& Hour, INT& Min, INT& Sec, INT& MSec)
 {
+#ifdef __vita__
+    // the c library's clock has the wrong epoch on the vita, so the local time comes from the clock chip
+    SceDateTime Time;
+    sceRtcGetCurrentClockLocalTime(&Time);
+    Year = Time.year;
+    Month = Time.month;
+    DayOfWeek = sceRtcGetDayOfWeek(Time.year, Time.month, Time.day);
+    Day = Time.day;
+    Hour = Time.hour;
+    Min = Time.minute;
+    Sec = Time.second;
+    MSec = static_cast<INT>(Time.microsecond / 1000);
+#else
     const auto Now = std::chrono::system_clock::now();
     const time_t Seconds = std::chrono::system_clock::to_time_t(Now);
     const tm* Local = localtime(&Seconds);
@@ -196,13 +228,14 @@ void appSystemTime(INT& Year, INT& Month, INT& DayOfWeek, INT& Day, INT& Hour, I
     Min = Local->tm_min;
     Sec = Local->tm_sec;
     MSec = static_cast<INT>(std::chrono::duration_cast<std::chrono::milliseconds>(Now.time_since_epoch()).count() % 1000);
+#endif
 }
 
 // 0x0003b4da. counts from the first call, as the xbox's millisecond tick sum does.
 // 0x0003b53a
 void appSleep(FLOAT Seconds)
 {
-    usleep(static_cast<useconds_t>(Seconds * 1000000.f));
+    std::this_thread::sleep_for(std::chrono::microseconds(static_cast<long long>(Seconds * 1000000.f)));
 }
 
 DOUBLE appSeconds()
@@ -236,8 +269,14 @@ void appPlatformPreInit()
 const TCHAR* appComputerName()
 {
     static TCHAR Name[256];
+#ifdef __vita__
+    // the vita has no host name
+    if (!Name[0])
+        appStrcpy(Name, TEXT("PSVita"));
+#else
     if (!Name[0] && gethostname(Name, sizeof(Name)) != 0)
         appStrcpy(Name, TEXT("Unknown"));
+#endif
     return Name;
 }
 

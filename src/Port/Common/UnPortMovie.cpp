@@ -6,16 +6,16 @@
 #include <string>
 #include <vector>
 
-void MacMovieAudioQueue(const float* Stereo, int Frames);
-int MacMovieAudioQueued();
-void MacMovieAudioClear();
+void PortMovieAudioQueue(const float* Stereo, int Frames);
+int PortMovieAudioQueued();
+void PortMovieAudioClear();
 
 namespace {
 
-class FMacMovie : public FMovie
+class FPortMovie : public FMovie
 {
 public:
-    FMacMovie(const FString& Filename, bool bInUseSound) : bUseSound(bInUseSound)
+    FPortMovie(const FString& Filename, bool bInUseSound) : bUseSound(bInUseSound)
     {
         std::string Path(*Filename);
         std::replace(Path.begin(), Path.end(), '\\', '/');
@@ -35,7 +35,7 @@ public:
         StartTime = appSeconds();
         FramesShown = 0;
         Decoder.Rewind();
-        MacMovieAudioClear();
+        PortMovieAudioClear();
         return 1;
     }
     void Pause(UBOOL bPause) override
@@ -51,7 +51,7 @@ public:
     {
         bPlaying = 0;
         if (bUseSound)
-            MacMovieAudioClear();
+            PortMovieAudioClear();
     }
     void StopAtEnd() override { bStopAtEnd = 1; }
     UBOOL IsPlaying() override { return bPlaying; }
@@ -125,11 +125,11 @@ private:
     void FeedAudio()
     {
         std::vector<float> Samples;
-        while (MacMovieAudioQueued() + static_cast<int>(Samples.size() / 2) < 44100 && Decoder.ReadAudio(Samples))
+        while (PortMovieAudioQueued() + static_cast<int>(Samples.size() / 2) < 44100 && Decoder.ReadAudio(Samples))
         {
         }
         if (!Samples.empty())
-            MacMovieAudioQueue(Samples.data(), static_cast<int>(Samples.size() / 2));
+            PortMovieAudioQueue(Samples.data(), static_cast<int>(Samples.size() / 2));
     }
 
     static const INT MaxFramesPerUpdate = 4;
@@ -147,4 +147,4 @@ private:
 
 }
 
-FMovie* NewMacMovie(const FString& Filename, UBOOL bUseSound) { return new FMacMovie(Filename, bUseSound != 0); }
+FMovie* NewPortMovie(const FString& Filename, UBOOL bUseSound) { return new FPortMovie(Filename, bUseSound != 0); }

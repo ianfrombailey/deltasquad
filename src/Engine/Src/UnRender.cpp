@@ -6089,12 +6089,12 @@ namespace
             for (DWORD i = 0; i < 0x200; i++)
             {
                 const FLOAT Value = powf(fabsf(BitsFloat(i << 23)), -0.5f);
-                GInvSqrtExponent[i] = isfinite(Value) ? Value : 0.f;
+                GInvSqrtExponent[i] = std::isfinite(Value) ? Value : 0.f;
             }
             for (DWORD i = 0; i < 0x400; i++)
             {
                 const FLOAT Value = powf(fabsf(BitsFloat(0x3f800000 + i * 0x2000)), -0.5f);
-                GInvSqrtMantissa[i] = isfinite(Value) ? Value : 0.f;
+                GInvSqrtMantissa[i] = std::isfinite(Value) ? Value : 0.f;
             }
 
             const FLOAT Root2 = sqrtf(2.f);

@@ -231,6 +231,22 @@ bool port::QuitRequested()
     return GQuitRequested;
 }
 
+const char* port::IniName()
+{
+    return "MacPort.ini";
+}
+
+const char* port::SettingsName()
+{
+    return "PortSettings.ini";
+}
+
+void port::DefaultResolution(int& width, int& height)
+{
+    width = 640;
+    height = 480;
+}
+
 // dev aid: a crash prints its stack to stderr, since the system does not always write a report
 static void CrashHandler(int Signal)
 {

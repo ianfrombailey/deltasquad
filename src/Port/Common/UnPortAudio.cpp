@@ -13,8 +13,11 @@
 #include <fcntl.h>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <string>
+#ifndef __vita__
 #include <sys/mman.h>
+#endif
 #include <sys/stat.h>
 #include <unistd.h>
 #include <unordered_map>
@@ -48,8 +51,12 @@ struct FMappedFile
 
     ~FMappedFile()
     {
+#ifdef __vita__
+        delete[] Data;
+#else
         if (Data)
             munmap(const_cast<uint8_t*>(Data), Size);
+#endif
     }
 
     bool Open(const std::string& Path)
@@ -60,12 +67,24 @@ struct FMappedFile
         struct stat Info;
         if (fstat(File, &Info) == 0 && Info.st_size > 0)
         {
+#ifdef __vita__
+            // the vita has no mmap. the file is read whole until the vita's sound streams its banks.
+            uint8_t* Bytes = new (std::nothrow) uint8_t[Info.st_size];
+            if (Bytes && read(File, Bytes, Info.st_size) == Info.st_size)
+            {
+                Data = Bytes;
+                Size = Info.st_size;
+            }
+            else
+                delete[] Bytes;
+#else
             void* Mapped = mmap(nullptr, Info.st_size, PROT_READ, MAP_PRIVATE, File, 0);
             if (Mapped != MAP_FAILED)
             {
                 Data = static_cast<const uint8_t*>(Mapped);
                 Size = Info.st_size;
             }
+#endif
         }
         close(File);
         return Data != nullptr;
@@ -228,14 +247,14 @@ struct FMixVoice
     }
 };
 
-class UMacAudioSubsystem;
+class UPortAudioSubsystem;
 
-class FMacSource : public FAbstractSource
+class FPortSource : public FAbstractSource
 {
 public:
     FMixVoice Voice;
 
-    FMacSource(UAudioSubsystem* InAudio) : FAbstractSource(InAudio) {}
+    FPortSource(UAudioSubsystem* InAudio) : FAbstractSource(InAudio) {}
 
     void Clear() override;
     UBOOL Play() override;
@@ -258,13 +277,13 @@ public:
     void UpdateGains();
 };
 
-class UMacAudioSubsystem : public UAudioSubsystem
+class UPortAudioSubsystem : public UAudioSubsystem
 {
-    DECLARE_CLASS(UMacAudioSubsystem, UAudioSubsystem, 0x4, UObject)
+    DECLARE_CLASS(UPortAudioSubsystem, UAudioSubsystem, 0x4, UObject)
 public:
-    FListener MacListeners[4];
-    std::vector<FMacSource*> Voices;
-    FMacSource* Transient = nullptr;
+    FListener PortListeners[4];
+    std::vector<FPortSource*> Voices;
+    FPortSource* Transient = nullptr;
     std::vector<std::unique_ptr<FXactBank>> Banks;
     std::unordered_map<std::string, int> BankByPackage;
     std::mutex MixerLock;
@@ -280,7 +299,7 @@ public:
     INT Channels;
 
     // as xbox 0x002453c8: the settings are config properties, so the sound menu's set ini: and get ini: reach them.
-    // ReverseStereo, UsePrecache, DopplerFactor and RollOff are left out because the mac mixer has none of them.
+    // ReverseStereo, UsePrecache, DopplerFactor and RollOff are left out because the port mixer has none of them.
     void StaticConstructor()
     {
         UClass* Class = GetClass();
@@ -304,20 +323,20 @@ public:
 
     UBOOL Init() override
     {
-        for (INT i = 0; i < ARRAY_COUNT(MacListeners); i++)
-            MacListeners[i].Init(this, i);
+        for (INT i = 0; i < ARRAY_COUNT(PortListeners); i++)
+            PortListeners[i].Init(this, i);
 
         // port: a missing Channels key would leave no voices
         if (Channels <= 0)
             Channels = 32;
         for (INT i = 0; i < Channels; i++)
-            Voices.push_back(new FMacSource(this));
-        Transient = new FMacSource(this);
+            Voices.push_back(new FPortSource(this));
+        Transient = new FPortSource(this);
 
         GAudioSubsystem = this;
-        bOutputStarted = port::StartAudio(OutputRate, &UMacAudioSubsystem::Render, this);
+        bOutputStarted = port::StartAudio(OutputRate, &UPortAudioSubsystem::Render, this);
         if (!bOutputStarted)
-            GLog->Logf(TEXT("MacAudio: no sound output"));
+            GLog->Logf(TEXT("PortAudio: no sound output"));
         return UAudioSubsystem::Init();
     }
 
@@ -326,7 +345,7 @@ public:
         if (bOutputStarted)
             port::StopAudio();
         bOutputStarted = false;
-        for (FMacSource* Voice : Voices)
+        for (FPortSource* Voice : Voices)
             delete Voice;
         Voices.clear();
         delete Transient;
@@ -339,12 +358,12 @@ public:
     static void Render(float* Out, int Frames, void* User)
     {
         memset(Out, 0, Frames * 2 * sizeof(float));
-        UMacAudioSubsystem* Self = static_cast<UMacAudioSubsystem*>(User);
+        UPortAudioSubsystem* Self = static_cast<UPortAudioSubsystem*>(User);
         // the game thread holds this only to start or stop a voice, so missing it costs one quiet buffer at most
         if (!Self->MixerLock.try_lock())
             return;
         Self->SendBuffer.assign(Frames * 2, 0.f);
-        for (FMacSource* Source : Self->Voices)
+        for (FPortSource* Source : Self->Voices)
             Self->MixVoice(Source, Out, Frames);
         Self->MixVoice(Self->Transient, Out, Frames);
         Self->Reverb.Process(Self->SendBuffer.data(), Out, Frames);
@@ -362,7 +381,7 @@ public:
         MovieRead += Count;
     }
 
-    void MixVoice(FMacSource* Source, float* Out, int Frames)
+    void MixVoice(FPortSource* Source, float* Out, int Frames)
     {
         if (Source->Voice.Wave && !Source->Voice.bPaused.load())
             Source->Voice.Mix(Out, SendBuffer.data(), Frames);
@@ -383,12 +402,12 @@ public:
             && Bank->LoadWaves() && Bank->LoadCues();
         if (!bLoaded)
         {
-            GLog->Logf(TEXT("MacAudio: no bank for %s"), Package.c_str());
+            GLog->Logf(TEXT("PortAudio: no bank for %s"), Package.c_str());
             BankByPackage[Package] = -1;
             *OutIndex = -1;
             return nullptr;
         }
-        GLog->Logf(TEXT("MacAudio: bank %s, %i waves, %i cues"), Package.c_str(), (INT)Bank->Entries.size(), (INT)Bank->Cues.size());
+        GLog->Logf(TEXT("PortAudio: bank %s, %i waves, %i cues"), Package.c_str(), (INT)Bank->Entries.size(), (INT)Bank->Cues.size());
         Banks.push_back(std::move(Bank));
         *OutIndex = static_cast<INT>(Banks.size()) - 1;
         BankByPackage[Package] = *OutIndex;
@@ -413,7 +432,7 @@ public:
         auto Cue = Bank->Cues.find(Upper(Sound->GetPathName()));
         if (Cue == Bank->Cues.end())
         {
-            GLog->Logf(TEXT("MacAudio: no cue for %s"), Sound->GetPathName());
+            GLog->Logf(TEXT("PortAudio: no cue for %s"), Sound->GetPathName());
             return;
         }
         const FXactWave& Wave = Bank->Entries[Cue->second.Wave];
@@ -448,12 +467,12 @@ public:
     // the found voice becomes the spare and the spare takes its slot
     void SetTransientSource(FAbstractSource* Source) override
     {
-        for (FMacSource*& Voice : Voices)
+        for (FPortSource*& Voice : Voices)
         {
             if (Voice == Source)
             {
                 Voice = Transient;
-                Transient = static_cast<FMacSource*>(Source);
+                Transient = static_cast<FPortSource*>(Source);
                 return;
             }
         }
@@ -466,13 +485,13 @@ public:
         {
             if (!Source->Sound->GetHandle())
             {
-                GLog->Logf(TEXT("WARNING : UMacAudioSubsystem::PlaySource() :  Attempting to play unregistered sound! Ignoring Play!"));
+                GLog->Logf(TEXT("WARNING : UPortAudioSubsystem::PlaySource() :  Attempting to play unregistered sound! Ignoring Play!"));
                 return;
             }
             const UBOOL bStartPaused = Source->IsQueued() ? Source->bPaused : 0;
             Source->Volume = std::clamp(Source->Volume, 0.f, 1.f);
             Source->Pitch = std::clamp(Source->Pitch, 0.5f, 2.f);
-            FMacSource* Spare = Transient;
+            FPortSource* Spare = Transient;
             *static_cast<FAbstractSource*>(Spare) = *Source;
             if (FindSource())
             {
@@ -489,7 +508,7 @@ public:
     // a voice that reached its end is freed here: the update loop still reads the sound after Update
     void PlatformUpdate(FSceneNode* SceneNode, FLOAT DeltaTime) override
     {
-        for (FMacSource* Source : Voices)
+        for (FPortSource* Source : Voices)
             if (Source->bInUse && Source->IsFinished())
                 Source->Clear();
     }
@@ -499,18 +518,18 @@ public:
     void SetVoiceNetRate(INT Rate) override {}
     INT GetVoiceNetRate() override { return 0; }
     void SetEnvironmentEffect(UI3DL2Listener* Effect, UI3DL2Listener* EffectXBox) override;
-    FListener* GetListener(INT ViewportIndex) override { return &MacListeners[ViewportIndex]; }
+    FListener* GetListener(INT ViewportIndex) override { return &PortListeners[ViewportIndex]; }
 };
 
-IMPLEMENT_CLASS(UMacAudioSubsystem, MacDrv)
+IMPLEMENT_CLASS(UPortAudioSubsystem, PortDrv)
 
-static_assert(!std::is_abstract_v<UMacAudioSubsystem>);
+static_assert(!std::is_abstract_v<UPortAudioSubsystem>);
 
-void FMacSource::Clear()
+void FPortSource::Clear()
 {
-    UMacAudioSubsystem* Mac = static_cast<UMacAudioSubsystem*>(Audio);
+    UPortAudioSubsystem* Subsystem = static_cast<UPortAudioSubsystem*>(Audio);
     {
-        std::lock_guard<std::mutex> Guard(Mac->MixerLock);
+        std::lock_guard<std::mutex> Guard(Subsystem->MixerLock);
         Voice.Wave = nullptr;
     }
     Voice.bFinished.store(false);
@@ -518,17 +537,17 @@ void FMacSource::Clear()
     FAbstractSource::Clear();
 }
 
-UBOOL FMacSource::Play()
+UBOOL FPortSource::Play()
 {
-    UMacAudioSubsystem* Mac = static_cast<UMacAudioSubsystem*>(Audio);
-    const FXactWave* Wave = Sound ? Mac->WaveFor(Sound) : nullptr;
+    UPortAudioSubsystem* Subsystem = static_cast<UPortAudioSubsystem*>(Audio);
+    const FXactWave* Wave = Sound ? Subsystem->WaveFor(Sound) : nullptr;
     if (!Wave || !Wave->Blocks)
     {
         Clear();
         return 0;
     }
     UpdateGains();
-    std::lock_guard<std::mutex> Guard(Mac->MixerLock);
+    std::lock_guard<std::mutex> Guard(Subsystem->MixerLock);
     Voice.bLoop = (Flags & 2) != 0;
     Voice.Block = 0;
     Voice.Position = 0.0;
@@ -541,7 +560,7 @@ UBOOL FMacSource::Play()
 }
 
 // as the xbox's 0x002469d0: the xbox effect when given, clamped into an i3dl2 listener with the room level at full
-void UMacAudioSubsystem::SetEnvironmentEffect(UI3DL2Listener* Effect, UI3DL2Listener* EffectXBox)
+void UPortAudioSubsystem::SetEnvironmentEffect(UI3DL2Listener* Effect, UI3DL2Listener* EffectXBox)
 {
     UI3DL2Listener* Listener = EffectXBox ? EffectXBox : Effect;
     if (Listener == CurrentEffect)
@@ -575,11 +594,11 @@ void UMacAudioSubsystem::SetEnvironmentEffect(UI3DL2Listener* Effect, UI3DL2List
     }
     RoomRolloff = P.RoomRolloffFactor;
     CurrentEffect = Listener;
-    GLog->Logf(TEXT("MacAudio: reverb %s"), Listener ? Listener->GetPathName() : TEXT("off"));
+    GLog->Logf(TEXT("PortAudio: reverb %s"), Listener ? Listener->GetPathName() : TEXT("off"));
 }
 
 // volume by category, then a distance falloff and a pan for sounds with a place. the falloff and pan are the port's own.
-void FMacSource::UpdateGains()
+void FPortSource::UpdateGains()
 {
     if (!Sound)
         return;
@@ -596,7 +615,7 @@ void FMacSource::UpdateGains()
         {
             const FLOAT Attenuation = Clamp(1.f - Distance / (SmoothedRadius * 100.f), 0.f, 1.f);
             // the reverb falls off with distance by the room rolloff factor, and stops past the radius
-            const FLOAT Rolloff = Min(static_cast<UMacAudioSubsystem*>(Audio)->RoomRolloff, 1.f);
+            const FLOAT Rolloff = Min(static_cast<UPortAudioSubsystem*>(Audio)->RoomRolloff, 1.f);
             SendGain = Attenuation > 0.f ? Left * (1.f + (Attenuation - 1.f) * Rolloff) : 0.f;
             Left *= Attenuation;
             Right *= Attenuation;
@@ -610,7 +629,7 @@ void FMacSource::UpdateGains()
             Right *= Min(1.f, 1.f + Pan);
         }
     }
-    const FXactWave* Wave = static_cast<UMacAudioSubsystem*>(Audio)->WaveFor(Sound);
+    const FXactWave* Wave = static_cast<UPortAudioSubsystem*>(Audio)->WaveFor(Sound);
     Voice.Left.store(Left, std::memory_order_relaxed);
     Voice.Right.store(Right, std::memory_order_relaxed);
     Voice.Send.store(SendGain, std::memory_order_relaxed);
@@ -619,32 +638,32 @@ void FMacSource::UpdateGains()
 }
 
 // the sound of a movie goes straight to the output, past the voices
-void MacMovieAudioQueue(const float* Stereo, int Frames)
+void PortMovieAudioQueue(const float* Stereo, int Frames)
 {
-    UMacAudioSubsystem* Mac = Cast<UMacAudioSubsystem>(GAudioSubsystem);
-    if (!Mac)
+    UPortAudioSubsystem* Subsystem = Cast<UPortAudioSubsystem>(GAudioSubsystem);
+    if (!Subsystem)
         return;
-    std::lock_guard<std::mutex> Guard(Mac->MixerLock);
-    Mac->MovieSamples.erase(Mac->MovieSamples.begin(), Mac->MovieSamples.begin() + Mac->MovieRead);
-    Mac->MovieRead = 0;
-    Mac->MovieSamples.insert(Mac->MovieSamples.end(), Stereo, Stereo + Frames * 2);
+    std::lock_guard<std::mutex> Guard(Subsystem->MixerLock);
+    Subsystem->MovieSamples.erase(Subsystem->MovieSamples.begin(), Subsystem->MovieSamples.begin() + Subsystem->MovieRead);
+    Subsystem->MovieRead = 0;
+    Subsystem->MovieSamples.insert(Subsystem->MovieSamples.end(), Stereo, Stereo + Frames * 2);
 }
 
-int MacMovieAudioQueued()
+int PortMovieAudioQueued()
 {
-    UMacAudioSubsystem* Mac = Cast<UMacAudioSubsystem>(GAudioSubsystem);
-    if (!Mac)
+    UPortAudioSubsystem* Subsystem = Cast<UPortAudioSubsystem>(GAudioSubsystem);
+    if (!Subsystem)
         return 0;
-    std::lock_guard<std::mutex> Guard(Mac->MixerLock);
-    return static_cast<int>((Mac->MovieSamples.size() - Mac->MovieRead) / 2);
+    std::lock_guard<std::mutex> Guard(Subsystem->MixerLock);
+    return static_cast<int>((Subsystem->MovieSamples.size() - Subsystem->MovieRead) / 2);
 }
 
-void MacMovieAudioClear()
+void PortMovieAudioClear()
 {
-    UMacAudioSubsystem* Mac = Cast<UMacAudioSubsystem>(GAudioSubsystem);
-    if (!Mac)
+    UPortAudioSubsystem* Subsystem = Cast<UPortAudioSubsystem>(GAudioSubsystem);
+    if (!Subsystem)
         return;
-    std::lock_guard<std::mutex> Guard(Mac->MixerLock);
-    Mac->MovieSamples.clear();
-    Mac->MovieRead = 0;
+    std::lock_guard<std::mutex> Guard(Subsystem->MixerLock);
+    Subsystem->MovieSamples.clear();
+    Subsystem->MovieRead = 0;
 }
