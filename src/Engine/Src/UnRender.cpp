@@ -3885,8 +3885,12 @@ static void DrawHelmetStatus(UHelmet* Helmet, UViewport* Viewport)
     FCanvasUtil* Util = Canvas->pCanvasUtil;
     if (!bVisor)
         Util->bCurvedSurface = 1;
-    // port: the canvas width, which is the 4:3 layout width on a wide screen
-    const FLOAT CanvasW = 800.0f / Viewport->Canvas->SizeX;
+    // port: the canvas width, which is the 4:3 layout width on a wide screen. the visor status goes to the target the
+    // helmet glass maps across its whole width, so it keeps the full width as on the xbox, without re-anchoring.
+    const FLOAT LayoutW = bVisor ? static_cast<FLOAT>(Viewport->SizeX) : static_cast<FLOAT>(Viewport->Canvas->SizeX);
+    if (bVisor)
+        Util->PortSetLayout(LayoutW, static_cast<FLOAT>(Viewport->SizeX));
+    const FLOAT CanvasW = 800.0f / LayoutW;
     const FLOAT CanvasH = 600.0f / Viewport->SizeY;
     const FLOAT ScaleX = 1.f / CanvasW;
     const FLOAT ScaleY = 1.f / CanvasH;
@@ -4885,6 +4889,8 @@ static void DrawHelmetStatus(UHelmet* Helmet, UViewport* Viewport)
 
     Util->Flush();
     Util->bCurvedSurface = 0;
+    if (bVisor)
+        Util->PortSetLayout(static_cast<FLOAT>(Viewport->Canvas->SizeX), static_cast<FLOAT>(Viewport->SizeX));
     Viewport->RI->KickPushBuffer();
 }
 
@@ -5167,7 +5173,7 @@ static void DrawHelmetHUD(UHelmet* Helmet, UViewport* Viewport, FRenderInterface
         Canvas->pCanvasUtil = new FCanvasUtil(&Viewport->RenderTarget, Viewport->RI);
     FCanvasUtil* Util = Canvas->pCanvasUtil;
     Util->SetIconCanvasScale(CanvasW, CanvasH);
-    Util->bCurvedSurface = 0;
+    Util->IconZ = 0.f;
 
     static const FLOAT MarkerRangeSquared = 9e+06f;
     static const FLOAT MarkerCone = static_cast<FLOAT>(cos(0.7853981573134661));
