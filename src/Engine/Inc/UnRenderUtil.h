@@ -99,16 +99,25 @@ public:
     static UBOOL CheckIfCubemap(UMaterial* InMaterial);
 
     // port: re-anchors 2D on screens wider than the xbox's. the canvas lays out in a 4:3 width. pieces that touch
-    // join into one block, and each block moves to the left edge, the centre or the right edge by where its middle
+    // (or in a menu, sit close on one text row) join into one block, and each block moves to the left edge, the centre or the right edge by where its middle
     // falls. a piece or block that spans the width stretches instead. in a stretched block the frame (pieces at the
     // edges or across the width) follows the stretch, wide frame pieces stretching and the rest moving with it, and
-    // the other pieces that touch form sub-blocks that keep their shape. blocks come from the last frame's pieces,
-    // since a piece is placed before the rest of the frame is drawn. only the UCanvas's util turns it on
+    // the other pieces that touch form sub-blocks that keep their shape. blocks come from the last presented frame's
+    // pieces, since a piece is placed before the rest of the frame is drawn. only the UCanvas's util turns it on
     // (PortLayoutW > 0).
     struct FPortRect
     {
         FLOAT X1, Y1, X2, Y2;
+        // menus draw on layer 1 and the rest on 0; pieces and blocks join and place only within their layer, so a
+        // dialog over the hud does not pull the hud's pieces into its block
+        INT Layer = 0;
     };
+    INT PortLayer = 0;
+    void PortSetLayer(INT Layer)
+    {
+        PortEndDraw();
+        PortLayer = Layer;
+    }
     FLOAT PortLayoutW = 0.f;
     FLOAT PortScreenW = 0.f;
     // first vertex and primitive count of the draw in progress
@@ -122,15 +131,13 @@ public:
     FPortRect PortExtent = {0.f, 0.f, 0.f, 0.f};
     FLOAT PortGroupShift = 0.f;
     UBOOL PortGroupStretch = 0;
-    // this frame's pieces, and the last frame's blocks with their shifts
+    // the pieces the blocks are built from (a collect's, or the presented frame's), and the blocks with their shifts
     TArray<FPortRect> PortPieces;
     TArray<FPortRect> PortBlocks;
     TArray<FLOAT> PortBlockShifts;
     TArray<UBOOL> PortBlockStretch;
     // whether a block is a sub-block of a stretched one
     TArray<UBOOL> PortBlockSub;
-    // the canvas updates more than once a frame, so blocks are rebuilt only when the frame counter moves
-    QWORD PortFrame = 0;
     // the pieces placed since the last present and where they went, to check against the frame's own blocks
     struct FPortPlaced
     {
@@ -182,7 +189,7 @@ public:
         }
         PortEndDraw();
         PortMeasuring = 1;
-        PortExtent = {1e30f, 1e30f, -1e30f, -1e30f};
+        PortExtent = {1e30f, 1e30f, -1e30f, -1e30f, PortLayer};
         Draw();
         PortEndDraw();
         PortMeasuring = 0;
