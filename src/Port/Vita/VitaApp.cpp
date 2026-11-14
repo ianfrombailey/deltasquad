@@ -258,6 +258,11 @@ void port::PinWorkerThread()
     sceKernelChangeThreadCpuAffinityMask(sceKernelGetThreadId(), SCE_KERNEL_CPU_MASK_USER_0 | SCE_KERNEL_CPU_MASK_USER_1);
 }
 
+const char* port::ConsoleName()
+{
+    return "VITA";
+}
+
 const char* port::ButtonKeyName(int key)
 {
     // the xbox's triggers are l and r, back is select; black and white are the rear pad's upper quarters and the

@@ -394,6 +394,10 @@ extern UBOOL (*GMenuPadHintAt)(class UViewport* Viewport, FLOAT X, FLOAT Y, INT&
 // with no icon at all. null, or a null result, keeps the xbox's prompt.
 extern class UTexture* (*GPortKeyIcon)(class UHelmet* Helmet, INT Key);
 extern const TCHAR* (*GPortKeyName)(INT Key);
+// port: the host's console name, which on-screen text shows in place of "Xbox". null keeps the text as it is.
+extern const TCHAR* GPortConsoleName;
+// port: Text with each "Xbox" (any case) replaced by GPortConsoleName, or Text itself when there is nothing to replace
+const TCHAR* PortConsoleText(const TCHAR* Text, FString& Buffer);
 // 0x004ab448, 0x004ab44c, 0x004ab450. names invented. the iMUSE music glue's state: whether the music was
 // started, the level it plays for, and the player's pawn. only the xbox audio subsystem starts it.
 extern UBOOL               GIMuseStarted;

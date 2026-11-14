@@ -286,6 +286,7 @@ struct FInstallPortKeys
     {
         GPortKeyIcon = PortKeyIcon;
         GPortKeyName = PortKeyName;
+        GPortConsoleName = port::ConsoleName();
     }
 } GInstallPortKeys;
 

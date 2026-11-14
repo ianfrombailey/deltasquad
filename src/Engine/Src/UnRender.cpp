@@ -164,9 +164,10 @@ void FCameraSceneNode::UpdateMatrices()
             FovY = (Height / ((Height / Client->FullscreenViewportY) * 480.f)) * FovY;
         }
         // port: a screen wider than the xbox's 4:3 keeps the 4:3 view's height and shows more at the sides.
-        // a split view keeps the share of that height the xbox gave it.
+        // a split view keeps the share of that height the xbox gave it. the helmet (Unknown1E4) stays the xbox's
+        // 4:3 view stretched across the screen.
         FLOAT MultX = 1.f, MultY = Width / Height;
-        if (Client && Client->WindowedViewportY > 0)
+        if (Client && Client->WindowedViewportY > 0 && !Unknown1E4)
         {
             const FLOAT ScreenAspect = static_cast<FLOAT>(Client->WindowedViewportX) / Client->WindowedViewportY;
             if (ScreenAspect > 4.f / 3.f)
@@ -5139,10 +5140,15 @@ static void DrawHelmetHUD(UHelmet* Helmet, UViewport* Viewport, FRenderInterface
         FVector ViewLocation = Player->Location;
         FRotator ViewRotation = Player->Rotation;
         CallPlayerCalcView(Player, ViewActor, ViewLocation, ViewRotation);
-        // port: the xbox sizes the viewport 640x480 for this node, so the helmet is always a 4:3 view.
-        // the port keeps the window's size, so at widescreen the helmet widens with the world's hor+ view.
+        // the viewport reads 640x480 while the node is made, so the helmet is a 4:3 view stretched across the screen.
         // the helmet is the hud actor's own static mesh
+        const INT SavedSizeX = Viewport->SizeX;
+        const INT SavedSizeY = Viewport->SizeY;
+        Viewport->SizeX = 640;
+        Viewport->SizeY = 480;
         FActorSceneNode Node(Viewport, &Viewport->RenderTarget, HUD, ViewActor, ViewLocation, ViewRotation, 84.0f, 1);
+        Viewport->SizeX = SavedSizeX;
+        Viewport->SizeY = SavedSizeY;
         if (Helmet->InteriorHealthLight)
             Helmet->InteriorHealthLight->LightType = 1;
         if (Helmet->InteriorShieldLight)

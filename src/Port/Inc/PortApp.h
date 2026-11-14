@@ -82,6 +82,8 @@ void DefaultResolution(int& width, int& height);
 const char* ButtonIconFolder();
 // the name a button prompt prints for a pad key (206 to 215) that has no picture; null keeps the xbox's key name
 const char* ButtonKeyName(int key);
+// the console name on-screen text shows in place of "Xbox"; null keeps the xbox's text
+const char* ConsoleName();
 
 // called first on a helper thread (the audio stream loader) to keep it off the game thread's core
 void PinWorkerThread();
