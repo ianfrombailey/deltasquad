@@ -16,6 +16,7 @@ if(VITA)
         Vita/VitaApp.cpp
         Vita/VitaAudio.cpp
         Vita/VitaGfx.cpp
+        Vita/HardwareShaderGlsl.cpp
     )
     target_include_directories(PortDrv PUBLIC Inc Movie Audio)
     target_link_libraries(PortDrv PUBLIC Core Engine vitaGL vitashark SceShaccCgExt mathneon taihen_stub SceShaccCg_stub

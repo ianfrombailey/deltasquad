@@ -8,6 +8,7 @@
 #include <vitaGL.h>
 #include <psp2/kernel/clib.h>
 #include "PortGfx.h"
+#include "HardwareShaderGlsl.h"
 
 using namespace port::gfx;
 
@@ -376,6 +377,7 @@ struct FTexture
     Format Fmt = Format::BGRA8;
     int Mips = 1;
     GLint WrapS = -1, WrapT = -1;
+    int Width = 0, Height = 0;
 };
 
 struct FTarget
@@ -396,6 +398,9 @@ std::unordered_map<uint64_t, FProgram> GPrograms;
 FTarget* GCurrentTarget = nullptr;
 int GViewportX, GViewportY, GViewportW = ScreenWidth, GViewportH = ScreenHeight;
 bool GOpen = false;
+// d3d shares the window's depth stencil surface with every target its size, so those targets start with the stencil
+// the window was last cleared to. vitaGL starts each target with stencil 0, so a screen sized target is given it.
+unsigned GWindowStencil = 0;
 
 int TargetWidth() { return GCurrentTarget ? GCurrentTarget->Width : ScreenWidth; }
 int TargetHeight() { return GCurrentTarget ? GCurrentTarget->Height : ScreenHeight; }
@@ -746,6 +751,11 @@ GLenum CompressedFormat(Format F)
 // one level of a texture or cube face. signed formats are kept biased by half, as gl has no signed bytes here.
 void UploadLevel(FTexture* T, GLenum Target, int Mip, int Width, int Height, const void* Data, int BytesPerRow)
 {
+    if (Mip == 0)
+    {
+        T->Width = Width;
+        T->Height = Height;
+    }
     if (Compressed(T->Fmt))
     {
         const int Rows = (Height + 3) / 4;
@@ -800,8 +810,8 @@ FTexture* MakeTexture(GLenum Target, Format F, int Mips)
 
 void MakeTargetStorage(FTarget* T, int Width, int Height)
 {
-    T->Width = Width;
-    T->Height = Height;
+    T->Width = T->Color.Width = Width;
+    T->Height = T->Color.Height = Height;
     glBindTexture(GL_TEXTURE_2D, T->Color.Id);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, Width, Height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
     glBindRenderbuffer(GL_RENDERBUFFER, T->Depth);
@@ -829,6 +839,54 @@ void SetAttributes(const Vertex* V)
     glVertexAttribPointer(7, 1, GL_FLOAT, GL_FALSE, Stride, Base + offsetof(Vertex, Atten));
     glVertexAttribPointer(8, 3, GL_FLOAT, GL_FALSE, Stride, Base + offsetof(Vertex, EX));
     glVertexAttribPointer(9, 3, GL_FLOAT, GL_FALSE, Stride, Base + offsetof(Vertex, SX));
+}
+
+struct FHwProgram
+{
+    GLuint Id = 0;
+    GLint C, Half, PixelC, TexScale, Signed, Bump, AlphaRef;
+    unsigned Inputs = 0; // the input registers the vertex program reads
+};
+
+// the engine's blend numbering is d3d's
+GLenum HwBlendFactor(int Value)
+{
+    switch (Value)
+    {
+    case 1: return GL_ZERO;
+    case 3: return GL_SRC_COLOR;
+    case 4: return GL_ONE_MINUS_SRC_COLOR;
+    case 5: return GL_SRC_ALPHA;
+    case 6: return GL_ONE_MINUS_SRC_ALPHA;
+    case 7: return GL_DST_ALPHA;
+    case 8: return GL_ONE_MINUS_DST_ALPHA;
+    case 9: return GL_DST_COLOR;
+    case 10: return GL_ONE_MINUS_DST_COLOR;
+    case 11: return GL_SRC_ALPHA_SATURATE;
+    default: return GL_ONE;
+    }
+}
+
+bool Compiled(GLuint Shader)
+{
+    GLint Ok = 0;
+    glGetShaderiv(Shader, GL_COMPILE_STATUS, &Ok);
+    return Ok != 0;
+}
+
+// an empty stage reads (0, 0, 0, 1) as on d3d, not the texture the last draw left bound
+FTexture* EmptyTexture(bool Cube)
+{
+    static FTexture* Empty[2] = {};
+    FTexture*& T = Empty[Cube ? 1 : 0];
+    if (!T)
+    {
+        T = MakeTexture(Cube ? GL_TEXTURE_CUBE_MAP : GL_TEXTURE_2D, Format::BGRA8, 1);
+        const uint32_t Black = 0xff000000;
+        for (int Face = 0; Face < (Cube ? 6 : 1); Face++)
+            UploadLevel(T, Cube ? GL_TEXTURE_CUBE_MAP_POSITIVE_X + Face : GL_TEXTURE_2D, 0, 1, 1, &Black, 4);
+    }
+    return T;
 }
 
 }
@@ -890,6 +948,8 @@ void port::gfx::Clear(bool color, float r, float g, float b, float a, bool depth
         glStencilMask(0xff);
         glClearStencil(stencilValue & 0xff);
         Bits |= GL_STENCIL_BUFFER_BIT;
+        if (!GCurrentTarget)
+            GWindowStencil = stencilValue & 0xff;
     }
     glClear(Bits);
     glDisable(GL_SCISSOR_TEST);
@@ -918,11 +978,140 @@ void port::gfx::DestroyTexture(void* texture)
 
 void* port::gfx::CreateHwProgram(const char* vertexText, const char* pixelText, const char* macros, unsigned cubeStages)
 {
-    // no translation of the xbox's shader texts yet: the render device draws its stand-in for these materials
-    return nullptr;
+    std::string VertexSource, FragmentSource;
+    unsigned Inputs = 0;
+    if (!TranslateHardwareShaderGlsl(vertexText, pixelText, macros, cubeStages, VertexSource, FragmentSource, Inputs))
+        return nullptr;
+    const GLuint Vertex = Compile(GL_VERTEX_SHADER, VertexSource);
+    const GLuint Fragment = Compile(GL_FRAGMENT_SHADER, FragmentSource);
+    if (!Compiled(Vertex) || !Compiled(Fragment))
+    {
+        glDeleteShader(Vertex);
+        glDeleteShader(Fragment);
+        return nullptr;
+    }
+    FHwProgram* P = new FHwProgram;
+    P->Inputs = Inputs;
+    P->Id = glCreateProgram();
+    glAttachShader(P->Id, Vertex);
+    glAttachShader(P->Id, Fragment);
+    for (GLuint i = 0; i < 16; i++)
+    {
+        if (Inputs & (1u << i))
+            glBindAttribLocation(P->Id, i, ("a_v" + std::to_string(i)).c_str());
+    }
+    glLinkProgram(P->Id);
+    GLint Ok = 0;
+    glGetProgramiv(P->Id, GL_LINK_STATUS, &Ok);
+    if (!Ok)
+    {
+        sceClibPrintf("VitaGfx: hardware shader link failed\n");
+        glDeleteProgram(P->Id);
+        delete P;
+        return nullptr;
+    }
+    glUseProgram(P->Id);
+    for (int i = 0; i < 4; i++)
+    {
+        const GLint Location = glGetUniformLocation(P->Id, ("s" + std::to_string(i)).c_str());
+        if (Location >= 0)
+            glUniform1i(Location, i);
+    }
+    P->C = glGetUniformLocation(P->Id, "c");
+    P->Half = glGetUniformLocation(P->Id, "u_half");
+    P->PixelC = glGetUniformLocation(P->Id, "u_c");
+    P->TexScale = glGetUniformLocation(P->Id, "u_ts");
+    P->Signed = glGetUniformLocation(P->Id, "u_sg");
+    P->Bump = glGetUniformLocation(P->Id, "u_bump");
+    P->AlphaRef = glGetUniformLocation(P->Id, "u_aref");
+    return P;
 }
 
-void port::gfx::DrawHw(const HwDrawState& state, Prim prim, const float* inputs, int vertexCount, int inputsPerVertex, const uint32_t* indices, int indexCount) {}
+void port::gfx::DrawHw(const HwDrawState& state, Prim prim, const float* inputs, int vertexCount, int inputsPerVertex, const uint32_t* indices, int indexCount)
+{
+    if (!GOpen || vertexCount <= 0 || !state.Program)
+        return;
+    const FHwProgram* P = static_cast<const FHwProgram*>(state.Program);
+    glUseProgram(P->Id);
+    if (state.BlendEnable)
+    {
+        glEnable(GL_BLEND);
+        glBlendFunc(HwBlendFactor(state.SrcBlend), HwBlendFactor(state.DestBlend));
+    }
+    else
+        glDisable(GL_BLEND);
+    ApplyDepthStencil(state.Base);
+    ApplyRaster(state.Base.Cull, state.Base.ZBias);
+
+    if (P->C >= 0)
+        glUniform4fv(P->C, 96, state.VertexConstants);
+    const float Half[4] = {1.f / static_cast<float>(GViewportW), 1.f / static_cast<float>(GViewportH), GCurrentTarget ? -1.f : 1.f, 0.f};
+    glUniform4fv(P->Half, 1, Half);
+    if (P->PixelC >= 0)
+        glUniform4fv(P->PixelC, 8, state.PixelConstants);
+    if (P->Bump >= 0)
+        glUniform4fv(P->Bump, 1, state.BumpScale);
+    if (P->AlphaRef >= 0)
+        glUniform1f(P->AlphaRef, state.Base.AlphaRef);
+
+    float TexScale[16], Signed[16];
+    for (int i = 0; i < 4; i++)
+    {
+        const bool Cube = (state.CubeStages & (1u << i)) != 0;
+        FTexture* T = static_cast<FTexture*>(state.Textures[i]);
+        if (!T)
+            T = EmptyTexture(Cube);
+        BindTexture(i, T, state.ClampU[i], state.ClampV[i]);
+        const bool Linear = state.Linear[i] && T->Width > 0 && T->Height > 0;
+        TexScale[i * 4 + 0] = Linear ? 1.f / static_cast<float>(T->Width) : 1.f;
+        TexScale[i * 4 + 1] = Linear ? 1.f / static_cast<float>(T->Height) : 1.f;
+        TexScale[i * 4 + 2] = TexScale[i * 4 + 3] = 1.f;
+        // v8u8 reads as (u, v, 0, 1) and the four-channel signed format decodes every channel
+        const float Uv = T->Fmt == Format::V8U8 || T->Fmt == Format::RGBA8Snorm ? 1.f : 0.f;
+        Signed[i * 4 + 0] = Signed[i * 4 + 1] = Signed[i * 4 + 2] = Uv;
+        Signed[i * 4 + 3] = T->Fmt == Format::RGBA8Snorm ? 1.f : 0.f;
+    }
+    if (P->TexScale >= 0)
+        glUniform4fv(P->TexScale, 4, TexScale);
+    if (P->Signed >= 0)
+        glUniform4fv(P->Signed, 4, Signed);
+
+    // inputs the vertex program reads past the ones given read zero, as the metal backend's do. vitaGL takes every
+    // attribute as an offset into one interleaved stream, so those registers are padded into the vertices.
+    int Stride = inputsPerVertex;
+    for (int i = inputsPerVertex; i < 16; i++)
+    {
+        if (P->Inputs & (1u << i))
+            Stride = i + 1;
+    }
+    const float* Vertices = inputs;
+    static std::vector<float> Padded;
+    if (Stride > inputsPerVertex)
+    {
+        Padded.assign(static_cast<size_t>(vertexCount) * Stride * 4, 0.f);
+        for (int v = 0; v < vertexCount; v++)
+            memcpy(&Padded[static_cast<size_t>(v) * Stride * 4], inputs + static_cast<size_t>(v) * inputsPerVertex * 4, inputsPerVertex * 16);
+        Vertices = Padded.data();
+    }
+    for (GLuint i = 0; i < 16; i++)
+    {
+        if (!(P->Inputs & (1u << i)))
+            continue;
+        if (i >= 10)
+            glEnableVertexAttribArray(i);
+        glVertexAttribPointer(i, 4, GL_FLOAT, GL_FALSE, Stride * 16, Vertices + i * 4);
+    }
+    if (indices)
+        glDrawElements(PrimMode(prim), indexCount, GL_UNSIGNED_INT, indices);
+    else
+        glDrawArrays(PrimMode(prim), 0, vertexCount);
+    // the ordinary programs use the first ten arrays only
+    for (GLuint i = 10; i < 16; i++)
+    {
+        if (P->Inputs & (1u << i))
+            glDisableVertexAttribArray(i);
+    }
+}
 
 void* port::gfx::CreateCubeTexture(Format format, int size)
 {
@@ -962,6 +1151,8 @@ void port::gfx::SetRenderTarget(void* target)
     GCurrentTarget = T;
     glBindFramebuffer(GL_FRAMEBUFFER, T ? T->Framebuffer : 0);
     SetViewport(0, 0, TargetWidth(), TargetHeight());
+    if (T && T->Width == ScreenWidth && T->Height == ScreenHeight)
+        Clear(false, 0.f, 0.f, 0.f, 0.f, false, 1.f, true, GWindowStencil);
 }
 
 void* port::gfx::RenderTargetColor(void* target)
