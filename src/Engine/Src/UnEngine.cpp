@@ -8,6 +8,8 @@ UEngine*            GEngine;
 UCubemapManager*    GCubemapManager;
 UAudioSubsystem*    GAudioSubsystem;
 UBOOL (*GMenuPadHintAt)(UViewport* Viewport, FLOAT X, FLOAT Y, INT& PadKey) = nullptr;
+UTexture* (*GPortKeyIcon)(UHelmet* Helmet, INT Key) = nullptr;
+const TCHAR* (*GPortKeyName)(INT Key) = nullptr;
 UBOOL               GIMuseStarted;
 ALevelInfo*         GIMuseLevelInfo;
 APawn*              GIMusePlayerPawn;

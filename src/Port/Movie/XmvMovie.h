@@ -12,7 +12,8 @@ public:
     FXmvMovie();
     ~FXmvMovie();
 
-    bool Open(const char* Path);
+    // the movie is Size bytes at Offset in the file (a file inside a disc image), or the whole file when Size is negative
+    bool Open(const char* Path, int64_t Offset = 0, int64_t Size = -1);
     void Close();
     // back to the first frame
     void Rewind();
@@ -37,4 +38,5 @@ public:
 private:
     struct FImpl;
     std::unique_ptr<FImpl> Impl;
+    int64_t MapLead = 0; // the bytes mapped ahead of the movie, to start the mapping on a page
 };

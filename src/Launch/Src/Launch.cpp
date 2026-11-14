@@ -25,17 +25,6 @@ static int GameMain(int argc, char** argv)
         strncat(CmdLine, " ", sizeof(CmdLine) - strlen(CmdLine) - 1);
         strncat(CmdLine, argv[i], sizeof(CmdLine) - strlen(CmdLine) - 1);
     }
-    char PortIni[4096];
-    snprintf(PortIni, sizeof(PortIni), "%s%s", BaseDir ? BaseDir : "", port::IniName());
-    if (FILE* File = fopen(PortIni, "rb"))
-    {
-        fclose(File);
-    }
-    else
-    {
-        fprintf(stderr, "%s is missing, run tools/make_port_ini.py\n", PortIni);
-        return 1;
-    }
     // the dash keeps it from being read as the map, which is the first word
     strncat(CmdLine, " -INI=", sizeof(CmdLine) - strlen(CmdLine) - 1);
     strncat(CmdLine, port::IniName(), sizeof(CmdLine) - strlen(CmdLine) - 1);
@@ -45,6 +34,14 @@ static int GameMain(int argc, char** argv)
     GFileManager = CreatePosixFileManager();
     if (BaseDir)
         appSetBaseDir(BaseDir);
+    // found loose, in the vita's package or on the disc image, as every file is
+    char PortIni[4096];
+    snprintf(PortIni, sizeof(PortIni), "%s%s", BaseDir ? BaseDir : "", port::IniName());
+    if (GFileManager->FileSize(PortIni) < 0)
+    {
+        fprintf(stderr, "%s is missing, run tools/make_port_ini.py\n", PortIni);
+        return 1;
+    }
 
     // as 0x00015281: the system ini is saved in the global settings save, found or made before appInit so the saved
     // copy is read too. the folder is named like the mac client's save containers, the hex of the save name.

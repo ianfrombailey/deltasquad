@@ -4,6 +4,7 @@
 #include "UnEngineGlobals.h"
 #include "UnAudio.h"
 #include "PortAudio.h"
+#include "PortApp.h"
 #include "XboxAdpcm.h"
 #include "I3DL2Reverb.h"
 #include <algorithm>
@@ -41,8 +42,11 @@ static const uint32_t StreamChunkBytes = 64 * 1024;
 static const uint32_t StreamChunks = 4;
 
 // a file read at offsets from any thread
+// a file read at offsets from any thread. it may be loose or a stretch of the disc image, so reads add Base.
 struct FBankFile
 {
+    uint64_t Base = 0;
+    int32_t Size = 0;
 #ifdef __vita__
     SceUID File = -1;
     ~FBankFile()
@@ -52,12 +56,19 @@ struct FBankFile
     }
     bool Open(const std::string& Path)
     {
-        File = sceIoOpen(Path.c_str(), SCE_O_RDONLY, 0);
+        FString HostPath;
+        SQWORD Offset = 0;
+        INT Bytes = 0;
+        if (!appPortLocateFile(Path.c_str(), HostPath, Offset, Bytes))
+            return false;
+        Base = static_cast<uint64_t>(Offset);
+        Size = Bytes;
+        File = sceIoOpen(*HostPath, SCE_O_RDONLY, 0);
         return File >= 0;
     }
-    bool ReadAt(uint64_t Offset, void* Out, uint32_t Size) const
+    bool ReadAt(uint64_t Offset, void* Out, uint32_t Bytes) const
     {
-        return sceIoPread(File, Out, Size, static_cast<SceOff>(Offset)) == static_cast<int>(Size);
+        return sceIoPread(File, Out, Bytes, static_cast<SceOff>(Base + Offset)) == static_cast<int>(Bytes);
     }
 #else
     int File = -1;
@@ -68,12 +79,19 @@ struct FBankFile
     }
     bool Open(const std::string& Path)
     {
-        File = open(Path.c_str(), O_RDONLY);
+        FString HostPath;
+        SQWORD Offset = 0;
+        INT Bytes = 0;
+        if (!appPortLocateFile(Path.c_str(), HostPath, Offset, Bytes))
+            return false;
+        Base = static_cast<uint64_t>(Offset);
+        Size = Bytes;
+        File = open(*HostPath, O_RDONLY);
         return File >= 0;
     }
-    bool ReadAt(uint64_t Offset, void* Out, uint32_t Size) const
+    bool ReadAt(uint64_t Offset, void* Out, uint32_t Bytes) const
     {
-        return pread(File, Out, Size, static_cast<off_t>(Offset)) == static_cast<ssize_t>(Size);
+        return pread(File, Out, Bytes, static_cast<off_t>(Base + Offset)) == static_cast<ssize_t>(Bytes);
     }
 #endif
 };
@@ -81,13 +99,10 @@ struct FBankFile
 static bool ReadWholeFile(const std::string& Path, std::vector<uint8_t>& Out)
 {
     FBankFile File;
-    if (!File.Open(Path))
+    if (!File.Open(Path) || File.Size <= 0)
         return false;
-    struct stat Info;
-    if (stat(Path.c_str(), &Info) != 0 || Info.st_size <= 0)
-        return false;
-    Out.resize(Info.st_size);
-    return File.ReadAt(0, Out.data(), static_cast<uint32_t>(Info.st_size));
+    Out.resize(File.Size);
+    return File.ReadAt(0, Out.data(), static_cast<uint32_t>(File.Size));
 }
 
 struct FXactBank;
@@ -298,7 +313,7 @@ struct FStreamLoader
 
     void Start()
     {
-        Thread = std::thread([this] { Run(); });
+        Thread = std::thread([this] { port::PinWorkerThread(); Run(); });
     }
 
     void Stop()

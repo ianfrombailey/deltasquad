@@ -116,8 +116,30 @@ public:
     void UpdateMouse(UPortClient::FPad* State, FLOAT DeltaSeconds);
     void IgnoreInput(bool Ignore) override { bIgnoreInput = Ignore; }
     bool IgnoringInput() override { return bIgnoreInput != 0; }
-    const TCHAR* GetLocalizedKeyName(BYTE Key) override { return TEXT(""); }
+    const TCHAR* GetLocalizedKeyName(BYTE Key) override;
 };
+
+// as 0x0023828b, except a pad key the host names itself (the vita's L, R, START...) takes that name
+const TCHAR* UPortViewport::GetLocalizedKeyName(BYTE Key)
+{
+    TCHAR* Result = appStaticString1024();
+    appStrncpy(Result, TEXT(""), 1024);
+    if (const char* HostName = port::ButtonKeyName(Key))
+    {
+        INT i = 0;
+        for (; HostName[i] && i < 1023; i++)
+            Result[i] = static_cast<TCHAR>(HostName[i]);
+        Result[i] = 0;
+        return Result;
+    }
+    UGameEngine* GameEngine = Cast<UGameEngine>(GEngine);
+    if (!GameEngine)
+        return Result;
+    // the xbox reads entry Key + 55, which for the 16 pad keys runs on into the button names that follow the table
+    const FString& Name = (Key >= 0xc8 && Key <= 0xd7) ? GameEngine->LocalizedXboxButtonNames[Key - 0xc8] : GameEngine->LocalizedKeyNames[Key];
+    appStrncpy(Result, *Name, 1024);
+    return Result;
+}
 
 IMPLEMENT_CLASS(UPortClient, PortDrv)
 IMPLEMENT_CLASS(UPortViewport, PortDrv)
@@ -1033,6 +1055,8 @@ void UPortViewport::UpdateMouse(UPortClient::FPad* State, FLOAT DeltaSeconds)
 // a pad that was just let go (marked as its index minus 5) must release every button before it claims again.
 void UPortViewport::UpdateInput(UBOOL Reset, FLOAT DeltaSeconds)
 {
+
+
     if (!Input->Viewport || !Actor || !Actor->PlayerInput)
         return;
     UPortClient* Client = static_cast<UPortClient*>(GetOuter());

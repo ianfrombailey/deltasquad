@@ -271,20 +271,20 @@ namespace
                 Path[0] = 0;
                 strcat(Path, *Folder);
                 strcat(Path, FileName);
-                MeFile* File = static_cast<MeFile*>(MeMemory.Create(sizeof(MeFile)));
-                File->Type = 0;
-                // stdio on the port wants forward slashes
-                for (char* Ch = Path; *Ch; Ch++)
+                // port: the xbox opened the file with fopen. the port reads it through the file manager, which also
+                // finds it on the disc image, into one of karma's memory files.
+                MeFile* File = nullptr;
+                TArray<BYTE> Bytes;
+                if (appLoadFileToArray(Bytes, Path))
                 {
-                    if (*Ch == '\\')
-                        *Ch = '/';
+                    File = static_cast<MeFile*>(MeMemory.Create(sizeof(MeFile)));
+                    memset(File, 0, sizeof(MeFile));
+                    File->Type = 1;
+                    File->Buffer = static_cast<BYTE*>(MeMemory.Create(Bytes.Num() ? Bytes.Num() : 1));
+                    memcpy(File->Buffer, Bytes.GetData(), Bytes.Num());
+                    File->Capacity = File->Size = Bytes.Num();
                 }
-                File->Handle = fopen(Path, "r");
-                if (!File->Handle)
-                {
-                    MeMemory.Destroy(File);
-                }
-                else
+                if (File)
                 {
                     File->Name = Path;
                     if (!MeAssetDBXMLInputRead(Input, File))

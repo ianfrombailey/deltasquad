@@ -252,6 +252,13 @@ const char* port::ButtonIconFolder()
     return nullptr;
 }
 
+void port::PinWorkerThread() {}
+
+const char* port::ButtonKeyName(int key)
+{
+    return nullptr;
+}
+
 // dev aid: a crash prints its stack to stderr, since the system does not always write a report
 static void CrashHandler(int Signal)
 {

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Writes game/PortSystem/Buttons/Vita/<name>.bgra from the Vita button pictures in src/Port/Vita/Buttons.
 
-Each file is named after the HUDTextures.Icons texture it stands in for. It holds the width and height as two
+Each file is named after the HUDTextures.Icons texture it stands in for, or the pad key it shows. It holds the width and height as two
 little-endian 32-bit numbers, then the pixels as bytes in B, G, R, A order, rows from the top. The engine has no png
 reader, so the pictures are decoded here. Usage: make_button_icons.py [output folder]
 """
@@ -24,6 +24,17 @@ ICONS = {
     "Whitebutton": "touchpad",
     "Dpad_mono": "dpad",
     "Dpad_blue": "dpad",
+    # pad keys with no xbox icon, named after the key; the port makes a texture for each one found
+    "GameLTrig": "leftbumper",
+    "GameRTrig": "rightbumper",
+    "GameDUp": "dpad-up",
+    "GameDDown": "dpad-down",
+    "GameDLeft": "dpad-left",
+    "GameDRight": "dpad-right",
+    "GameStart": "start",
+    "GameBack": "select",
+    "GameLStick": "lstick",
+    "GameRStick": "rstick",
 }
 
 

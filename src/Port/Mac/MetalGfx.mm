@@ -39,19 +39,147 @@ namespace {
 const char* const GShaderSource = R"(
 #include <metal_stdlib>
 using namespace metal;
-struct VIn { float3 pos [[attribute(0)]]; float4 color [[attribute(1)]]; float2 uv [[attribute(2)]]; float2 uv2 [[attribute(3)]]; float3 refl [[attribute(4)]]; float3 proj [[attribute(5)]]; float2 grad [[attribute(6)]]; float atten [[attribute(7)]]; float3 env [[attribute(8)]]; float3 senv [[attribute(9)]]; };
-struct VOut { float4 pos [[position]]; float4 color; float2 uv; float2 uv2; float2 uvB; float2 uvM; float2 uvE; float2 uvEM; float2 uvCM; float3 refl; float viewW; float3 proj; float2 grad; float atten; float2 uvD; float2 uvO; float3 env; float2 uvBump; float3 senv; float2 uvSM; };
-struct VU { float4x4 m; float4 tint; float4 uvU; float4 uvV; float4 bU; float4 bV; float4 mU; float4 mV; float4 eU; float4 eV; float4 emU; float4 emV; float4 cmU; float4 cmV; float4 dU; float4 dV; float4 oU; float4 oV; float4 bmU; float4 bmV; float4 smU; float4 smV; };
 struct FU { float alphaRef; int hasTex; int hasLightmap; int modulate2x; int combineOp; int alphaOp; int invertMask; int hasMask; float combineScale;
     float fogStart; float fogEnd; int useFog; float4 fogColor; int hasEmissive; int hasEmissiveMask; int hasCube; int hasCubeMask; int projFB; int projBase; int hasGradient; int hasBase; int hasEnv; int terrainWeight; int hasDetail; int hasOpacity; int ignoreTexAlpha; int maskSource; float maskConstant; int particleMode;
     int hasDEnv; int dEnvCube; int dEnvOp; int hasBump; float bumpScale; int bumpLuma; float lumaScale; float lumaOffset;
     int hasSEnv; int sEnvCube; int sOp; float sBumpScale; float sLumaScale; float sLumaOffset; int hasSMask; int sMaskFromBase; int hasEmissiveColor; float emissiveR; float emissiveG; float emissiveB; int maskEmission; };
-vertex VOut vs(VIn i [[stage_in]], constant VU& u [[buffer(1)]])
+struct VOut { float4 pos [[position]]; float4 color; float2 uv; float2 uv2; float2 uvB; float2 uvM; float2 uvE; float2 uvEM; float2 uvCM; float3 refl; float viewW; float3 proj; float2 grad; float atten; float2 uvD; float2 uvO; float3 env; float2 uvBump; float3 senv; float2 uvSM; };
+struct VU { float4x4 m; float4 tint; float4 uvU; float4 uvV; float4 bU; float4 bV; float4 mU; float4 mV; float4 eU; float4 eV; float4 emU; float4 emV; float4 cmU; float4 cmV; float4 dU; float4 dV; float4 oU; float4 oV; float4 bmU; float4 bmV; float4 smU; float4 smV; };
+// the fixed function vertex work. flags0: colour source, lit, static add, lights. flags1: terrain, projector mode,
+// projector fade, cube reflection. flags2: cube, diffuse, specular and coordinate generators. flags3: coordinates to reflection.
+struct WU { float4x4 l2w; float4x4 l2c; float4x4 c2w; float4 eye; float4 gcolor; float4 amb; int4 flags0; int4 flags1; int4 flags2; int4 flags3;
+    float4 terrain[2]; float4 proj[6]; float4 gen[16]; float4 envuv[2]; float4 lights[80]; };
+// where each input sits: type (0 none, 1 float2, 2 float3, 3 bgra bytes), stream, offset, stride
+struct AD { int type; int stream; int offset; int stride; };
+static device const uchar* at(constant AD& a, uint vid, device const uchar* s0, device const uchar* s1, device const uchar* s2, device const uchar* s3,
+    device const uchar* s4, device const uchar* s5, device const uchar* s6, device const uchar* s7)
 {
+    device const uchar* b = s0;
+    switch (a.stream)
+    {
+    case 1: b = s1; break;
+    case 2: b = s2; break;
+    case 3: b = s3; break;
+    case 4: b = s4; break;
+    case 5: b = s5; break;
+    case 6: b = s6; break;
+    case 7: b = s7; break;
+    default: break;
+    }
+    return b + vid * uint(a.stride) + uint(a.offset);
+}
+static float3 safeNormal(float3 v) { const float l = dot(v, v); return l < 1e-8 ? float3(0.0) : v * rsqrt(l); }
+// a generated env vector: flags (normal, world, sphere), then the matrix's columns
+static float3 gen(constant WU& w, int i, float3 n, float3 r)
+{
+    const float4 f = w.gen[i * 4];
+    float3 v = mix(r, n, f.x);
+    v = mix(v, (w.c2w * float4(v, 0.0)).xyz, f.y);
+    v = float3(dot(v, w.gen[i * 4 + 1].xyz), dot(v, w.gen[i * 4 + 2].xyz), dot(v, w.gen[i * 4 + 3].xyz));
+    return mix(v, float3(0.5 * v.x + 0.5, 0.5 - 0.5 * v.y, 0.0), f.z);
+}
+vertex VOut vs(uint vid [[vertex_id]], constant VU& u [[buffer(1)]], constant WU& w [[buffer(2)]], constant AD* ad [[buffer(3)]],
+    device const uchar* s0 [[buffer(4)]], device const uchar* s1 [[buffer(5)]], device const uchar* s2 [[buffer(6)]], device const uchar* s3 [[buffer(7)]],
+    device const uchar* s4 [[buffer(8)]], device const uchar* s5 [[buffer(9)]], device const uchar* s6 [[buffer(10)]], device const uchar* s7 [[buffer(11)]])
+{
+#define FETCH(i) at(ad[i], vid, s0, s1, s2, s3, s4, s5, s6, s7)
+#define F2(i) float2(((device const float*)FETCH(i))[0], ((device const float*)FETCH(i))[1])
+#define F3(i) float3(((device const float*)FETCH(i))[0], ((device const float*)FETCH(i))[1], ((device const float*)FETCH(i))[2])
+#define BGRA(i) unpack_unorm4x8_to_float(*(device const uint*)FETCH(i)).zyxw
+    const float4 local = float4(ad[0].type ? F3(0) : float3(0.0), 1.0);
+    const float4 normal = float4(ad[1].type ? F3(1) : float3(0.0, 0.0, 1.0), 0.0);
     VOut o;
-    o.pos = u.m * float4(i.pos, 1.0);
-    o.color = i.color * u.tint;
-    const float3 t = float3(i.uv, 1.0);
+    o.pos = u.m * local;
+
+    float4 c = float4(1.0);
+    if (w.flags0.x == 1 && ad[2].type)
+        c = BGRA(2);
+    else if (w.flags0.x == 2 && ad[3].type)
+        c = float4(BGRA(3).rgb, 1.0);
+    else if (w.flags0.x == 3)
+        c = w.gcolor;
+    if (w.flags0.y)
+    {
+        const float3 wpos = (w.l2w * local).xyz;
+        const float3 wn = safeNormal((w.l2w * normal).xyz);
+        float3 sum = w.amb.rgb;
+        if (w.flags0.z)
+            sum += c.rgb;
+        for (int i = 0; i < w.flags0.w; i++)
+        {
+            const float4 lp = w.lights[i * 5], ld = w.lights[i * 5 + 1], ls = w.lights[i * 5 + 2], lc = w.lights[i * 5 + 3], la = w.lights[i * 5 + 4];
+            float a = 0.0;
+            if (lp.w == 2.0)
+                a = max(0.0, -dot(ld.xyz, wn)) * 1.75;
+            else if (lp.w != 0.0)
+            {
+                const float3 l = lp.xyz - wpos;
+                const float d = length(l);
+                if (d < ld.w && d > 0.0)
+                    a = max(0.0, dot(l, wn) / d) / (la.x + la.y * d + la.z * d * d);
+                // the d3d spot factor, with falloff 1
+                if (lp.w == 4.0 && a > 0.0)
+                {
+                    const float rho = -dot(l, ls.xyz) / d;
+                    a *= rho <= lc.w ? 0.0 : (rho < ls.w ? (rho - lc.w) / (ls.w - lc.w) : 1.0);
+                }
+            }
+            sum += lc.rgb * a;
+        }
+        c.rgb = min(sum, float3(1.0));
+    }
+    o.color = c * u.tint;
+
+    float2 uv = ad[4].type ? F2(4) : float2(0.0);
+    float2 uv2 = ad[5].type ? F2(5) : float2(0.0);
+    if (w.flags1.x)
+    {
+        uv2 = uv;
+        uv = float2(dot(local, w.terrain[0]), dot(local, w.terrain[1]));
+    }
+    float3 proj = float3(0.0);
+    float2 grad = float2(0.0);
+    float atten = 1.0;
+    if (w.flags1.y == 1 && ad[6].type)
+    {
+        proj = F3(6);
+        uv = uv2;
+    }
+    else if (w.flags1.y == 2)
+    {
+        proj = float3(dot(local, w.proj[0]), dot(local, w.proj[1]), dot(local, w.proj[2]));
+        grad = float2(dot(local, w.proj[3]), dot(local, w.proj[4]));
+        if (w.flags1.z)
+            atten = max(0.0, -dot(safeNormal((w.l2w * normal).xyz), w.proj[5].xyz));
+    }
+    const float3 cpos = (w.l2c * local).xyz;
+    const float3 cn = safeNormal((w.l2c * normal).xyz);
+    const float3 inc = safeNormal(cpos);
+    const float3 crefl = inc - cn * (2.0 * dot(inc, cn));
+    float3 refl = float3(0.0);
+    if (w.flags1.w)
+    {
+        if (w.flags2.x)
+            refl = gen(w, 0, cn, crefl);
+        else
+        {
+            const float3 tv = safeNormal((w.l2w * local).xyz - w.eye.xyz);
+            const float3 wn = safeNormal((w.l2w * normal).xyz);
+            refl = tv - wn * (2.0 * dot(tv, wn));
+        }
+    }
+    o.env = w.flags2.y ? gen(w, 1, cn, crefl) : float3(0.5, 0.5, 0.0);
+    o.senv = w.flags2.z ? gen(w, 2, cn, crefl) : float3(0.5, 0.5, 0.0);
+    if (w.flags2.w)
+    {
+        const float2 st = gen(w, 3, cn, crefl).xy;
+        if (w.flags3.x)
+            refl = float3(w.envuv[0].x * st.x + w.envuv[0].z * st.y + w.envuv[1].x, w.envuv[0].y * st.x + w.envuv[0].w * st.y + w.envuv[1].y, 0.0);
+        else
+            uv = st;
+    }
+
+    const float3 t = float3(uv, 1.0);
     o.uv = float2(dot(t, u.uvU.xyz), dot(t, u.uvV.xyz));
     o.uvB = float2(dot(t, u.bU.xyz), dot(t, u.bV.xyz));
     o.uvM = float2(dot(t, u.mU.xyz), dot(t, u.mV.xyz));
@@ -61,17 +189,19 @@ vertex VOut vs(VIn i [[stage_in]], constant VU& u [[buffer(1)]])
     o.uvD = float2(dot(t, u.dU.xyz), dot(t, u.dV.xyz));
     o.uvO = float2(dot(t, u.oU.xyz), dot(t, u.oV.xyz));
     o.uvBump = float2(dot(t, u.bmU.xyz), dot(t, u.bmV.xyz));
-    o.env = i.env;
-    o.senv = i.senv;
     o.uvSM = float2(dot(t, u.smU.xyz), dot(t, u.smV.xyz));
-    o.refl = i.refl;
+    o.refl = refl;
     o.viewW = o.pos.w;
-    o.uv2 = i.uv2;
+    o.uv2 = uv2;
     // modifiers apply before the per pixel divide, so they scale the homogeneous coordinate
-    o.proj = float3(dot(i.proj, u.uvU.xyz), dot(i.proj, u.uvV.xyz), i.proj.z);
-    o.grad = i.grad;
-    o.atten = i.atten;
+    o.proj = float3(dot(proj, u.uvU.xyz), dot(proj, u.uvV.xyz), proj.z);
+    o.grad = grad;
+    o.atten = atten;
     return o;
+#undef FETCH
+#undef F2
+#undef F3
+#undef BGRA
 }
 fragment float4 fs(VOut i [[stage_in]], constant FU& u [[buffer(0)]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]],
     texture2d<float> lm [[texture(1)]], sampler ls [[sampler(1)]],
@@ -251,6 +381,10 @@ fragment float4 fs(VOut i [[stage_in]], constant FU& u [[buffer(0)]], texture2d<
 }
 )";
 
+// mirrors the shader's WU
+struct WorkUniforms { float L2W[16]; float L2C[16]; float C2W[16]; float Eye[4]; float GlobalColor[4]; float Ambient[4]; int Flags0[4]; int Flags1[4]; int Flags2[4]; int Flags3[4];
+    float Terrain[8]; float Proj[24]; float Gen[64]; float EnvUV[8]; float Lights[80 * 4]; };
+struct AttribDesc { int Type; int Stream; int Offset; int Stride; };
 struct VertexUniforms { float Matrix[16]; float Tint[4]; float UVU[4]; float UVV[4]; float BU[4]; float BV[4]; float MU[4]; float MV[4]; float EU[4]; float EV[4]; float EMU[4]; float EMV[4]; float CMU[4]; float CMV[4]; float DU[4]; float DV[4]; float OU[4]; float OV[4]; float BMU[4]; float BMV[4]; float SMU[4]; float SMV[4]; };
 struct FragmentUniforms { float AlphaRef; int HasTexture; int HasLightmap; int Modulate2X; int CombineOp; int AlphaOp; int InvertMask; int HasMask; float CombineScale;
     float FogStart; float FogEnd; int UseFog; float FogColor[4]; int HasEmissive; int HasEmissiveMask; int HasCube; int HasCubeMask; int ProjFB; int ProjBase; int HasGradient; int HasBase; int HasEnv; int TerrainWeight; int HasDetail; int HasOpacity; int IgnoreTexAlpha; int MaskSource; float MaskConstant; int ParticleMode;
@@ -306,33 +440,9 @@ bool NoPresent()
 
 id<MTLRenderPipelineState> MakePipeline(id<MTLLibrary> Library, Blend Mode)
 {
-    MTLVertexDescriptor* Vertices = [MTLVertexDescriptor vertexDescriptor];
-    Vertices.attributes[0].format = MTLVertexFormatFloat3;
-    Vertices.attributes[0].offset = offsetof(Vertex, X);
-    Vertices.attributes[1].format = MTLVertexFormatUChar4Normalized_BGRA;
-    Vertices.attributes[1].offset = offsetof(Vertex, Color);
-    Vertices.attributes[2].format = MTLVertexFormatFloat2;
-    Vertices.attributes[2].offset = offsetof(Vertex, U);
-    Vertices.attributes[3].format = MTLVertexFormatFloat2;
-    Vertices.attributes[3].offset = offsetof(Vertex, U2);
-    Vertices.attributes[4].format = MTLVertexFormatFloat3;
-    Vertices.attributes[4].offset = offsetof(Vertex, RX);
-    Vertices.attributes[5].format = MTLVertexFormatFloat3;
-    Vertices.attributes[5].offset = offsetof(Vertex, PS);
-    Vertices.attributes[6].format = MTLVertexFormatFloat2;
-    Vertices.attributes[6].offset = offsetof(Vertex, GS);
-    Vertices.attributes[7].format = MTLVertexFormatFloat;
-    Vertices.attributes[7].offset = offsetof(Vertex, Atten);
-    Vertices.attributes[8].format = MTLVertexFormatFloat3;
-    Vertices.attributes[8].offset = offsetof(Vertex, EX);
-    Vertices.attributes[9].format = MTLVertexFormatFloat3;
-    Vertices.attributes[9].offset = offsetof(Vertex, SX);
-    Vertices.layouts[0].stride = sizeof(Vertex);
-
     MTLRenderPipelineDescriptor* Desc = [MTLRenderPipelineDescriptor new];
     Desc.vertexFunction = [Library newFunctionWithName:@"vs"];
     Desc.fragmentFunction = [Library newFunctionWithName:@"fs"];
-    Desc.vertexDescriptor = Vertices;
     Desc.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float_Stencil8;
     Desc.stencilAttachmentPixelFormat = MTLPixelFormatDepth32Float_Stencil8;
     MTLRenderPipelineColorAttachmentDescriptor* Color = Desc.colorAttachments[0];
@@ -774,16 +884,17 @@ void port::gfx::Clear(bool color, float r, float g, float b, float a, bool depth
         State.StencilRef = stencilValue & 0xff;
         State.StencilMask = 0xff;
         State.StencilWriteMask = stencil ? 0xff : 0;
-        Vertex Quad[4] = {};
-        const float Corners[4][2] = { { -2.f, 2.f }, { 2.f, 2.f }, { -2.f, -2.f }, { 2.f, -2.f } };
-        for (int i = 0; i < 4; i++)
-        {
-            Quad[i].X = Corners[i][0];
-            Quad[i].Y = Corners[i][1];
-            Quad[i].Z = depth ? z : 0.f;
-            Quad[i].Color = 0xffffffff;
-        }
-        Draw(State, Prim::TriangleStrip, Quad, 4, nullptr, 0);
+        const float Z = depth ? z : 0.f;
+        const float Quad[4][3] = { { -2.f, 2.f, Z }, { 2.f, 2.f, Z }, { -2.f, -2.f, Z }, { 2.f, -2.f, Z } };
+        Geometry G;
+        G.Primitive = Prim::TriangleStrip;
+        G.NumStreams = 1;
+        G.Streams[0].Data = Quad;
+        G.Streams[0].Bytes = sizeof(Quad);
+        G.Streams[0].Stride = sizeof(Quad[0]);
+        G.Attribs[AttribPosition] = { AttribType::Float3, 0, 0 };
+        G.VertexCount = 4;
+        Draw(State, G);
         return;
     }
     if (stencil)
@@ -1001,14 +1112,27 @@ void port::gfx::DestroyTexture(void* texture)
     Texture = nil;
 }
 
-void port::gfx::Draw(const DrawState& state, Prim prim, const Vertex* vertices, int vertexCount, const uint32_t* indices, int indexCount)
+void* port::gfx::CreateBuffer(const void* data, int bytes)
 {
-    if (!GCommands || !GTarget || vertexCount <= 0)
+    id<MTLBuffer> Buffer = [GMetalDevice newBufferWithBytes:data length:bytes options:MTLResourceStorageModeShared];
+    return (__bridge_retained void*)Buffer;
+}
+
+void port::gfx::DestroyBuffer(void* buffer)
+{
+    id<MTLBuffer> Buffer = (__bridge_transfer id<MTLBuffer>)buffer;
+    Buffer = nil;
+}
+
+void port::gfx::Draw(const DrawState& state, const Geometry& geometry)
+{
+    const int Count = geometry.IndexData ? geometry.IndexCount : geometry.VertexCount;
+    if (!GCommands || !GTarget || Count <= 0)
         return;
     EnsureEncoder();
 
     MTLPrimitiveType Type = MTLPrimitiveTypeTriangle;
-    switch (prim)
+    switch (geometry.Primitive)
     {
     case Prim::Points: Type = MTLPrimitiveTypePoint; break;
     case Prim::Lines: Type = MTLPrimitiveTypeLine; break;
@@ -1140,17 +1264,110 @@ void port::gfx::Draw(const DrawState& state, Prim prim, const Vertex* vertices, 
         [GEncoder setFragmentSamplerState:GSamplers[0] atIndex:9];
     }
 
-    id<MTLBuffer> VertexBuffer = [GMetalDevice newBufferWithBytes:vertices length:vertexCount * sizeof(Vertex) options:MTLResourceStorageModeShared];
-    [GEncoder setVertexBuffer:VertexBuffer offset:0 atIndex:0];
-    if (indices)
+    // the fixed function vertex work
+    const VertexWork& W = state.Work;
+    static WorkUniforms WU;
+    WU = WorkUniforms();
+    memcpy(WU.L2W, W.LocalToWorld, sizeof(WU.L2W));
+    memcpy(WU.L2C, W.LocalToCamera, sizeof(WU.L2C));
+    memcpy(WU.C2W, W.CameraToWorld, sizeof(WU.C2W));
+    memcpy(WU.Eye, W.Eye, 12);
+    memcpy(WU.GlobalColor, W.GlobalColor, 16);
+    memcpy(WU.Ambient, W.Ambient, 12);
+    WU.Flags0[0] = W.ColorSource;
+    WU.Flags0[1] = W.Lit;
+    WU.Flags0[2] = W.Lit && W.StaticAdd;
+    WU.Flags0[3] = W.Lit ? W.NumLights : 0;
+    WU.Flags1[0] = W.Terrain;
+    WU.Flags1[1] = state.ProjectorFB >= 0 ? W.Projector : 0;
+    WU.Flags1[2] = W.Projector == 2 && W.ProjectorAtten;
+    WU.Flags1[3] = W.CubeReflect;
+    WU.Flags2[0] = W.CubeReflect && W.CubeGen.On;
+    WU.Flags2[1] = W.DiffuseGen.On;
+    WU.Flags2[2] = W.SpecGen.On;
+    WU.Flags2[3] = W.CoordsGen.On;
+    WU.Flags3[0] = W.CoordsGen.On && W.CoordsToRefl;
+    memcpy(WU.Terrain, W.TerrainU, 16);
+    memcpy(WU.Terrain + 4, W.TerrainV, 16);
+    memcpy(WU.Proj + 0, W.ProjS, 16);
+    memcpy(WU.Proj + 4, W.ProjT, 16);
+    memcpy(WU.Proj + 8, W.ProjQ, 16);
+    memcpy(WU.Proj + 12, W.GradS, 16);
+    memcpy(WU.Proj + 16, W.GradT, 16);
+    memcpy(WU.Proj + 20, W.ProjectorAxis, 12);
+    // per generator: its flags, then its matrix's columns (identity without one)
+    const EnvGen* Gens[4] = {&W.CubeGen, &W.DiffuseGen, &W.SpecGen, &W.CoordsGen};
+    for (int g = 0; g < 4; g++)
     {
-        id<MTLBuffer> IndexBuffer = [GMetalDevice newBufferWithBytes:indices length:indexCount * sizeof(uint32_t) options:MTLResourceStorageModeShared];
-        [GEncoder drawIndexedPrimitives:Type indexCount:indexCount indexType:MTLIndexTypeUInt32 indexBuffer:IndexBuffer indexBufferOffset:0];
+        float* Out = WU.Gen + g * 16;
+        Out[0] = Gens[g]->Normal ? 1.f : 0.f;
+        Out[1] = Gens[g]->World ? 1.f : 0.f;
+        Out[2] = Gens[g]->Sphere ? 1.f : 0.f;
+        for (int Col = 0; Col < 3; Col++)
+            for (int Row = 0; Row < 3; Row++)
+                Out[4 + Col * 4 + Row] = Gens[g]->HasMatrix ? Gens[g]->Matrix[Row * 3 + Col] : (Row == Col ? 1.f : 0.f);
+    }
+    const float EnvUV[8] = {W.EnvUV[0], W.EnvUV[1], W.EnvUV[2], W.EnvUV[3], W.EnvUV[4], W.EnvUV[5], 0.f, 0.f};
+    memcpy(WU.EnvUV, EnvUV, sizeof(EnvUV));
+    // per light: position and type, direction and range, spot direction and cos theta, colour and cos phi, falloff
+    for (int i = 0; i < WU.Flags0[3]; i++)
+    {
+        const Light& L = W.Lights[i];
+        const float Rows[20] = {L.Position[0], L.Position[1], L.Position[2], static_cast<float>(L.Type),
+            L.Direction[0], L.Direction[1], L.Direction[2], L.Range,
+            L.SpotDirection[0], L.SpotDirection[1], L.SpotDirection[2], L.CosTheta,
+            L.Color[0], L.Color[1], L.Color[2], L.CosPhi,
+            L.A0, L.A1, L.A2, 0.f};
+        memcpy(WU.Lights + i * 20, Rows, sizeof(Rows));
+    }
+    [GEncoder setVertexBytes:&WU length:sizeof(WU) atIndex:2];
+
+    // the shader fetches each input from its stream by the vertex number
+    AttribDesc Attribs[AttribCount] = {};
+    for (int a = 0; a < AttribCount; a++)
+    {
+        const AttribSource& From = geometry.Attribs[a];
+        if (From.Type == AttribType::None || From.Stream >= geometry.NumStreams)
+            continue;
+        Attribs[a].Type = From.Type == AttribType::Float2 ? 1 : From.Type == AttribType::Float3 ? 2 : 3;
+        Attribs[a].Stream = From.Stream;
+        Attribs[a].Offset = From.Offset;
+        Attribs[a].Stride = geometry.Streams[From.Stream].Stride;
+    }
+    [GEncoder setVertexBytes:Attribs length:sizeof(Attribs) atIndex:3];
+    static id<MTLBuffer> Empty = [GMetalDevice newBufferWithLength:64 options:MTLResourceStorageModeShared];
+    for (int i = 0; i < MaxStreams; i++)
+    {
+        id<MTLBuffer> Buffer = Empty;
+        if (i < geometry.NumStreams)
+        {
+            const Stream& From = geometry.Streams[i];
+            if (From.Buffer)
+                Buffer = (__bridge id<MTLBuffer>)From.Buffer;
+            else if (From.Data && From.Bytes > 0)
+                Buffer = [GMetalDevice newBufferWithBytes:From.Data length:From.Bytes options:MTLResourceStorageModeShared];
+        }
+        [GEncoder setVertexBuffer:Buffer offset:0 atIndex:4 + i];
+    }
+
+    if (!geometry.IndexData)
+    {
+        [GEncoder drawPrimitives:Type vertexStart:geometry.FirstVertex vertexCount:Count];
+        return;
+    }
+    const MTLIndexType IndexType = geometry.IndexSize == 4 ? MTLIndexTypeUInt32 : MTLIndexTypeUInt16;
+    id<MTLBuffer> IndexBuffer = nil;
+    NSUInteger IndexOffset = 0;
+    // a kept buffer is used in place when its offset is aligned as metal wants
+    if (geometry.IndexBuffer && (geometry.FirstIndex * geometry.IndexSize) % 4 == 0)
+    {
+        IndexBuffer = (__bridge id<MTLBuffer>)geometry.IndexBuffer;
+        IndexOffset = geometry.FirstIndex * geometry.IndexSize;
     }
     else
-    {
-        [GEncoder drawPrimitives:Type vertexStart:0 vertexCount:vertexCount];
-    }
+        IndexBuffer = [GMetalDevice newBufferWithBytes:geometry.IndexData length:Count * geometry.IndexSize options:MTLResourceStorageModeShared];
+    [GEncoder drawIndexedPrimitives:Type indexCount:Count indexType:IndexType indexBuffer:IndexBuffer indexBufferOffset:IndexOffset
+        instanceCount:1 baseVertex:geometry.BaseVertex baseInstance:0];
 }
 
 void port::gfx::BeginQuery(int slot)

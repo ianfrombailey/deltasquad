@@ -7,6 +7,7 @@
 #include <vector>
 #include <vitaGL.h>
 #include <psp2/kernel/clib.h>
+#include <psp2/kernel/cpu.h>
 #include "PortGfx.h"
 #include "HardwareShaderGlsl.h"
 
@@ -75,17 +76,182 @@ varying vec2 v_uvSM;
 )";
 
 const char* const GVertexSource = R"(
-attribute vec3 a_pos; attribute vec4 a_color; attribute vec2 a_uv; attribute vec2 a_uv2; attribute vec3 a_refl;
-attribute vec3 a_proj; attribute vec2 a_grad; attribute float a_atten; attribute vec3 a_env; attribute vec3 a_senv;
+#ifdef A_POS
+attribute vec3 a_pos;
+#endif
+#ifdef A_NORMAL
+attribute vec3 a_normal;
+#endif
+#ifdef A_DIFFUSE
+attribute vec4 a_diffuse;
+#endif
+#ifdef A_SPECULAR
+attribute vec4 a_specular;
+#endif
+#ifdef A_UV
+attribute vec2 a_uv;
+#endif
+#ifdef A_UV2
+attribute vec2 a_uv2;
+#endif
+#ifdef A_PROJ
+attribute vec3 a_proj;
+#endif
 uniform mat4 u_m; uniform vec4 u_tint; uniform vec4 u_rows[20]; uniform vec4 u_flip;
+// vitaGL looks every declared matrix up after compiling and fails on one the compiler stripped, so each is declared
+// only where it is read
+#ifdef WORLD
+uniform mat4 u_l2w;
+#endif
+#ifdef CAMERA
+uniform mat4 u_l2c; uniform mat4 u_c2w;
+#endif
+uniform vec4 u_eye; uniform vec4 u_gcolor; uniform vec4 u_amb;
+#if N_LIGHTS > 0
+uniform vec4 u_lights[N_LIGHTS * 5];
+#endif
+uniform vec4 u_terrain[2]; uniform vec4 u_proj[6]; uniform vec4 u_gen[16]; uniform vec4 u_envuv[2];
 vec2 rows(vec3 t, int i) { return vec2(dot(t, u_rows[i].xyz), dot(t, u_rows[i + 1].xyz)); }
+vec3 safeNormal(vec3 v) { float l = dot(v, v); return l < 1e-8 ? vec3(0.0) : v * inversesqrt(l); }
+#ifdef CAMERA
+// a generated env vector: flags (normal, world, sphere), then the matrix's columns
+vec3 gen(vec4 f, vec4 c0, vec4 c1, vec4 c2, vec3 n, vec3 r)
+{
+    vec3 v = mix(r, n, f.x);
+    v = mix(v, (u_c2w * vec4(v, 0.0)).xyz, f.y);
+    v = vec3(dot(v, c0.xyz), dot(v, c1.xyz), dot(v, c2.xyz));
+    return mix(v, vec3(0.5 * v.x + 0.5, 0.5 - 0.5 * v.y, 0.0), f.z);
+}
+#endif
 void main()
 {
-    vec4 p = u_m * vec4(a_pos, 1.0);
+#ifdef A_POS
+    vec4 local = vec4(a_pos, 1.0);
+#else
+    vec4 local = vec4(0.0, 0.0, 0.0, 1.0);
+#endif
+#ifdef A_NORMAL
+    vec4 normal = vec4(a_normal, 0.0);
+#else
+    vec4 normal = vec4(0.0, 0.0, 1.0, 0.0);
+#endif
+    vec4 p = u_m * local;
     // d3d depth runs from 0 to w, gl's from -w to w. a render target is drawn upside down so its rows read top first.
     gl_Position = vec4(p.x, p.y * u_flip.x, 2.0 * p.z - p.w, p.w);
-    v_color = a_color.bgra * u_tint;
-    vec3 t = vec3(a_uv, 1.0);
+
+#if COLOR_SOURCE == 1
+    vec4 c = a_diffuse.bgra;
+#elif COLOR_SOURCE == 2
+    vec4 c = vec4(a_specular.bgr, 1.0);
+#elif COLOR_SOURCE == 3
+    vec4 c = u_gcolor;
+#else
+    vec4 c = vec4(1.0);
+#endif
+#ifdef LIT
+    vec3 wpos = (u_l2w * local).xyz;
+    vec3 wn = safeNormal((u_l2w * normal).xyz);
+    vec3 sum = u_amb.rgb;
+#ifdef STATIC_ADD
+    sum += c.rgb;
+#endif
+#if N_LIGHTS > 0
+    for (int i = 0; i < N_LIGHTS; i++)
+    {
+        vec4 lp = u_lights[i * 5];
+        vec4 ld = u_lights[i * 5 + 1];
+        vec4 ls = u_lights[i * 5 + 2];
+        vec4 lc = u_lights[i * 5 + 3];
+        vec4 la = u_lights[i * 5 + 4];
+        float a = 0.0;
+        if (lp.w == 2.0)
+            a = max(0.0, -dot(ld.xyz, wn)) * 1.75;
+        else if (lp.w != 0.0)
+        {
+            vec3 l = lp.xyz - wpos;
+            float d = length(l);
+            if (d < ld.w && d > 0.0)
+                a = max(0.0, dot(l, wn) / d) / (la.x + la.y * d + la.z * d * d);
+            // the d3d spot factor, with falloff 1
+            if (lp.w == 4.0 && a > 0.0)
+            {
+                float rho = -dot(l, ls.xyz) / d;
+                a *= rho <= lc.w ? 0.0 : (rho < ls.w ? (rho - lc.w) / (ls.w - lc.w) : 1.0);
+            }
+        }
+        sum += lc.rgb * a;
+    }
+#endif
+    c.rgb = min(sum, vec3(1.0));
+#endif
+    v_color = c * u_tint;
+
+#ifdef A_UV
+    vec2 uv = a_uv;
+#else
+    vec2 uv = vec2(0.0);
+#endif
+#ifdef A_UV2
+    vec2 uv2 = a_uv2;
+#else
+    vec2 uv2 = vec2(0.0);
+#endif
+#ifdef TERRAIN
+    uv2 = uv;
+    uv = vec2(dot(local, u_terrain[0]), dot(local, u_terrain[1]));
+#endif
+    vec3 proj = vec3(0.0);
+    vec2 grad = vec2(0.0);
+    float atten = 1.0;
+#if PROJ_MODE == 1
+    proj = a_proj;
+    uv = uv2;
+#elif PROJ_MODE == 2
+    proj = vec3(dot(local, u_proj[0]), dot(local, u_proj[1]), dot(local, u_proj[2]));
+    grad = vec2(dot(local, u_proj[3]), dot(local, u_proj[4]));
+#ifdef PROJ_ATTEN
+    atten = max(0.0, -dot(safeNormal((u_l2w * normal).xyz), u_proj[5].xyz));
+#endif
+#endif
+#ifdef CAMERA
+    vec3 cpos = (u_l2c * local).xyz;
+    vec3 cn = safeNormal((u_l2c * normal).xyz);
+    vec3 inc = safeNormal(cpos);
+    vec3 crefl = inc - cn * (2.0 * dot(inc, cn));
+#else
+    vec3 cn = vec3(0.0);
+    vec3 crefl = vec3(0.0);
+#endif
+    vec3 refl = vec3(0.0);
+#ifdef CUBE_REFLECT
+#ifdef CUBE_GEN
+    refl = gen(u_gen[0], u_gen[1], u_gen[2], u_gen[3], cn, crefl);
+#else
+    vec3 tv = safeNormal((u_l2w * local).xyz - u_eye.xyz);
+    vec3 wn2 = safeNormal((u_l2w * normal).xyz);
+    refl = tv - wn2 * (2.0 * dot(tv, wn2));
+#endif
+#endif
+#ifdef DIFFUSE_GEN
+    vec3 env = gen(u_gen[4], u_gen[5], u_gen[6], u_gen[7], cn, crefl);
+#else
+    vec3 env = vec3(0.5, 0.5, 0.0);
+#endif
+#ifdef SPEC_GEN
+    vec3 senv = gen(u_gen[8], u_gen[9], u_gen[10], u_gen[11], cn, crefl);
+#else
+    vec3 senv = vec3(0.5, 0.5, 0.0);
+#endif
+#ifdef COORDS_GEN
+    vec2 st = gen(u_gen[12], u_gen[13], u_gen[14], u_gen[15], cn, crefl).xy;
+#ifdef COORDS_TO_REFL
+    refl = vec3(u_envuv[0].x * st.x + u_envuv[0].z * st.y + u_envuv[1].x, u_envuv[0].y * st.x + u_envuv[0].w * st.y + u_envuv[1].y, 0.0);
+#else
+    uv = st;
+#endif
+#endif
+
+    vec3 t = vec3(uv, 1.0);
 #ifdef V_UV
     v_uv = rows(t, 0);
 #endif
@@ -117,26 +283,27 @@ void main()
     v_uvSM = rows(t, 18);
 #endif
 #ifdef V_UV2
-    v_uv2 = a_uv2;
+    v_uv2 = uv2;
 #endif
 #ifdef V_REFL
-    v_refl = a_refl;
+    v_refl = refl;
 #endif
 #ifdef V_ENV
-    v_env = a_env;
+    v_env = env;
 #endif
 #ifdef V_SENV
-    v_senv = a_senv;
+    v_senv = senv;
 #endif
 #ifdef V_VIEWW
     v_viewW = p.w;
 #endif
 #ifdef V_PROJ
-    v_proj = vec3(dot(a_proj, u_rows[0].xyz), dot(a_proj, u_rows[1].xyz), a_proj.z);
-    v_atten = a_atten;
+    // modifiers apply before the per pixel divide, so they scale the homogeneous coordinate
+    v_proj = vec3(dot(proj, u_rows[0].xyz), dot(proj, u_rows[1].xyz), proj.z);
+    v_atten = atten;
 #endif
 #ifdef V_GRAD
-    v_grad = a_grad;
+    v_grad = grad;
 #endif
 }
 )";
@@ -392,9 +559,144 @@ struct FProgram
 {
     GLuint Id = 0;
     GLint Matrix, Tint, Rows, Flip, Params;
+    GLint LocalToWorld, LocalToCamera, CameraToWorld, Eye, GlobalColor, Ambient, Lights, Terrain, Proj, Gen, EnvUV;
+    GLint Location[AttribCount]; // -1 for an input the program does not declare
 };
 
-std::unordered_map<uint64_t, FProgram> GPrograms;
+// a program is told apart by its fragment work and its vertex work
+struct FProgramKey
+{
+    uint64_t Fragment, Vertex;
+    bool operator==(const FProgramKey& Other) const { return Fragment == Other.Fragment && Vertex == Other.Vertex; }
+};
+struct FProgramKeyHash
+{
+    size_t operator()(const FProgramKey& K) const { return std::hash<uint64_t>()(K.Fragment * 0x9e3779b97f4a7c15ull ^ K.Vertex); }
+};
+
+std::unordered_map<FProgramKey, FProgram, FProgramKeyHash> GPrograms;
+
+// a buffer from CreateBuffer
+struct FBuffer
+{
+    GLuint Id = 0;
+};
+
+// buffers refilled for vertices that live for one draw
+GLuint TransientBuffer()
+{
+    static GLuint Ring[16] = {};
+    static int Next = 0;
+    GLuint& Id = Ring[Next];
+    Next = (Next + 1) % 16;
+    if (!Id)
+        glGenBuffers(1, &Id);
+    return Id;
+}
+
+// what a draw's vertex program does, and the inputs it reads
+struct FVertexFeatures
+{
+    bool Attr[AttribCount] = {};
+    int ColorSource = 0;
+    int Lights = 0; // the loop's length, the light count rounded up to a power of two
+    int Projector = 0;
+    bool Lit = false, StaticAdd = false, Terrain = false, ProjAtten = false;
+    bool CubeReflect = false, CubeGen = false, DiffuseGen = false, SpecGen = false, CoordsGen = false, CoordsToRefl = false, Camera = false;
+};
+
+FVertexFeatures VertexFeatures(const DrawState& S, const Geometry& G)
+{
+    const VertexWork& W = S.Work;
+    FVertexFeatures F;
+    F.ColorSource = W.ColorSource;
+    F.Lit = W.Lit;
+    if (F.Lit)
+    {
+        F.StaticAdd = W.StaticAdd;
+        while (F.Lights < W.NumLights)
+            F.Lights = F.Lights ? F.Lights * 2 : 1;
+    }
+    F.Terrain = W.Terrain;
+    F.Projector = S.ProjectorFB >= 0 ? W.Projector : 0;
+    F.ProjAtten = F.Projector == 2 && W.ProjectorAtten;
+    F.CubeReflect = W.CubeReflect;
+    F.CubeGen = W.CubeReflect && W.CubeGen.On;
+    F.DiffuseGen = W.DiffuseGen.On;
+    F.SpecGen = W.SpecGen.On;
+    F.CoordsGen = W.CoordsGen.On;
+    F.CoordsToRefl = F.CoordsGen && W.CoordsToRefl;
+    F.Camera = F.CubeGen || F.DiffuseGen || F.SpecGen || F.CoordsGen;
+    const auto Present = [&](Attrib A) { return G.Attribs[A].Type != AttribType::None; };
+    F.Attr[AttribPosition] = Present(AttribPosition);
+    F.Attr[AttribNormal] = Present(AttribNormal) && (F.Lit || F.ProjAtten || F.CubeReflect || F.Camera);
+    F.Attr[AttribDiffuse] = Present(AttribDiffuse) && F.ColorSource == 1;
+    F.Attr[AttribSpecular] = Present(AttribSpecular) && F.ColorSource == 2;
+    F.Attr[AttribUV] = Present(AttribUV);
+    F.Attr[AttribUV2] = Present(AttribUV2);
+    F.Attr[AttribProjector] = Present(AttribProjector) && F.Projector == 1;
+    return F;
+}
+
+uint64_t VertexKey(const FVertexFeatures& F)
+{
+    uint64_t K = 0;
+    int Bit = 0;
+    const auto Put = [&](uint64_t Value, int Bits)
+    {
+        K |= (Value & ((1ull << Bits) - 1)) << Bit;
+        Bit += Bits;
+    };
+    for (int i = 0; i < AttribCount; i++)
+        Put(F.Attr[i], 1);
+    Put(F.ColorSource, 2);
+    Put(F.Lit, 1);
+    Put(F.Lights, 5);
+    Put(F.StaticAdd, 1);
+    Put(F.Terrain, 1);
+    Put(F.Projector, 2);
+    Put(F.ProjAtten, 1);
+    Put(F.CubeReflect, 1);
+    Put(F.CubeGen, 1);
+    Put(F.DiffuseGen, 1);
+    Put(F.SpecGen, 1);
+    Put(F.CoordsGen, 1);
+    Put(F.CoordsToRefl, 1);
+    return K;
+}
+
+std::string VertexDefines(const FVertexFeatures& F)
+{
+    std::string D;
+    const auto Flag = [&](bool On, const char* Name)
+    {
+        if (On)
+            D += std::string("#define ") + Name + "\n";
+    };
+    const auto Value = [&](const char* Name, int V)
+    {
+        D += std::string("#define ") + Name + " " + std::to_string(V) + "\n";
+    };
+    static const char* const Names[AttribCount] = {"A_POS", "A_NORMAL", "A_DIFFUSE", "A_SPECULAR", "A_UV", "A_UV2", "A_PROJ"};
+    for (int i = 0; i < AttribCount; i++)
+        Flag(F.Attr[i], Names[i]);
+    Value("COLOR_SOURCE", F.ColorSource);
+    Flag(F.Lit, "LIT");
+    Value("N_LIGHTS", F.Lights);
+    Flag(F.StaticAdd, "STATIC_ADD");
+    Flag(F.Terrain, "TERRAIN");
+    Value("PROJ_MODE", F.Projector);
+    Flag(F.ProjAtten, "PROJ_ATTEN");
+    Flag(F.CubeReflect, "CUBE_REFLECT");
+    Flag(F.CubeGen, "CUBE_GEN");
+    Flag(F.DiffuseGen, "DIFFUSE_GEN");
+    Flag(F.SpecGen, "SPEC_GEN");
+    Flag(F.CoordsGen, "COORDS_GEN");
+    Flag(F.CoordsToRefl, "COORDS_TO_REFL");
+    Flag(F.Camera, "CAMERA");
+    Flag(F.Lit || F.ProjAtten || (F.CubeReflect && !F.CubeGen), "WORLD");
+    return D;
+}
 FTarget* GCurrentTarget = nullptr;
 int GViewportX, GViewportY, GViewportW = ScreenWidth, GViewportH = ScreenHeight;
 bool GOpen = false;
@@ -426,7 +728,7 @@ GLuint Compile(GLenum Type, const std::string& Source)
 }
 
 // the bits of a draw's state that change which program it needs
-uint64_t ProgramKey(const DrawState& S)
+uint64_t FragmentKey(const DrawState& S)
 {
     uint64_t K = 0;
     int Bit = 0;
@@ -561,27 +863,33 @@ std::string Defines(const DrawState& S)
     return D;
 }
 
-const FProgram& ProgramFor(const DrawState& S)
+const FProgram& ProgramFor(const DrawState& S, const FVertexFeatures& F)
 {
-    const uint64_t Key = ProgramKey(S);
+    const FProgramKey Key = {FragmentKey(S), VertexKey(F)};
     auto Found = GPrograms.find(Key);
     if (Found != GPrograms.end())
         return Found->second;
-    const std::string Head = Defines(S);
+    const std::string Head = Defines(S) + VertexDefines(F);
     const GLuint Vertex = Compile(GL_VERTEX_SHADER, Head + GVaryings + GVertexSource);
     const GLuint Fragment = Compile(GL_FRAGMENT_SHADER, Head + GVaryings + GFragmentSource);
     FProgram P;
     P.Id = glCreateProgram();
     glAttachShader(P.Id, Vertex);
     glAttachShader(P.Id, Fragment);
-    static const char* const Attributes[] = {"a_pos", "a_color", "a_uv", "a_uv2", "a_refl", "a_proj", "a_grad", "a_atten", "a_env", "a_senv"};
-    for (GLuint i = 0; i < 10; i++)
-        glBindAttribLocation(P.Id, i, Attributes[i]);
+    static const char* const Attributes[AttribCount] = {"a_pos", "a_normal", "a_diffuse", "a_specular", "a_uv", "a_uv2", "a_proj"};
+    // vitaGL's bindings assume the declared inputs take the first locations in order
+    GLuint Next = 0;
+    for (int i = 0; i < AttribCount; i++)
+    {
+        P.Location[i] = F.Attr[i] ? static_cast<GLint>(Next) : -1;
+        if (F.Attr[i])
+            glBindAttribLocation(P.Id, Next++, Attributes[i]);
+    }
     glLinkProgram(P.Id);
     GLint Ok = 0;
     glGetProgramiv(P.Id, GL_LINK_STATUS, &Ok);
     if (!Ok)
-        sceClibPrintf("VitaGfx: program link failed for key %08x%08x\n", static_cast<unsigned>(Key >> 32), static_cast<unsigned>(Key));
+        sceClibPrintf("VitaGfx: program link failed for key %016llx %016llx\n", static_cast<unsigned long long>(Key.Fragment), static_cast<unsigned long long>(Key.Vertex));
     glUseProgram(P.Id);
     // each sampler keeps its own unit
     static const char* const Samplers[] = {"t0", "t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8", "t9", "t10", "t11", "t12", "t13", "t14", "t15"};
@@ -602,6 +910,17 @@ const FProgram& ProgramFor(const DrawState& S)
     P.Rows = glGetUniformLocation(P.Id, "u_rows");
     P.Flip = glGetUniformLocation(P.Id, "u_flip");
     P.Params = glGetUniformLocation(P.Id, "u_fp");
+    P.LocalToWorld = glGetUniformLocation(P.Id, "u_l2w");
+    P.LocalToCamera = glGetUniformLocation(P.Id, "u_l2c");
+    P.CameraToWorld = glGetUniformLocation(P.Id, "u_c2w");
+    P.Eye = glGetUniformLocation(P.Id, "u_eye");
+    P.GlobalColor = glGetUniformLocation(P.Id, "u_gcolor");
+    P.Ambient = glGetUniformLocation(P.Id, "u_amb");
+    P.Lights = glGetUniformLocation(P.Id, "u_lights");
+    P.Terrain = glGetUniformLocation(P.Id, "u_terrain");
+    P.Proj = glGetUniformLocation(P.Id, "u_proj");
+    P.Gen = glGetUniformLocation(P.Id, "u_gen");
+    P.EnvUV = glGetUniformLocation(P.Id, "u_envuv");
     return GPrograms.emplace(Key, P).first->second;
 }
 
@@ -825,22 +1144,6 @@ void MakeTargetStorage(FTarget* T, int Width, int Height)
     glBindFramebuffer(GL_FRAMEBUFFER, GCurrentTarget ? GCurrentTarget->Framebuffer : 0);
 }
 
-void SetAttributes(const Vertex* V)
-{
-    const GLsizei Stride = sizeof(Vertex);
-    const uint8_t* Base = reinterpret_cast<const uint8_t*>(V);
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, Stride, Base + offsetof(Vertex, X));
-    glVertexAttribPointer(1, 4, GL_UNSIGNED_BYTE, GL_TRUE, Stride, Base + offsetof(Vertex, Color));
-    glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, Stride, Base + offsetof(Vertex, U));
-    glVertexAttribPointer(3, 2, GL_FLOAT, GL_FALSE, Stride, Base + offsetof(Vertex, U2));
-    glVertexAttribPointer(4, 3, GL_FLOAT, GL_FALSE, Stride, Base + offsetof(Vertex, RX));
-    glVertexAttribPointer(5, 3, GL_FLOAT, GL_FALSE, Stride, Base + offsetof(Vertex, PS));
-    glVertexAttribPointer(6, 2, GL_FLOAT, GL_FALSE, Stride, Base + offsetof(Vertex, GS));
-    glVertexAttribPointer(7, 1, GL_FLOAT, GL_FALSE, Stride, Base + offsetof(Vertex, Atten));
-    glVertexAttribPointer(8, 3, GL_FLOAT, GL_FALSE, Stride, Base + offsetof(Vertex, EX));
-    glVertexAttribPointer(9, 3, GL_FLOAT, GL_FALSE, Stride, Base + offsetof(Vertex, SX));
-}
-
 struct FHwProgram
 {
     GLuint Id = 0;
@@ -899,8 +1202,12 @@ void port::gfx::Open(int width, int height)
     // a frame goes back to the window after its frame effects and visits targets more than once; vitaGL plans one
     // scene per frame for each. measured in GEO_01A: up to 6 window scenes and 7 on one target; 8 is gxm's limit.
     vglSetupRenderTargetScenesNum(8, 8);
+    // vitaGL's garbage collector stays off the game thread's core
+    vglSetupGarbageCollector(0x10000100, SCE_KERNEL_CPU_MASK_USER_0 | SCE_KERNEL_CPU_MASK_USER_1);
+    // compiled shaders are kept on the card; named here because vitaGL's title id read is not terminated on vita3k
+    vglSetShaderCachePath("ux0:data/shader_cache/DLTA00001");
     vglInitExtended(0, ScreenWidth, ScreenHeight, 8 * 1024 * 1024, SCE_GXM_MULTISAMPLE_NONE);
-    for (GLuint i = 0; i < 10; i++)
+    for (GLuint i = 0; i < AttribCount; i++)
         glEnableVertexAttribArray(i);
     GOpen = true;
     sceClibPrintf("VitaGfx: vitaGL open at %dx%d, the game asks for %dx%d\n", ScreenWidth, ScreenHeight, width, height);
@@ -1096,11 +1403,13 @@ void port::gfx::DrawHw(const HwDrawState& state, Prim prim, const float* inputs,
             memcpy(&Padded[static_cast<size_t>(v) * Stride * 4], inputs + static_cast<size_t>(v) * inputsPerVertex * 4, inputsPerVertex * 16);
         Vertices = Padded.data();
     }
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
     for (GLuint i = 0; i < 16; i++)
     {
         if (!(P->Inputs & (1u << i)))
             continue;
-        if (i >= 10)
+        if (i >= AttribCount)
             glEnableVertexAttribArray(i);
         glVertexAttribPointer(i, 4, GL_FLOAT, GL_FALSE, Stride * 16, Vertices + i * 4);
     }
@@ -1108,12 +1417,31 @@ void port::gfx::DrawHw(const HwDrawState& state, Prim prim, const float* inputs,
         glDrawElements(PrimMode(prim), indexCount, GL_UNSIGNED_INT, indices);
     else
         glDrawArrays(PrimMode(prim), 0, vertexCount);
-    // the ordinary programs use the first ten arrays only
-    for (GLuint i = 10; i < 16; i++)
+    // the fixed function programs use the first arrays only
+    for (GLuint i = AttribCount; i < 16; i++)
     {
         if (P->Inputs & (1u << i))
             glDisableVertexAttribArray(i);
     }
+}
+
+void* port::gfx::CreateBuffer(const void* data, int bytes)
+{
+    FBuffer* B = new FBuffer;
+    glGenBuffers(1, &B->Id);
+    glBindBuffer(GL_ARRAY_BUFFER, B->Id);
+    glBufferData(GL_ARRAY_BUFFER, bytes, data, GL_STATIC_DRAW);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    return B;
+}
+
+void port::gfx::DestroyBuffer(void* buffer)
+{
+    FBuffer* B = static_cast<FBuffer*>(buffer);
+    if (!B)
+        return;
+    glDeleteBuffers(1, &B->Id);
+    delete B;
 }
 
 void* port::gfx::CreateCubeTexture(Format format, int size)
@@ -1163,11 +1491,13 @@ void* port::gfx::RenderTargetColor(void* target)
     return target ? &static_cast<FTarget*>(target)->Color : nullptr;
 }
 
-void port::gfx::Draw(const DrawState& state, Prim prim, const Vertex* vertices, int vertexCount, const uint32_t* indices, int indexCount)
+void port::gfx::Draw(const DrawState& state, const Geometry& geometry)
 {
-    if (!GOpen || vertexCount <= 0)
+    const int Count = geometry.IndexData ? geometry.IndexCount : geometry.VertexCount;
+    if (!GOpen || Count <= 0)
         return;
-    const FProgram& P = ProgramFor(state);
+    const FVertexFeatures F = VertexFeatures(state, geometry);
+    const FProgram& P = ProgramFor(state, F);
     glUseProgram(P.Id);
     ApplyBlend(state.BlendMode);
     ApplyDepthStencil(state);
@@ -1206,6 +1536,79 @@ void port::gfx::Draw(const DrawState& state, Prim prim, const Vertex* vertices, 
         state.EmissiveColor[0], state.EmissiveColor[1], state.EmissiveColor[2], 0.f};
     glUniform4fv(P.Params, 5, Params);
 
+
+    // the fixed function vertex work
+    const VertexWork& W = state.Work;
+    if (P.LocalToWorld >= 0)
+        glUniformMatrix4fv(P.LocalToWorld, 1, GL_FALSE, W.LocalToWorld);
+    if (P.LocalToCamera >= 0)
+        glUniformMatrix4fv(P.LocalToCamera, 1, GL_FALSE, W.LocalToCamera);
+    if (P.CameraToWorld >= 0)
+        glUniformMatrix4fv(P.CameraToWorld, 1, GL_FALSE, W.CameraToWorld);
+    if (P.Eye >= 0)
+        glUniform4f(P.Eye, W.Eye[0], W.Eye[1], W.Eye[2], 0.f);
+    if (P.GlobalColor >= 0)
+        glUniform4fv(P.GlobalColor, 1, W.GlobalColor);
+    if (P.Ambient >= 0)
+        glUniform4f(P.Ambient, W.Ambient[0], W.Ambient[1], W.Ambient[2], 0.f);
+    if (P.Lights >= 0 && F.Lights > 0)
+    {
+        // per light: position and type, direction and range, spot direction and cos theta, colour and cos phi, falloff
+        float Lights[MaxLights * 20] = {};
+        for (int i = 0; i < W.NumLights && i < F.Lights; i++)
+        {
+            const Light& L = W.Lights[i];
+            float* Out = Lights + i * 20;
+            const float Rows[20] = {L.Position[0], L.Position[1], L.Position[2], static_cast<float>(L.Type),
+                L.Direction[0], L.Direction[1], L.Direction[2], L.Range,
+                L.SpotDirection[0], L.SpotDirection[1], L.SpotDirection[2], L.CosTheta,
+                L.Color[0], L.Color[1], L.Color[2], L.CosPhi,
+                L.A0, L.A1, L.A2, 0.f};
+            memcpy(Out, Rows, sizeof(Rows));
+        }
+        glUniform4fv(P.Lights, F.Lights * 5, Lights);
+    }
+    if (P.Terrain >= 0)
+    {
+        float Terrain[8];
+        memcpy(Terrain, W.TerrainU, 16);
+        memcpy(Terrain + 4, W.TerrainV, 16);
+        glUniform4fv(P.Terrain, 2, Terrain);
+    }
+    if (P.Proj >= 0)
+    {
+        float Proj[24] = {};
+        memcpy(Proj + 0, W.ProjS, 16);
+        memcpy(Proj + 4, W.ProjT, 16);
+        memcpy(Proj + 8, W.ProjQ, 16);
+        memcpy(Proj + 12, W.GradS, 16);
+        memcpy(Proj + 16, W.GradT, 16);
+        memcpy(Proj + 20, W.ProjectorAxis, 12);
+        glUniform4fv(P.Proj, 6, Proj);
+    }
+    if (P.Gen >= 0)
+    {
+        // per generator: its flags, then its matrix's columns (identity without one)
+        float Gen[64] = {};
+        const EnvGen* Gens[4] = {&W.CubeGen, &W.DiffuseGen, &W.SpecGen, &W.CoordsGen};
+        for (int g = 0; g < 4; g++)
+        {
+            float* Out = Gen + g * 16;
+            Out[0] = Gens[g]->Normal ? 1.f : 0.f;
+            Out[1] = Gens[g]->World ? 1.f : 0.f;
+            Out[2] = Gens[g]->Sphere ? 1.f : 0.f;
+            for (int Col = 0; Col < 3; Col++)
+                for (int Row = 0; Row < 3; Row++)
+                    Out[4 + Col * 4 + Row] = Gens[g]->HasMatrix ? Gens[g]->Matrix[Row * 3 + Col] : (Row == Col ? 1.f : 0.f);
+        }
+        glUniform4fv(P.Gen, 16, Gen);
+    }
+    if (P.EnvUV >= 0)
+    {
+        const float EnvUV[8] = {W.EnvUV[0], W.EnvUV[1], W.EnvUV[2], W.EnvUV[3], W.EnvUV[4], W.EnvUV[5], 0.f, 0.f};
+        glUniform4fv(P.EnvUV, 2, EnvUV);
+    }
+
     // the same units the shader's samplers name; the clamped ones match the metal backend's samplers
     BindTexture(0, state.Texture, state.ClampU, state.ClampV);
     BindTexture(1, state.Lightmap, true, true);
@@ -1224,11 +1627,69 @@ void port::gfx::Draw(const DrawState& state, Prim prim, const Vertex* vertices, 
     BindTexture(14, state.SpecEnv, true, true);
     BindTexture(15, state.SpecMask, false, false);
 
-    SetAttributes(vertices);
-    if (indices)
-        glDrawElements(PrimMode(prim), indexCount, GL_UNSIGNED_INT, indices);
-    else
-        glDrawArrays(PrimMode(prim), 0, vertexCount);
+
+    // each stream is a kept buffer or a refilled one; gl takes an attribute's offset into the buffer bound when it is set
+    GLuint Streams[MaxStreams] = {};
+    for (int i = 0; i < geometry.NumStreams; i++)
+    {
+        const Stream& From = geometry.Streams[i];
+        if (From.Buffer)
+            Streams[i] = static_cast<FBuffer*>(From.Buffer)->Id;
+        else if (From.Data && From.Bytes > 0)
+        {
+            Streams[i] = TransientBuffer();
+            glBindBuffer(GL_ARRAY_BUFFER, Streams[i]);
+            glBufferData(GL_ARRAY_BUFFER, From.Bytes, From.Data, GL_STREAM_DRAW);
+        }
+    }
+    for (int a = 0; a < AttribCount; a++)
+    {
+        const AttribSource& From = geometry.Attribs[a];
+        const GLint Location = P.Location[a];
+        if (Location < 0 || From.Stream >= geometry.NumStreams || !Streams[From.Stream])
+            continue;
+        glBindBuffer(GL_ARRAY_BUFFER, Streams[From.Stream]);
+        const GLsizei Stride = geometry.Streams[From.Stream].Stride;
+        const void* Offset = reinterpret_cast<const void*>(static_cast<intptr_t>(From.Offset));
+        switch (From.Type)
+        {
+        case AttribType::Float2: glVertexAttribPointer(Location, 2, GL_FLOAT, GL_FALSE, Stride, Offset); break;
+        case AttribType::Float3: glVertexAttribPointer(Location, 3, GL_FLOAT, GL_FALSE, Stride, Offset); break;
+        case AttribType::Color: glVertexAttribPointer(Location, 4, GL_UNSIGNED_BYTE, GL_TRUE, Stride, Offset); break;
+        default: break;
+        }
+    }
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+
+    if (!geometry.IndexData)
+    {
+        glDrawArrays(PrimMode(geometry.Primitive), geometry.FirstVertex, Count);
+        return;
+    }
+    const GLenum IndexType = geometry.IndexSize == 4 ? GL_UNSIGNED_INT : GL_UNSIGNED_SHORT;
+    if (geometry.IndexBuffer && !geometry.BaseVertex)
+    {
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, static_cast<FBuffer*>(geometry.IndexBuffer)->Id);
+        glDrawElements(PrimMode(geometry.Primitive), Count, IndexType,
+            reinterpret_cast<const void*>(static_cast<intptr_t>(geometry.FirstIndex * geometry.IndexSize)));
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+        return;
+    }
+    if (!geometry.BaseVertex)
+    {
+        glDrawElements(PrimMode(geometry.Primitive), Count, IndexType, geometry.IndexData);
+        return;
+    }
+    // vitaGL's base vertex draw is broken, so the base goes into a copy of the indices
+    static std::vector<uint32_t> Based;
+    Based.resize(Count);
+    for (int i = 0; i < Count; i++)
+    {
+        uint32_t Value = 0;
+        memcpy(&Value, static_cast<const uint8_t*>(geometry.IndexData) + i * geometry.IndexSize, geometry.IndexSize);
+        Based[i] = Value + geometry.BaseVertex;
+    }
+    glDrawElements(PrimMode(geometry.Primitive), Count, GL_UNSIGNED_INT, Based.data());
 }
 
 // occlusion queries make the cpu wait on the gpu and are not emulated by vita3k, so nothing is counted and everything

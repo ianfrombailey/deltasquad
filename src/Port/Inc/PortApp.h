@@ -80,5 +80,10 @@ void DefaultResolution(int& width, int& height);
 // the folder under PortSystem/Buttons whose pictures replace the xbox button icons, written by
 // tools/make_button_icons.py; null keeps the xbox icons
 const char* ButtonIconFolder();
+// the name a button prompt prints for a pad key (206 to 215) that has no picture; null keeps the xbox's key name
+const char* ButtonKeyName(int key);
+
+// called first on a helper thread (the audio stream loader) to keep it off the game thread's core
+void PinWorkerThread();
 
 }

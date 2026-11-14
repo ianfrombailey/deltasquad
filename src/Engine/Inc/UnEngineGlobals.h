@@ -390,6 +390,10 @@ extern UAudioSubsystem*    GAudioSubsystem;
 // top, and the pad key it stands for (200 for A to 203 for Y). the menus set it; a mouse turns a click there into
 // that button.
 extern UBOOL (*GMenuPadHintAt)(class UViewport* Viewport, FLOAT X, FLOAT Y, INT& PadKey);
+// port: the port driver's icon for a pad key the helmet has no texture for, and the name a prompt prints for a key
+// with no icon at all. null, or a null result, keeps the xbox's prompt.
+extern class UTexture* (*GPortKeyIcon)(class UHelmet* Helmet, INT Key);
+extern const TCHAR* (*GPortKeyName)(INT Key);
 // 0x004ab448, 0x004ab44c, 0x004ab450. names invented. the iMUSE music glue's state: whether the music was
 // started, the level it plays for, and the player's pawn. only the xbox audio subsystem starts it.
 extern UBOOL               GIMuseStarted;

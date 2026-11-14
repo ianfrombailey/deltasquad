@@ -123,6 +123,26 @@ void FCanvasUtil::PortBuildBlocks()
             if (Narrow.X1 >= Wide.X1 && Narrow.X2 <= Wide.X2 && Gap <= Min(A.Y2 - A.Y1, B.Y2 - B.Y1))
                 Parent[Root(i)] = Root(j);
         }
+    // the last frame's sub-block each piece overlaps most. two pieces that were in different sub-blocks stay apart
+    // when they come to touch, so an animated piece brushing its neighbour does not move both.
+    TArray<INT> PrevSub;
+    PrevSub.Add(Num);
+    for (INT i = 0; i < Num; i++)
+    {
+        const FPortRect& P = PortPieces[i];
+        PrevSub[i] = INDEX_NONE;
+        FLOAT BestArea = 0.f;
+        for (INT k = 0; k < PortBlocks.Num(); k++)
+        {
+            const FPortRect& B = PortBlocks[k];
+            const FLOAT Area = (Min(P.X2, B.X2) - Max(P.X1, B.X1)) * (Min(P.Y2, B.Y2) - Max(P.Y1, B.Y1));
+            if (PortBlockSub[k] && B.Layer == P.Layer && P.X1 < B.X2 && B.X1 < P.X2 && P.Y1 < B.Y2 && B.Y1 < P.Y2 && Area > BestArea)
+            {
+                PrevSub[i] = k;
+                BestArea = Area;
+            }
+        }
+    }
     PortBlocks.Empty();
     PortBlockShifts.Empty();
     PortBlockStretch.Empty();
@@ -173,14 +193,22 @@ void FCanvasUtil::PortBuildBlocks()
             i = SubParent[i] = SubParent[SubParent[i]];
         return i;
     };
+    // each set carries the last frame's sub-block of its pieces, so a new piece cannot bridge two old ones
     for (INT i = 0; i < Num; i++)
         for (INT j = i + 1; j < Num && SubParent[i] != INDEX_NONE; j++)
         {
             const FPortRect& A = PortPieces[i];
             const FPortRect& B = PortPieces[j];
-            if (SubParent[j] != INDEX_NONE && BlockOf[Root(i)] == BlockOf[Root(j)] && A.X1 <= B.X2 + SubTouch
-                && B.X1 <= A.X2 + SubTouch && A.Y1 <= B.Y2 + SubTouch && B.Y1 <= A.Y2 + SubTouch)
-                SubParent[SubRoot(i)] = SubRoot(j);
+            if (SubParent[j] == INDEX_NONE || BlockOf[Root(i)] != BlockOf[Root(j)] || A.X1 > B.X2 + SubTouch
+                || B.X1 > A.X2 + SubTouch || A.Y1 > B.Y2 + SubTouch || B.Y1 > A.Y2 + SubTouch)
+                continue;
+            const INT RI = SubRoot(i);
+            const INT RJ = SubRoot(j);
+            if (RI == RJ || (PrevSub[RI] != INDEX_NONE && PrevSub[RJ] != INDEX_NONE && PrevSub[RI] != PrevSub[RJ]))
+                continue;
+            SubParent[RI] = RJ;
+            if (PrevSub[RJ] == INDEX_NONE)
+                PrevSub[RJ] = PrevSub[RI];
         }
     TArray<INT> SubOf;
     SubOf.Add(Num);
@@ -205,18 +233,6 @@ void FCanvasUtil::PortBuildBlocks()
     }
     for (INT i = NumMain; i < PortBlocks.Num(); i++)
         PortBlockShifts[i] = (PortBlocks[i].X1 + PortBlocks[i].X2) * 0.5f * (PortScreenW / PortLayoutW - 1.f);
-    { // TEMPLOG
-        static FString Last;
-        FString S;
-        for (INT i = 0; i < PortBlocks.Num(); i++)
-            S += FString::Printf(TEXT(" [%d %.0f,%.0f-%.0f,%.0f s%.1f%s%s]"), PortBlocks[i].Layer, PortBlocks[i].X1, PortBlocks[i].Y1,
-                PortBlocks[i].X2, PortBlocks[i].Y2, PortBlockShifts[i], PortBlockStretch[i] ? TEXT(" W") : TEXT(""), PortBlockSub[i] ? TEXT(" sub") : TEXT(""));
-        if (S != Last)
-        {
-            debugf(TEXT("TEMPLOG f%d n%d%s"), GFrameCounter, Num, *S);
-            Last = S;
-        }
-    }
     PortPieces.Empty();
 }
 

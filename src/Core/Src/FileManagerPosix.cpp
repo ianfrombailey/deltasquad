@@ -11,6 +11,8 @@
 #include <sys/statvfs.h>
 #include <unistd.h>
 #include <string>
+#include <unordered_map>
+#include <vector>
 #ifdef __vita__
 #include <malloc.h>
 #include <psp2/io/fcntl.h>
@@ -119,15 +121,258 @@ namespace
         return Path;
     }
 
+    std::string LowerText(std::string Text)
+    {
+        for (char& C : Text)
+            C = static_cast<char>(tolower(static_cast<unsigned char>(C)));
+        return Text;
+    }
+
+    // the folder holding the game's folders (the D: drive), with a trailing slash: the parent of the base directory
+    std::string GameRoot()
+    {
+        std::string Base(appBaseDir());
+        while (!Base.empty() && Base.back() == '/')
+            Base.pop_back();
+        const size_t Slash = Base.rfind('/');
+        return Slash == std::string::npos ? std::string() : Base.substr(0, Slash + 1);
+    }
+
+    // a host path made absolute against the working directory, with "." and ".." folded away
+    std::string AbsolutePath(const std::string& Path)
+    {
+        std::string Full = Path;
+        if (Path.find(':') == std::string::npos && (Path.empty() || Path[0] != '/'))
+        {
+            char Cwd[512];
+            if (getcwd(Cwd, sizeof(Cwd)))
+                Full = std::string(Cwd) + "/" + Path;
+        }
+        // the vita's getcwd writes "ux0:/data" where its paths elsewhere read "ux0:data"
+        const size_t Device = Full.find(':');
+        if (Device != std::string::npos && Device + 1 < Full.size() && Full[Device + 1] == '/')
+            Full.erase(Device + 1, 1);
+        std::vector<std::string> Parts;
+        size_t Start = 0;
+        while (Start <= Full.size())
+        {
+            size_t End = Full.find('/', Start);
+            if (End == std::string::npos)
+                End = Full.size();
+            const std::string Part = Full.substr(Start, End - Start);
+            if (Part == "..")
+            {
+                if (Parts.size() > 1)
+                    Parts.pop_back();
+            }
+            else if (Part != "." && !(Part.empty() && !Parts.empty()))
+                Parts.push_back(Part);
+            Start = End + 1;
+        }
+        std::string Result;
+        for (size_t i = 0; i < Parts.size(); i++)
+            Result += (i ? "/" : "") + Parts[i];
+        return Result;
+    }
+
+    // a host path as a path inside the game root ("System/Core.u"), or false when it lies outside it
+    bool GameRelative(const std::string& HostPath, std::string& Relative)
+    {
+        const std::string Root = AbsolutePath(GameRoot());
+        const std::string Full = AbsolutePath(HostPath);
+        if (Root.empty() || Full.size() <= Root.size() + 1 || LowerText(Full.substr(0, Root.size())) != LowerText(Root) || Full[Root.size()] != '/')
+            return false;
+        Relative = Full.substr(Root.size() + 1);
+        return true;
+    }
+
+    // the game's xbox disc image (any .iso in the game root). files not found loose are read out of it, so the
+    // player only copies the iso; the game's own writes still go to loose files, which are found first.
+    class FDiscImage
+    {
+    public:
+        struct FEntry
+        {
+            SQWORD Offset = 0; // from the start of the image
+            INT Size = 0;
+            bool Directory = false;
+        };
+
+        // finds and indexes the image on first use
+        static FDiscImage& Get()
+        {
+            static FDiscImage Disc;
+            static bool Tried = false;
+            if (!Tried)
+            {
+                Tried = true;
+                Disc.Load();
+            }
+            return Disc;
+        }
+
+        bool IsOpen() const { return !ImagePath.empty(); }
+        const std::string& Path() const { return ImagePath; }
+
+        const FEntry* Find(const std::string& Relative) const
+        {
+            auto Found = Entries.find(LowerText(Relative));
+            return Found == Entries.end() ? nullptr : &Found->second;
+        }
+
+        // the names in a folder, as the disc spells them
+        const std::vector<std::string>* List(const std::string& RelativeFolder) const
+        {
+            auto Found = Children.find(LowerText(RelativeFolder));
+            return Found == Children.end() ? nullptr : &Found->second;
+        }
+
+    private:
+        // the xdvdfs volume sits at the start of the game partition, which a full disc dump puts after the video one
+        static constexpr SQWORD Partitions[] = {0, 0x18300000, 0xFD90000, 0x2080000};
+        static constexpr SQWORD SectorSize = 2048;
+
+        std::string ImagePath;
+        std::unordered_map<std::string, FEntry> Entries;
+        std::unordered_map<std::string, std::vector<std::string>> Children;
+#ifdef __vita__
+        SceUID File = -1;
+#else
+        FILE* File = nullptr;
+#endif
+
+        bool ReadAt(void* Dest, INT Length, SQWORD Offset)
+        {
+#ifdef __vita__
+            return sceIoPread(File, Dest, Length, Offset) == Length;
+#else
+            return fseeko(File, Offset, SEEK_SET) == 0 && fread(Dest, 1, Length, File) == static_cast<size_t>(Length);
+#endif
+        }
+
+        void Load()
+        {
+            const std::string Root = GameRoot();
+            DIR* Dir = opendir(Root.empty() ? "." : Root.c_str());
+            if (!Dir)
+                return;
+            std::string Candidate;
+            while (dirent* Entry = readdir(Dir))
+            {
+                const std::string Name = Entry->d_name;
+                if (Name.size() > 4 && LowerText(Name.substr(Name.size() - 4)) == ".iso" && Name[0] != '.')
+                {
+                    Candidate = Root + Name;
+                    break;
+                }
+            }
+            closedir(Dir);
+            if (Candidate.empty())
+                return;
+#ifdef __vita__
+            File = sceIoOpen(Candidate.c_str(), SCE_O_RDONLY, 0);
+            if (File < 0)
+                return;
+#else
+            File = fopen(Candidate.c_str(), "rb");
+            if (!File)
+                return;
+#endif
+            for (SQWORD Partition : Partitions)
+            {
+                BYTE Volume[28];
+                if (!ReadAt(Volume, sizeof(Volume), Partition + 32 * SectorSize) || memcmp(Volume, "MICROSOFT*XBOX*MEDIA", 20) != 0)
+                    continue;
+                DWORD RootSector, RootSize;
+                memcpy(&RootSector, Volume + 20, 4);
+                memcpy(&RootSize, Volume + 24, 4);
+                ReadFolder(Partition, RootSector, RootSize, std::string());
+                ImagePath = Candidate;
+                if (GLog)
+                    GLog->Logf(TEXT("Disc image: %s, %i entries"), Candidate.c_str(), static_cast<INT>(Entries.size()));
+                break;
+            }
+#ifdef __vita__
+            sceIoClose(File);
+            File = -1;
+#else
+            fclose(File);
+            File = nullptr;
+#endif
+            if (ImagePath.empty() && GLog)
+                GLog->Logf(TEXT("Disc image: %s is not an xbox disc"), Candidate.c_str());
+        }
+
+        // a folder's entries form a binary tree of records: left and right links in dwords, first sector, size,
+        // attributes, name length, name
+        void ReadFolder(SQWORD Partition, DWORD Sector, DWORD Size, const std::string& Prefix)
+        {
+            std::vector<std::string>& Names = Children[LowerText(Prefix)];
+            if (!Size)
+                return;
+            std::vector<BYTE> Bytes(Size);
+            if (!ReadAt(Bytes.data(), static_cast<INT>(Size), Partition + Sector * SectorSize))
+                return;
+            std::vector<DWORD> Pending = {0};
+            std::vector<bool> Seen(Size / 4 + 1, false);
+            while (!Pending.empty())
+            {
+                const DWORD At = Pending.back() * 4;
+                Pending.pop_back();
+                if (At + 14 > Size || Seen[At / 4])
+                    continue;
+                Seen[At / 4] = true;
+                _WORD Left, Right;
+                DWORD EntrySector, EntrySize;
+                memcpy(&Left, &Bytes[At], 2);
+                memcpy(&Right, &Bytes[At + 2], 2);
+                if (Left == 0xffff && Right == 0xffff)
+                    continue; // padding
+                memcpy(&EntrySector, &Bytes[At + 4], 4);
+                memcpy(&EntrySize, &Bytes[At + 8], 4);
+                const BYTE Attributes = Bytes[At + 12];
+                const BYTE NameLength = Bytes[At + 13];
+                if (At + 14 + NameLength > Size)
+                    continue;
+                const std::string Name(reinterpret_cast<const char*>(&Bytes[At + 14]), NameLength);
+                if (Left)
+                    Pending.push_back(Left);
+                if (Right)
+                    Pending.push_back(Right);
+                const std::string Path = Prefix.empty() ? Name : Prefix + "/" + Name;
+                FEntry Entry;
+                Entry.Offset = Partition + static_cast<SQWORD>(EntrySector) * SectorSize;
+                Entry.Size = static_cast<INT>(EntrySize);
+                Entry.Directory = (Attributes & 0x10) != 0;
+                Entries[LowerText(Path)] = Entry;
+                Names.push_back(Name);
+                if (Entry.Directory)
+                    ReadFolder(Partition, EntrySector, EntrySize, Path);
+            }
+        }
+    };
+    constexpr SQWORD FDiscImage::Partitions[];
+
+#ifdef __vita__
+    // the port's own files packed in the vpk (System/VitaPort.ini, PortSystem), found after loose files
+    std::string PackagedPath(const std::string& Relative)
+    {
+        return "app0:" + Relative;
+    }
+#endif
+
+    // a file's bytes, or with Base a file inside the disc image starting at that offset
     class FArchiveFileReaderPosix : public FArchive
     {
     public:
-        FArchiveFileReaderPosix(FILE* InFile, INT InSize)
+        FArchiveFileReaderPosix(FILE* InFile, INT InSize, SQWORD InBase = 0)
             : File(InFile)
             , Size(InSize)
+            , Base(InBase)
         {
             ArIsLoading = true;
             ArIsPersistent = true;
+            Seek(0);
         }
         ~FArchiveFileReaderPosix() override { fclose(File); }
 
@@ -139,13 +384,20 @@ namespace
                 GError->Logf(TEXT("ReadFile failed: %i bytes at %i of %i"), Length, Tell(), Size);
             }
         }
+#ifdef __vita__
+        // the vita reads through FArchiveFileReaderVita; this one never holds a disc file there
         INT Tell() override { return static_cast<INT>(ftell(File)); }
-        INT TotalSize() override { return Size; }
         void Seek(INT Pos) override { fseek(File, Pos, SEEK_SET); }
+#else
+        INT Tell() override { return static_cast<INT>(ftello(File) - Base); }
+        void Seek(INT Pos) override { fseeko(File, Base + Pos, SEEK_SET); }
+#endif
+        INT TotalSize() override { return Size; }
 
     private:
         FILE* File;
         INT   Size;
+        SQWORD Base;
     };
 
 #ifdef __vita__
@@ -155,10 +407,12 @@ namespace
     class FArchiveFileReaderVita : public FArchive
     {
     public:
-        FArchiveFileReaderVita(const std::string& InPath, SceUID InFile, INT InSize)
+        // with Base, the file is inside the disc image at Path, starting at that offset
+        FArchiveFileReaderVita(const std::string& InPath, SceUID InFile, INT InSize, SQWORD InBase = 0)
             : Path(InPath)
             , File(InFile)
             , Size(InSize)
+            , Base(InBase)
         {
             ArIsLoading = true;
             ArIsPersistent = true;
@@ -218,6 +472,7 @@ namespace
         std::string Path;
         SceUID File;
         INT Size;
+        SQWORD Base;
         INT Pos = 0;
         BYTE* Buffer = nullptr;
         INT BufferStart = 0;
@@ -237,13 +492,13 @@ namespace
                 Opened(this);
             }
             LastUse = ++UseCount;
-            int Got = sceIoPread(File, Dest, Length, Offset);
+            int Got = sceIoPread(File, Dest, Length, Base + Offset);
             if (Got == static_cast<int>(StaleHandle))
             {
                 // a suspend leaves every open file under ux0:data unusable, so the file is opened again
                 sceIoClose(File);
                 File = sceIoOpen(Path.c_str(), SCE_O_RDONLY, 0);
-                Got = File >= 0 ? sceIoPread(File, Dest, Length, Offset) : -1;
+                Got = File >= 0 ? sceIoPread(File, Dest, Length, Base + Offset) : -1;
             }
             if (Got != Length)
             {
@@ -327,7 +582,22 @@ namespace
                 if (getcwd(Cwd, sizeof(Cwd)))
                     Path = std::string(Cwd) + "/" + Path;
             }
-            const SceUID Handle = sceIoOpen(Path.c_str(), SCE_O_RDONLY, 0);
+            SceUID Handle = sceIoOpen(Path.c_str(), SCE_O_RDONLY, 0);
+            std::string Relative;
+            if (Handle < 0 && GameRelative(Path, Relative))
+            {
+                // the port's packaged files, then the disc
+                Path = PackagedPath(Relative);
+                Handle = sceIoOpen(Path.c_str(), SCE_O_RDONLY, 0);
+                const FDiscImage& Disc = FDiscImage::Get();
+                const FDiscImage::FEntry* Entry = Handle < 0 && Disc.IsOpen() ? Disc.Find(Relative) : nullptr;
+                if (Entry && !Entry->Directory)
+                {
+                    Handle = sceIoOpen(Disc.Path().c_str(), SCE_O_RDONLY, 0);
+                    if (Handle >= 0)
+                        return new FArchiveFileReaderVita(Disc.Path(), Handle, Entry->Size, Entry->Offset);
+                }
+            }
             if (Handle < 0)
             {
                 if (ReadFlags & FILEREAD_NoFail)
@@ -337,7 +607,19 @@ namespace
             const INT HandleSize = static_cast<INT>(sceIoLseek(Handle, 0, SCE_SEEK_END));
             return new FArchiveFileReaderVita(Path, Handle, HandleSize);
 #else
-            FILE* File = fopen(ToHostPath(Filename).c_str(), "rb");
+            const std::string Path = ToHostPath(Filename);
+            FILE* File = fopen(Path.c_str(), "rb");
+            std::string Relative;
+            if (!File && GameRelative(Path, Relative))
+            {
+                const FDiscImage& Disc = FDiscImage::Get();
+                const FDiscImage::FEntry* Entry = Disc.IsOpen() ? Disc.Find(Relative) : nullptr;
+                if (Entry && !Entry->Directory)
+                {
+                    if (FILE* Image = fopen(Disc.Path().c_str(), "rb"))
+                        return new FArchiveFileReaderPosix(Image, Entry->Size, Entry->Offset);
+                }
+            }
             if (!File)
             {
                 if (ReadFlags & FILEREAD_NoFail)
@@ -367,7 +649,19 @@ namespace
 
         INT FileSize(const TCHAR* Filename) override
         {
-            FILE* File = fopen(ToHostPath(Filename).c_str(), "rb");
+            const std::string Path = ToHostPath(Filename);
+            FILE* File = fopen(Path.c_str(), "rb");
+            std::string Relative;
+            if (!File && GameRelative(Path, Relative))
+            {
+#ifdef __vita__
+                File = fopen(PackagedPath(Relative).c_str(), "rb");
+#endif
+                const FDiscImage& Disc = FDiscImage::Get();
+                const FDiscImage::FEntry* Entry = !File && Disc.IsOpen() ? Disc.Find(Relative) : nullptr;
+                if (Entry && !Entry->Directory)
+                    return Entry->Size;
+            }
             if (!File)
                 return -1;
             fseek(File, 0, SEEK_END);
@@ -452,21 +746,53 @@ namespace
                 return Text;
             };
             const std::string Pattern = Lower(Slash == std::string::npos ? HostPath : HostPath.substr(Slash + 1));
-            DIR* Dir = opendir(Folder.c_str());
-            if (!Dir)
-                return Result;
-            while (dirent* Entry = readdir(Dir))
+            const auto Add = [&](const std::string& Name, bool IsDirectory)
             {
-                if (!strcmp(Entry->d_name, ".") || !strcmp(Entry->d_name, "..") || !WildcardMatch(Pattern.c_str(), Lower(Entry->d_name).c_str()))
-                    continue;
-                struct stat Info;
-                if (stat((Folder + "/" + Entry->d_name).c_str(), &Info) != 0)
-                    continue;
-                const UBOOL IsDirectory = S_ISDIR(Info.st_mode);
-                if ((IsDirectory && Directories) || (!IsDirectory && Files))
-                    new(&Result[Result.Add()]) FString(Entry->d_name);
+                if (!WildcardMatch(Pattern.c_str(), Lower(Name).c_str()) || !((IsDirectory && Directories) || (!IsDirectory && Files)))
+                    return;
+                // a loose file hides the packaged or disc file of the same name
+                for (INT i = 0; i < Result.Num(); i++)
+                {
+                    if (!appStricmp(*Result[i], Name.c_str()))
+                        return;
+                }
+                new(&Result[Result.Add()]) FString(Name.c_str());
+            };
+            const auto AddFolder = [&](const std::string& Path)
+            {
+                DIR* Dir = opendir(Path.c_str());
+                if (!Dir)
+                    return;
+                while (dirent* Entry = readdir(Dir))
+                {
+                    if (!strcmp(Entry->d_name, ".") || !strcmp(Entry->d_name, ".."))
+                        continue;
+                    struct stat Info;
+                    if (stat((Path + "/" + Entry->d_name).c_str(), &Info) == 0)
+                        Add(Entry->d_name, S_ISDIR(Info.st_mode));
+                }
+                closedir(Dir);
+            };
+            AddFolder(Folder);
+            std::string Relative;
+            if (GameRelative(Folder + "/x", Relative))
+            {
+                Relative = Relative.substr(0, Relative.size() - 1);
+                if (!Relative.empty() && Relative.back() == '/')
+                    Relative.pop_back();
+#ifdef __vita__
+                AddFolder(PackagedPath(Relative));
+#endif
+                const FDiscImage& Disc = FDiscImage::Get();
+                if (const std::vector<std::string>* Names = Disc.IsOpen() ? Disc.List(Relative) : nullptr)
+                {
+                    for (const std::string& Name : *Names)
+                    {
+                        const FDiscImage::FEntry* Entry = Disc.Find(Relative.empty() ? Name : Relative + "/" + Name);
+                        Add(Name, Entry && Entry->Directory);
+                    }
+                }
             }
-            closedir(Dir);
             // directory order depends on the host; sorted so loading is the same everywhere
             for (INT i = 1; i < Result.Num(); i++)
                 for (INT j = i; j > 0 && appStricmp(*Result[j - 1], *Result[j]) > 0; j--)
@@ -474,6 +800,37 @@ namespace
             return Result;
         }
     };
+}
+
+UBOOL appPortLocateFile(const TCHAR* Filename, FString& HostPath, SQWORD& Offset, INT& Size)
+{
+    const std::string Path = ToHostPath(Filename);
+    std::vector<std::string> Candidates = {Path};
+    std::string Relative;
+    const bool bInGame = GameRelative(Path, Relative);
+#ifdef __vita__
+    if (bInGame)
+        Candidates.push_back(PackagedPath(Relative));
+#endif
+    for (const std::string& Candidate : Candidates)
+    {
+        struct stat Info;
+        if (stat(Candidate.c_str(), &Info) == 0 && !S_ISDIR(Info.st_mode))
+        {
+            HostPath = Candidate.c_str();
+            Offset = 0;
+            Size = static_cast<INT>(Info.st_size);
+            return 1;
+        }
+    }
+    const FDiscImage& Disc = FDiscImage::Get();
+    const FDiscImage::FEntry* Entry = bInGame && Disc.IsOpen() ? Disc.Find(Relative) : nullptr;
+    if (!Entry || Entry->Directory)
+        return 0;
+    HostPath = Disc.Path().c_str();
+    Offset = Entry->Offset;
+    Size = Entry->Size;
+    return 1;
 }
 
 FFileManager* CreatePosixFileManager()

@@ -219,22 +219,21 @@ FBaseTexture* PortButtonIcon(UBitmapMaterial* Bitmap)
             Icon = Cached->second;
         else
         {
-            if (FILE* File = fopen(Path.c_str(), "rb"))
+            // through the file manager, which finds the vita's pictures in its package
+            const INT FileBytes = GFileManager->FileSize(Path.c_str());
+            if (FArchive* File = FileBytes >= 8 ? GFileManager->CreateFileReader(Path.c_str(), 0, GWarn) : nullptr)
             {
                 uint32_t Size[2] = {};
-                if (fread(Size, 4, 2, File) == 2 && Size[0] > 0 && Size[1] > 0 && Size[0] <= 1024 && Size[1] <= 1024)
+                File->Serialize(Size, 8);
+                if (Size[0] > 0 && Size[1] > 0 && Size[0] <= 1024 && Size[1] <= 1024 && FileBytes >= 8 + static_cast<INT>(Size[0] * Size[1] * 4))
                 {
                     Icon = new FPortIconTexture;
                     Icon->Width = static_cast<INT>(Size[0]);
                     Icon->Height = static_cast<INT>(Size[1]);
                     Icon->Pixels.resize(static_cast<size_t>(Size[0]) * Size[1] * 4);
-                    if (fread(Icon->Pixels.data(), 1, Icon->Pixels.size(), File) != Icon->Pixels.size())
-                    {
-                        delete Icon;
-                        Icon = nullptr;
-                    }
+                    File->Serialize(Icon->Pixels.data(), static_cast<INT>(Icon->Pixels.size()));
                 }
-                fclose(File);
+                delete File;
             }
             Loaded[Path] = Icon;
         }
@@ -242,6 +241,53 @@ FBaseTexture* PortButtonIcon(UBitmapMaterial* Bitmap)
     Known[Bitmap] = { Bitmap->GetFName(), Icon };
     return Icon;
 }
+
+// the helmet texture for a pad key without one on the xbox (206 to 215), when the host has a picture for it. it is a
+// blank texture beside the helmet's icons, named after the key, so PortButtonIcon swaps in the picture when drawn.
+UTexture* PortKeyIcon(UHelmet* Helmet, INT Key)
+{
+    static const TCHAR* const Names[] = {TEXT("GameLTrig"), TEXT("GameRTrig"), TEXT("GameDUp"), TEXT("GameDDown"), TEXT("GameDLeft"),
+        TEXT("GameDRight"), TEXT("GameStart"), TEXT("GameBack"), TEXT("GameLStick"), TEXT("GameRStick")};
+    static const char* const Folder = port::ButtonIconFolder();
+    static UTexture* Made[10] = {};
+    static bool Tried[10] = {};
+    UTexture* Template = Helmet ? Helmet->TexAButton : nullptr;
+    if (!Folder || !Template || Key < 206 || Key > 215)
+        return nullptr;
+    const INT Index = Key - 206;
+    if (!Tried[Index])
+    {
+        Tried[Index] = true;
+        const std::string Path = std::string(appBaseDir()) + "../PortSystem/Buttons/" + Folder + "/" + Names[Index] + ".bgra";
+        if (GFileManager->FileSize(Path.c_str()) >= 0)
+        {
+            // sized and blended as the a button, so the prompt lays it out the same
+            UTexture* Icon = static_cast<UTexture*>(UObject::StaticConstructObject(UTexture::StaticClass(), Template->GetOuter(), FName(Names[Index]),
+                RF_Transient));
+            Icon->Format = 5;
+            Icon->bMasked = Template->bMasked;
+            Icon->bAlphaTexture = Template->bAlphaTexture;
+            Icon->Init(Template->USize, Template->VSize);
+            Icon->AddToRoot();
+            Made[Index] = Icon;
+        }
+    }
+    return Made[Index];
+}
+
+const TCHAR* PortKeyName(INT Key)
+{
+    return port::ButtonKeyName(Key);
+}
+
+struct FInstallPortKeys
+{
+    FInstallPortKeys()
+    {
+        GPortKeyIcon = PortKeyIcon;
+        GPortKeyName = PortKeyName;
+    }
+} GInstallPortKeys;
 
 void Flatten(UMaterial* Material, FFlatMaterial& Out, INT Depth = 0)
 {
@@ -824,13 +870,45 @@ void ResolveDetail(UMaterial* Material, FFlatMaterial& Out)
 // one stream's bytes and where each vertex function sits in them
 struct FStreamView
 {
-    const BYTE* Data = nullptr;
+    const BYTE* Data = nullptr;      // cpu bytes; a kept stream's are read only when the hardware shader path needs them
+    FVertexStream* Source = nullptr; // the kept stream behind a view without cpu bytes
     INT Stride = 0;
     INT Offsets[16];
     BYTE Types[16];
+    port::gfx::Stream Gpu;           // what the backend draws from
+    std::vector<BYTE> Converted;     // a one draw copy with its packed normals unpacked
 
     FStreamView() { memset(Offsets, 0xff, sizeof(Offsets)); }
+    bool PackedNormal() const { return Offsets[FVF_Normal] != -1 && Types[FVF_Normal] == CT_PackedNormal; }
+    // the backend's copy holds a float normal: in place, or after the vertex when it was packed
+    INT GpuNormal() const { return Offsets[FVF_Normal] == -1 ? -1 : Types[FVF_Normal] == CT_Float3 ? Offsets[FVF_Normal] : PackedNormal() ? Stride : -1; }
+    INT GpuStride() const { return PackedNormal() ? Stride + 12 : Stride; }
 };
+
+// a stream as the backend reads it: packed normals are unpacked after each vertex, and the end is padded because
+// coordinates are read wider than some streams give them
+void GpuBytes(const BYTE* Data, INT Bytes, const FStreamView& View, std::vector<BYTE>& Out)
+{
+    if (!View.PackedNormal() || View.Stride <= 0)
+    {
+        Out.assign(Bytes + 16, 0);
+        memcpy(Out.data(), Data, Bytes);
+        return;
+    }
+    const INT Count = Bytes / View.Stride;
+    const INT Stride = View.GpuStride();
+    Out.assign(Count * Stride + 16, 0);
+    for (INT i = 0; i < Count; i++)
+    {
+        BYTE* To = Out.data() + i * Stride;
+        const BYTE* From = Data + i * View.Stride;
+        memcpy(To, From, View.Stride);
+        FPackedNormal Packed;
+        memcpy(&Packed.Packed, From + View.Offsets[FVF_Normal], 4);
+        const FVector N = Packed.Unpack();
+        memcpy(To + View.Stride, &N, 12);
+    }
+}
 
 void ReadLayout(FVertexStream* Stream, FStreamView& View)
 {
@@ -861,6 +939,12 @@ struct FCachedBytes
 {
     INT Revision = -1;
     std::vector<BYTE> Bytes;
+};
+
+struct FKeptBuffer
+{
+    INT Revision = -1;
+    void* Buffer = nullptr;
 };
 
 struct FCachedTexture
@@ -1215,15 +1299,18 @@ private:
     };
 
     void SetStreams(FVertexStream** Streams, INT NumStreams, bool bDynamic);
-    void BuildVertices(INT First, INT Count);
-    void Submit(EPrimitiveType Type, INT NumPrimitives, const uint32_t* SourceIndices);
+    void SetTransient(FStreamView& View, const BYTE* Data, INT Bytes);
+    void* KeptStream(FVertexStream* Stream, const FStreamView& View);
+    void FillDrawState(port::gfx::DrawState& Draw);
+    void FillGeometry(port::gfx::Geometry& G);
+    void FillWork(port::gfx::VertexWork& W, const port::gfx::Geometry& G);
+    void SubmitFixed(EPrimitiveType Type, INT NumPrimitives, port::gfx::Geometry& G, const BYTE* CpuIndices, INT CpuIndexSize);
+    void SubmitHw(EPrimitiveType Type, INT NumPrimitives, const uint32_t* SourceIndices, INT VertexCount);
     void DrawIndices(EPrimitiveType Type, INT NumPrimitives, std::vector<uint32_t>& Source, INT Base);
     void* ResolveTexture(FBaseTexture* Base, bool& ClampU, bool& ClampV);
     void* TargetHandle(FBaseTexture* Target);
     void* ResolveComposite(FBaseTexture* Base, FCompositeTexture* Composite);
     void* ResolveCubemap(FBaseTexture* Base);
-    void EnvMapCoords(INT Source, const FMatrix& CameraToWorld, const FVector& Local, const FVector& LocalNormal, float& S, float& T);
-    FVector EnvMapVector(INT Source, const FMatrix& CameraToWorld, const FVector& Local, const FVector& LocalNormal);
     void* ResolveHwStage(INT Stage, bool& ClampU, bool& ClampV);
     const BYTE* CachedStream(FVertexStream* Stream);
 
@@ -1237,6 +1324,8 @@ private:
     std::vector<std::vector<BYTE>> DynamicCopies;
     std::map<QWORD, FCachedBytes> StreamCache;
     std::map<QWORD, FCachedBytes> IndexCache;
+    std::map<QWORD, FKeptBuffer> GpuStreams;
+    std::map<QWORD, FKeptBuffer> GpuIndices;
     std::map<QWORD, FCachedTexture> TextureCache;
     std::map<QWORD, FCachedHwProgram> HwPrograms;
     std::vector<float> HwInputs;
@@ -1248,11 +1337,11 @@ private:
     std::map<QWORD, std::pair<INT, INT>> RenderTargetSizes;
 
     const BYTE* Indices = nullptr;
+    void* IndexGpu = nullptr; // the backend's copy of a kept index buffer
     INT IndexSize = 2;
     INT BaseVertex = 0;
     std::vector<BYTE> DynamicIndices;
 
-    std::vector<Vertex> Vertices;
     std::vector<uint32_t> Remapped;
     std::vector<DWORD> PushWords;
     std::vector<BYTE> PushVertices;
@@ -1374,6 +1463,7 @@ void FPortRenderInterface::Reset()
     Stack.clear();
     Views.clear();
     Indices = nullptr;
+    IndexGpu = nullptr;
 }
 
 UBOOL FPortRenderInterface::SetRenderTarget(FRenderTarget* RenderTarget, UBOOL bOwnDepthBuffer)
@@ -1431,20 +1521,59 @@ void FPortRenderInterface::SetStreams(FVertexStream** Streams, INT NumStreams, b
     DynamicCopies.clear();
     for (INT i = 0; i < NumStreams; i++)
     {
-        FStreamView View;
+        Views.emplace_back();
+        FStreamView& View = Views.back();
         ReadLayout(Streams[i], View);
         if (bDynamic || !Streams[i]->GetCacheId() || Streams[i]->HintDynamic())
         {
             DynamicCopies.emplace_back(Streams[i]->GetSize());
             Streams[i]->GetStreamData(DynamicCopies.back().data());
-            View.Data = DynamicCopies.back().data();
+            SetTransient(View, DynamicCopies.back().data(), Streams[i]->GetSize());
         }
         else
         {
-            View.Data = CachedStream(Streams[i]);
+            View.Source = Streams[i];
+            View.Gpu.Buffer = KeptStream(Streams[i], View);
+            View.Gpu.Stride = View.GpuStride();
         }
-        Views.push_back(View);
     }
+}
+
+// cpu bytes the backend copies for one draw
+void FPortRenderInterface::SetTransient(FStreamView& View, const BYTE* Data, INT Bytes)
+{
+    View.Data = Data;
+    View.Gpu = port::gfx::Stream();
+    View.Gpu.Stride = View.GpuStride();
+    if (View.PackedNormal())
+    {
+        GpuBytes(Data, Bytes, View, View.Converted);
+        View.Gpu.Data = View.Converted.data();
+        View.Gpu.Bytes = static_cast<int>(View.Converted.size());
+    }
+    else
+    {
+        View.Gpu.Data = Data;
+        View.Gpu.Bytes = Bytes;
+    }
+}
+
+// the backend's copy of a stream, made again when the stream's revision moves
+void* FPortRenderInterface::KeptStream(FVertexStream* Stream, const FStreamView& View)
+{
+    FKeptBuffer& Kept = GpuStreams[Stream->GetCacheId()];
+    if (Kept.Revision != Stream->GetRevision() || !Kept.Buffer)
+    {
+        std::vector<BYTE> Bytes(Stream->GetSize());
+        Stream->GetStreamData(Bytes.data());
+        std::vector<BYTE> Converted;
+        GpuBytes(Bytes.data(), static_cast<INT>(Bytes.size()), View, Converted);
+        if (Kept.Buffer)
+            port::gfx::DestroyBuffer(Kept.Buffer);
+        Kept.Buffer = port::gfx::CreateBuffer(Converted.data(), static_cast<int>(Converted.size()));
+        Kept.Revision = Stream->GetRevision();
+    }
+    return Kept.Buffer;
 }
 
 INT FPortRenderInterface::SetVertexStreams(EVertexShader Shader, FVertexStream** Streams, INT NumStreams)
@@ -1464,6 +1593,16 @@ void FPortRenderInterface::FlushResource(QWORD CacheId)
     }
     StreamCache.erase(CacheId);
     IndexCache.erase(CacheId);
+    for (std::map<QWORD, FKeptBuffer>* Kept : {&GpuStreams, &GpuIndices})
+    {
+        auto Found = Kept->find(CacheId);
+        if (Found != Kept->end())
+        {
+            if (Found->second.Buffer)
+                port::gfx::DestroyBuffer(Found->second.Buffer);
+            Kept->erase(Found);
+        }
+    }
     HwPrograms.erase(CacheId);
 }
 
@@ -1520,6 +1659,11 @@ void FPortRenderInterface::BuildHwInputs(INT First, INT Count)
     UHardwareShader* Shader = State.Hardware;
     HwInputsPerVertex = Min(Shader->StreamMapping.Num(), 16);
     HwInputs.assign(Count * HwInputsPerVertex * 4, 0.f);
+    for (FStreamView& View : Views)
+    {
+        if (!View.Data && View.Source)
+            View.Data = CachedStream(View.Source);
+    }
     for (INT i = 0; i < Count; i++)
     {
         for (INT Register = 0; Register < HwInputsPerVertex; Register++)
@@ -1775,10 +1919,23 @@ void FPortRenderInterface::EndPush(DWORD* Push)
             }
             if (!PushIndices.empty())
             {
-                Views[0].Data = PushVertices.data();
-                BuildVertices(0, Count);
-                Submit(PT_TriangleList, static_cast<INT>(PushIndices.size()) / 3, PushIndices.data());
+                SetTransient(Views[0], PushVertices.data(), static_cast<INT>(PushVertices.size()));
+                const INT NumTriangles = static_cast<INT>(PushIndices.size()) / 3;
+                if (State.HwProgram)
+                {
+                    BuildHwInputs(0, Count);
+                    SubmitHw(PT_TriangleList, NumTriangles, PushIndices.data(), Count);
+                }
+                else
+                {
+                    port::gfx::Geometry G;
+                    FillGeometry(G);
+                    G.IndexData = PushIndices.data();
+                    G.IndexSize = 4;
+                    SubmitFixed(PT_TriangleList, NumTriangles, G, reinterpret_cast<const BYTE*>(PushIndices.data()), 4);
+                }
                 Views[0].Data = nullptr;
+                Views[0].Gpu = port::gfx::Stream();
             }
             PushVertices.clear();
         }
@@ -1804,13 +1961,15 @@ INT FPortRenderInterface::SetUserStream(EVertexShader Shader, FVertexStream* Str
 INT FPortRenderInterface::SetIndexBuffer(FIndexBuffer* IndexBuffer, INT BaseIndex)
 {
     BaseVertex = BaseIndex;
+    IndexGpu = nullptr;
     if (!IndexBuffer)
     {
         Indices = nullptr;
         return 0;
     }
     FCachedBytes& Cached = IndexCache[IndexBuffer->GetCacheId()];
-    if (Cached.Revision != IndexBuffer->GetRevision() || !IndexBuffer->GetCacheId())
+    const bool bChanged = Cached.Revision != IndexBuffer->GetRevision() || !IndexBuffer->GetCacheId();
+    if (bChanged)
     {
         Cached.Bytes.resize(IndexBuffer->GetSize());
         IndexBuffer->GetContents(Cached.Bytes.data());
@@ -1818,12 +1977,25 @@ INT FPortRenderInterface::SetIndexBuffer(FIndexBuffer* IndexBuffer, INT BaseInde
     }
     Indices = Cached.Bytes.data();
     IndexSize = IndexBuffer->GetIndexSize();
+    if (IndexBuffer->GetCacheId())
+    {
+        FKeptBuffer& Kept = GpuIndices[IndexBuffer->GetCacheId()];
+        if (bChanged || Kept.Revision != Cached.Revision || !Kept.Buffer)
+        {
+            if (Kept.Buffer)
+                port::gfx::DestroyBuffer(Kept.Buffer);
+            Kept.Buffer = port::gfx::CreateBuffer(Cached.Bytes.data(), static_cast<int>(Cached.Bytes.size()));
+            Kept.Revision = Cached.Revision;
+        }
+        IndexGpu = Kept.Buffer;
+    }
     return 0;
 }
 
 INT FPortRenderInterface::SetDynamicIndexBuffer(FIndexBuffer* IndexBuffer, INT BaseIndex)
 {
     BaseVertex = BaseIndex;
+    IndexGpu = nullptr;
     DynamicIndices.resize(IndexBuffer->GetSize());
     IndexBuffer->GetContents(DynamicIndices.data());
     Indices = DynamicIndices.data();
@@ -1831,273 +2003,195 @@ INT FPortRenderInterface::SetDynamicIndexBuffer(FIndexBuffer* IndexBuffer, INT B
     return 0;
 }
 
-// env map texture coordinates for a vertex, from the texture coordinate source as 0x0026d61c sets up texgen.
-// generated vectors are taken as directions, so the inverse view's translation does not move them (port choice).
-void FPortRenderInterface::EnvMapCoords(INT Source, const FMatrix& CameraToWorld, const FVector& Local, const FVector& LocalNormal, float& S, float& T)
+// which stream feeds each input of the vertex program. a later stream overrides an earlier one.
+void FPortRenderInterface::FillGeometry(port::gfx::Geometry& G)
 {
-    const FVector V = EnvMapVector(Source, CameraToWorld, Local, LocalNormal);
-    if (Source == 0xe || Source == 0x12 || Source == 0xf || Source == 0x13 || Source == 0x14 || Source == 0x15)
+    using namespace port::gfx;
+    G.NumStreams = Min(static_cast<INT>(Views.size()), MaxStreams);
+    for (INT i = 0; i < G.NumStreams; i++)
     {
-        S = 0.5f * V.X + 0.5f;
-        T = -0.5f * V.Y + 0.5f;
-    }
-    else
-    {
-        S = V.X;
-        T = V.Y;
+        const FStreamView& View = Views[i];
+        G.Streams[i] = View.Gpu;
+        const auto Set = [&](Attrib Input, AttribType Type, INT Offset) { G.Attribs[Input] = { Type, i, Offset }; };
+        if (View.Offsets[FVF_Position] != -1)
+            Set(AttribPosition, AttribType::Float3, View.Offsets[FVF_Position]);
+        if (View.GpuNormal() != -1)
+            Set(AttribNormal, AttribType::Float3, View.GpuNormal());
+        const INT BaseUV = FVF_TexCoord0 + State.Material.UVSource;
+        if (BaseUV < 16 && View.Offsets[BaseUV] != -1)
+            Set(AttribUV, AttribType::Float2, View.Offsets[BaseUV]);
+        if (State.Material.bStaticProjector && View.Offsets[FVF_TexCoord0] != -1)
+            Set(AttribProjector, AttribType::Float3, View.Offsets[FVF_TexCoord0]);
+        if (View.Offsets[FVF_TexCoord1] != -1)
+            Set(AttribUV2, AttribType::Float2, View.Offsets[FVF_TexCoord1]);
+        if (View.Offsets[FVF_Diffuse] != -1)
+            Set(AttribDiffuse, AttribType::Color, View.Offsets[FVF_Diffuse]);
+        if (View.Offsets[FVF_Specular] != -1)
+            Set(AttribSpecular, AttribType::Color, View.Offsets[FVF_Specular]);
     }
 }
 
-// the generated vector before any sphere mapping: a reflection or normal, in camera or world space
-FVector FPortRenderInterface::EnvMapVector(INT Source, const FMatrix& CameraToWorld, const FVector& Local, const FVector& LocalNormal)
+namespace {
+
+// a generated vector from the texture coordinate source as 0x0026d61c sets up texgen. generated vectors are taken as
+// directions, so the inverse view's translation does not move them (port choice).
+port::gfx::EnvGen MakeEnvGen(INT Source, bool bSphereMap)
 {
+    port::gfx::EnvGen Gen;
+    Gen.On = true;
+    // 0x10 to 0x13 and 0x14 take the normal where 10, 11, 14, 15 and 0x15 take the reflection; 0x14 and 0x15 stay in camera space
+    Gen.Normal = (Source >= 0x10 && Source <= 0x13) || Source == 0x14;
+    // world space sources turn back by the view's inverse
+    Gen.World = Source == 10 || Source == 0x10 || Source == 0xe || Source == 0x12;
+    Gen.Sphere = bSphereMap && (Source == 0xe || Source == 0xf || (Source >= 0x12 && Source <= 0x15));
+    return Gen;
+}
+
+void SetEnvMatrix(port::gfx::EnvGen& Gen, const FMatrix& M)
+{
+    Gen.HasMatrix = true;
+    for (INT Row = 0; Row < 3; Row++)
+        for (INT Col = 0; Col < 3; Col++)
+            Gen.Matrix[Row * 3 + Col] = M.M[Row][Col];
+}
+
+// the column of a row vector matrix that a local (x, y, z, 1) is dotted with
+void MatrixColumn(const FMatrix& M, INT Col, float* Out)
+{
+    for (INT Row = 0; Row < 4; Row++)
+        Out[Row] = M.M[Row][Col];
+}
+
+}
+
+void FPortRenderInterface::FillWork(port::gfx::VertexWork& W, const port::gfx::Geometry& G)
+{
+    using namespace port::gfx;
     const FMatrix& LocalToWorld = State.Transforms[TT_LocalToWorld];
     const FMatrix& WorldToCamera = State.Transforms[TT_WorldToCamera];
-    const FVector CameraPos = WorldToCamera.TransformFVector(LocalToWorld.TransformFVector(Local));
-    const FVector CameraNormal = WorldToCamera.TransformNormal(LocalToWorld.TransformNormal(LocalNormal)).SafeNormal();
-    const FVector Incident = CameraPos.SafeNormal();
-    const FVector CameraReflect = Incident - CameraNormal * (2.f * (Incident | CameraNormal));
-    // 0x10 to 0x13 and 0x14 take the normal where 10, 11, 14, 15 and 0x15 take the reflection; 0x14 and 0x15 stay in camera space
-    const bool bNormal = (Source >= 0x10 && Source <= 0x13) || Source == 0x14;
-    FVector V = bNormal ? CameraNormal : CameraReflect;
-    // world space sources rotate back by the view's inverse (its transpose for directions)
-    if (Source == 10 || Source == 0x10 || Source == 0xe || Source == 0x12)
-        V = CameraToWorld.TransformNormal(V);
-    return V;
-}
+    const FMatrix CameraToWorld = WorldToCamera.Inverse();
+    const FMatrix LocalToCamera = LocalToWorld * WorldToCamera;
+    memcpy(W.LocalToWorld, &LocalToWorld, sizeof(W.LocalToWorld));
+    memcpy(W.LocalToCamera, &LocalToCamera, sizeof(W.LocalToCamera));
+    memcpy(W.CameraToWorld, &CameraToWorld, sizeof(W.CameraToWorld));
+    W.Eye[0] = CameraToWorld.M[3][0];
+    W.Eye[1] = CameraToWorld.M[3][1];
+    W.Eye[2] = CameraToWorld.M[3][2];
 
-// the vertices First to First + Count - 1 in the port's own layout
-void FPortRenderInterface::BuildVertices(INT First, INT Count)
-{
-    Vertices.resize(Count);
-    FVector Eye(0.f, 0.f, 0.f);
-    if (State.Material.Cube)
+    const FFlatMaterial& M = State.Material;
+    const bool bNormal = G.Attribs[AttribNormal].Type != AttribType::None;
+    const bool bDiffuse = G.Attribs[AttribDiffuse].Type != AttribType::None;
+    const bool bSpecular = G.Attribs[AttribSpecular].Type != AttribType::None;
+
+    W.ColorSource = M.bIgnoreVertexColor ? 0 : bDiffuse ? 1 : (bSpecular && State.bStaticLight) ? 2 : 0;
+    if (M.bUseGlobalColor)
     {
-        const FMatrix CameraToWorld = State.Transforms[TT_WorldToCamera].Inverse();
-        Eye = FVector(CameraToWorld.M[3][0], CameraToWorld.M[3][1], CameraToWorld.M[3][2]);
+        W.ColorSource = 3;
+        W.GlobalColor[0] = State.GlobalColor.R / 255.f;
+        W.GlobalColor[1] = State.GlobalColor.G / 255.f;
+        W.GlobalColor[2] = State.GlobalColor.B / 255.f;
+        W.GlobalColor[3] = State.GlobalColor.A / 255.f;
+    }
+
+    W.Lit = State.bDynamicLight && bNormal && !M.bIgnoreVertexColor;
+    W.NumLights = 0;
+    if (W.Lit)
+    {
+        W.StaticAdd = State.bStaticLight && (bDiffuse || bSpecular);
+        W.Ambient[0] = State.Ambient.R / 255.f;
+        W.Ambient[1] = State.Ambient.G / 255.f;
+        W.Ambient[2] = State.Ambient.B / 255.f;
+        W.NumLights = Min(State.NumLights, MaxLights);
+        for (INT i = 0; i < W.NumLights; i++)
+        {
+            Light& Out = W.Lights[i];
+            Out = Light();
+            const FDynamicLight* Source = State.Lights[i];
+            // as 0x0025f022: the colour is scaled by the light's visibility fade, attenuated as its d3d light
+            const FLightFit& Fit = State.LightFits[i];
+            if (!Source || (Fit.Type != 1 && Fit.Type != 2 && Fit.Type != 4))
+                continue;
+            Out.Type = Fit.Type;
+            const FLOAT Scale = Source->Alpha * State.LightScales[i];
+            Out.Color[0] = Source->Color.X * Scale;
+            Out.Color[1] = Source->Color.Y * Scale;
+            Out.Color[2] = Source->Color.Z * Scale;
+            memcpy(Out.Position, &Source->Position, 12);
+            memcpy(Out.Direction, &Source->Direction, 12);
+            const FVector Spot = Source->Direction.SafeNormal();
+            memcpy(Out.SpotDirection, &Spot, 12);
+            Out.A0 = Fit.A0;
+            Out.A1 = Fit.A1;
+            Out.A2 = Fit.A2;
+            Out.Range = Fit.Range;
+            Out.CosTheta = Fit.CosTheta;
+            Out.CosPhi = Fit.CosPhi;
+        }
+    }
+
+    // texture coordinate source 8, world coordinates; the weight map keeps the stream's
+    W.Terrain = M.bTerrain;
+    if (W.Terrain)
+    {
+        const FMatrix Terrain = LocalToWorld * M.TerrainMatrix;
+        MatrixColumn(Terrain, 0, W.TerrainU);
+        MatrixColumn(Terrain, 1, W.TerrainV);
+    }
+
+    W.Projector = 0;
+    W.ProjectorAtten = false;
+    if (M.ProjectorFB >= 0)
+    {
+        // a batch stream holds the projector coordinates first and the base second
+        W.Projector = G.Attribs[AttribProjector].Type != AttribType::None ? 1 : 2;
+        if (W.Projector == 2)
+        {
+            const FMatrix& P = M.ProjectorMatrix;
+            const FMatrix Projector = LocalToWorld * P;
+            const FMatrix Gradient = LocalToWorld * M.GradientMatrix;
+            MatrixColumn(Projector, 0, W.ProjS);
+            MatrixColumn(Projector, 1, W.ProjT);
+            if (M.bProjected)
+                MatrixColumn(Projector, 2, W.ProjQ);
+            else
+                W.ProjQ[0] = W.ProjQ[1] = W.ProjQ[2] = 0.f, W.ProjQ[3] = 1.f;
+            MatrixColumn(Gradient, 0, W.GradS);
+            MatrixColumn(Gradient, 1, W.GradT);
+            W.ProjectorAtten = !M.bBackfaces && bNormal;
+            const FVector Axis = FVector(P.M[0][2], P.M[1][2], P.M[2][2]).SafeNormal();
+            memcpy(W.ProjectorAxis, &Axis, 12);
+        }
+    }
+
+    // an env map picks camera space or the normal; the sphere scale does not apply to a cube lookup
+    W.CubeReflect = M.Cube && bNormal;
+    W.CubeGen = EnvGen();
+    if (W.CubeReflect && M.EnvSource)
+        W.CubeGen = MakeEnvGen(M.EnvSource, false);
+    W.DiffuseGen = EnvGen();
+    if (M.DiffuseEnv && bNormal)
+    {
+        W.DiffuseGen = MakeEnvGen(M.DiffuseEnvSource, true);
+        if (M.bDiffuseEnvMatrix)
+            SetEnvMatrix(W.DiffuseGen, M.DiffuseEnvMatrix);
+    }
+    W.SpecGen = EnvGen();
+    if (M.SpecEnv && bNormal)
+    {
+        W.SpecGen = MakeEnvGen(M.SpecEnvSource, true);
+        if (M.bSpecEnvMatrix)
+            SetEnvMatrix(W.SpecGen, M.SpecEnvMatrix);
     }
     // a 2d specular under an env map, or an env mapped base texture that is not a cubemap
-    const bool bEnvCoords = State.Material.EnvSource
-        && (State.Material.EnvTexture || (!State.Material.Cube && State.Material.Texture && !State.Material.Texture->GetCubemapInterface()));
-    const bool bCubeSource = State.Material.Cube && State.Material.EnvSource;
-    const FMatrix EnvCameraToWorld = bEnvCoords || bCubeSource ? State.Transforms[TT_WorldToCamera].Inverse() : FMatrix::Identity;
-    const FMatrix DiffuseEnvCameraToWorld = State.Material.DiffuseEnv || State.Material.SpecEnv ? State.Transforms[TT_WorldToCamera].Inverse() : FMatrix::Identity;
-    for (INT i = 0; i < Count; i++)
+    const bool bEnvCoords = M.EnvSource && (M.EnvTexture || (!M.Cube && M.Texture && !M.Texture->GetCubemapInterface()));
+    W.CoordsGen = EnvGen();
+    W.CoordsToRefl = false;
+    if (bEnvCoords && bNormal)
     {
-        Vertex& Out = Vertices[i];
-        Out.X = Out.Y = Out.Z = 0.f;
-        Out.U = Out.V = 0.f;
-        Out.U2 = Out.V2 = 0.f;
-        bool bHasDiffuse = false, bHasSpecular = false, bHasNormal = false;
-        bool bHasStaticProjection = false;
-        DWORD Diffuse = 0xffffffff, Specular = 0xffffffff;
-        FVector Normal(0.f, 0.f, 1.f);
-        const INT Index = First + i;
-        for (const FStreamView& View : Views)
-        {
-            if (!View.Data)
-                continue;
-            const BYTE* Base = View.Data + Index * View.Stride;
-            if (View.Offsets[FVF_Position] != -1)
-                memcpy(&Out.X, Base + View.Offsets[FVF_Position], 12);
-            if (View.Offsets[FVF_Normal] != -1 && View.Types[FVF_Normal] == CT_Float3)
-            {
-                memcpy(&Normal, Base + View.Offsets[FVF_Normal], 12);
-                bHasNormal = true;
-            }
-            else if (View.Offsets[FVF_Normal] != -1 && View.Types[FVF_Normal] == CT_PackedNormal)
-            {
-                FPackedNormal Packed;
-                memcpy(&Packed.Packed, Base + View.Offsets[FVF_Normal], 4);
-                Normal = Packed.Unpack();
-                bHasNormal = true;
-            }
-            const INT BaseUV = FVF_TexCoord0 + State.Material.UVSource;
-            if (View.Offsets[BaseUV] != -1)
-                memcpy(&Out.U, Base + View.Offsets[BaseUV], 8);
-            if (State.Material.bStaticProjector && View.Offsets[FVF_TexCoord0] != -1)
-            {
-                memcpy(&Out.PS, Base + View.Offsets[FVF_TexCoord0], 12);
-                bHasStaticProjection = true;
-            }
-            if (View.Offsets[FVF_TexCoord1] != -1)
-                memcpy(&Out.U2, Base + View.Offsets[FVF_TexCoord1], 8);
-            if (View.Offsets[FVF_Diffuse] != -1)
-            {
-                memcpy(&Diffuse, Base + View.Offsets[FVF_Diffuse], 4);
-                bHasDiffuse = true;
-            }
-            if (View.Offsets[FVF_Specular] != -1)
-            {
-                memcpy(&Specular, Base + View.Offsets[FVF_Specular], 4);
-                bHasSpecular = true;
-            }
-        }
-        Out.Color = State.Material.bIgnoreVertexColor ? 0xffffffff
-            : bHasDiffuse ? Diffuse : (bHasSpecular && State.bStaticLight) ? (Specular | 0xff000000) : 0xffffffff;
-
-        if (State.Material.bUseGlobalColor)
-            memcpy(&Out.Color, &State.GlobalColor, 4);
-        Out.Atten = 1.f;
-        if (State.Material.bTerrain)
-        {
-            // texture coordinate source 8, world coordinates; the weight map keeps the stream's
-            const FVector World = State.Transforms[TT_LocalToWorld].TransformFVector(FVector(Out.X, Out.Y, Out.Z));
-            const FMatrix& M = State.Material.TerrainMatrix;
-            Out.U2 = Out.U;
-            Out.V2 = Out.V;
-            Out.U = World.X * M.M[0][0] + World.Y * M.M[1][0] + World.Z * M.M[2][0] + M.M[3][0];
-            Out.V = World.X * M.M[0][1] + World.Y * M.M[1][1] + World.Z * M.M[2][1] + M.M[3][1];
-        }
-        if (State.Material.ProjectorFB >= 0)
-        {
-            if (bHasStaticProjection)
-            {
-                // the batch stream holds the base coordinates second
-                Out.U = Out.U2;
-                Out.V = Out.V2;
-            }
-            else
-            {
-                const FVector World = State.Transforms[TT_LocalToWorld].TransformFVector(FVector(Out.X, Out.Y, Out.Z));
-                const auto Apply = [&](const FMatrix& M, INT Column)
-                {
-                    return World.X * M.M[0][Column] + World.Y * M.M[1][Column] + World.Z * M.M[2][Column] + M.M[3][Column];
-                };
-                const FMatrix& P = State.Material.ProjectorMatrix;
-                Out.PS = Apply(P, 0);
-                Out.PT = Apply(P, 1);
-                Out.PQ = State.Material.bProjected ? Apply(P, 2) : 1.f;
-                Out.GS = Apply(State.Material.GradientMatrix, 0);
-                Out.GT = Apply(State.Material.GradientMatrix, 1);
-                if (!State.Material.bBackfaces && bHasNormal)
-                {
-                    const FVector Axis = FVector(P.M[0][2], P.M[1][2], P.M[2][2]).SafeNormal();
-                    const FVector WorldNormal = State.Transforms[TT_LocalToWorld].TransformNormal(Normal).SafeNormal();
-                    Out.Atten = Max(0.f, -(WorldNormal | Axis));
-                }
-            }
-        }
-        if (State.Material.Cube && bHasNormal)
-        {
-            const FMatrix& LocalToWorld = State.Transforms[TT_LocalToWorld];
-            const FVector ToVertex = (LocalToWorld.TransformFVector(FVector(Out.X, Out.Y, Out.Z)) - Eye).SafeNormal();
-            const FVector WorldNormal = LocalToWorld.TransformNormal(Normal).SafeNormal();
-            FVector Reflected = ToVertex - WorldNormal * (2.f * (ToVertex | WorldNormal));
-            // an env map picks camera space or the normal; the sphere scale does not apply to a cube lookup
-            if (bCubeSource)
-                Reflected = EnvMapVector(State.Material.EnvSource, EnvCameraToWorld, FVector(Out.X, Out.Y, Out.Z), Normal);
-            Out.RX = Reflected.X;
-            Out.RY = Reflected.Y;
-            Out.RZ = Reflected.Z;
-        }
-        Out.EX = Out.EY = 0.5f;
-        Out.EZ = 0.f;
-        if (State.Material.DiffuseEnv && bHasNormal)
-        {
-            const INT Source = State.Material.DiffuseEnvSource;
-            FVector V = EnvMapVector(Source, DiffuseEnvCameraToWorld, FVector(Out.X, Out.Y, Out.Z), Normal);
-            if (State.Material.bDiffuseEnvMatrix)
-            {
-                const FMatrix& M = State.Material.DiffuseEnvMatrix;
-                V = FVector(V.X * M.M[0][0] + V.Y * M.M[1][0] + V.Z * M.M[2][0], V.X * M.M[0][1] + V.Y * M.M[1][1] + V.Z * M.M[2][1],
-                    V.X * M.M[0][2] + V.Y * M.M[1][2] + V.Z * M.M[2][2]);
-            }
-            const bool bSphere = Source == 0xe || Source == 0xf || (Source >= 0x12 && Source <= 0x15);
-            Out.EX = bSphere ? 0.5f * V.X + 0.5f : V.X;
-            Out.EY = bSphere ? -0.5f * V.Y + 0.5f : V.Y;
-            Out.EZ = bSphere ? 0.f : V.Z;
-        }
-        Out.SX = Out.SY = 0.5f;
-        Out.SZ = 0.f;
-        if (State.Material.SpecEnv && bHasNormal)
-        {
-            const INT Source = State.Material.SpecEnvSource;
-            FVector V = EnvMapVector(Source, DiffuseEnvCameraToWorld, FVector(Out.X, Out.Y, Out.Z), Normal);
-            if (State.Material.bSpecEnvMatrix)
-            {
-                const FMatrix& M = State.Material.SpecEnvMatrix;
-                V = FVector(V.X * M.M[0][0] + V.Y * M.M[1][0] + V.Z * M.M[2][0], V.X * M.M[0][1] + V.Y * M.M[1][1] + V.Z * M.M[2][1],
-                    V.X * M.M[0][2] + V.Y * M.M[1][2] + V.Z * M.M[2][2]);
-            }
-            const bool bSphere = Source == 0xe || Source == 0xf || (Source >= 0x12 && Source <= 0x15);
-            Out.SX = bSphere ? 0.5f * V.X + 0.5f : V.X;
-            Out.SY = bSphere ? -0.5f * V.Y + 0.5f : V.Y;
-            Out.SZ = bSphere ? 0.f : V.Z;
-        }
-        if (bEnvCoords && bHasNormal)
-        {
-            float S, T;
-            EnvMapCoords(State.Material.EnvSource, EnvCameraToWorld, FVector(Out.X, Out.Y, Out.Z), Normal, S, T);
-            if (State.Material.EnvTexture)
-            {
-                const float* M = State.Material.EnvUV;
-                Out.RX = M[0] * S + M[2] * T + M[4];
-                Out.RY = M[1] * S + M[3] * T + M[5];
-                Out.RZ = 0.f;
-            }
-            else
-            {
-                Out.U = S;
-                Out.V = T;
-            }
-        }
-
-        if (State.bDynamicLight && bHasNormal && !State.Material.bIgnoreVertexColor)
-        {
-            const FMatrix& LocalToWorld = State.Transforms[TT_LocalToWorld];
-            const FVector World = LocalToWorld.TransformFVector(FVector(Out.X, Out.Y, Out.Z));
-            const FVector WorldNormal = LocalToWorld.TransformNormal(Normal).SafeNormal();
-            FLOAT R = State.Ambient.R / 255.f, G = State.Ambient.G / 255.f, B = State.Ambient.B / 255.f;
-            if (State.bStaticLight && (bHasDiffuse || bHasSpecular))
-            {
-                FColor Static;
-                memcpy(&Static, &Out.Color, 4);
-                R += Static.R / 255.f;
-                G += Static.G / 255.f;
-                B += Static.B / 255.f;
-            }
-            for (INT Light = 0; Light < State.NumLights; Light++)
-            {
-                const FDynamicLight* Source = State.Lights[Light];
-                if (!Source)
-                    continue;
-                // as 0x0025f022: the colour is scaled by the light's visibility fade, attenuated as its d3d light
-                const FLightFit& Fit = State.LightFits[Light];
-                FLOAT Atten = 0.f;
-                if (Fit.Type == 1 || Fit.Type == 4)
-                {
-                    const FVector ToLight = Source->Position - World;
-                    const FLOAT Distance = ToLight.Size();
-                    if (Distance < Fit.Range && Distance > 0.f)
-                        Atten = Max(0.f, (ToLight | WorldNormal) / Distance) / (Fit.A0 + Fit.A1 * Distance + Fit.A2 * Distance * Distance);
-                    // the d3d spot factor, with falloff 1
-                    if (Fit.Type == 4 && Atten > 0.f)
-                    {
-                        const FLOAT Rho = -(ToLight | Source->Direction.SafeNormal()) / Distance;
-                        if (Rho <= Fit.CosPhi)
-                            Atten = 0.f;
-                        else if (Rho < Fit.CosTheta)
-                            Atten *= (Rho - Fit.CosPhi) / (Fit.CosTheta - Fit.CosPhi);
-                    }
-                }
-                else if (Fit.Type == 2)
-                    Atten = Max(0.f, -(Source->Direction | WorldNormal)) * 1.75f;
-                const FLOAT Intensity = Atten * Source->Alpha * State.LightScales[Light];
-                R += Source->Color.X * Intensity;
-                G += Source->Color.Y * Intensity;
-                B += Source->Color.Z * Intensity;
-            }
-            FColor Lit;
-            memcpy(&Lit, &Out.Color, 4);
-            Lit.R = static_cast<BYTE>(Min(R, 1.f) * 255.f);
-            Lit.G = static_cast<BYTE>(Min(G, 1.f) * 255.f);
-            Lit.B = static_cast<BYTE>(Min(B, 1.f) * 255.f);
-            memcpy(&Out.Color, &Lit, 4);
-        }
+        W.CoordsGen = MakeEnvGen(M.EnvSource, true);
+        W.CoordsToRefl = M.EnvTexture != nullptr;
+        memcpy(W.EnvUV, M.EnvUV, sizeof(W.EnvUV));
     }
-    if (State.HwProgram)
-        BuildHwInputs(First, Count);
 }
 
 void* FPortRenderInterface::ResolveTexture(FBaseTexture* Base, bool& ClampU, bool& ClampV)
@@ -2339,11 +2433,9 @@ void* FPortRenderInterface::ResolveComposite(FBaseTexture* Base, FCompositeTextu
     return Cached.Handle;
 }
 
-void FPortRenderInterface::Submit(EPrimitiveType Type, INT NumPrimitives, const uint32_t* SourceIndices)
+void FPortRenderInterface::FillDrawState(port::gfx::DrawState& Draw)
 {
-    if (Vertices.empty() || bPrecaching)
-        return;
-    DrawState Draw = {};
+    Draw = port::gfx::DrawState();
     const FMatrix Combined = State.Transforms[TT_LocalToWorld] * State.Transforms[TT_WorldToCamera] * State.Transforms[TT_CameraToScreen];
     memcpy(Draw.Matrix, &Combined, sizeof(Draw.Matrix));
     memcpy(Draw.Tint, State.Material.Tint, sizeof(Draw.Tint));
@@ -2439,34 +2531,25 @@ void FPortRenderInterface::Submit(EPrimitiveType Type, INT NumPrimitives, const 
     Draw.IgnoreTextureAlpha = State.Material.bIgnoreTextureAlpha;
     Draw.EmissiveColorEnable = State.Material.bEmissiveColor;
     memcpy(Draw.EmissiveColor, State.Material.EmissiveColor, sizeof(Draw.EmissiveColor));
+}
 
-    // dev aid: DELTASQUAD_GPU_LOG=n logs every draw of the first frame after n that draws anything
-    if (Logging())
-        fprintf(stderr, "draw type %d prims %d verts %d tex %p blend %d depth %d/%d cull %d m0 %.3f m5 %.3f m14 %.3f v0 %.1f %.1f %.1f\n", static_cast<int>(Type),
-            NumPrimitives, static_cast<int>(Vertices.size()), Draw.Texture, static_cast<int>(Draw.BlendMode), Draw.DepthTest, Draw.DepthWrite, Draw.Cull,
-            Draw.Matrix[0], Draw.Matrix[5], Draw.Matrix[14], Vertices[0].X, Vertices[0].Y, Vertices[0].Z);
-    if (Logging())
-    {
-        const float* M = Draw.Matrix;
-        const Vertex& V = Vertices[Vertices.size() / 2];
-        const float C[4] = {V.X * M[0] + V.Y * M[4] + V.Z * M[8] + M[12], V.X * M[1] + V.Y * M[5] + V.Z * M[9] + M[13],
-            V.X * M[2] + V.Y * M[6] + V.Z * M[10] + M[14], V.X * M[3] + V.Y * M[7] + V.Z * M[11] + M[15]};
-        fprintf(stderr, "  target %p view %d %d %d %d clip %.3f %.3f %.3f color %08x tint %.2f %.2f %.2f %.2f ref %.2f\n", State.Target, State.ViewX, State.ViewY, State.ViewW, State.ViewH,
-            C[0] / C[3], C[1] / C[3], C[2] / C[3], V.Color, Draw.Tint[0], Draw.Tint[1], Draw.Tint[2], Draw.Tint[3], Draw.AlphaRef);    }
+namespace {
 
-    Prim Output = Prim::Triangles;
-    INT IndexCount = 0;
-    const INT VertexCount = static_cast<INT>(Vertices.size());
+// the backend's primitive for an engine one, and the converted index list for those it lacks. At reads the source
+// index i. returns the indices or vertices drawn, or -1 for a type that is not drawn.
+template <typename FAt>
+INT ConvertPrimitive(EPrimitiveType Type, INT NumPrimitives, FAt At, port::gfx::Prim& Output, std::vector<uint32_t>& Remapped)
+{
+    using port::gfx::Prim;
     Remapped.clear();
-    auto At = [&](INT i) { return SourceIndices ? SourceIndices[i] : static_cast<uint32_t>(i); };
-
+    Output = Prim::Triangles;
     switch (Type)
     {
-    case PT_PointList: Output = Prim::Points; IndexCount = NumPrimitives; break;
-    case PT_LineList: Output = Prim::Lines; IndexCount = NumPrimitives * 2; break;
-    case PT_LineStrip: Output = Prim::LineStrip; IndexCount = NumPrimitives + 1; break;
-    case PT_TriangleList: IndexCount = NumPrimitives * 3; break;
-    case PT_TriangleStrip: Output = Prim::TriangleStrip; IndexCount = NumPrimitives + 2; break;
+    case PT_PointList: Output = Prim::Points; return NumPrimitives;
+    case PT_LineList: Output = Prim::Lines; return NumPrimitives * 2;
+    case PT_LineStrip: Output = Prim::LineStrip; return NumPrimitives + 1;
+    case PT_TriangleList: return NumPrimitives * 3;
+    case PT_TriangleStrip: Output = Prim::TriangleStrip; return NumPrimitives + 2;
     case PT_TriangleFan:
     case PT_Polygon:
         for (INT i = 0; i < NumPrimitives; i++)
@@ -2475,7 +2558,7 @@ void FPortRenderInterface::Submit(EPrimitiveType Type, INT NumPrimitives, const 
             Remapped.push_back(At(i + 1));
             Remapped.push_back(At(i + 2));
         }
-        break;
+        return static_cast<INT>(Remapped.size());
     case PT_QuadList:
         for (INT i = 0; i < NumPrimitives; i++)
         {
@@ -2483,7 +2566,7 @@ void FPortRenderInterface::Submit(EPrimitiveType Type, INT NumPrimitives, const 
             for (INT Corner : {0, 1, 2, 0, 2, 3})
                 Remapped.push_back(At(Q + Corner));
         }
-        break;
+        return static_cast<INT>(Remapped.size());
     case PT_QuadStrip:
         for (INT i = 0; i < NumPrimitives; i++)
         {
@@ -2491,44 +2574,95 @@ void FPortRenderInterface::Submit(EPrimitiveType Type, INT NumPrimitives, const 
             for (INT Corner : {0, 1, 2, 2, 1, 3})
                 Remapped.push_back(At(Q + Corner));
         }
-        break;
+        return static_cast<INT>(Remapped.size());
     default:
-        return;
+        return -1;
     }
+}
 
-    if (State.HwProgram)
+}
+
+// a draw through the fixed function vertex program. CpuIndices are the draw's own indices, read for the primitive
+// types the backend lacks; null for a draw without indices, which counts from G.FirstVertex.
+void FPortRenderInterface::SubmitFixed(EPrimitiveType Type, INT NumPrimitives, port::gfx::Geometry& G, const BYTE* CpuIndices, INT CpuIndexSize)
+{
+    if (Views.empty() || bPrecaching)
+        return;
+    port::gfx::DrawState Draw;
+    FillDrawState(Draw);
+    FillWork(Draw.Work, G);
+
+    const auto At = [&](INT i)
     {
-        static port::gfx::HwDrawState Hw;
-        Hw.Base = Draw;
-        Hw.Program = State.HwProgram;
-        FillHwConstants(Hw);
-        Hw.Base.AlphaRef = State.HwAlphaTest ? State.HwAlphaRef / 255.f : -1.f;
-        Hw.BlendEnable = State.HwAlphaBlending;
-        Hw.SrcBlend = State.HwSrcBlend;
-        Hw.DestBlend = State.HwDestBlend;
-        for (INT i = 0; i < 4; i++)
+        uint32_t Value = static_cast<uint32_t>(i);
+        if (CpuIndices)
         {
-            Hw.Textures[i] = ResolveHwStage(i, Hw.ClampU[i], Hw.ClampV[i]);
-            FBaseTexture* Base = State.HwTextures[i] ? State.HwTextures[i]->GetRenderInterface() : nullptr;
-            Hw.Linear[i] = Base && (Base->GetRenderTargetInterface() || Base->GetFormat() == 13) ? 1 : 0;
-            Hw.BumpScale[i] = State.HwBump[i];
+            Value = 0;
+            memcpy(&Value, CpuIndices + i * CpuIndexSize, CpuIndexSize);
         }
-        Hw.CubeStages = GetHwProgram(State.Hardware).CubeStages;
-        if (!Remapped.empty())
-            port::gfx::DrawHw(Hw, Output, HwInputs.data(), VertexCount, HwInputsPerVertex, Remapped.data(), static_cast<int>(Remapped.size()));
-        else if (SourceIndices)
-            port::gfx::DrawHw(Hw, Output, HwInputs.data(), VertexCount, HwInputsPerVertex, SourceIndices, IndexCount);
-        else
-            port::gfx::DrawHw(Hw, Output, HwInputs.data(), Min(VertexCount, IndexCount), HwInputsPerVertex, nullptr, 0);
+        return Value;
+    };
+    const INT Count = ConvertPrimitive(Type, NumPrimitives, At, G.Primitive, Remapped);
+    if (Count <= 0)
         return;
-    }
-
     if (!Remapped.empty())
-        port::gfx::Draw(Draw, Output, Vertices.data(), VertexCount, Remapped.data(), static_cast<int>(Remapped.size()));
-    else if (SourceIndices)
-        port::gfx::Draw(Draw, Output, Vertices.data(), VertexCount, SourceIndices, IndexCount);
+    {
+        // the converted list replaces the draw's indices; a draw without them counted from its first vertex
+        if (!CpuIndices)
+            G.BaseVertex = G.FirstVertex;
+        G.IndexBuffer = nullptr;
+        G.IndexData = Remapped.data();
+        G.IndexSize = 4;
+        G.FirstIndex = 0;
+        G.IndexCount = Count;
+    }
+    else if (G.IndexData)
+        G.IndexCount = Count;
     else
-        port::gfx::Draw(Draw, Output, Vertices.data(), Min(VertexCount, IndexCount), nullptr, 0);
+        G.VertexCount = Count;
+
+    // dev aid: DELTASQUAD_GPU_LOG=n logs every draw of the first frame after n that draws anything
+    if (Logging())
+        fprintf(stderr, "draw type %d prims %d count %d indexed %d tex %p blend %d depth %d/%d cull %d m0 %.3f m5 %.3f m14 %.3f target %p view %d %d %d %d\n",
+            static_cast<int>(Type), NumPrimitives, Count, G.IndexData != nullptr, Draw.Texture, static_cast<int>(Draw.BlendMode), Draw.DepthTest,
+            Draw.DepthWrite, Draw.Cull, Draw.Matrix[0], Draw.Matrix[5], Draw.Matrix[14], State.Target, State.ViewX, State.ViewY, State.ViewW, State.ViewH);
+    port::gfx::Draw(Draw, G);
+}
+
+// a draw through a material's own vertex and pixel programs, from the inputs BuildHwInputs made for VertexCount vertices
+void FPortRenderInterface::SubmitHw(EPrimitiveType Type, INT NumPrimitives, const uint32_t* SourceIndices, INT VertexCount)
+{
+    if (Views.empty() || bPrecaching || VertexCount <= 0)
+        return;
+    static port::gfx::HwDrawState Hw;
+    FillDrawState(Hw.Base);
+    const auto At = [&](INT i) { return SourceIndices ? SourceIndices[i] : static_cast<uint32_t>(i); };
+    port::gfx::Prim Output;
+    const INT IndexCount = ConvertPrimitive(Type, NumPrimitives, At, Output, Remapped);
+    if (IndexCount <= 0)
+        return;
+    Hw.Program = State.HwProgram;
+    FillHwConstants(Hw);
+    Hw.Base.AlphaRef = State.HwAlphaTest ? State.HwAlphaRef / 255.f : -1.f;
+    Hw.BlendEnable = State.HwAlphaBlending;
+    Hw.SrcBlend = State.HwSrcBlend;
+    Hw.DestBlend = State.HwDestBlend;
+    for (INT i = 0; i < 4; i++)
+    {
+        Hw.Textures[i] = ResolveHwStage(i, Hw.ClampU[i], Hw.ClampV[i]);
+        FBaseTexture* Base = State.HwTextures[i] ? State.HwTextures[i]->GetRenderInterface() : nullptr;
+        Hw.Linear[i] = Base && (Base->GetRenderTargetInterface() || Base->GetFormat() == 13) ? 1 : 0;
+        Hw.BumpScale[i] = State.HwBump[i];
+    }
+    Hw.CubeStages = GetHwProgram(State.Hardware).CubeStages;
+    if (Logging())
+        fprintf(stderr, "hw draw type %d prims %d verts %d\n", static_cast<int>(Type), NumPrimitives, VertexCount);
+    if (!Remapped.empty())
+        port::gfx::DrawHw(Hw, Output, HwInputs.data(), VertexCount, HwInputsPerVertex, Remapped.data(), static_cast<int>(Remapped.size()));
+    else if (SourceIndices)
+        port::gfx::DrawHw(Hw, Output, HwInputs.data(), VertexCount, HwInputsPerVertex, SourceIndices, IndexCount);
+    else
+        port::gfx::DrawHw(Hw, Output, HwInputs.data(), Min(VertexCount, IndexCount), HwInputsPerVertex, nullptr, 0);
 }
 
 static INT PrimitiveIndexCount(EPrimitiveType Type, INT NumPrimitives)
@@ -2558,36 +2692,65 @@ void FPortRenderInterface::DrawPrimitive(EPrimitiveType PrimitiveType, INT First
     if (!Count)
         return;
 
-    if (!Indices)
+    if (State.HwProgram)
     {
-        BuildVertices(FirstIndex + BaseVertex, Count);
-        Submit(PrimitiveType, NumPrimitives, nullptr);
+        if (!Indices)
+        {
+            BuildHwInputs(FirstIndex + BaseVertex, Count);
+            SubmitHw(PrimitiveType, NumPrimitives, nullptr, Count);
+            return;
+        }
+        std::vector<uint32_t> Source(Count);
+        for (INT i = 0; i < Count; i++)
+        {
+            uint32_t Value = 0;
+            memcpy(&Value, Indices + (FirstIndex + i) * IndexSize, IndexSize);
+            Source[i] = Value;
+        }
+        DrawIndices(PrimitiveType, NumPrimitives, Source, BaseVertex);
         return;
     }
 
-    std::vector<uint32_t> Source(Count);
-    for (INT i = 0; i < Count; i++)
+    port::gfx::Geometry G;
+    FillGeometry(G);
+    if (!Indices)
     {
-        uint32_t Value = 0;
-        memcpy(&Value, Indices + (FirstIndex + i) * IndexSize, IndexSize);
-        Source[i] = Value;
+        G.FirstVertex = FirstIndex + BaseVertex;
+        SubmitFixed(PrimitiveType, NumPrimitives, G, nullptr, 0);
+        return;
     }
-    DrawIndices(PrimitiveType, NumPrimitives, Source, BaseVertex);
+    const BYTE* First = Indices + FirstIndex * IndexSize;
+    G.IndexBuffer = IndexGpu;
+    G.IndexData = First;
+    G.IndexSize = IndexSize;
+    G.FirstIndex = IndexGpu ? FirstIndex : 0;
+    G.BaseVertex = BaseVertex;
+    SubmitFixed(PrimitiveType, NumPrimitives, G, First, IndexSize);
 }
 
-// rebases the indices so only the vertices they use are built
+// indices relative to vertex Base. the hardware shader path rebases them so only the vertices they use are built.
 void FPortRenderInterface::DrawIndices(EPrimitiveType Type, INT NumPrimitives, std::vector<uint32_t>& Source, INT Base)
 {
-    INT Lowest = INT_MAX, Highest = -1;
-    for (uint32_t Value : Source)
+    if (State.HwProgram)
     {
-        Lowest = Min(Lowest, static_cast<INT>(Value));
-        Highest = Max(Highest, static_cast<INT>(Value));
+        INT Lowest = INT_MAX, Highest = -1;
+        for (uint32_t Value : Source)
+        {
+            Lowest = Min(Lowest, static_cast<INT>(Value));
+            Highest = Max(Highest, static_cast<INT>(Value));
+        }
+        for (uint32_t& Value : Source)
+            Value -= Lowest;
+        BuildHwInputs(Lowest + Base, Highest - Lowest + 1);
+        SubmitHw(Type, NumPrimitives, Source.data(), Highest - Lowest + 1);
+        return;
     }
-    for (uint32_t& Value : Source)
-        Value -= Lowest;
-    BuildVertices(Lowest + Base, Highest - Lowest + 1);
-    Submit(Type, NumPrimitives, Source.data());
+    port::gfx::Geometry G;
+    FillGeometry(G);
+    G.IndexData = Source.data();
+    G.IndexSize = 4;
+    G.BaseVertex = Base;
+    SubmitFixed(Type, NumPrimitives, G, reinterpret_cast<const BYTE*>(Source.data()), 4);
 }
 
 // 0x00260877 runs a compiled draw once per material pass. materials flatten to one pass here, so this
@@ -2646,12 +2809,22 @@ UBOOL FPortRenderInterface::DrawPrimitiveUP(INT NumPrimitives, INT Stride, void*
     DrawCalls++;
     if (Views.empty() || NumPrimitives <= 0)
         return 1;
-    Views[0].Data = static_cast<const BYTE*>(Data);
     Views[0].Stride = Stride;
     const INT Count = PrimitiveIndexCount(PrimitiveType, NumPrimitives);
-    BuildVertices(0, Count);
-    Submit(PrimitiveType, NumPrimitives, nullptr);
+    SetTransient(Views[0], static_cast<const BYTE*>(Data), Count * Stride);
+    if (State.HwProgram)
+    {
+        BuildHwInputs(0, Count);
+        SubmitHw(PrimitiveType, NumPrimitives, nullptr, Count);
+    }
+    else
+    {
+        port::gfx::Geometry G;
+        FillGeometry(G);
+        SubmitFixed(PrimitiveType, NumPrimitives, G, nullptr, 0);
+    }
     Views[0].Data = nullptr;
+    Views[0].Gpu = port::gfx::Stream();
     return 1;
 }
 
@@ -2692,15 +2865,16 @@ void PortDrawFullscreen(UViewport* Viewport, const BYTE* Pixels, INT Width, INT 
     Draw.StencilFail = Draw.StencilZFail = Draw.StencilPass = 1;
     Draw.StencilMask = Draw.StencilWriteMask = 0xff;
 
-    Vertex Quad[4] = {};
-    const float Corners[4][4] = { { -1.f, 1.f, 0.f, 0.f }, { 1.f, 1.f, 1.f, 0.f }, { -1.f, -1.f, 0.f, 1.f }, { 1.f, -1.f, 1.f, 1.f } };
-    for (INT i = 0; i < 4; i++)
-    {
-        Quad[i].X = Corners[i][0];
-        Quad[i].Y = Corners[i][1];
-        Quad[i].U = Corners[i][2];
-        Quad[i].V = Corners[i][3];
-        Quad[i].Color = 0xffffffff;
-    }
-    port::gfx::Draw(Draw, Prim::TriangleStrip, Quad, 4, nullptr, 0);
+    // x, y, z, u, v
+    static const float Quad[4][5] = { { -1.f, 1.f, 0.f, 0.f, 0.f }, { 1.f, 1.f, 0.f, 1.f, 0.f }, { -1.f, -1.f, 0.f, 0.f, 1.f }, { 1.f, -1.f, 0.f, 1.f, 1.f } };
+    Geometry G;
+    G.Primitive = Prim::TriangleStrip;
+    G.NumStreams = 1;
+    G.Streams[0].Data = Quad;
+    G.Streams[0].Bytes = sizeof(Quad);
+    G.Streams[0].Stride = sizeof(Quad[0]);
+    G.Attribs[AttribPosition] = { AttribType::Float3, 0, 0 };
+    G.Attribs[AttribUV] = { AttribType::Float2, 0, 12 };
+    G.VertexCount = 4;
+    port::gfx::Draw(Draw, G);
 }

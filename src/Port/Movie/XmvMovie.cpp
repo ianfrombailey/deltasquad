@@ -1125,33 +1125,43 @@ struct FXmvMovie::FImpl
 FXmvMovie::FXmvMovie() : Impl(new FImpl) {}
 FXmvMovie::~FXmvMovie() { Close(); }
 
-bool FXmvMovie::Open(const char* Path)
+bool FXmvMovie::Open(const char* Path, int64_t Offset, int64_t Size)
 {
     Close();
     const int F = open(Path, O_RDONLY);
     if (F < 0)
         return false;
-    struct stat Info;
-    fstat(F, &Info);
+    if (Size < 0)
+    {
+        struct stat Info;
+        fstat(F, &Info);
+        Size = Info.st_size;
+    }
 #ifdef __vita__
     // the vita has no mmap, so the movie is read whole
-    uint8_t* Mapped = new (std::nothrow) uint8_t[Info.st_size];
-    const bool bRead = Mapped && read(F, Mapped, Info.st_size) == Info.st_size;
+    uint8_t* Mapped = new (std::nothrow) uint8_t[Size];
+    const bool bRead = Mapped && lseek(F, Offset, SEEK_SET) == Offset && read(F, Mapped, Size) == Size;
     close(F);
     if (!bRead)
     {
         delete[] Mapped;
         return false;
     }
+    const uint8_t* Start = Mapped;
 #else
-    void* Mapped = mmap(nullptr, Info.st_size, PROT_READ, MAP_PRIVATE, F, 0);
+    // a mapping starts on a page, so it begins at the page holding Offset
+    const int64_t Page = sysconf(_SC_PAGESIZE);
+    const int64_t Lead = Offset % Page;
+    void* Mapped = mmap(nullptr, Size + Lead, PROT_READ, MAP_PRIVATE, F, Offset - Lead);
     close(F);
     if (Mapped == MAP_FAILED)
         return false;
+    const uint8_t* Start = static_cast<const uint8_t*>(Mapped) + Lead;
+    MapLead = Lead;
 #endif
     FImpl& M = *Impl;
-    M.File = static_cast<const uint8_t*>(Mapped);
-    M.FileSize = Info.st_size;
+    M.File = Start;
+    M.FileSize = Size;
     if (M.FileSize < 0x40 || memcmp(M.File + 12, "xobX", 4) != 0)
     {
         Close();
@@ -1180,7 +1190,8 @@ void FXmvMovie::Close()
     delete[] M.File;
 #else
     if (M.File)
-        munmap(const_cast<uint8_t*>(M.File), M.FileSize);
+        munmap(const_cast<uint8_t*>(M.File) - MapLead, M.FileSize + MapLead);
+    MapLead = 0;
 #endif
     M.File = nullptr;
 }

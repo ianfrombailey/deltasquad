@@ -10,18 +10,90 @@ enum class Blend { Opaque, Alpha, Add, Modulate, Modulate2X, Invisible, Premulti
 enum class Prim { Points, Lines, LineStrip, Triangles, TriangleStrip };
 enum class Format { BGRA8, DXT1, DXT3, DXT5, V8U8, RGBA8Snorm }; // V8U8 is two signed bytes, the bump offset format; RGBA8Snorm four
 
-struct Vertex
+// a source of vertices: a buffer the backend keeps, or bytes it copies for one draw
+struct Stream
 {
-    float X, Y, Z;
-    uint32_t Color; // BGRA
-    float U, V;
-    float U2, V2;
-    float RX, RY, RZ; // world space reflection, read only when a cubemap is bound
-    float PS, PT, PQ; // projector coordinates, divided by PQ per pixel
-    float GS, GT;     // projector gradient coordinates
-    float Atten;      // projector directional attenuation
-    float EX, EY, EZ; // diffuse env map coordinates: a direction for a cube, else the first two
-    float SX, SY, SZ; // specular env map coordinates, the same way
+    void* Buffer = nullptr; // from CreateBuffer
+    const void* Data = nullptr;
+    int Bytes = 0;          // the size of Data
+    int Stride = 0;
+};
+
+enum class AttribType : uint8_t { None, Float2, Float3, Color }; // Color is d3d's bgra bytes
+// the fixed function vertex program's inputs
+enum Attrib { AttribPosition, AttribNormal, AttribDiffuse, AttribSpecular, AttribUV, AttribUV2, AttribProjector, AttribCount };
+struct AttribSource
+{
+    AttribType Type = AttribType::None;
+    int Stream = 0;
+    int Offset = 0;
+};
+
+constexpr int MaxStreams = 8;
+struct Geometry
+{
+    Prim Primitive = Prim::Triangles;
+    Stream Streams[MaxStreams];
+    int NumStreams = 0;
+    AttribSource Attribs[AttribCount];
+    // indexed when IndexData is set: IndexCount indices from its start. IndexBuffer, when set, is a kept copy that
+    // holds the same indices from FirstIndex on. vertex numbers count from BaseVertex.
+    const void* IndexData = nullptr;
+    void* IndexBuffer = nullptr;
+    int IndexSize = 2;
+    int FirstIndex = 0, IndexCount = 0, BaseVertex = 0;
+    int FirstVertex = 0, VertexCount = 0; // a draw without indices
+};
+
+// how an env vector is generated, from the texture coordinate sources 0x0026d61c sets up
+struct EnvGen
+{
+    bool On = false;
+    bool Normal = false;    // the camera space normal, otherwise the view ray reflected in it
+    bool World = false;     // turned back to world space
+    bool Sphere = false;    // then (0.5x + 0.5, 0.5 - 0.5y, 0)
+    bool HasMatrix = false;
+    float Matrix[9] = {};   // three rows, applied as a row vector before the sphere map
+};
+
+struct Light
+{
+    int Type = 0;           // 0 none, 1 point, 2 directional, 4 spot
+    float Position[3] = {};
+    float Direction[3] = {};      // a directional light's, as given
+    float SpotDirection[3] = {};  // normalised
+    float Color[3] = {};          // already scaled by the light's fade
+    float A0 = 1.f, A1 = 0.f, A2 = 0.f, Range = 0.f, CosTheta = 1.f, CosPhi = 1.f;
+};
+constexpr int MaxLights = 16;
+
+// the xbox's fixed function work per vertex, which each backend's vertex program does. every normal driven part is
+// off when the vertices carry no normal.
+struct VertexWork
+{
+    float LocalToWorld[16];  // row vectors
+    float LocalToCamera[16];
+    float CameraToWorld[16];
+    float Eye[3];            // the camera in world space
+    int ColorSource;         // 0 white, 1 diffuse, 2 specular with full alpha, 3 GlobalColor
+    float GlobalColor[4];    // rgba
+    bool Lit;                // dynamic lighting replaces the colour's rgb
+    bool StaticAdd;          // the colour's rgb adds to the ambient first
+    float Ambient[3];
+    int NumLights;
+    Light Lights[MaxLights];
+    bool Terrain;            // the first coordinates move to the second and come from the position
+    float TerrainU[4], TerrainV[4]; // dotted with the local (x, y, z, 1)
+    int Projector;           // 0 none, 1 coordinates from AttribProjector with the base at the second, 2 generated
+    float ProjS[4], ProjT[4], ProjQ[4], GradS[4], GradT[4]; // dotted with the local (x, y, z, 1)
+    bool ProjectorAtten;     // generated projector coordinates fade by the world normal against ProjectorAxis
+    float ProjectorAxis[3];
+    bool CubeReflect;        // the world view ray reflected, or CubeGen's vector when that is on
+    EnvGen CubeGen;
+    EnvGen DiffuseGen, SpecGen;
+    EnvGen CoordsGen;        // its first two components replace the first coordinates, or with CoordsToRefl go
+    bool CoordsToRefl;       // through EnvUV into the reflection
+    float EnvUV[6];
 };
 
 struct DrawState
@@ -93,6 +165,7 @@ struct DrawState
     bool MaskEmission;  // lit: the combiner mask's alpha keeps that much of the texture unlit
     bool EmissiveColorEnable; // a constant self illumination with no mask replaces the colour, unlit
     float EmissiveColor[3];
+    VertexWork Work;
 };
 
 // makes the window and its drawing surface
@@ -109,6 +182,9 @@ void Clear(bool color, float r, float g, float b, float a, bool depth, float z, 
 void* CreateTexture(Format format, int width, int height, int mips);
 void UploadTexture(void* texture, int mip, int width, int height, const void* data, int bytesPerRow);
 void DestroyTexture(void* texture);
+// a buffer of vertices or indices kept for many draws
+void* CreateBuffer(const void* data, int bytes);
+void DestroyBuffer(void* buffer);
 // a program built from a material's own vs.1.x and ps.1.x text, which each backend translates to its own language
 struct HwDrawState
 {
@@ -138,8 +214,7 @@ void* CreateRenderTarget(int width, int height);
 void ResizeRenderTarget(void* target, int width, int height);
 void SetRenderTarget(void* target);
 void* RenderTargetColor(void* target);
-// indices may be null
-void Draw(const DrawState& state, Prim prim, const Vertex* vertices, int vertexCount, const uint32_t* indices, int indexCount);
+void Draw(const DrawState& state, const Geometry& geometry);
 // counts the samples drawn between begin and end. slots run below MaxQueries; a result is readable once its frame is done.
 constexpr int MaxQueries = 0x1000;
 void BeginQuery(int slot);

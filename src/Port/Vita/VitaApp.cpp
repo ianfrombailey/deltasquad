@@ -6,7 +6,11 @@
 #include <vector>
 #include <pthread.h>
 #include <psp2/ctrl.h>
+#include <psp2/io/stat.h>
 #include <psp2/kernel/clib.h>
+#include <psp2/kernel/cpu.h>
+#include <psp2/kernel/threadmgr.h>
+#include <psp2/power.h>
 #include <psp2/kernel/processmgr.h>
 #include <psp2/touch.h>
 #include "PortApp.h"
@@ -27,6 +31,8 @@ std::vector<std::string> GArgs;
 
 void* GameThread(void*)
 {
+    // the game thread has core 2 to itself; a thread can only change its own affinity once running
+    sceKernelChangeThreadCpuAffinityMask(sceKernelGetThreadId(), SCE_KERNEL_CPU_MASK_USER_2);
     // newlib gives each thread its own stdout, so the log is made line buffered here too
     setvbuf(stdout, nullptr, _IOLBF, 0);
     std::vector<char*> Argv;
@@ -139,6 +145,9 @@ int port::RunApp(int (*game)(int, char**), int argc, char** argv)
     GGame = game;
     GArgs.push_back(argc > 0 && argv[0] ? argv[0] : "deltasquad");
     GArgs.push_back(std::string("BASEDIR=") + GameRoot + "System/");
+    // the game starts in its System folder and writes its settings there; with only the iso copied it is not there yet
+    sceIoMkdir("ux0:data/deltasquad", 0777);
+    sceIoMkdir("ux0:data/deltasquad/System", 0777);
     if (FILE* File = fopen((std::string(GameRoot) + "cmdline.txt").c_str(), "rb"))
     {
         char Word[512];
@@ -150,6 +159,12 @@ int port::RunApp(int (*game)(int, char**), int argc, char** argv)
     sceCtrlSetSamplingMode(SCE_CTRL_MODE_ANALOG);
     sceTouchSetSamplingState(SCE_TOUCH_PORT_BACK, SCE_TOUCH_SAMPLING_STATE_START);
     sceTouchGetPanelInfo(SCE_TOUCH_PORT_BACK, &GRearPanel);
+
+    // the highest clocks a game may set
+    scePowerSetArmClockFrequency(444);
+    scePowerSetBusClockFrequency(222);
+    scePowerSetGpuClockFrequency(222);
+    scePowerSetGpuXbarClockFrequency(166);
 
     pthread_attr_t Attr;
     pthread_attr_init(&Attr);
@@ -236,4 +251,18 @@ void port::DefaultResolution(int& width, int& height)
 const char* port::ButtonIconFolder()
 {
     return "Vita";
+}
+
+void port::PinWorkerThread()
+{
+    sceKernelChangeThreadCpuAffinityMask(sceKernelGetThreadId(), SCE_KERNEL_CPU_MASK_USER_0 | SCE_KERNEL_CPU_MASK_USER_1);
+}
+
+const char* port::ButtonKeyName(int key)
+{
+    // the xbox's triggers are l and r, back is select; black and white are the rear pad's upper quarters and the
+    // stick clicks its lower ones
+    static const char* const Names[] = {"CROSS", "CIRCLE", "SQUARE", "TRIANGLE", "REAR TOP RIGHT", "REAR TOP LEFT",
+        "L", "R", "UP", "DOWN", "LEFT", "RIGHT", "START", "SELECT", "L3", "R3"};
+    return key >= 200 && key <= 215 ? Names[key - 200] : nullptr;
 }

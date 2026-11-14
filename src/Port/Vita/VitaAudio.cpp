@@ -3,6 +3,7 @@
 #include <atomic>
 #include <psp2/audioout.h>
 #include <psp2/kernel/clib.h>
+#include <psp2/kernel/cpu.h>
 #include <psp2/kernel/threadmgr.h>
 
 namespace {
@@ -48,8 +49,8 @@ bool port::StartAudio(int sampleRate, AudioRender render, void* user)
     GRender = render;
     GUser = user;
     GRunning.store(true);
-    // above the game thread, so the mixer is not starved by a busy frame
-    GThread = sceKernelCreateThread("audio", AudioThread, 0x10000100 - 10, 64 * 1024, 0, 0, nullptr);
+    // above the game thread, so the mixer is not starved by a busy frame, and off its core
+    GThread = sceKernelCreateThread("audio", AudioThread, 0x10000100 - 10, 64 * 1024, 0, SCE_KERNEL_CPU_MASK_USER_0 | SCE_KERNEL_CPU_MASK_USER_1, nullptr);
     if (GThread < 0 || sceKernelStartThread(GThread, 0, nullptr) < 0)
     {
         sceClibPrintf("VitaAudio: audio thread failed (0x%08x)\n", GThread);

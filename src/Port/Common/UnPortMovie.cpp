@@ -17,9 +17,11 @@ class FPortMovie : public FMovie
 public:
     FPortMovie(const FString& Filename, bool bInUseSound) : bUseSound(bInUseSound)
     {
-        std::string Path(*Filename);
-        std::replace(Path.begin(), Path.end(), '\\', '/');
-        bOpen = Decoder.Open(Path.c_str());
+        // loose, or a stretch of the disc image
+        FString HostPath;
+        SQWORD Offset = 0;
+        INT Size = 0;
+        bOpen = appPortLocateFile(*Filename, HostPath, Offset, Size) && Decoder.Open(*HostPath, Offset, Size);
         if (!bOpen)
             GLog->Logf(NAME_Warning, TEXT("Couldn't open movie file: %s"), *Filename);
     }
