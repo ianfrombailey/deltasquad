@@ -77,4 +77,8 @@ const char* IniName();
 const char* SettingsName();
 void DefaultResolution(int& width, int& height);
 
+// the folder under PortSystem/Buttons whose pictures replace the xbox button icons, written by
+// tools/make_button_icons.py; null keeps the xbox icons
+const char* ButtonIconFolder();
+
 }

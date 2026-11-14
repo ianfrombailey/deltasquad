@@ -20,7 +20,7 @@ if(VITA)
     )
     target_include_directories(PortDrv PUBLIC Inc Movie Audio)
     target_link_libraries(PortDrv PUBLIC Core Engine vitaGL vitashark SceShaccCgExt mathneon taihen_stub SceShaccCg_stub
-        SceKernelDmacMgr_stub SceGxm_stub SceDisplay_stub SceCommonDialog_stub SceAppMgr_stub SceCtrl_stub SceRtc_stub)
+        SceKernelDmacMgr_stub SceGxm_stub SceDisplay_stub SceCommonDialog_stub SceAppMgr_stub SceCtrl_stub SceRtc_stub SceAudio_stub SceTouch_stub)
     return()
 endif()
 

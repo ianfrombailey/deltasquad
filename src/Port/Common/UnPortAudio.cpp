@@ -1,4 +1,5 @@
-// the audio device. plays the xact banks the xbox build plays, through the port's sound output.
+// the audio device. plays the xact banks the xbox build plays, through the port's sound output. the banks stay in
+// their files: short waves are read whole when first played and long ones stream from a loader thread.
 #include "EngineClasses.h"
 #include "UnEngineGlobals.h"
 #include "UnAudio.h"
@@ -8,20 +9,23 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <cstring>
 #include <fcntl.h>
+#include <list>
 #include <memory>
 #include <mutex>
-#include <new>
 #include <string>
-#ifndef __vita__
-#include <sys/mman.h>
-#endif
 #include <sys/stat.h>
+#include <thread>
 #include <unistd.h>
 #include <unordered_map>
 #include <vector>
+#ifdef __vita__
+#include <psp2/io/fcntl.h>
+#endif
 
 static const int OutputRate = 44100;
 static const int SamplesPerBlock = xboxadpcm::SamplesPerBlock;
@@ -29,12 +33,76 @@ static const int SamplesPerBlock = xboxadpcm::SamplesPerBlock;
 static uint32_t ReadU32(const uint8_t* Data) { uint32_t V; memcpy(&V, Data, 4); return V; }
 static uint16_t ReadU16(const uint8_t* Data) { uint16_t V; memcpy(&V, Data, 2); return V; }
 
+// waves up to this size are read whole on first play and kept in a cache; longer ones stream
+static const uint32_t ResidentWaveBytes = 256 * 1024;
+static const size_t WaveCacheBytes = 24 * 1024 * 1024;
+// a streaming wave reads about this much at a time, into a ring of four reads
+static const uint32_t StreamChunkBytes = 64 * 1024;
+static const uint32_t StreamChunks = 4;
+
+// a file read at offsets from any thread
+struct FBankFile
+{
+#ifdef __vita__
+    SceUID File = -1;
+    ~FBankFile()
+    {
+        if (File >= 0)
+            sceIoClose(File);
+    }
+    bool Open(const std::string& Path)
+    {
+        File = sceIoOpen(Path.c_str(), SCE_O_RDONLY, 0);
+        return File >= 0;
+    }
+    bool ReadAt(uint64_t Offset, void* Out, uint32_t Size) const
+    {
+        return sceIoPread(File, Out, Size, static_cast<SceOff>(Offset)) == static_cast<int>(Size);
+    }
+#else
+    int File = -1;
+    ~FBankFile()
+    {
+        if (File >= 0)
+            close(File);
+    }
+    bool Open(const std::string& Path)
+    {
+        File = open(Path.c_str(), O_RDONLY);
+        return File >= 0;
+    }
+    bool ReadAt(uint64_t Offset, void* Out, uint32_t Size) const
+    {
+        return pread(File, Out, Size, static_cast<off_t>(Offset)) == static_cast<ssize_t>(Size);
+    }
+#endif
+};
+
+static bool ReadWholeFile(const std::string& Path, std::vector<uint8_t>& Out)
+{
+    FBankFile File;
+    if (!File.Open(Path))
+        return false;
+    struct stat Info;
+    if (stat(Path.c_str(), &Info) != 0 || Info.st_size <= 0)
+        return false;
+    Out.resize(Info.st_size);
+    return File.ReadAt(0, Out.data(), static_cast<uint32_t>(Info.st_size));
+}
+
+struct FXactBank;
+
 struct FXactWave
 {
-    const uint8_t* Data = nullptr;
+    const FXactBank* Bank = nullptr;
+    uint32_t Index = 0;
+    uint64_t Offset = 0; // of the wave data in the bank file
+    uint32_t Bytes = 0;
     uint32_t Blocks = 0;
     int Channels = 1;
     int Rate = 44100;
+
+    uint32_t BlockBytes() const { return 36 * Channels; }
 };
 
 struct FXactCue
@@ -43,82 +111,45 @@ struct FXactCue
     bool bLoop;
 };
 
-// a read-only mapping of a whole file
-struct FMappedFile
-{
-    const uint8_t* Data = nullptr;
-    size_t Size = 0;
-
-    ~FMappedFile()
-    {
-#ifdef __vita__
-        delete[] Data;
-#else
-        if (Data)
-            munmap(const_cast<uint8_t*>(Data), Size);
-#endif
-    }
-
-    bool Open(const std::string& Path)
-    {
-        const int File = open(Path.c_str(), O_RDONLY);
-        if (File < 0)
-            return false;
-        struct stat Info;
-        if (fstat(File, &Info) == 0 && Info.st_size > 0)
-        {
-#ifdef __vita__
-            // the vita has no mmap. the file is read whole until the vita's sound streams its banks.
-            uint8_t* Bytes = new (std::nothrow) uint8_t[Info.st_size];
-            if (Bytes && read(File, Bytes, Info.st_size) == Info.st_size)
-            {
-                Data = Bytes;
-                Size = Info.st_size;
-            }
-            else
-                delete[] Bytes;
-#else
-            void* Mapped = mmap(nullptr, Info.st_size, PROT_READ, MAP_PRIVATE, File, 0);
-            if (Mapped != MAP_FAILED)
-            {
-                Data = static_cast<const uint8_t*>(Mapped);
-                Size = Info.st_size;
-            }
-#endif
-        }
-        close(File);
-        return Data != nullptr;
-    }
-};
-
-// a wave bank and the sound bank that names its cues
+// a wave bank and the sound bank that names its cues. the wave data stays in the file.
 struct FXactBank
 {
-    FMappedFile Waves;
-    FMappedFile Sounds;
+    FBankFile Waves;
+    std::vector<uint8_t> Sounds;
     std::vector<FXactWave> Entries;
     std::unordered_map<std::string, FXactCue> Cues;
 
     bool LoadWaves()
     {
-        const uint8_t* D = Waves.Data;
-        if (Waves.Size < 0x28 || memcmp(D, "WBND", 4) != 0)
+        uint8_t Header[0x28];
+        if (!Waves.ReadAt(0, Header, sizeof(Header)) || memcmp(Header, "WBND", 4) != 0)
             return false;
         // segments are offset, length pairs: bank data, entries, seek tables, wave data
-        const uint32_t Bank = ReadU32(D + 0x08);
-        const uint32_t Meta = ReadU32(D + 0x10);
-        const uint32_t Base = ReadU32(D + 0x20);
-        const uint32_t Count = ReadU32(D + Bank + 4);
-        const uint32_t MetaSize = ReadU32(D + Bank + 0x18);
+        const uint32_t BankOffset = ReadU32(Header + 0x08);
+        const uint32_t BankLength = ReadU32(Header + 0x0c);
+        const uint32_t Meta = ReadU32(Header + 0x10);
+        const uint32_t MetaLength = ReadU32(Header + 0x14);
+        const uint32_t Base = ReadU32(Header + 0x20);
+        std::vector<uint8_t> BankData(std::max<uint32_t>(BankLength, 0x1c));
+        std::vector<uint8_t> Entry(MetaLength);
+        if (!Waves.ReadAt(BankOffset, BankData.data(), static_cast<uint32_t>(BankData.size())) || !Waves.ReadAt(Meta, Entry.data(), MetaLength))
+            return false;
+        const uint32_t Count = ReadU32(BankData.data() + 4);
+        const uint32_t MetaSize = ReadU32(BankData.data() + 0x18);
+        if (static_cast<uint64_t>(Count) * MetaSize > MetaLength)
+            return false;
         for (uint32_t i = 0; i < Count; i++)
         {
-            const uint8_t* E = D + Meta + i * MetaSize;
+            const uint8_t* E = Entry.data() + i * MetaSize;
             const uint32_t Format = ReadU32(E + 4);
             FXactWave Wave;
+            Wave.Bank = this;
+            Wave.Index = i;
             Wave.Channels = (Format >> 2) & 7;
             Wave.Rate = (Format >> 5) & 0x3ffff;
-            Wave.Data = D + Base + ReadU32(E + 8);
-            Wave.Blocks = Wave.Channels ? ReadU32(E + 12) / (36 * Wave.Channels) : 0;
+            Wave.Offset = static_cast<uint64_t>(Base) + ReadU32(E + 8);
+            Wave.Bytes = ReadU32(E + 12);
+            Wave.Blocks = Wave.Channels ? Wave.Bytes / Wave.BlockBytes() : 0;
             Entries.push_back(Wave);
         }
         return true;
@@ -127,8 +158,8 @@ struct FXactBank
     // cue, then sound, then either the wave itself or a track with one play event
     bool LoadCues()
     {
-        const uint8_t* D = Sounds.Data;
-        if (Sounds.Size < 0x38 || memcmp(D, "SDBK", 4) != 0)
+        const uint8_t* D = Sounds.data();
+        if (Sounds.size() < 0x38 || memcmp(D, "SDBK", 4) != 0)
             return false;
         const uint32_t CueCount = ReadU32(D + 0x1c) & 0xffff;
         const uint8_t* CueTable = D + 0x38;
@@ -155,17 +186,171 @@ struct FXactBank
     }
 };
 
-static void DecodeBlock(const FXactWave& Wave, uint32_t Block, int16_t* Out)
-{
-    xboxadpcm::DecodeBlock(Wave.Data + Block * 36 * Wave.Channels, Wave.Channels, Out);
-}
+using FWaveBytes = std::shared_ptr<const std::vector<uint8_t>>;
 
-// what the audio thread plays. the wave and position change only with the mixer lock held.
+// short waves read whole, least recently played dropped first once over the budget. game thread only.
+struct FWaveCache
+{
+    std::list<std::pair<const FXactWave*, FWaveBytes>> Order;
+    std::unordered_map<const FXactWave*, decltype(Order)::iterator> Index;
+    size_t Total = 0;
+
+    FWaveBytes Get(const FXactWave& Wave)
+    {
+        auto Found = Index.find(&Wave);
+        if (Found != Index.end())
+        {
+            Order.splice(Order.begin(), Order, Found->second);
+            return Found->second->second;
+        }
+        auto Bytes = std::make_shared<std::vector<uint8_t>>(Wave.Bytes);
+        if (!Wave.Bank->Waves.ReadAt(Wave.Offset, Bytes->data(), Wave.Bytes))
+            return nullptr;
+        Order.emplace_front(&Wave, Bytes);
+        Index[&Wave] = Order.begin();
+        Total += Wave.Bytes;
+        // a wave a voice still holds is kept
+        for (auto It = Order.end(); Total > WaveCacheBytes && It != Order.begin();)
+        {
+            --It;
+            if (It->second.use_count() > 1)
+                continue;
+            Total -= It->first->Bytes;
+            Index.erase(It->first);
+            It = Order.erase(It);
+        }
+        return Bytes;
+    }
+
+    void Clear()
+    {
+        Order.clear();
+        Index.clear();
+        Total = 0;
+    }
+};
+
+// a long wave read ahead into a ring by the loader thread. blocks are counted from the start of play, through loops.
+struct FWaveStream
+{
+    const FXactWave* Wave = nullptr;
+    bool bLoop = false;
+    uint32_t RingBlocks = 0;
+    uint32_t ChunkBlocks = 0;
+    std::vector<uint8_t> Ring;
+    std::atomic<uint64_t> Loaded{ 0 };
+    std::atomic<uint64_t> Consumed{ 0 };
+    std::atomic<bool> bStopped{ false };
+    // loader side: the next wave block to read, and whether a one-shot wave is all read
+    uint32_t NextBlock = 0;
+    bool bDone = false;
+
+    FWaveStream(const FXactWave& InWave, bool bInLoop) : Wave(&InWave), bLoop(bInLoop)
+    {
+        ChunkBlocks = std::max<uint32_t>(StreamChunkBytes / Wave->BlockBytes(), 1);
+        RingBlocks = ChunkBlocks * StreamChunks;
+        Ring.resize(static_cast<size_t>(RingBlocks) * Wave->BlockBytes());
+    }
+
+    const uint8_t* Block(uint64_t Number) const
+    {
+        return Number < Loaded.load(std::memory_order_acquire) ? Ring.data() + (Number % RingBlocks) * Wave->BlockBytes() : nullptr;
+    }
+
+    // reads one chunk if there is room; false when there is nothing to do
+    bool Fill()
+    {
+        if (bDone || bStopped.load())
+            return false;
+        const uint64_t Have = Loaded.load(std::memory_order_relaxed);
+        const uint64_t Free = RingBlocks - (Have - Consumed.load(std::memory_order_acquire));
+        if (Free < ChunkBlocks && !(Free > 0 && Wave->Blocks - NextBlock < ChunkBlocks))
+            return false;
+        const uint32_t Slot = static_cast<uint32_t>(Have % RingBlocks);
+        const uint32_t Count = std::min<uint32_t>({ ChunkBlocks, static_cast<uint32_t>(Free), Wave->Blocks - NextBlock, RingBlocks - Slot });
+        const uint32_t Bytes = Count * Wave->BlockBytes();
+        if (!Wave->Bank->Waves.ReadAt(Wave->Offset + static_cast<uint64_t>(NextBlock) * Wave->BlockBytes(), Ring.data() + static_cast<size_t>(Slot) * Wave->BlockBytes(), Bytes))
+        {
+            bDone = true;
+            return false;
+        }
+        Loaded.store(Have + Count, std::memory_order_release);
+        NextBlock += Count;
+        if (NextBlock >= Wave->Blocks)
+        {
+            if (bLoop)
+                NextBlock = 0;
+            else
+                bDone = true;
+        }
+        return true;
+    }
+};
+
+// the thread that keeps the streaming waves ahead of the mixer
+struct FStreamLoader
+{
+    std::thread Thread;
+    std::mutex Lock;
+    std::condition_variable Wake;
+    std::vector<std::shared_ptr<FWaveStream>> Streams;
+    bool bQuit = false;
+
+    void Start()
+    {
+        Thread = std::thread([this] { Run(); });
+    }
+
+    void Stop()
+    {
+        if (!Thread.joinable())
+            return;
+        {
+            std::lock_guard<std::mutex> Guard(Lock);
+            bQuit = true;
+        }
+        Wake.notify_all();
+        Thread.join();
+        Streams.clear();
+    }
+
+    void Add(const std::shared_ptr<FWaveStream>& Stream)
+    {
+        {
+            std::lock_guard<std::mutex> Guard(Lock);
+            Streams.push_back(Stream);
+        }
+        Wake.notify_all();
+    }
+
+    void Run()
+    {
+        std::unique_lock<std::mutex> Guard(Lock);
+        while (!bQuit)
+        {
+            Streams.erase(std::remove_if(Streams.begin(), Streams.end(), [](const std::shared_ptr<FWaveStream>& S) { return S->bStopped.load() || S->bDone; }), Streams.end());
+            std::vector<std::shared_ptr<FWaveStream>> Work = Streams;
+            Guard.unlock();
+            bool bAny = false;
+            for (const std::shared_ptr<FWaveStream>& Stream : Work)
+                bAny |= Stream->Fill();
+            Guard.lock();
+            if (!bAny)
+                Wake.wait_for(Guard, std::chrono::milliseconds(10));
+        }
+    }
+};
+
+// what the audio thread plays. the wave, its data and the position change only with the mixer lock held.
 struct FMixVoice
 {
     const FXactWave* Wave = nullptr;
     bool bLoop = false;
+    // a short wave's bytes, or a long wave's stream
+    FWaveBytes Resident;
+    std::shared_ptr<FWaveStream> Stream;
     uint32_t Block = 0;
+    uint64_t Played = 0; // blocks decoded since play started, the stream's count
     double Position = 0.0;
     int16_t Samples[2 * SamplesPerBlock];
     float CurrentLeft = 0.f;
@@ -179,6 +364,25 @@ struct FMixVoice
     std::atomic<float> Send{ 0.f };
     float CurrentSend = 0.f;
 
+    // the bytes of a wave block, given the count since play started; null while a stream has not read it yet
+    const uint8_t* BlockData(uint32_t WaveBlock, uint64_t Count) const
+    {
+        if (Resident)
+            return Resident->data() + static_cast<size_t>(WaveBlock) * Wave->BlockBytes();
+        return Stream->Block(Count);
+    }
+
+    bool DecodeCurrent()
+    {
+        const uint8_t* Data = BlockData(Block, Played);
+        if (!Data)
+            return false;
+        xboxadpcm::DecodeBlock(Data, Wave->Channels, Samples);
+        if (Stream)
+            Stream->Consumed.store(Played, std::memory_order_release);
+        return true;
+    }
+
     // the first sample of the block after this one, for interpolating across the seam
     int NextBlockSample(int Channel) const
     {
@@ -189,7 +393,10 @@ struct FMixVoice
                 return Samples[Channel * SamplesPerBlock + SamplesPerBlock - 1];
             Next = 0;
         }
-        return static_cast<int16_t>(ReadU16(Wave->Data + Next * 36 * Wave->Channels + Channel * 4));
+        const uint8_t* Data = BlockData(Next, Played + 1);
+        if (!Data)
+            return Samples[Channel * SamplesPerBlock + SamplesPerBlock - 1];
+        return static_cast<int16_t>(ReadU16(Data + Channel * 4));
     }
 
     void Mix(float* Out, float* SendOut, int Frames)
@@ -203,10 +410,34 @@ struct FMixVoice
         const float RampLeft = (TargetLeft - CurrentLeft) / Frames;
         const float RampRight = (TargetRight - CurrentRight) / Frames;
         const double Rate = Step.load(std::memory_order_relaxed);
+        bool bStarved = false;
         for (int i = 0; i < Frames; i++)
         {
             CurrentLeft += RampLeft;
             CurrentRight += RampRight;
+            CurrentSend += RampSend;
+            // a stream the loader has not caught up with holds its place in silence until the next buffer
+            while (!bStarved && Position >= SamplesPerBlock)
+            {
+                if (Block + 1 >= Wave->Blocks && !bLoop)
+                {
+                    Wave = nullptr;
+                    bFinished.store(true);
+                    return;
+                }
+                const uint32_t NextBlock = Block + 1 >= Wave->Blocks ? 0 : Block + 1;
+                if (!BlockData(NextBlock, Played + 1))
+                {
+                    bStarved = true;
+                    break;
+                }
+                Position -= SamplesPerBlock;
+                Block = NextBlock;
+                Played++;
+                DecodeCurrent();
+            }
+            if (bStarved)
+                continue;
             const int Index = static_cast<int>(Position);
             const float Fraction = static_cast<float>(Position - Index);
             float Channel[2];
@@ -220,29 +451,12 @@ struct FMixVoice
                 Channel[1] = Channel[0];
             Out[i * 2] += Channel[0] * CurrentLeft;
             Out[i * 2 + 1] += Channel[1] * CurrentRight;
-            CurrentSend += RampSend;
             if (SendOut)
             {
                 SendOut[i * 2] += Channel[0] * CurrentSend;
                 SendOut[i * 2 + 1] += Channel[1] * CurrentSend;
             }
-
             Position += Rate;
-            while (Position >= SamplesPerBlock)
-            {
-                Position -= SamplesPerBlock;
-                if (++Block >= Wave->Blocks)
-                {
-                    if (!bLoop)
-                    {
-                        Wave = nullptr;
-                        bFinished.store(true);
-                        return;
-                    }
-                    Block = 0;
-                }
-                DecodeBlock(*Wave, Block, Samples);
-            }
         }
     }
 };
@@ -286,6 +500,8 @@ public:
     FPortSource* Transient = nullptr;
     std::vector<std::unique_ptr<FXactBank>> Banks;
     std::unordered_map<std::string, int> BankByPackage;
+    FWaveCache WaveCache;
+    FStreamLoader Loader;
     std::mutex MixerLock;
     bool bOutputStarted = false;
     // the zone's reverb and what positional voices send it. changed only with the mixer lock held.
@@ -334,6 +550,7 @@ public:
         Transient = new FPortSource(this);
 
         GAudioSubsystem = this;
+        Loader.Start();
         bOutputStarted = port::StartAudio(OutputRate, &UPortAudioSubsystem::Render, this);
         if (!bOutputStarted)
             GLog->Logf(TEXT("PortAudio: no sound output"));
@@ -350,6 +567,11 @@ public:
         Voices.clear();
         delete Transient;
         Transient = nullptr;
+        // the loader reads from the banks, so it stops first
+        Loader.Stop();
+        WaveCache.Clear();
+        Banks.clear();
+        BankByPackage.clear();
         if (GAudioSubsystem == this)
             GAudioSubsystem = nullptr;
         UAudioSubsystem::Destroy();
@@ -398,7 +620,7 @@ public:
         }
         const std::string Directory = std::string(appBaseDir()) + "../Sounds/";
         auto Bank = std::make_unique<FXactBank>();
-        bool bLoaded = Bank->Waves.Open(Directory + Package + ".xwb") && Bank->Sounds.Open(Directory + Package + ".xsb")
+        bool bLoaded = Bank->Waves.Open(Directory + Package + ".xwb") && ReadWholeFile(Directory + Package + ".xsb", Bank->Sounds)
             && Bank->LoadWaves() && Bank->LoadCues();
         if (!bLoaded)
         {
@@ -528,10 +750,16 @@ static_assert(!std::is_abstract_v<UPortAudioSubsystem>);
 void FPortSource::Clear()
 {
     UPortAudioSubsystem* Subsystem = static_cast<UPortAudioSubsystem*>(Audio);
+    std::shared_ptr<FWaveStream> Stream;
+    FWaveBytes Resident;
     {
         std::lock_guard<std::mutex> Guard(Subsystem->MixerLock);
         Voice.Wave = nullptr;
+        Stream.swap(Voice.Stream);
+        Resident.swap(Voice.Resident);
     }
+    if (Stream)
+        Stream->bStopped.store(true);
     Voice.bFinished.store(false);
     Voice.bPaused.store(false);
     FAbstractSource::Clear();
@@ -546,16 +774,47 @@ UBOOL FPortSource::Play()
         Clear();
         return 0;
     }
+    const bool bLoop = (Flags & 2) != 0;
+    // a short wave from the cache; a long one starts with its first read done here so it plays at once
+    FWaveBytes Resident;
+    std::shared_ptr<FWaveStream> Stream;
+    if (Wave->Bytes <= ResidentWaveBytes)
+        Resident = Subsystem->WaveCache.Get(*Wave);
+    else
+    {
+        Stream = std::make_shared<FWaveStream>(*Wave, bLoop);
+        Stream->Fill();
+        if (!Stream->Block(0))
+            Stream.reset();
+    }
+    if (!Resident && !Stream)
+    {
+        Clear();
+        return 0;
+    }
     UpdateGains();
-    std::lock_guard<std::mutex> Guard(Subsystem->MixerLock);
-    Voice.bLoop = (Flags & 2) != 0;
-    Voice.Block = 0;
-    Voice.Position = 0.0;
-    Voice.CurrentLeft = 0.f;
-    Voice.CurrentRight = 0.f;
-    Voice.bFinished.store(false);
-    DecodeBlock(*Wave, 0, Voice.Samples);
-    Voice.Wave = Wave;
+    std::shared_ptr<FWaveStream> OldStream;
+    FWaveBytes OldResident;
+    {
+        std::lock_guard<std::mutex> Guard(Subsystem->MixerLock);
+        OldStream.swap(Voice.Stream);
+        OldResident.swap(Voice.Resident);
+        Voice.Resident = Resident;
+        Voice.Stream = Stream;
+        Voice.Wave = Wave;
+        Voice.bLoop = bLoop;
+        Voice.Block = 0;
+        Voice.Played = 0;
+        Voice.Position = 0.0;
+        Voice.CurrentLeft = 0.f;
+        Voice.CurrentRight = 0.f;
+        Voice.bFinished.store(false);
+        Voice.DecodeCurrent();
+    }
+    if (OldStream)
+        OldStream->bStopped.store(true);
+    if (Stream)
+        Subsystem->Loader.Add(Stream);
     return 1;
 }
 

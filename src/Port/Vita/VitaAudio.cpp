@@ -1,11 +1,77 @@
-// the vita's sound output. none yet: the mixer runs without a host and logs that there is no output.
+// the vita's sound output: a bgm port, which takes the mixer's 44.1 khz, fed by its own thread
 #include "PortAudio.h"
+#include <atomic>
+#include <psp2/audioout.h>
+#include <psp2/kernel/clib.h>
+#include <psp2/kernel/threadmgr.h>
+
+namespace {
+
+constexpr int Grain = 512; // frames per output, about 12 ms
+
+SceUID GThread = -1;
+int GPort = -1;
+port::AudioRender GRender = nullptr;
+void* GUser = nullptr;
+std::atomic<bool> GRunning{ false };
+
+int AudioThread(SceSize, void*)
+{
+    static float Mixed[Grain * 2];
+    static short Out[2][Grain * 2];
+    int Buffer = 0;
+    while (GRunning.load())
+    {
+        GRender(Mixed, Grain, GUser);
+        for (int i = 0; i < Grain * 2; i++)
+            Out[Buffer][i] = static_cast<short>(Mixed[i] * 32767.f);
+        // blocks until the port can take more, which paces the thread
+        sceAudioOutOutput(GPort, Out[Buffer]);
+        Buffer ^= 1;
+    }
+    sceAudioOutOutput(GPort, nullptr);
+    return 0;
+}
+
+}
 
 bool port::StartAudio(int sampleRate, AudioRender render, void* user)
 {
-    return false;
+    GPort = sceAudioOutOpenPort(SCE_AUDIO_OUT_PORT_TYPE_BGM, Grain, sampleRate, SCE_AUDIO_OUT_MODE_STEREO);
+    if (GPort < 0)
+    {
+        sceClibPrintf("VitaAudio: sceAudioOutOpenPort failed (0x%08x)\n", GPort);
+        return false;
+    }
+    int Volume[2] = { SCE_AUDIO_VOLUME_0DB, SCE_AUDIO_VOLUME_0DB };
+    sceAudioOutSetVolume(GPort, static_cast<SceAudioOutChannelFlag>(SCE_AUDIO_VOLUME_FLAG_L_CH | SCE_AUDIO_VOLUME_FLAG_R_CH), Volume);
+    GRender = render;
+    GUser = user;
+    GRunning.store(true);
+    // above the game thread, so the mixer is not starved by a busy frame
+    GThread = sceKernelCreateThread("audio", AudioThread, 0x10000100 - 10, 64 * 1024, 0, 0, nullptr);
+    if (GThread < 0 || sceKernelStartThread(GThread, 0, nullptr) < 0)
+    {
+        sceClibPrintf("VitaAudio: audio thread failed (0x%08x)\n", GThread);
+        GRunning.store(false);
+        sceAudioOutReleasePort(GPort);
+        GPort = -1;
+        return false;
+    }
+    return true;
 }
 
 void port::StopAudio()
 {
+    if (GPort < 0)
+        return;
+    GRunning.store(false);
+    if (GThread >= 0)
+    {
+        sceKernelWaitThreadEnd(GThread, nullptr, nullptr);
+        sceKernelDeleteThread(GThread);
+    }
+    GThread = -1;
+    sceAudioOutReleasePort(GPort);
+    GPort = -1;
 }

@@ -6,12 +6,15 @@
 #include "UnCamera.h"
 #include "UnPushBuffer.h"
 #include "PortGfx.h"
+#include "PortApp.h"
 
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <string>
+#include <unordered_map>
 #include <vector>
 
 using namespace port::gfx;
@@ -160,6 +163,85 @@ Blend FinalBlendMode(BYTE Mode, bool& DepthWrite)
 }
 
 bool FlattenShaderEnv(UShader* Shader, FFlatMaterial& Out, const float OuterUV[6], INT Depth);
+
+// a host's picture in place of an xbox button icon (HUDTextures.Icons), as straight bgra
+class FPortIconTexture : public FTexture
+{
+public:
+    INT Width = 0, Height = 0;
+    std::vector<BYTE> Pixels;
+
+    FPortIconTexture() { CacheId = MakeCacheId(RRT_Texture); }
+    INT GetWidth() override { return Width; }
+    INT GetHeight() override { return Height; }
+    INT GetFirstMip() override { return 0; }
+    INT GetNumMips() override { return 1; }
+    // TEXF_RGBA8
+    BYTE GetFormat() override { return 5; }
+    BYTE GetUClamp() override { return 1; }
+    BYTE GetVClamp() override { return 1; }
+    void* GetRawTextureData(INT MipIndex) override { return Pixels.data(); }
+    UBOOL GetTextureData(INT MipIndex, void* Dest, INT DestStride, BYTE DestFormat, UBOOL ColoredMips, UBOOL UnloadMip) override
+    {
+        for (INT y = 0; y < Height; y++)
+            memcpy(static_cast<BYTE*>(Dest) + y * DestStride, Pixels.data() + y * Width * 4, Width * 4);
+        return 1;
+    }
+    void UnloadRawTextureData(INT MipIndex) override {}
+    UTexture* GetUTexture() override { return nullptr; }
+};
+
+// the replacement for a material if it is one of the xbox's button icons and the host has a picture for it.
+// looked up once per material; the name is kept so a freed material's address cannot hand its icon to another.
+FBaseTexture* PortButtonIcon(UBitmapMaterial* Bitmap)
+{
+    static const char* const Folder = port::ButtonIconFolder();
+    if (!Folder)
+        return nullptr;
+    struct FEntry
+    {
+        FName Name;
+        FPortIconTexture* Icon;
+    };
+    static std::unordered_map<UBitmapMaterial*, FEntry> Known;
+    static std::unordered_map<std::string, FPortIconTexture*> Loaded;
+    auto Found = Known.find(Bitmap);
+    if (Found != Known.end() && Found->second.Name == Bitmap->GetFName())
+        return Found->second.Icon;
+    FPortIconTexture* Icon = nullptr;
+    UObject* Group = Bitmap->GetOuter();
+    if (Group && Group->GetOuter() && !Group->GetOuter()->GetOuter() && !appStricmp(Group->GetName(), TEXT("Icons"))
+        && !appStricmp(Group->GetOuter()->GetName(), TEXT("HUDTextures")))
+    {
+        const std::string Path = std::string(appBaseDir()) + "../PortSystem/Buttons/" + Folder + "/" + Bitmap->GetName() + ".bgra";
+        auto Cached = Loaded.find(Path);
+        if (Cached != Loaded.end())
+            Icon = Cached->second;
+        else
+        {
+            if (FILE* File = fopen(Path.c_str(), "rb"))
+            {
+                uint32_t Size[2] = {};
+                if (fread(Size, 4, 2, File) == 2 && Size[0] > 0 && Size[1] > 0 && Size[0] <= 1024 && Size[1] <= 1024)
+                {
+                    Icon = new FPortIconTexture;
+                    Icon->Width = static_cast<INT>(Size[0]);
+                    Icon->Height = static_cast<INT>(Size[1]);
+                    Icon->Pixels.resize(static_cast<size_t>(Size[0]) * Size[1] * 4);
+                    if (fread(Icon->Pixels.data(), 1, Icon->Pixels.size(), File) != Icon->Pixels.size())
+                    {
+                        delete Icon;
+                        Icon = nullptr;
+                    }
+                }
+                fclose(File);
+            }
+            Loaded[Path] = Icon;
+        }
+    }
+    Known[Bitmap] = { Bitmap->GetFName(), Icon };
+    return Icon;
+}
 
 void Flatten(UMaterial* Material, FFlatMaterial& Out, INT Depth = 0)
 {
@@ -538,6 +620,8 @@ void Flatten(UMaterial* Material, FFlatMaterial& Out, INT Depth = 0)
             }
         }
         Out.Texture = Bitmap->GetRenderInterface();
+        if (FBaseTexture* Icon = PortButtonIcon(Bitmap))
+            Out.Texture = Icon;
         // movie textures are linear on the xbox, so their coordinates come in texels
         if (Out.Texture && Out.Texture->GetFormat() == 13 && Out.Texture->GetWidth() > 0 && Out.Texture->GetHeight() > 0)
         {

@@ -896,6 +896,9 @@ void port::gfx::Open(int width, int height)
     if (GOpen)
         return;
     // the display is the screen's own size; a game size that differs only moves the viewport
+    // a frame goes back to the window after its frame effects and visits targets more than once; vitaGL plans one
+    // scene per frame for each. measured in GEO_01A: up to 6 window scenes and 7 on one target; 8 is gxm's limit.
+    vglSetupRenderTargetScenesNum(8, 8);
     vglInitExtended(0, ScreenWidth, ScreenHeight, 8 * 1024 * 1024, SCE_GXM_MULTISAMPLE_NONE);
     for (GLuint i = 0; i < 10; i++)
         glEnableVertexAttribArray(i);
@@ -1172,12 +1175,12 @@ void port::gfx::Draw(const DrawState& state, Prim prim, const Vertex* vertices, 
 
     float Matrix[16];
     memcpy(Matrix, state.Matrix, sizeof(Matrix));
-    // xbox pixel centres sit on whole coordinates and gl's on halves: move everything half a pixel right and down
-    const float Down = GCurrentTarget ? 1.f : -1.f;
+    // xbox pixel centres sit on whole coordinates and gl's on halves: move everything half a pixel right and down.
+    // this is before the target flip, as in the hardware shader path.
     for (int Col = 0; Col < 4; Col++)
     {
         Matrix[Col * 4 + 0] += Matrix[Col * 4 + 3] / static_cast<float>(GViewportW);
-        Matrix[Col * 4 + 1] += Down * Matrix[Col * 4 + 3] / static_cast<float>(GViewportH);
+        Matrix[Col * 4 + 1] -= Matrix[Col * 4 + 3] / static_cast<float>(GViewportH);
     }
     glUniformMatrix4fv(P.Matrix, 1, GL_FALSE, Matrix);
     glUniform4fv(P.Tint, 1, state.Tint);
@@ -1244,3 +1247,5 @@ void port::gfx::EndFrame(bool show)
     if (GOpen && show)
         vglSwapBuffers(GL_FALSE);
 }
+
+

@@ -8,6 +8,7 @@
 #include <psp2/ctrl.h>
 #include <psp2/kernel/clib.h>
 #include <psp2/kernel/processmgr.h>
+#include <psp2/touch.h>
 #include "PortApp.h"
 
 // the newlib heap holds every game allocation, and the game thread's stack is made below
@@ -97,6 +98,32 @@ void Press(port::PadState* State, const std::string& Name)
     if (Name == "ry-") State->RightY = -32768;
 }
 
+// the rear touch pad's active area, read once at start
+SceTouchPanelInfo GRearPanel;
+
+// the xbox buttons the vita lacks, one per quarter of the rear touch pad
+void ReadRearTouch(port::PadState* State)
+{
+    SceTouchData Touch;
+    if (sceTouchPeek(SCE_TOUCH_PORT_BACK, &Touch, 1) < 0)
+        return;
+    const int MidX = (GRearPanel.minAaX + GRearPanel.maxAaX) / 2;
+    const int MidY = (GRearPanel.minAaY + GRearPanel.maxAaY) / 2;
+    for (SceUInt32 i = 0; i < Touch.reportNum; i++)
+    {
+        const bool Left = Touch.report[i].x < MidX;
+        const bool Top = Touch.report[i].y < MidY;
+        if (Top && Left)
+            State->Analog[port::PAD_White] = 255;
+        else if (Top)
+            State->Analog[port::PAD_Black] = 255;
+        else if (Left)
+            State->Digital |= port::PAD_LeftThumb;
+        else
+            State->Digital |= port::PAD_RightThumb;
+    }
+}
+
 int16_t StickValue(unsigned char Value, bool Flip)
 {
     const int Centred = Flip ? 128 - Value : Value - 128;
@@ -121,6 +148,8 @@ int port::RunApp(int (*game)(int, char**), int argc, char** argv)
     }
 
     sceCtrlSetSamplingMode(SCE_CTRL_MODE_ANALOG);
+    sceTouchSetSamplingState(SCE_TOUCH_PORT_BACK, SCE_TOUCH_SAMPLING_STATE_START);
+    sceTouchGetPanelInfo(SCE_TOUCH_PORT_BACK, &GRearPanel);
 
     pthread_attr_t Attr;
     pthread_attr_init(&Attr);
@@ -162,6 +191,8 @@ void port::ReadPad(int index, PadState* state)
     state->LeftY = StickValue(Data.ly, true);
     state->RightX = StickValue(Data.rx, false);
     state->RightY = StickValue(Data.ry, true);
+    // headlamp top left, switch grenade top right, crouch bottom left, zoom bottom right
+    ReadRearTouch(state);
     const double Now = sceKernelGetProcessTimeWide() / 1000000.0;
     for (const FSeqItem& Item : PadSequence())
     {
@@ -200,4 +231,9 @@ void port::DefaultResolution(int& width, int& height)
 {
     width = 960;
     height = 544;
+}
+
+const char* port::ButtonIconFolder()
+{
+    return "Vita";
 }
