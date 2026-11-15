@@ -247,6 +247,11 @@ void port::DefaultResolution(int& width, int& height)
     height = 480;
 }
 
+const char* port::DefaultAspect()
+{
+    return "4:3";
+}
+
 const char* port::ButtonIconFolder()
 {
     return nullptr;
@@ -306,6 +311,11 @@ int port::RunApp(int (*game)(int, char**), int argc, char** argv)
     return 0;
 }
 
+bool port::HasPointer()
+{
+    return true;
+}
+
 void port::ReadMouse(MouseState* State)
 {
     {
@@ -345,6 +355,8 @@ void port::ReadMouse(MouseState* State)
             State->Buttons |= Body[Colon + 1] == 'l' ? MOUSE_Left : Body[Colon + 1] == 'r' ? MOUSE_Right : MOUSE_Middle;
     }
 }
+
+void port::SetMenuOpen(bool Open) {}
 
 bool port::PadConnected(int Index)
 {

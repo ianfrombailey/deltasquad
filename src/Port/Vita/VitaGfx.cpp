@@ -17,6 +17,21 @@ using namespace port::gfx;
 
 namespace {
 
+unsigned long long GFrameStart = 0; // when the game thread began drawing this frame
+unsigned GFrameDraws = 0;           // draws since then
+unsigned long long GFirstDraw = 0;  // when this frame's first draw came
+unsigned long long GDrawUs = 0;     // time spent inside Draw this frame
+// Draw's time by stage this frame: program, state, uniforms, textures, vertices, indices and the draw call
+unsigned long long GStageUs[6] = {};
+unsigned long long GStageMark = 0;
+void Stage(int Index)
+{
+    const unsigned long long Now = sceKernelGetProcessTimeWide();
+    GStageUs[Index] += Now - GStageMark;
+    GStageMark = Now;
+}
+int GTargetCount = 0;               // render targets made
+
 constexpr int ScreenWidth = 960;
 constexpr int ScreenHeight = 544;
 
@@ -582,6 +597,10 @@ std::unordered_map<FProgramKey, FProgram, FProgramKeyHash> GPrograms;
 struct FBuffer
 {
     GLuint Id = 0;
+    int Bytes = 0;
+    // a 32 bit index buffer's 16 bit twin, made on its first draw when every index fits
+    GLuint Narrow = 0;
+    bool NarrowChecked = false;
 };
 
 // buffers refilled for vertices that live for one draw
@@ -890,6 +909,7 @@ const FProgram& ProgramFor(const DrawState& S, const FVertexFeatures& F)
             glBindAttribLocation(P.Id, Next++, Attributes[i]);
     }
     glLinkProgram(P.Id);
+    VitaLogCompile(sceKernelGetProcessTimeWide() - Start);
     VitaLog("VitaGfx: program %u ready in %llu ms (key %016llx %016llx)", static_cast<unsigned>(GPrograms.size() + 1),
         (sceKernelGetProcessTimeWide() - Start) / 1000, static_cast<unsigned long long>(Key.Fragment), static_cast<unsigned long long>(Key.Vertex));
     GLint Ok = 0;
@@ -1147,6 +1167,9 @@ FTexture* MakeTexture(GLenum Target, Format F, int Mips)
 
 void MakeTargetStorage(FTarget* T, int Width, int Height)
 {
+    // each target holds gxm render target memory, which ran out in the prologue; the log shows how many there are
+    if (T->Width != Width || T->Height != Height)
+        VitaLog("VitaGfx: render target storage %dx%d (was %dx%d), %d targets made so far", Width, Height, T->Width, T->Height, GTargetCount);
     T->Width = T->Color.Width = Width;
     T->Height = T->Color.Height = Height;
     glBindTexture(GL_TEXTURE_2D, T->Color.Id);
@@ -1215,7 +1238,6 @@ FTexture* EmptyTexture(bool Cube)
 namespace {
 void RunDrawSelfTest();
 bool GInSelfTest = false; // the self test's draws are left out of the draw log
-bool GRawWideIndices = false; // the self test draws 32 bit indices as they are, to show whether they fail
 }
 
 void port::gfx::Open(int width, int height)
@@ -1234,6 +1256,8 @@ void port::gfx::Open(int width, int height)
     // the result only says whether vitaGL had to lower the resolution to the display's maximum
     if (vglInitExtended(0, ScreenWidth, ScreenHeight, 8 * 1024 * 1024, SCE_GXM_MULTISAMPLE_NONE))
         VitaLog("VitaGfx: vitaGL lowered the resolution to the display's maximum");
+    // counts the frames the display really flips to, for the log
+    vglSetDisplayCallback([](void*) { VitaLogDisplayed(); });
     for (GLuint i = 0; i < AttribCount; i++)
         glEnableVertexAttribArray(i);
     GOpen = true;
@@ -1248,6 +1272,10 @@ void port::gfx::SetVSync(bool vsync) {}
 
 void port::gfx::BeginFrame()
 {
+    GFrameStart = sceKernelGetProcessTimeWide();
+    GFrameDraws = 0;
+    GFirstDraw = 0;
+    GDrawUs = 0;
     GCurrentTarget = nullptr;
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     SetViewport(0, 0, ScreenWidth, ScreenHeight);
@@ -1343,6 +1371,7 @@ void* port::gfx::CreateHwProgram(const char* vertexText, const char* pixelText, 
             glBindAttribLocation(P->Id, i, ("a_v" + std::to_string(i)).c_str());
     }
     glLinkProgram(P->Id);
+    VitaLogCompile(sceKernelGetProcessTimeWide() - Start);
     VitaLog("VitaGfx: hardware shader program ready in %llu ms", (sceKernelGetProcessTimeWide() - Start) / 1000);
     GLint Ok = 0;
     glGetProgramiv(P->Id, GL_LINK_STATUS, &Ok);
@@ -1465,6 +1494,7 @@ void* port::gfx::CreateBuffer(const void* data, int bytes)
     glBindBuffer(GL_ARRAY_BUFFER, B->Id);
     glBufferData(GL_ARRAY_BUFFER, bytes, data, GL_STATIC_DRAW);
     glBindBuffer(GL_ARRAY_BUFFER, 0);
+    B->Bytes = bytes;
     return B;
 }
 
@@ -1474,6 +1504,8 @@ void port::gfx::DestroyBuffer(void* buffer)
     if (!B)
         return;
     glDeleteBuffers(1, &B->Id);
+    if (B->Narrow)
+        glDeleteBuffers(1, &B->Narrow);
     delete B;
 }
 
@@ -1498,6 +1530,7 @@ void* port::gfx::CreateRenderTarget(int width, int height)
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glGenRenderbuffers(1, &T->Depth);
     glGenFramebuffers(1, &T->Framebuffer);
+    GTargetCount++;
     MakeTargetStorage(T, width, height);
     return T;
 }
@@ -1526,6 +1559,20 @@ void* port::gfx::RenderTargetColor(void* target)
 
 void port::gfx::Draw(const DrawState& state, const Geometry& geometry)
 {
+    GFrameDraws++;
+    const unsigned long long DrawStart = sceKernelGetProcessTimeWide();
+    if (!GFirstDraw)
+        GFirstDraw = DrawStart;
+    GStageMark = DrawStart;
+    struct FDrawTimer
+    {
+        unsigned long long Start;
+        ~FDrawTimer()
+        {
+            Stage(5);
+            GDrawUs += sceKernelGetProcessTimeWide() - Start;
+        }
+    } Timer{DrawStart};
     const int Count = geometry.IndexData ? geometry.IndexCount : geometry.VertexCount;
     if (!GOpen || Count <= 0)
         return;
@@ -1583,10 +1630,12 @@ void port::gfx::Draw(const DrawState& state, const Geometry& geometry)
             }
         }
     }
+    Stage(0);
     glUseProgram(P.Id);
     ApplyBlend(state.BlendMode);
     ApplyDepthStencil(state);
     ApplyRaster(state.Cull, state.ZBias);
+    Stage(1);
 
     float Matrix[16];
     memcpy(Matrix, state.Matrix, sizeof(Matrix));
@@ -1694,6 +1743,7 @@ void port::gfx::Draw(const DrawState& state, const Geometry& geometry)
         glUniform4fv(P.EnvUV, 2, EnvUV);
     }
 
+    Stage(2);
     // the same units the shader's samplers name; the clamped ones match the metal backend's samplers
     BindTexture(0, state.Texture, state.ClampU, state.ClampV);
     BindTexture(1, state.Lightmap, true, true);
@@ -1713,6 +1763,7 @@ void port::gfx::Draw(const DrawState& state, const Geometry& geometry)
     BindTexture(15, state.SpecMask, false, false);
 
 
+    Stage(3);
     // each stream is a kept buffer or a refilled one; gl takes an attribute's offset into the buffer bound when it is set
     GLuint Streams[MaxStreams] = {};
     for (int i = 0; i < geometry.NumStreams; i++)
@@ -1746,25 +1797,76 @@ void port::gfx::Draw(const DrawState& state, const Geometry& geometry)
     }
     glBindBuffer(GL_ARRAY_BUFFER, 0);
 
+    Stage(4);
     if (!geometry.IndexData)
     {
         glDrawArrays(PrimMode(geometry.Primitive), geometry.FirstVertex, Count);
         return;
     }
-    // vitaGL draws 32 bit indices with its vertex streams cut to 16 bit whenever the highest index fits, a mix that
-    // drew nothing on hardware for the menus. indices that fit (with any base vertex added) go as a 16 bit copy.
-    if ((geometry.IndexSize == 4 || geometry.BaseVertex) && !GRawWideIndices)
+    // the gpu only gets 16 bit indices, as in the build where the menus worked on hardware; with 32 bit ones the
+    // menus froze there. a kept 32 bit buffer gets a 16 bit twin once when it fits, other lists go as a 16 bit copy.
+    if (geometry.IndexBuffer && !geometry.BaseVertex && geometry.IndexSize == 4)
+    {
+        FBuffer* B = static_cast<FBuffer*>(geometry.IndexBuffer);
+        if (!B->NarrowChecked)
+        {
+            B->NarrowChecked = true;
+            const uint8_t* Base = static_cast<const uint8_t*>(geometry.IndexData) - geometry.FirstIndex * 4;
+            const int Total = B->Bytes / 4;
+            std::vector<uint16_t> Narrow(Total);
+            uint32_t Highest = 0;
+            for (int i = 0; i < Total; i++)
+            {
+                uint32_t Value;
+                memcpy(&Value, Base + i * 4, 4);
+                Highest = std::max(Highest, Value);
+                Narrow[i] = static_cast<uint16_t>(Value);
+            }
+            if (Highest < 0xffff && Total > 0)
+            {
+                glGenBuffers(1, &B->Narrow);
+                glBindBuffer(GL_ARRAY_BUFFER, B->Narrow);
+                glBufferData(GL_ARRAY_BUFFER, Total * 2, Narrow.data(), GL_STATIC_DRAW);
+                glBindBuffer(GL_ARRAY_BUFFER, 0);
+            }
+        }
+        if (B->Narrow)
+        {
+            glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, B->Narrow);
+            glDrawElements(PrimMode(geometry.Primitive), Count, GL_UNSIGNED_SHORT,
+                reinterpret_cast<const void*>(static_cast<intptr_t>(geometry.FirstIndex * 2)));
+            glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+            return;
+        }
+    }
+    // a kept buffer too large for a twin goes to the gpu as it is (test 5 sent those as 32 bit too)
+    else if ((!geometry.IndexBuffer || geometry.BaseVertex) && (geometry.IndexSize == 4 || geometry.BaseVertex))
     {
         static std::vector<uint16_t> Narrow;
         Narrow.resize(Count);
+        uint16_t* Out = Narrow.data();
+        const uint32_t Base = geometry.BaseVertex;
         uint32_t Highest = 0;
-        for (int i = 0; i < Count; i++)
+        // the lists come from uint32_t and uint16_t vectors, so they are aligned
+        if (geometry.IndexSize == 4)
         {
-            uint32_t Value = 0;
-            memcpy(&Value, static_cast<const uint8_t*>(geometry.IndexData) + i * geometry.IndexSize, geometry.IndexSize);
-            Value += geometry.BaseVertex;
-            Highest = std::max(Highest, Value);
-            Narrow[i] = static_cast<uint16_t>(Value);
+            const uint32_t* In = static_cast<const uint32_t*>(geometry.IndexData);
+            for (int i = 0; i < Count; i++)
+            {
+                const uint32_t Value = In[i] + Base;
+                Highest = Value > Highest ? Value : Highest;
+                Out[i] = static_cast<uint16_t>(Value);
+            }
+        }
+        else
+        {
+            const uint16_t* In = static_cast<const uint16_t*>(geometry.IndexData);
+            for (int i = 0; i < Count; i++)
+            {
+                const uint32_t Value = In[i] + Base;
+                Highest = Value > Highest ? Value : Highest;
+                Out[i] = static_cast<uint16_t>(Value);
+            }
         }
         if (Highest < 0xffff)
         {
@@ -1773,6 +1875,8 @@ void port::gfx::Draw(const DrawState& state, const Geometry& geometry)
         }
     }
     const GLenum IndexType = geometry.IndexSize == 4 ? GL_UNSIGNED_INT : GL_UNSIGNED_SHORT;
+    if (geometry.IndexSize == 4 || geometry.BaseVertex)
+        VitaLogWideIndexDraw();
     if (geometry.IndexBuffer && !geometry.BaseVertex)
     {
         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, static_cast<FBuffer*>(geometry.IndexBuffer)->Id);
@@ -1813,8 +1917,13 @@ void port::gfx::EndFrame(bool show)
 {
     if (GOpen && show)
     {
+        const unsigned long long SwapStart = sceKernelGetProcessTimeWide();
         vglSwapBuffers(GL_FALSE);
-        VitaLogFrame();
+        const unsigned long long SwapEnd = sceKernelGetProcessTimeWide();
+        const unsigned long long First = GFirstDraw ? GFirstDraw : SwapStart;
+        VitaLogFrame(GFrameStart && First > GFrameStart ? First - GFrameStart : 0, SwapStart - First, GDrawUs, SwapEnd - SwapStart, GFrameDraws);
+        VitaLogDrawStages(GStageUs);
+        memset(GStageUs, 0, sizeof(GStageUs));
     }
 }
 
@@ -1838,7 +1947,6 @@ struct FSelfCase
     int Cull = 0;
     int Indexed = 0; // 1 a strip by indices, 2 a list by indices
     bool Wide = false; // 32 bit indices
-    bool Raw = false;  // drawn as 32 bit, without the 16 bit copy
     const char* Expect = "ff8040";
 };
 
@@ -1898,9 +2006,7 @@ void RunSelfCase(const FSelfCase& Case, void* Target)
         G.IndexCount = Case.Indexed == 2 ? 6 : 4;
     }
     G.VertexCount = 4;
-    GRawWideIndices = Case.Raw;
     port::gfx::Draw(Draw, G);
-    GRawWideIndices = false;
     glFinish();
     uint8_t Pixel[4] = {};
     const int X = Case.Window ? ScreenWidth / 2 : 8, Y = Case.Window ? ScreenHeight / 2 : 8;
@@ -1975,10 +2081,9 @@ void RunDrawSelfTest()
     { FSelfCase& C = Add("i1 target, indexed strip"); C.Indexed = 1; }
     { FSelfCase& C = Add("i2 target, indexed list"); C.Indexed = 2; }
     { FSelfCase& C = Add("i3 window, indexed list, blend and test, texture"); C.Window = true; C.Indexed = 2; C.AlphaRef = 0.f; C.Texture = Bgra; }
-    // hypothesis 8: 32 bit indices, which the real menu draws use. raw cases bypass the 16 bit copy the draw now makes
-    { FSelfCase& C = Add("x1 target, 32 bit indices raw, opaque"); C.Indexed = 2; C.Wide = true; C.Raw = true; C.Mode = Blend::Opaque; }
-    { FSelfCase& C = Add("x2 window, 32 bit indices raw, blend and test, texture (the menus)"); C.Window = true; C.Indexed = 2; C.Wide = true; C.Raw = true; C.AlphaRef = 0.f; C.Texture = Bgra; }
-    { FSelfCase& C = Add("x3 window, 32 bit indices through the 16 bit copy, blend and test, texture"); C.Window = true; C.Indexed = 2; C.Wide = true; C.AlphaRef = 0.f; C.Texture = Bgra; }
+    // hypothesis 8: 32 bit indices, which the real menu draws use
+    { FSelfCase& C = Add("x1 target, 32 bit indices, opaque"); C.Indexed = 2; C.Wide = true; C.Mode = Blend::Opaque; }
+    { FSelfCase& C = Add("x2 window, 32 bit indices, blend and test, texture (the menus)"); C.Window = true; C.Indexed = 2; C.Wide = true; C.AlphaRef = 0.f; C.Texture = Bgra; }
     // hypothesis 9: texture formats at the menu's sizes (the first test's were one 4x4 block)
     { FSelfCase& C = Add("t1 window, blend and test, dxt5 64x64 white (menu panels, fonts)"); C.Window = true; C.Indexed = 2; C.Wide = true; C.AlphaRef = 0.f; C.Texture = Dxt5; C.Expect = "ff8040"; }
     { FSelfCase& C = Add("t2 window, blend and test, dxt3 64x64 white"); C.Window = true; C.Indexed = 2; C.Wide = true; C.AlphaRef = 0.f; C.Texture = Dxt3; C.Expect = "ff8040"; }

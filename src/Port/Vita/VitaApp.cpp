@@ -149,7 +149,13 @@ bool FileExists(const char* Path)
 // what the log needs to tell a slow first boot from a broken setup: memory, the shader compiler, the game data
 void LogSetup()
 {
-    VitaLog("Delta Squad for Vita, built %s %s", __DATE__, __TIME__);
+    // the eboot's size and time tell builds apart; a compile time here only moves when this file changes
+    SceIoStat Eboot;
+    if (sceIoGetstat("app0:eboot.bin", &Eboot) >= 0)
+        VitaLog("Delta Squad for Vita, eboot.bin %u bytes, written %04d-%02d-%02d %02d:%02d:%02d", static_cast<unsigned>(Eboot.st_size),
+            Eboot.st_mtime.year, Eboot.st_mtime.month, Eboot.st_mtime.day, Eboot.st_mtime.hour, Eboot.st_mtime.minute, Eboot.st_mtime.second);
+    else
+        VitaLog("Delta Squad for Vita");
     SceKernelFreeMemorySizeInfo Memory;
     Memory.size = sizeof(Memory);
     if (sceKernelGetFreeMemorySize(&Memory) >= 0)
@@ -191,8 +197,11 @@ void LogSetup()
 
 int16_t StickValue(unsigned char Value, bool Flip)
 {
+    // -128 to 127, or 128 to -127 flipped; each side scaled by its own length so a full push is the full range.
+    // the flipped top end (128) once came to 33025, which wrapped to a full push the other way.
     const int Centred = Flip ? 128 - Value : Value - 128;
-    return static_cast<int16_t>(Centred < 0 ? Centred * 256 : Centred * 32767 / 127);
+    const int Scaled = Centred < 0 ? Centred * 32768 / (Flip ? 127 : 128) : Centred * 32767 / (Flip ? 128 : 127);
+    return static_cast<int16_t>(Scaled < -32768 ? -32768 : Scaled > 32767 ? 32767 : Scaled);
 }
 
 }
@@ -249,6 +258,13 @@ int port::RunApp(int (*game)(int, char**), int argc, char** argv)
     return 0;
 }
 
+static bool GMenuOpen = false;
+
+void port::SetMenuOpen(bool open)
+{
+    GMenuOpen = open;
+}
+
 void port::ReadPad(int index, PadState* state)
 {
     memset(state, 0, sizeof(*state));
@@ -277,7 +293,7 @@ void port::ReadPad(int index, PadState* state)
     state->RightX = StickValue(Data.rx, false);
     state->RightY = StickValue(Data.ry, true);
     // headlamp top left, switch grenade top right, crouch bottom left, zoom bottom right
-    const int Touches = ReadRearTouch(state);
+    const int Touches = GMenuOpen ? 0 : ReadRearTouch(state);
     const double Now = sceKernelGetProcessTimeWide() / 1000000.0;
     for (const FSeqItem& Item : PadSequence())
     {
@@ -292,21 +308,31 @@ void port::ReadPad(int index, PadState* state)
     const unsigned Sticks = (Far(state->LeftX) ? 1 : 0) | (Far(state->LeftY) ? 2 : 0) | (Far(state->RightX) ? 4 : 0) | (Far(state->RightY) ? 8 : 0);
     static unsigned LastButtons = ~0u, LastAnalog = 0, LastDigital = 0, LastSticks = 0;
     static int LastTouches = 0;
-    if (Data.buttons != LastButtons || AnalogMask != LastAnalog || state->Digital != LastDigital || Sticks != LastSticks || Touches != LastTouches)
+    static bool LastMenu = false;
+    if (GMenuOpen != LastMenu || Data.buttons != LastButtons || AnalogMask != LastAnalog || state->Digital != LastDigital || Sticks != LastSticks || Touches != LastTouches)
     {
-        VitaLog("pad: vita buttons 0x%08x, rear touches %d, xbox analog 0x%02x digital 0x%04x, sticks past half 0x%x",
-            static_cast<unsigned>(Data.buttons), Touches, AnalogMask, static_cast<unsigned>(state->Digital), Sticks);
+        // presented against flipped shows whether the display still takes new frames
+        unsigned Presented = 0, Displayed = 0;
+        VitaLogFrameCounts(Presented, Displayed);
+        VitaLog("pad: vita buttons 0x%08x, rear touches %d, xbox analog 0x%02x digital 0x%04x, sticks past half 0x%x; frames presented %u, flipped %u; menu open %d (rear pad off)",
+            static_cast<unsigned>(Data.buttons), Touches, AnalogMask, static_cast<unsigned>(state->Digital), Sticks, Presented, Displayed, GMenuOpen ? 1 : 0);
         LastButtons = Data.buttons;
         LastAnalog = AnalogMask;
         LastDigital = state->Digital;
         LastSticks = Sticks;
         LastTouches = Touches;
+        LastMenu = GMenuOpen;
     }
 }
 
 bool port::PadConnected(int index)
 {
     return index == 0;
+}
+
+bool port::HasPointer()
+{
+    return false;
 }
 
 void port::ReadMouse(MouseState* state)
@@ -334,6 +360,12 @@ void port::DefaultResolution(int& width, int& height)
 {
     width = 960;
     height = 544;
+}
+
+// 960x544 is the screen's own wide ratio
+const char* port::DefaultAspect()
+{
+    return "16:9";
 }
 
 const char* port::ButtonIconFolder()

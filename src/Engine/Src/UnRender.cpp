@@ -5900,8 +5900,11 @@ static void DrawHelmetHUD(UHelmet* Helmet, UViewport* Viewport, FRenderInterface
     Util->Flush();
 }
 
+extern double GPortProf[16];
+struct FEngProf2 { int K; double T; FEngProf2(int k) : K(k), T(appSeconds()) {} ~FEngProf2() { GPortProf[K] += appSeconds() - T; } };
 void FPlayerSceneNode::Render(FRenderInterface* RI)
 {
+    FEngProf2 PAll(8);
     Viewport->BeginRenderEvent(TEXT("===PlayerSceneNode::Render==="), 0x7f, 0, 0xff, 0xff);
     if (GIsLoadingLevel)
         return;
@@ -6041,7 +6044,7 @@ void FPlayerSceneNode::Render(FRenderInterface* RI)
     Viewport->EndRenderEvent();
 
     Viewport->BeginRenderEvent(TEXT("Render Shadows"), 0xff, 0xff, 0, 0xff);
-    RenderShadowBitmaps(Viewport);
+    { FEngProf2 P9(9); RenderShadowBitmaps(Viewport); }
     Viewport->EndRenderEvent();
     if (FSAA)
         RI->SetAntiAliasing(0);

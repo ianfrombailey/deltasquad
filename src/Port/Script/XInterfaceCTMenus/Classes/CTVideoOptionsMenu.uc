@@ -12,9 +12,8 @@ var() MenuText OptionLabels[5];
 var() MenuButtonEnum Options[5];
 var() MenuButtonSprite OptionLeftArrows[5];
 var() MenuButtonSprite OptionRightArrows[5];
-// the PORTVIDEO name of each option, and the value restore defaults picks
+// the PORTVIDEO name of each option; restore defaults asks the client, since the defaults follow the host's screen
 var() string OptionKeys[5];
-var() string OptionDefaults[5];
 var() int PreviousSettings[5];
 var() string PreviousResolution;
 var() string ApplySettingsConfirm;
@@ -76,7 +75,7 @@ simulated function OnXButton()
 
     for (I = 0; I < NUM_OPTIONS; I++)
     {
-        SelectValue(I, OptionDefaults[I]);
+        SelectValue(I, ConsoleCommand("PORTVIDEO DEFAULT" @ OptionKeys[I]));
         if (I == ASPECT_OPTION)
             UpdateResolutions();
     }
@@ -255,11 +254,6 @@ defaultproperties
     OptionKeys[2]="Resolution"
     OptionKeys[3]="FrameLimit"
     OptionKeys[4]="VSync"
-    OptionDefaults[0]="WINDOWED"
-    OptionDefaults[1]="4:3"
-    OptionDefaults[2]="640 X 480"
-    OptionDefaults[3]="UNLIMITED"
-    OptionDefaults[4]="ON"
     ApplySettingsConfirm="APPLY SETTINGS?"
     XLabel=(Text=": RESTORE DEFAULTS")
     XButton=(Blurred=(Text="RESTORE DEFAULTS"))

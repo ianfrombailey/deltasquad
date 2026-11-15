@@ -869,6 +869,10 @@ void ResolveDetail(UMaterial* Material, FFlatMaterial& Out)
 }
 
 // one stream's bytes and where each vertex function sits in them
+
+// port: render time by area, for the timing lines in the log
+double GProf[6]; unsigned GProfFrames = 0;
+struct FProfScope { int K; double T; FProfScope(int k) : K(k), T(appSeconds()) {} ~FProfScope() { GProf[K] += appSeconds() - T; } };
 struct FStreamView
 {
     const BYTE* Data = nullptr;      // cpu bytes; a kept stream's are read only when the hardware shader path needs them
@@ -1344,6 +1348,20 @@ private:
     std::vector<BYTE> DynamicIndices;
 
     std::vector<uint32_t> Remapped;
+    // a compiled push buffer read back once: its words (to notice a freed buffer's memory reused), its indices, and
+    // the backend's kept copy of them, so a static mesh draw does no per draw index work
+    struct FPushCache
+    {
+        std::vector<DWORD> Raw;
+        std::vector<uint32_t> Indices;
+        std::vector<_WORD> Narrow; // the indices as 16 bit when they fit
+        void* Buffer = nullptr;
+        INT LastFrame = 0;
+    };
+    std::unordered_map<const void*, FPushCache> PushCache;
+    INT PushSweepFrame = 0;
+    std::vector<uint32_t> PushScratch;
+    size_t DynamicUsed = 0; // DynamicCopies in use this draw; the rest keep their memory for the next
     std::vector<DWORD> PushWords;
     std::vector<BYTE> PushVertices;
     std::vector<uint32_t> PushIndices;
@@ -1458,6 +1476,20 @@ UViewport* LockedViewportOf(UPortRenderDevice* Device)
 void FPortRenderInterface::Reset()
 {
     FrameIndex++;
+    static double ProfStart = appSeconds();
+    if (appSeconds() - ProfStart > 5.0)
+    {
+        const double Span = appSeconds() - ProfStart;
+        GLog->Logf(TEXT("Timing %% of wall time: dynamic vertices (skinning, particles) %.1f, fixed submit %.1f (state+work %.1f, backend draw %.1f), push passes %.1f, hw input build %.1f"),
+            GProf[0] * 100 / Span, GProf[1] * 100 / Span, GProf[2] * 100 / Span, GProf[3] * 100 / Span, GProf[4] * 100 / Span, GProf[5] * 100 / Span);
+        extern double GPortProf[16];
+        GLog->Logf(TEXT("Timing engine %%: level %.1f (gather %.1f, bsp walk %.1f, terrain %.1f, bsp draw %.1f, actors %.1f, mesh batches %.1f, translucent %.1f), player node %.1f, shadow bitmaps %.1f"),
+            GPortProf[0] * 100 / Span, GPortProf[1] * 100 / Span, GPortProf[2] * 100 / Span, GPortProf[3] * 100 / Span, GPortProf[4] * 100 / Span,
+            GPortProf[5] * 100 / Span, GPortProf[6] * 100 / Span, GPortProf[7] * 100 / Span, GPortProf[8] * 100 / Span, GPortProf[9] * 100 / Span);
+        memset(GPortProf, 0, sizeof(GPortProf));
+        memset(GProf, 0, sizeof(GProf));
+        ProfStart = appSeconds();
+    }
     bPrecaching = false;
     State = FState();
     State.Transforms[0] = State.Transforms[1] = State.Transforms[2] = FMatrix::Identity;
@@ -1519,7 +1551,7 @@ const BYTE* FPortRenderInterface::CachedStream(FVertexStream* Stream)
 void FPortRenderInterface::SetStreams(FVertexStream** Streams, INT NumStreams, bool bDynamic)
 {
     Views.clear();
-    DynamicCopies.clear();
+    DynamicUsed = 0;
     for (INT i = 0; i < NumStreams; i++)
     {
         Views.emplace_back();
@@ -1527,9 +1559,13 @@ void FPortRenderInterface::SetStreams(FVertexStream** Streams, INT NumStreams, b
         ReadLayout(Streams[i], View);
         if (bDynamic || !Streams[i]->GetCacheId() || Streams[i]->HintDynamic())
         {
-            DynamicCopies.emplace_back(Streams[i]->GetSize());
-            Streams[i]->GetStreamData(DynamicCopies.back().data());
-            SetTransient(View, DynamicCopies.back().data(), Streams[i]->GetSize());
+            // the copies are kept between draws: a new one each draw was an allocation, a clear and a free
+            if (DynamicUsed == DynamicCopies.size())
+                DynamicCopies.emplace_back();
+            std::vector<BYTE>& Copy = DynamicCopies[DynamicUsed++];
+            Copy.resize(Streams[i]->GetSize());
+            { FProfScope P(0); Streams[i]->GetStreamData(Copy.data()); }
+            SetTransient(View, Copy.data(), Streams[i]->GetSize());
         }
         else
         {
@@ -1657,6 +1693,7 @@ FCachedHwProgram& FPortRenderInterface::GetHwProgram(UHardwareShader* Shader)
 
 void FPortRenderInterface::BuildHwInputs(INT First, INT Count)
 {
+    FProfScope PH(5);
     UHardwareShader* Shader = State.Hardware;
     HwInputsPerVertex = Min(Shader->StreamMapping.Num(), 16);
     HwInputs.assign(Count * HwInputsPerVertex * 4, 0.f);
@@ -2589,9 +2626,9 @@ void FPortRenderInterface::SubmitFixed(EPrimitiveType Type, INT NumPrimitives, p
 {
     if (Views.empty() || bPrecaching)
         return;
+    FProfScope Whole(1);
     port::gfx::DrawState Draw;
-    FillDrawState(Draw);
-    FillWork(Draw.Work, G);
+    { FProfScope P(2); FillDrawState(Draw); FillWork(Draw.Work, G); }
 
     const auto At = [&](INT i)
     {
@@ -2627,6 +2664,7 @@ void FPortRenderInterface::SubmitFixed(EPrimitiveType Type, INT NumPrimitives, p
         fprintf(stderr, "draw type %d prims %d count %d indexed %d tex %p blend %d depth %d/%d cull %d m0 %.3f m5 %.3f m14 %.3f target %p view %d %d %d %d\n",
             static_cast<int>(Type), NumPrimitives, Count, G.IndexData != nullptr, Draw.Texture, static_cast<int>(Draw.BlendMode), Draw.DepthTest,
             Draw.DepthWrite, Draw.Cull, Draw.Matrix[0], Draw.Matrix[5], Draw.Matrix[14], State.Target, State.ViewX, State.ViewY, State.ViewW, State.ViewH);
+    FProfScope P(3);
     port::gfx::Draw(Draw, G);
 }
 
@@ -2635,6 +2673,7 @@ void FPortRenderInterface::SubmitHw(EPrimitiveType Type, INT NumPrimitives, cons
 {
     if (Views.empty() || bPrecaching || VertexCount <= 0)
         return;
+    FProfScope PS(1);
     static port::gfx::HwDrawState Hw;
     FillDrawState(Hw.Base);
     const auto At = [&](INT i) { return SourceIndices ? SourceIndices[i] : static_cast<uint32_t>(i); };
@@ -2758,51 +2797,103 @@ void FPortRenderInterface::DrawIndices(EPrimitiveType Type, INT NumPrimitives, s
 // reads the nv2a words back into indices. the indices are relative to the bound stream.
 void FPortRenderInterface::SetupPushPasses(INT* Passes, UBOOL bSorted)
 {
+    FProfScope PP(4);
     DrawCalls++;
     if (Views.empty())
         return;
     const FCompiledPushBuffer* Buffer = reinterpret_cast<const FCompiledPushBuffer*>(Passes);
-    const DWORD* Word = static_cast<const DWORD*>(Buffer->Data);
-    const DWORD* End = Word + Buffer->Size / sizeof(DWORD);
-    std::vector<uint32_t> Source;
-    while (Word < End)
+    const DWORD* Words = static_cast<const DWORD*>(Buffer->Data);
+    const size_t NumWords = Buffer->Size / sizeof(DWORD);
+    // entries no draw used for a while belong to unloaded meshes
+    if (FrameIndex - PushSweepFrame > 1000)
     {
-        const DWORD Header = *Word++;
-        const DWORD Method = Header & 0x1fff;
-        const DWORD Count = (Header >> 18) & 0x7ff;
-        // set_begin_end 0 closes the draw. the buffer size has one spare word after it, never written
-        if (Method == 0x17fc && Word[0] == 0)
-            break;
-        if (Method == 0x1800)
+        PushSweepFrame = FrameIndex;
+        for (auto It = PushCache.begin(); It != PushCache.end();)
         {
-            for (DWORD i = 0; i < Count; i++)
+            if (FrameIndex - It->second.LastFrame > 1000)
             {
-                Source.push_back(Word[i] & 0xffff);
-                Source.push_back(Word[i] >> 16);
+                if (It->second.Buffer)
+                    port::gfx::DestroyBuffer(It->second.Buffer);
+                It = PushCache.erase(It);
             }
+            else
+                ++It;
         }
-        else if (Method == 0x1808)
-        {
-            for (DWORD i = 0; i < Count; i++)
-                Source.push_back(Word[i]);
-        }
-        Word += Count;
     }
-    if (Source.empty())
-        return;
-    const INT NumTriangles = static_cast<INT>(Source.size()) / 3;
-    // sorted two sided passes draw the far faces first. DrawIndices rebases the list, so each draw gets a copy
-    if (bSorted && State.Material.TwoSided && State.Cull != CM_None)
+    FPushCache& Cache = PushCache[Buffer->Data];
+    Cache.LastFrame = FrameIndex;
+    if (Cache.Raw.size() != NumWords || (NumWords && memcmp(Cache.Raw.data(), Words, NumWords * sizeof(DWORD))))
     {
-        std::vector<uint32_t> Back = Source;
-        CullOverride = State.Cull == CM_CW ? 2 : 1;
-        DrawIndices(PT_TriangleList, NumTriangles, Back, 0);
-        CullOverride = State.Cull == CM_CW ? 1 : 2;
-        DrawIndices(PT_TriangleList, NumTriangles, Source, 0);
-        CullOverride = -1;
-        return;
+        Cache.Raw.assign(Words, Words + NumWords);
+        Cache.Indices.clear();
+        Cache.Narrow.clear();
+        if (Cache.Buffer)
+            port::gfx::DestroyBuffer(Cache.Buffer);
+        Cache.Buffer = nullptr;
+        const DWORD* Word = Words;
+        const DWORD* End = Words + NumWords;
+        while (Word < End)
+        {
+            const DWORD Header = *Word++;
+            const DWORD Method = Header & 0x1fff;
+            const DWORD Count = (Header >> 18) & 0x7ff;
+            // set_begin_end 0 closes the draw. the buffer size has one spare word after it, never written
+            if (Method == 0x17fc && Word[0] == 0)
+                break;
+            if (Method == 0x1800)
+            {
+                for (DWORD i = 0; i < Count; i++)
+                {
+                    Cache.Indices.push_back(Word[i] & 0xffff);
+                    Cache.Indices.push_back(Word[i] >> 16);
+                }
+            }
+            else if (Method == 0x1808)
+            {
+                for (DWORD i = 0; i < Count; i++)
+                    Cache.Indices.push_back(Word[i]);
+            }
+            Word += Count;
+        }
+        uint32_t Highest = 0;
+        for (uint32_t Value : Cache.Indices)
+            Highest = Max(Highest, Value);
+        if (Highest < 0xffff)
+            Cache.Narrow.assign(Cache.Indices.begin(), Cache.Indices.end());
+        if (!Cache.Indices.empty())
+            Cache.Buffer = Cache.Narrow.empty()
+                ? port::gfx::CreateBuffer(Cache.Indices.data(), static_cast<int>(Cache.Indices.size() * 4))
+                : port::gfx::CreateBuffer(Cache.Narrow.data(), static_cast<int>(Cache.Narrow.size() * 2));
     }
-    DrawIndices(PT_TriangleList, NumTriangles, Source, 0);
+    if (Cache.Indices.empty())
+        return;
+    const INT NumTriangles = static_cast<INT>(Cache.Indices.size()) / 3;
+    const bool bTwoSided = bSorted && State.Material.TwoSided && State.Cull != CM_None;
+    // sorted two sided passes draw the far faces first
+    const INT Culls[2] = { State.Cull == CM_CW ? 2 : 1, State.Cull == CM_CW ? 1 : 2 };
+    for (INT Pass = bTwoSided ? 0 : 1; Pass < 2; Pass++)
+    {
+        if (bTwoSided)
+            CullOverride = Culls[Pass];
+        if (State.HwProgram)
+        {
+            // the hardware shader path rebases the list, so it draws a copy
+            PushScratch = Cache.Indices;
+            DrawIndices(PT_TriangleList, NumTriangles, PushScratch, 0);
+        }
+        else if (!bPrecaching)
+        {
+            port::gfx::Geometry G;
+            FillGeometry(G);
+            G.IndexBuffer = Cache.Buffer;
+            G.IndexSize = Cache.Narrow.empty() ? 4 : 2;
+            G.IndexData = Cache.Narrow.empty() ? static_cast<const void*>(Cache.Indices.data()) : static_cast<const void*>(Cache.Narrow.data());
+            G.FirstIndex = 0;
+            G.BaseVertex = 0;
+            SubmitFixed(PT_TriangleList, NumTriangles, G, nullptr, 0);
+        }
+    }
+    CullOverride = -1;
 }
 
 UBOOL FPortRenderInterface::DrawPrimitiveUP(INT NumPrimitives, INT Stride, void* Data, EPrimitiveType PrimitiveType)

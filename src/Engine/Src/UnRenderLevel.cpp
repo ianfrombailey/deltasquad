@@ -5,6 +5,10 @@
 #include "UnEngineGlobals.h"
 #include "UnRenderUtil.h"
 #include "UnRenderLevel.h"
+// port: engine render stage times, logged by the port render device
+double GPortProf[16];
+struct FEngProf { int K; double T; FEngProf(int k) : K(k), T(appSeconds()) {} ~FEngProf() { GPortProf[K] += appSeconds() - T; } };
+
 
 // 0x004aacac: wraps at 0x1000, which marks a query that was never issued
 static DWORD GNextQueryIndex = 0;
@@ -6118,7 +6122,7 @@ namespace
             {
                 RenderActorData(State, Draw->Actor);
                 if (State->Batches.NumBatches)
-                    RenderStaticMeshBatches(State, SceneNode, RI);
+                    { FEngProf P6(6); RenderStaticMeshBatches(State, SceneNode, RI); }
             }
             FlushProjectedShadows(SceneNode, RI);
         }
@@ -6131,6 +6135,7 @@ namespace
 // 0x0017578d. gathers what the view can see and draws it.
 void RenderLevel(FLevelSceneNode* SceneNode, FRenderInterface* RI)
 {
+    FEngProf PAll(0);
     ULevel* Level = SceneNode->Level;
     UModel* Model = SceneNode->Model;
     UViewport* Viewport = SceneNode->Viewport;
@@ -6179,7 +6184,7 @@ void RenderLevel(FLevelSceneNode* SceneNode, FRenderInterface* RI)
 
     if (!GGatherState)
     {
-        GatherFrameObjects(State, Viewport, OcclusionMode, Lights, NumLights, Projectors, NumProjectors);
+        { FEngProf P1(1); GatherFrameObjects(State, Viewport, OcclusionMode, Lights, NumLights, Projectors, NumProjectors); }
     }
     else
     {
@@ -6246,7 +6251,7 @@ void RenderLevel(FLevelSceneNode* SceneNode, FRenderInterface* RI)
             PushLink(State->Zones[0].AntiPortals, BuildAntiPortalVolume(SceneNode->ViewOrigin, Data));
     }
 
-    TraverseBsp(State, Root);
+    { FEngProf P2(2); TraverseBsp(State, Root); }
 
     // the actors that are not anti portals
     for (TMemLink<FActorRenderData*>* Link = State->Actors; Link; Link = Link->Next)
@@ -6271,16 +6276,20 @@ void RenderLevel(FLevelSceneNode* SceneNode, FRenderInterface* RI)
             RI->SetViewport(Viewport->Unknown88, Viewport->Unknown8C, Viewport->SizeX, Viewport->SizeY);
     }
 
-    RenderLevelTerrain(State, SceneNode, RI, Lights, NumLights, Projectors, NumProjectors);
+    { FEngProf P3(3); RenderLevelTerrain(State, SceneNode, RI, Lights, NumLights, Projectors, NumProjectors); }
 
     RI->PushState(0x8000000e);
     RI->SetTransform(TT_LocalToWorld, FMatrix::Identity);
+    { FEngProf P4(4);
     for (TMemLink<INT>* Link = State->DrawSections; Link; Link = Link->Next)
         RenderBspDrawList(State->SectionDrawLists[Link->Value], SceneNode, RI);
+    }
+    { FEngProf P5(5);
     for (TMemLink<FActorRenderData*>* Link = State->VisibleActors; Link; Link = Link->Next)
         RenderActorWithQuery(State, Link->Value);
     for (TMemLink<FActorRenderData*>* Link = State->LeafVisibleActors; Link; Link = Link->Next)
         RenderActorWithQuery(State, Link->Value);
+    }
 
     RenderStaticMeshBatches(State, SceneNode, RI);
     FlushProjectedShadows(SceneNode, RI);
@@ -6299,7 +6308,7 @@ void RenderLevel(FLevelSceneNode* SceneNode, FRenderInterface* RI)
     if (OcclusionMode)
         GOcclusion.IssueQueries(SceneNode);
     RenderDecoLayers(State, SceneNode, RI);
-    RenderTranslucents(State, SceneNode, RI, SavedShadows);
+    { FEngProf P7(7); RenderTranslucents(State, SceneNode, RI, SavedShadows); }
 
     if (!SceneNode->Parent && (Viewport->Actor->ShowFlags & 0x400000))
     {
@@ -6344,27 +6353,38 @@ static FVector BoneOrigin(const FMatrix& M)
 }
 
 // 0x0045b800, the bone matrices the skinner works with
-static FMatrix GSkinBones[256];
-
-// 0x00041fcf. a skin point and normal through one bone.
-static void SkinPoint(FPlane Out[2], const FVector& Point, const FVector& Normal, const FMatrix& Bone)
+// port: the bones as the 3x4 part the pose uses. the xbox transforms each vertex by every bone with a full 4x4 and
+// sums the weighted results; blending the bones first and transforming once gives the same pose up to float rounding
+// with far less work, which the vita's cpu needs (skinning was a fifth of a frame).
+struct FBone34
 {
-    Out[0] = TransformPlane(Bone, FPlane(Point.X, Point.Y, Point.Z, 1.f));
-    Out[1] = TransformPlane(Bone, FPlane(Normal.X, Normal.Y, Normal.Z, 0.f));
+    FLOAT M[4][3];
+};
+static FBone34 GSkinBones34[256];
+
+static inline void BlendBones34(FBone34& Out, const FBone34& Bone, FLOAT Weight)
+{
+    for (INT Row = 0; Row < 4; Row++)
+        for (INT Col = 0; Col < 3; Col++)
+            Out.M[Row][Col] = Bone.M[Row][Col] * Weight;
 }
 
-// 0x00042052. the same, added in with a weight.
-static void SkinPointWeighted(FPlane Out[2], const FVector& Point, const FVector& Normal, const FMatrix& Bone, FLOAT Weight)
+static inline void AddBone34(FBone34& Out, const FBone34& Bone, FLOAT Weight)
 {
-    FPlane One[2];
-    SkinPoint(One, Point, Normal, Bone);
-    for (INT i = 0; i < 2; i++)
+    for (INT Row = 0; Row < 4; Row++)
+        for (INT Col = 0; Col < 3; Col++)
+            Out.M[Row][Col] += Bone.M[Row][Col] * Weight;
+}
+
+static inline void SkinPose34(FPlane Out[2], const FVector& P, const FVector& N, const FBone34& B)
+{
+    for (INT Col = 0; Col < 3; Col++)
     {
-        Out[i].X += One[i].X * Weight;
-        Out[i].Y += One[i].Y * Weight;
-        Out[i].Z += One[i].Z * Weight;
-        Out[i].W += One[i].W * Weight;
+        (&Out[0].X)[Col] = P.X * B.M[0][Col] + P.Y * B.M[1][Col] + P.Z * B.M[2][Col] + B.M[3][Col];
+        (&Out[1].X)[Col] = N.X * B.M[0][Col] + N.Y * B.M[1][Col] + N.Z * B.M[2][Col];
     }
+    Out[0].W = 1.f;
+    Out[1].W = 0.f;
 }
 
 static FVector UnpackSkinNormal(DWORD Packed)
@@ -6386,7 +6406,12 @@ void USkeletalMeshInstance::SkinVertices(FUntransformedVertex* Dest)
     USkeletalMesh* SkelMesh = static_cast<USkeletalMesh*>(Mesh);
     FStaticLODModel& LOD = SkelMesh->LODModels[CurrentLOD];
     for (INT i = 0; i < SpaceBases.Num(); i++)
-        GSkinBones[i] = SkelMesh->RefBasesInverse[i] * SpaceBases[i];
+    {
+        const FMatrix Bone = SkelMesh->RefBasesInverse[i] * SpaceBases[i];
+        for (INT Row = 0; Row < 4; Row++)
+            for (INT Col = 0; Col < 3; Col++)
+                GSkinBones34[i].M[Row][Col] = Bone.M[Row][Col];
+    }
 
     const FSkinPoint* Point = LOD.SkinPoints.GetData();
     const DWORD* Data = LOD.SkinData.GetData() + 3;
@@ -6425,7 +6450,7 @@ void USkeletalMeshInstance::SkinVertices(FUntransformedVertex* Dest)
         {
             const DWORD Entry = Data[0];
             FPlane Pose[2];
-            SkinPoint(Pose, Point->Point, UnpackSkinNormal(Point->Unknown0C), GSkinBones[Entry >> 24]);
+            SkinPose34(Pose, Point->Point, UnpackSkinNormal(Point->Unknown0C), GSkinBones34[Entry >> 24]);
             WritePose(Pose, Entry, Data + 1, 3);
         }
         Header = *Data++;
@@ -6436,10 +6461,11 @@ void USkeletalMeshInstance::SkinVertices(FUntransformedVertex* Dest)
         {
             const DWORD Entry = Data[0];
             const DWORD Bones = Data[1];
-            const FVector Normal = UnpackSkinNormal(Point->Unknown0C);
-            FPlane Pose[2] = { FPlane(0.f, 0.f, 0.f, 0.f), FPlane(0.f, 0.f, 0.f, 0.f) };
-            SkinPointWeighted(Pose, Point->Point, Normal, GSkinBones[Entry >> 24], ((Entry >> 16) & 0xff) / 255.f);
-            SkinPointWeighted(Pose, Point->Point, Normal, GSkinBones[(Bones >> 8) & 0xff], (Bones & 0xff) / 255.f);
+            FBone34 Blend;
+            BlendBones34(Blend, GSkinBones34[Entry >> 24], ((Entry >> 16) & 0xff) / 255.f);
+            AddBone34(Blend, GSkinBones34[(Bones >> 8) & 0xff], (Bones & 0xff) / 255.f);
+            FPlane Pose[2];
+            SkinPose34(Pose, Point->Point, UnpackSkinNormal(Point->Unknown0C), Blend);
             WritePose(Pose, Entry, Data + 2, 4);
         }
         Header = *Data++;
@@ -6450,11 +6476,12 @@ void USkeletalMeshInstance::SkinVertices(FUntransformedVertex* Dest)
         {
             const DWORD Entry = Data[0];
             const DWORD Bones = Data[1];
-            const FVector Normal = UnpackSkinNormal(Point->Unknown0C);
-            FPlane Pose[2] = { FPlane(0.f, 0.f, 0.f, 0.f), FPlane(0.f, 0.f, 0.f, 0.f) };
-            SkinPointWeighted(Pose, Point->Point, Normal, GSkinBones[Entry >> 24], ((Entry >> 16) & 0xff) / 255.f);
-            SkinPointWeighted(Pose, Point->Point, Normal, GSkinBones[(Bones >> 8) & 0xff], (Bones & 0xff) / 255.f);
-            SkinPointWeighted(Pose, Point->Point, Normal, GSkinBones[Bones >> 24], ((Bones >> 16) & 0xff) / 255.f);
+            FBone34 Blend;
+            BlendBones34(Blend, GSkinBones34[Entry >> 24], ((Entry >> 16) & 0xff) / 255.f);
+            AddBone34(Blend, GSkinBones34[(Bones >> 8) & 0xff], (Bones & 0xff) / 255.f);
+            AddBone34(Blend, GSkinBones34[Bones >> 24], ((Bones >> 16) & 0xff) / 255.f);
+            FPlane Pose[2];
+            SkinPose34(Pose, Point->Point, UnpackSkinNormal(Point->Unknown0C), Blend);
             WritePose(Pose, Entry, Data + 2, 4);
         }
     }

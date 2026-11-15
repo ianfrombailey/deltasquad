@@ -461,9 +461,28 @@ static const struct
     {TEXT("21:9"), {{2560, 1080}, {3440, 1440}, {5120, 2160}}},
 };
 
+static FString DefaultAspectText()
+{
+    FString Text;
+    for (const char* C = port::DefaultAspect(); *C; C++)
+        Text += FString::Printf(TEXT("%c"), static_cast<TCHAR>(*C));
+    return Text;
+}
+
+static FString DefaultResolutionText()
+{
+    int X, Y;
+    port::DefaultResolution(X, Y);
+    return FString::Printf(TEXT("%d X %d"), X, Y);
+}
+
+// the host's own size leads its aspect's list when the table lacks it (the vita's 960 x 544)
 static FString VideoResolutions(const FString& Aspect)
 {
     FString List;
+    const FString Own = DefaultResolutionText();
+    if (Aspect == DefaultAspectText())
+        List = Own;
     for (const auto& Mode : GVideoModes)
     {
         if (Aspect != Mode.Aspect)
@@ -472,7 +491,10 @@ static FString VideoResolutions(const FString& Aspect)
         {
             if (!Size[0])
                 break;
-            List += FString::Printf(TEXT("%s%d X %d"), List.Len() ? TEXT(",") : TEXT(""), Size[0], Size[1]);
+            const FString Text = FString::Printf(TEXT("%d X %d"), Size[0], Size[1]);
+            if (Text == Own && List == Own)
+                continue;
+            List += FString::Printf(TEXT("%s%s"), List.Len() ? TEXT(",") : TEXT(""), *Text);
         }
     }
     return List;
@@ -526,7 +548,7 @@ FString UPortClient::GetVideoSetting(const FString& Key)
     if (Key == TEXT("DisplayMode"))
         return port::gfx::IsFullscreen() ? TEXT("FULLSCREEN") : TEXT("WINDOWED");
     if (Key == TEXT("AspectRatio"))
-        return ReadVideoSetting(TEXT("AspectRatio"), TEXT("4:3"));
+        return ReadVideoSetting(TEXT("AspectRatio"), *DefaultAspectText());
     if (Key == TEXT("Resolution"))
         return FString::Printf(TEXT("%d X %d"), WindowedViewportX, WindowedViewportY);
     if (Key == TEXT("FrameLimit"))
@@ -647,6 +669,22 @@ UBOOL UPortClient::Exec(const TCHAR* Cmd, FOutputDevice& Ar)
         if (ParseCommand(&Str, TEXT("RESOLUTIONS")))
         {
             Ar.Log(*VideoResolutions(Trimmed(Str)));
+            return 1;
+        }
+        // the value restore defaults picks, which follows the host's screen
+        if (ParseCommand(&Str, TEXT("DEFAULT")))
+        {
+            const FString Key = Trimmed(Str);
+            if (Key == TEXT("DisplayMode"))
+                Ar.Log(TEXT("WINDOWED"));
+            else if (Key == TEXT("AspectRatio"))
+                Ar.Log(*DefaultAspectText());
+            else if (Key == TEXT("Resolution"))
+                Ar.Log(*DefaultResolutionText());
+            else if (Key == TEXT("FrameLimit"))
+                Ar.Log(TEXT("UNLIMITED"));
+            else if (Key == TEXT("VSync"))
+                Ar.Log(TEXT("ON"));
             return 1;
         }
         return 0;
@@ -1070,8 +1108,8 @@ void UPortViewport::UpdateMouse(UPortClient::FPad* State, FLOAT DeltaSeconds)
 // a pad that was just let go (marked as its index minus 5) must release every button before it claims again.
 void UPortViewport::UpdateInput(UBOOL Reset, FLOAT DeltaSeconds)
 {
-
-
+    // port: rear touches are easy to make by holding the vita, so menus (and the intro skip) ignore them
+    port::SetMenuOpen(Console && Console->CurMenu);
     if (!Input->Viewport || !Actor || !Actor->PlayerInput)
         return;
     UPortClient* Client = static_cast<UPortClient*>(GetOuter());
@@ -1108,8 +1146,9 @@ void UPortViewport::UpdateInput(UBOOL Reset, FLOAT DeltaSeconds)
         }
     }
     // port: the pc build's windows mouse path drives the menus. the pointer belongs to the view pad 0 plays, or to the
-    // first view while no pad holds it.
-    bWindowsMouseAvailable = GamePadIndex == 0 || (GamePadIndex >= 4 && Client->Viewports[0] == this);
+    // first view while no pad holds it. a host without a pointer has none, as on the xbox: otherwise the console puts
+    // the menu's mouse back over the old item every tick and pad focus never moves.
+    bWindowsMouseAvailable = port::HasPointer() && (GamePadIndex == 0 || (GamePadIndex >= 4 && Client->Viewports[0] == this));
     if (bWindowsMouseAvailable)
         UpdateMouse(GamePadIndex == 0 ? &Client->Pads[0] : nullptr, DeltaSeconds);
     // port: which pad the view listens to, for logs from hardware

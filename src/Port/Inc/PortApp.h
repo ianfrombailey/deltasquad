@@ -44,6 +44,8 @@ struct PadState
 // pads 0 to 3. pad 0 always exists, since the keyboard is part of it.
 void ReadPad(int index, PadState* state);
 bool PadConnected(int index);
+// whether a menu is open; the vita leaves its rear touch pad out of the pad then
+void SetMenuOpen(bool open);
 
 // bits of MouseState::Buttons
 enum MouseButton
@@ -66,6 +68,8 @@ struct MouseState
 
 // the host pointer. the wheel count is taken by the read, so one caller reads it each frame.
 void ReadMouse(MouseState* state);
+// whether the host has a pointer; without one the menus run the xbox way, with no windows mouse
+bool HasPointer();
 
 // true once the host has asked the app to quit. the game thread polls it and shuts down the normal way.
 bool QuitRequested();
@@ -76,6 +80,8 @@ const char* IniName();
 // the video settings file in the System folder, and the size the game draws at until one is saved
 const char* SettingsName();
 void DefaultResolution(int& width, int& height);
+// the aspect ratio the video options start at, as the menu names it ("4:3", "16:9")
+const char* DefaultAspect();
 
 // the folder under PortSystem/Buttons whose pictures replace the xbox button icons, written by
 // tools/make_button_icons.py; null keeps the xbox icons
