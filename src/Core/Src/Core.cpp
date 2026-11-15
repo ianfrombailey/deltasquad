@@ -9,6 +9,8 @@
 #ifdef __vita__
 #include <psp2/kernel/clib.h>
 #include <psp2/rtc.h>
+// the port's log file (src/Port/Vita/VitaLog.cpp)
+extern "C" void VitaLogLine(const char* Prefix, const char* Text);
 #endif
 #if defined(__APPLE__)
 #include <malloc/malloc.h>
@@ -18,9 +20,25 @@
 
 #include "Core.h"
 
+#ifdef __vita__
+// the heap is a fixed 256 MB on the vita, so running out is logged before the game trips over the null
+static void* CheckAlloc(void* Ptr, size_t Size)
+{
+    if (!Ptr && Size)
+    {
+        char Text[96];
+        snprintf(Text, sizeof(Text), "allocation of %u bytes failed", static_cast<unsigned>(Size));
+        VitaLogLine("OutOfMemory", Text);
+    }
+    return Ptr;
+}
+#else
+static void* CheckAlloc(void* Ptr, size_t) { return Ptr; }
+#endif
+
 void* appMalloc(size_t Size)
 {
-    return malloc(Size);
+    return CheckAlloc(malloc(Size), Size);
 }
 
 void* appRealloc(void* Ptr, size_t Size)
@@ -30,7 +48,7 @@ void* appRealloc(void* Ptr, size_t Size)
         free(Ptr);
         return nullptr;
     }
-    return realloc(Ptr, Size);
+    return CheckAlloc(realloc(Ptr, Size), Size);
 }
 
 void appFree(void* Ptr)
@@ -61,11 +79,11 @@ namespace
         return Buffer;
     }
 
-    // the vita's stdout never reaches its tty, so the log goes through the kernel's own printf there
+    // the vita's stdout never reaches its tty, so the log goes to the port's log file and the kernel's printf there
     void HostLog(const TCHAR* Prefix, const TCHAR* Text)
     {
 #ifdef __vita__
-        sceClibPrintf("%s: %s\n", Prefix, Text);
+        VitaLogLine(Prefix, Text);
 #else
         printf("%s: %s\n", Prefix, Text);
 #endif

@@ -777,8 +777,12 @@ void port::gfx::BeginFrame()
     }
     else
     {
-        GDrawable = [GLayer nextDrawable];
-        GBackBuffer = GDrawable.texture;
+        // the game thread has no autorelease pool, so an autoreleased drawable never went back to the layer
+        @autoreleasepool
+        {
+            GDrawable = [GLayer nextDrawable];
+            GBackBuffer = GDrawable.texture;
+        }
     }
     GTarget = GBackBuffer;
     GCurrentDepth = GDepthTexture;

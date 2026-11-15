@@ -180,10 +180,25 @@ UBOOL UPortClient::UpdateMovie()
     if (!FullscreenMovie->IsPlaying())
         return 0;
     UViewport* Viewport = Viewports[0];
+    const DOUBLE DrawStart = appSeconds();
     if (!Viewport->Lock())
         return 0;
     PortDrawFullscreen(Viewport, MoviePixels.data(), Width, Height);
     Viewport->Unlock();
+    // port: the upload and draw share of a slow movie, every two seconds
+    static DOUBLE DrawTime = 0.0, Since = 0.0;
+    static INT Draws = 0;
+    DrawTime += appSeconds() - DrawStart;
+    Draws++;
+    if (Since == 0.0)
+        Since = DrawStart;
+    if (DrawStart - Since >= 2.0)
+    {
+        GLog->Logf(TEXT("PortMovie: fullscreen upload and draw %.1f ms/frame"), DrawTime * 1000.0 / Draws);
+        DrawTime = 0.0;
+        Draws = 0;
+        Since = DrawStart;
+    }
     return 1;
 }
 
@@ -1097,6 +1112,13 @@ void UPortViewport::UpdateInput(UBOOL Reset, FLOAT DeltaSeconds)
     bWindowsMouseAvailable = GamePadIndex == 0 || (GamePadIndex >= 4 && Client->Viewports[0] == this);
     if (bWindowsMouseAvailable)
         UpdateMouse(GamePadIndex == 0 ? &Client->Pads[0] : nullptr, DeltaSeconds);
+    // port: which pad the view listens to, for logs from hardware
+    static BYTE LoggedPad = 0xfe;
+    if (GamePadIndex != LoggedPad)
+    {
+        GLog->Logf(TEXT("PortInput: view pad index %u"), static_cast<unsigned>(GamePadIndex));
+        LoggedPad = GamePadIndex;
+    }
     if (GamePadIndex >= 4)
         return;
     UPortClient::FPad& State = Client->Pads[GamePadIndex];

@@ -3,17 +3,22 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <strings.h>
 #include <vector>
+#include <atomic>
 #include <pthread.h>
 #include <psp2/ctrl.h>
+#include <psp2/io/dirent.h>
 #include <psp2/io/stat.h>
 #include <psp2/kernel/clib.h>
 #include <psp2/kernel/cpu.h>
 #include <psp2/kernel/threadmgr.h>
 #include <psp2/power.h>
 #include <psp2/kernel/processmgr.h>
+#include <psp2/kernel/sysmem.h>
 #include <psp2/touch.h>
 #include "PortApp.h"
+#include "VitaLog.h"
 
 // the newlib heap holds every game allocation, and the game thread's stack is made below
 extern "C" {
@@ -28,6 +33,7 @@ const char* const GameRoot = "ux0:data/deltasquad/";
 
 int (*GGame)(int, char**);
 std::vector<std::string> GArgs;
+std::atomic<bool> GGameDone{false};
 
 void* GameThread(void*)
 {
@@ -39,7 +45,10 @@ void* GameThread(void*)
     for (std::string& Arg : GArgs)
         Argv.push_back(&Arg[0]);
     Argv.push_back(nullptr);
-    GGame(static_cast<int>(Argv.size()) - 1, Argv.data());
+    VitaLog("game thread running");
+    const int Result = GGame(static_cast<int>(Argv.size()) - 1, Argv.data());
+    VitaLog("game returned %d", Result);
+    GGameDone = true;
     return nullptr;
 }
 
@@ -108,11 +117,11 @@ void Press(port::PadState* State, const std::string& Name)
 SceTouchPanelInfo GRearPanel;
 
 // the xbox buttons the vita lacks, one per quarter of the rear touch pad
-void ReadRearTouch(port::PadState* State)
+int ReadRearTouch(port::PadState* State)
 {
     SceTouchData Touch;
     if (sceTouchPeek(SCE_TOUCH_PORT_BACK, &Touch, 1) < 0)
-        return;
+        return 0;
     const int MidX = (GRearPanel.minAaX + GRearPanel.maxAaX) / 2;
     const int MidY = (GRearPanel.minAaY + GRearPanel.maxAaY) / 2;
     for (SceUInt32 i = 0; i < Touch.reportNum; i++)
@@ -128,6 +137,56 @@ void ReadRearTouch(port::PadState* State)
         else
             State->Digital |= port::PAD_RightThumb;
     }
+    return static_cast<int>(Touch.reportNum);
+}
+
+bool FileExists(const char* Path)
+{
+    SceIoStat Stat;
+    return sceIoGetstat(Path, &Stat) >= 0;
+}
+
+// what the log needs to tell a slow first boot from a broken setup: memory, the shader compiler, the game data
+void LogSetup()
+{
+    VitaLog("Delta Squad for Vita, built %s %s", __DATE__, __TIME__);
+    SceKernelFreeMemorySizeInfo Memory;
+    Memory.size = sizeof(Memory);
+    if (sceKernelGetFreeMemorySize(&Memory) >= 0)
+        VitaLog("free memory after the 256 MB heap: user %u KB, cdram %u KB, phycont %u KB", Memory.size_user / 1024,
+            Memory.size_cdram / 1024, Memory.size_phycont / 1024);
+    if (FileExists("ur0:data/libshacccg.suprx"))
+        VitaLog("shader compiler: ur0:data/libshacccg.suprx found");
+    else if (FileExists("ur0:data/external/libshacccg.suprx"))
+        VitaLog("shader compiler: ur0:data/external/libshacccg.suprx found");
+    else
+        VitaLog("ERROR: shader compiler missing: put libshacccg.suprx in ur0:data/ (extract it with ShaRKF00D). "
+                "without it nothing is drawn and the screen stays black");
+    int Isos = 0;
+    const SceUID Dir = sceIoDopen("ux0:data/deltasquad");
+    if (Dir >= 0)
+    {
+        SceIoDirent Entry;
+        while (sceIoDread(Dir, &Entry) > 0)
+        {
+            const size_t Length = strlen(Entry.d_name);
+            if (Length > 4 && strcasecmp(Entry.d_name + Length - 4, ".iso") == 0)
+            {
+                VitaLog("game data: %s, %llu MB", Entry.d_name, static_cast<unsigned long long>(Entry.d_stat.st_size) >> 20);
+                Isos++;
+            }
+        }
+        sceIoDclose(Dir);
+    }
+    if (!Isos)
+        VitaLog(FileExists("ux0:data/deltasquad/System/Core.u") ? "game data: no iso, loose files in ux0:data/deltasquad"
+                                                                : "ERROR: no game data: put the game's .iso in ux0:data/deltasquad/");
+    std::string Line;
+    for (size_t i = 1; i < GArgs.size(); i++)
+        Line += " " + GArgs[i];
+    VitaLog("arguments:%s", Line.c_str());
+    if (FileExists("ux0:data/deltasquad/padseq.txt"))
+        VitaLog("note: padseq.txt is present, scripted pad presses are on");
 }
 
 int16_t StickValue(unsigned char Value, bool Flip)
@@ -165,6 +224,9 @@ int port::RunApp(int (*game)(int, char**), int argc, char** argv)
     scePowerSetBusClockFrequency(222);
     scePowerSetGpuClockFrequency(222);
     scePowerSetGpuXbarClockFrequency(166);
+    LogSetup();
+    VitaLog("clocks: cpu %d, bus %d, gpu %d, xbar %d MHz", scePowerGetArmClockFrequency(), scePowerGetBusClockFrequency(),
+        scePowerGetGpuClockFrequency(), scePowerGetGpuXbarClockFrequency());
 
     pthread_attr_t Attr;
     pthread_attr_init(&Attr);
@@ -172,8 +234,16 @@ int port::RunApp(int (*game)(int, char**), int argc, char** argv)
     pthread_t Thread;
     if (pthread_create(&Thread, &Attr, GameThread, nullptr) != 0)
     {
-        sceClibPrintf("could not start the game thread\n");
+        VitaLog("ERROR: could not start the game thread");
         return 1;
+    }
+    // this thread only logs a status line every 10 s, so a hang shows as heartbeats with nothing in between
+    while (!GGameDone)
+    {
+        for (int i = 0; i < 100 && !GGameDone; i++)
+            sceKernelDelayThread(100 * 1000);
+        if (!GGameDone)
+            VitaLogHeartbeat();
     }
     pthread_join(Thread, nullptr);
     return 0;
@@ -207,12 +277,30 @@ void port::ReadPad(int index, PadState* state)
     state->RightX = StickValue(Data.rx, false);
     state->RightY = StickValue(Data.ry, true);
     // headlamp top left, switch grenade top right, crouch bottom left, zoom bottom right
-    ReadRearTouch(state);
+    const int Touches = ReadRearTouch(state);
     const double Now = sceKernelGetProcessTimeWide() / 1000000.0;
     for (const FSeqItem& Item : PadSequence())
     {
         if (Now >= Item.Start && Now < Item.End)
             Press(state, Item.Name);
+    }
+    // what the pad reads, logged when it changes: the vita's buttons, rear touch contacts, and the xbox buttons made
+    unsigned AnalogMask = 0;
+    for (int i = 0; i < 8; i++)
+        AnalogMask |= state->Analog[i] ? 1u << i : 0u;
+    const auto Far = [](int16_t V) { return V > 16000 || V < -16000; };
+    const unsigned Sticks = (Far(state->LeftX) ? 1 : 0) | (Far(state->LeftY) ? 2 : 0) | (Far(state->RightX) ? 4 : 0) | (Far(state->RightY) ? 8 : 0);
+    static unsigned LastButtons = ~0u, LastAnalog = 0, LastDigital = 0, LastSticks = 0;
+    static int LastTouches = 0;
+    if (Data.buttons != LastButtons || AnalogMask != LastAnalog || state->Digital != LastDigital || Sticks != LastSticks || Touches != LastTouches)
+    {
+        VitaLog("pad: vita buttons 0x%08x, rear touches %d, xbox analog 0x%02x digital 0x%04x, sticks past half 0x%x",
+            static_cast<unsigned>(Data.buttons), Touches, AnalogMask, static_cast<unsigned>(state->Digital), Sticks);
+        LastButtons = Data.buttons;
+        LastAnalog = AnalogMask;
+        LastDigital = state->Digital;
+        LastSticks = Sticks;
+        LastTouches = Touches;
     }
 }
 

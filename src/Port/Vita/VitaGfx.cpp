@@ -8,8 +8,10 @@
 #include <vitaGL.h>
 #include <psp2/kernel/clib.h>
 #include <psp2/kernel/cpu.h>
+#include <psp2/kernel/processmgr.h>
 #include "PortGfx.h"
 #include "HardwareShaderGlsl.h"
+#include "VitaLog.h"
 
 using namespace port::gfx;
 
@@ -722,7 +724,7 @@ GLuint Compile(GLenum Type, const std::string& Source)
     {
         char Log[1024] = "";
         glGetShaderInfoLog(Shader, sizeof(Log), nullptr, Log);
-        sceClibPrintf("VitaGfx: shader compile failed: %s\n", Log);
+        VitaLog("ERROR: VitaGfx: shader compile failed: %s", Log);
     }
     return Shader;
 }
@@ -869,6 +871,8 @@ const FProgram& ProgramFor(const DrawState& S, const FVertexFeatures& F)
     auto Found = GPrograms.find(Key);
     if (Found != GPrograms.end())
         return Found->second;
+    // a program not in the shader cache is compiled here, which is slow on the vita; the log shows each one
+    const unsigned long long Start = sceKernelGetProcessTimeWide();
     const std::string Head = Defines(S) + VertexDefines(F);
     const GLuint Vertex = Compile(GL_VERTEX_SHADER, Head + GVaryings + GVertexSource);
     const GLuint Fragment = Compile(GL_FRAGMENT_SHADER, Head + GVaryings + GFragmentSource);
@@ -886,10 +890,12 @@ const FProgram& ProgramFor(const DrawState& S, const FVertexFeatures& F)
             glBindAttribLocation(P.Id, Next++, Attributes[i]);
     }
     glLinkProgram(P.Id);
+    VitaLog("VitaGfx: program %u ready in %llu ms (key %016llx %016llx)", static_cast<unsigned>(GPrograms.size() + 1),
+        (sceKernelGetProcessTimeWide() - Start) / 1000, static_cast<unsigned long long>(Key.Fragment), static_cast<unsigned long long>(Key.Vertex));
     GLint Ok = 0;
     glGetProgramiv(P.Id, GL_LINK_STATUS, &Ok);
     if (!Ok)
-        sceClibPrintf("VitaGfx: program link failed for key %016llx %016llx\n", static_cast<unsigned long long>(Key.Fragment), static_cast<unsigned long long>(Key.Vertex));
+        VitaLog("ERROR: VitaGfx: program link failed for key %016llx %016llx\n", static_cast<unsigned long long>(Key.Fragment), static_cast<unsigned long long>(Key.Vertex));
     glUseProgram(P.Id);
     // each sampler keeps its own unit
     static const char* const Samplers[] = {"t0", "t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8", "t9", "t10", "t11", "t12", "t13", "t14", "t15"};
@@ -1082,7 +1088,26 @@ void UploadLevel(FTexture* T, GLenum Target, int Mip, int Width, int Height, con
         return;
     }
     const uint8_t* Source = static_cast<const uint8_t*>(Data);
-    std::vector<uint8_t> Pixels(static_cast<size_t>(Width) * Height * 4);
+    // kept between uploads, so a movie's texture each frame does not allocate and clear a new buffer
+    static std::vector<uint8_t> Pixels;
+    Pixels.resize(static_cast<size_t>(Width) * Height * 4);
+    if (T->Fmt == Format::BGRA8)
+    {
+        // bgra to rgba a pixel at a time: swap the bytes at 0 and 2
+        for (int Y = 0; Y < Height; Y++)
+        {
+            const uint8_t* Row = Source + static_cast<size_t>(Y) * BytesPerRow;
+            uint32_t* Out = reinterpret_cast<uint32_t*>(Pixels.data() + static_cast<size_t>(Y) * Width * 4);
+            for (int X = 0; X < Width; X++)
+            {
+                uint32_t P;
+                memcpy(&P, Row + X * 4, 4);
+                Out[X] = (P & 0xff00ff00u) | ((P >> 16) & 0xffu) | ((P & 0xffu) << 16);
+            }
+        }
+        glTexImage2D(Target, Mip, GL_RGBA, Width, Height, 0, GL_RGBA, GL_UNSIGNED_BYTE, Pixels.data());
+        return;
+    }
     for (int Y = 0; Y < Height; Y++)
     {
         const uint8_t* Row = Source + static_cast<size_t>(Y) * BytesPerRow;
@@ -1096,18 +1121,11 @@ void UploadLevel(FTexture* T, GLenum Target, int Mip, int Width, int Height, con
                 Out[X * 4 + 2] = 0x80;
                 Out[X * 4 + 3] = 0xff;
             }
-            else if (T->Fmt == Format::RGBA8Snorm)
-            {
-                for (int C = 0; C < 4; C++)
-                    Out[X * 4 + C] = Row[X * 4 + C] ^ 0x80;
-            }
             else
             {
-                // bgra to rgba
-                Out[X * 4 + 0] = Row[X * 4 + 2];
-                Out[X * 4 + 1] = Row[X * 4 + 1];
-                Out[X * 4 + 2] = Row[X * 4 + 0];
-                Out[X * 4 + 3] = Row[X * 4 + 3];
+                // RGBA8Snorm
+                for (int C = 0; C < 4; C++)
+                    Out[X * 4 + C] = Row[X * 4 + C] ^ 0x80;
             }
         }
     }
@@ -1140,7 +1158,7 @@ void MakeTargetStorage(FTarget* T, int Width, int Height)
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, T->Depth);
     const GLenum Status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
     if (Status != GL_FRAMEBUFFER_COMPLETE)
-        sceClibPrintf("VitaGfx: render target %dx%d incomplete (0x%04x)\n", Width, Height, Status);
+        VitaLog("ERROR: VitaGfx: render target %dx%d incomplete (0x%04x)", Width, Height, Status);
     glBindFramebuffer(GL_FRAMEBUFFER, GCurrentTarget ? GCurrentTarget->Framebuffer : 0);
 }
 
@@ -1194,6 +1212,12 @@ FTexture* EmptyTexture(bool Cube)
 
 }
 
+namespace {
+void RunDrawSelfTest();
+bool GInSelfTest = false; // the self test's draws are left out of the draw log
+bool GRawWideIndices = false; // the self test draws 32 bit indices as they are, to show whether they fail
+}
+
 void port::gfx::Open(int width, int height)
 {
     if (GOpen)
@@ -1206,11 +1230,15 @@ void port::gfx::Open(int width, int height)
     vglSetupGarbageCollector(0x10000100, SCE_KERNEL_CPU_MASK_USER_0 | SCE_KERNEL_CPU_MASK_USER_1);
     // compiled shaders are kept on the card; named here because vitaGL's title id read is not terminated on vita3k
     vglSetShaderCachePath("ux0:data/shader_cache/DLTA00001");
-    vglInitExtended(0, ScreenWidth, ScreenHeight, 8 * 1024 * 1024, SCE_GXM_MULTISAMPLE_NONE);
+    VitaLog("VitaGfx: starting vitaGL");
+    // the result only says whether vitaGL had to lower the resolution to the display's maximum
+    if (vglInitExtended(0, ScreenWidth, ScreenHeight, 8 * 1024 * 1024, SCE_GXM_MULTISAMPLE_NONE))
+        VitaLog("VitaGfx: vitaGL lowered the resolution to the display's maximum");
     for (GLuint i = 0; i < AttribCount; i++)
         glEnableVertexAttribArray(i);
     GOpen = true;
-    sceClibPrintf("VitaGfx: vitaGL open at %dx%d, the game asks for %dx%d\n", ScreenWidth, ScreenHeight, width, height);
+    VitaLog("VitaGfx: vitaGL open at %dx%d, the game asks for %dx%d", ScreenWidth, ScreenHeight, width, height);
+    RunDrawSelfTest();
 }
 
 void port::gfx::Resize(int width, int height) {}
@@ -1290,8 +1318,12 @@ void* port::gfx::CreateHwProgram(const char* vertexText, const char* pixelText, 
 {
     std::string VertexSource, FragmentSource;
     unsigned Inputs = 0;
+    const unsigned long long Start = sceKernelGetProcessTimeWide();
     if (!TranslateHardwareShaderGlsl(vertexText, pixelText, macros, cubeStages, VertexSource, FragmentSource, Inputs))
+    {
+        VitaLog("VitaGfx: hardware shader not translated, drawn with the stand-in");
         return nullptr;
+    }
     const GLuint Vertex = Compile(GL_VERTEX_SHADER, VertexSource);
     const GLuint Fragment = Compile(GL_FRAGMENT_SHADER, FragmentSource);
     if (!Compiled(Vertex) || !Compiled(Fragment))
@@ -1311,11 +1343,12 @@ void* port::gfx::CreateHwProgram(const char* vertexText, const char* pixelText, 
             glBindAttribLocation(P->Id, i, ("a_v" + std::to_string(i)).c_str());
     }
     glLinkProgram(P->Id);
+    VitaLog("VitaGfx: hardware shader program ready in %llu ms", (sceKernelGetProcessTimeWide() - Start) / 1000);
     GLint Ok = 0;
     glGetProgramiv(P->Id, GL_LINK_STATUS, &Ok);
     if (!Ok)
     {
-        sceClibPrintf("VitaGfx: hardware shader link failed\n");
+        VitaLog("ERROR: VitaGfx: hardware shader link failed");
         glDeleteProgram(P->Id);
         delete P;
         return nullptr;
@@ -1498,6 +1531,58 @@ void port::gfx::Draw(const DrawState& state, const Geometry& geometry)
         return;
     const FVertexFeatures F = VertexFeatures(state, geometry);
     const FProgram& P = ProgramFor(state, F);
+    // the first draws of each program with each kind of texture, so a log from hardware shows which draws go missing
+    {
+        static std::unordered_map<uint64_t, bool> Seen;
+        const FTexture* Base = static_cast<const FTexture*>(state.Texture);
+        const uint64_t Kind = static_cast<uint64_t>(P.Id) << 40 | static_cast<uint64_t>(state.BlendMode) << 36
+            | (Base ? static_cast<uint64_t>(Base->Fmt) << 32 | static_cast<uint64_t>(Base->Width) << 16 | Base->Height : 0xffffffffull);
+        if (Seen.size() < 100 && Seen.emplace(Kind, true).second)
+            VitaLog("VitaGfx: program %u draws texture format %d %dx%d, blend %d", P.Id, Base ? static_cast<int>(Base->Fmt) : -1,
+                Base ? Base->Width : 0, Base ? Base->Height : 0, static_cast<int>(state.BlendMode));
+        // the full state of the first blended draws, and where their first vertex lands
+        static int Detailed = 0;
+        if (state.BlendMode != Blend::Opaque && Detailed < 16 && !GInSelfTest)
+        {
+            Detailed++;
+            VitaLog("draw %d: target %s %dx%d viewport %d,%d %dx%d, blend %d, depth test %d write %d, cull %d, zbias %d, "
+                    "stencil test %d ref %u mask %02x write %02x ops %d/%d/%d, alpharef %.3f, tint %.2f %.2f %.2f %.2f, colour source %d",
+                Detailed, GCurrentTarget ? "texture" : "window", TargetWidth(), TargetHeight(), GViewportX, GViewportY, GViewportW, GViewportH,
+                static_cast<int>(state.BlendMode), state.DepthTest, state.DepthWrite, state.Cull, state.ZBias, state.StencilTest,
+                state.StencilRef, state.StencilMask & 0xff, state.StencilWriteMask & 0xff, state.StencilFail, state.StencilZFail,
+                state.StencilPass, state.AlphaRef, state.Tint[0], state.Tint[1], state.Tint[2], state.Tint[3], state.Work.ColorSource);
+            const AttribSource& Pos = geometry.Attribs[AttribPosition];
+            const AttribSource& Col = geometry.Attribs[AttribDiffuse];
+            const Stream& PosStream = geometry.Streams[Pos.Stream];
+            int First = geometry.FirstVertex;
+            if (geometry.IndexData)
+            {
+                uint32_t Index = 0;
+                memcpy(&Index, static_cast<const uint8_t*>(geometry.IndexData), geometry.IndexSize);
+                First = static_cast<int>(Index) + geometry.BaseVertex;
+            }
+            VitaLog("draw %d: prim %d, %d streams, position stream %d stride %d %s, colour type %d stream %d offset %d, index size %d count %d "
+                    "first %d base %d %s, vertices %d from %d",
+                Detailed, static_cast<int>(geometry.Primitive), geometry.NumStreams, Pos.Stream, PosStream.Stride,
+                PosStream.Buffer ? "kept buffer" : "copied", static_cast<int>(Col.Type), Col.Stream, Col.Offset, geometry.IndexSize,
+                geometry.IndexCount, geometry.FirstIndex, geometry.BaseVertex, geometry.IndexBuffer ? "kept indices" : "copied indices",
+                geometry.VertexCount, geometry.FirstVertex);
+            if (!PosStream.Buffer && PosStream.Data && Pos.Type == AttribType::Float3)
+            {
+                float V[3];
+                memcpy(V, static_cast<const uint8_t*>(PosStream.Data) + First * PosStream.Stride + Pos.Offset, sizeof(V));
+                float Clip[4];
+                for (int c = 0; c < 4; c++)
+                    Clip[c] = V[0] * state.Matrix[c] + V[1] * state.Matrix[4 + c] + V[2] * state.Matrix[8 + c] + state.Matrix[12 + c];
+                uint32_t Color = 0;
+                const Stream& ColStream = geometry.Streams[Col.Stream];
+                if (Col.Type == AttribType::Color && !ColStream.Buffer && ColStream.Data)
+                    memcpy(&Color, static_cast<const uint8_t*>(ColStream.Data) + First * ColStream.Stride + Col.Offset, 4);
+                VitaLog("draw %d: first vertex %.1f %.1f %.3f, clip %.3f %.3f %.3f w %.3f, colour bytes %08x (argb)", Detailed, V[0], V[1], V[2],
+                    Clip[0], Clip[1], Clip[2], Clip[3], Color);
+            }
+        }
+    }
     glUseProgram(P.Id);
     ApplyBlend(state.BlendMode);
     ApplyDepthStencil(state);
@@ -1666,6 +1751,27 @@ void port::gfx::Draw(const DrawState& state, const Geometry& geometry)
         glDrawArrays(PrimMode(geometry.Primitive), geometry.FirstVertex, Count);
         return;
     }
+    // vitaGL draws 32 bit indices with its vertex streams cut to 16 bit whenever the highest index fits, a mix that
+    // drew nothing on hardware for the menus. indices that fit (with any base vertex added) go as a 16 bit copy.
+    if ((geometry.IndexSize == 4 || geometry.BaseVertex) && !GRawWideIndices)
+    {
+        static std::vector<uint16_t> Narrow;
+        Narrow.resize(Count);
+        uint32_t Highest = 0;
+        for (int i = 0; i < Count; i++)
+        {
+            uint32_t Value = 0;
+            memcpy(&Value, static_cast<const uint8_t*>(geometry.IndexData) + i * geometry.IndexSize, geometry.IndexSize);
+            Value += geometry.BaseVertex;
+            Highest = std::max(Highest, Value);
+            Narrow[i] = static_cast<uint16_t>(Value);
+        }
+        if (Highest < 0xffff)
+        {
+            glDrawElements(PrimMode(geometry.Primitive), Count, GL_UNSIGNED_SHORT, Narrow.data());
+            return;
+        }
+    }
     const GLenum IndexType = geometry.IndexSize == 4 ? GL_UNSIGNED_INT : GL_UNSIGNED_SHORT;
     if (geometry.IndexBuffer && !geometry.BaseVertex)
     {
@@ -1706,7 +1812,191 @@ bool port::gfx::QueryResult(int slot, unsigned& samples)
 void port::gfx::EndFrame(bool show)
 {
     if (GOpen && show)
+    {
         vglSwapBuffers(GL_FALSE);
+        VitaLogFrame();
+    }
+}
+
+namespace {
+
+// a draw self test run once at start, for the log: each case draws one quad and reads back a pixel at its centre.
+// round 1 (hardware passed all of it) told apart vertex alpha, blending, alpha test, tint and texture formats in a
+// small target. round 2 repeats the menu's case on the window and adds depth, stencil, culling and indexed draws.
+struct FSelfCase
+{
+    const char* Name;
+    bool Window = false;
+    Blend Mode = Blend::Alpha;
+    bool VertexColor = true;
+    float AlphaRef = -1.f;
+    void* Texture = nullptr;
+    float TintAlpha = 1.f;
+    bool DepthTest = false;
+    float Z = 0.f;
+    int StencilTest = 8;
+    int Cull = 0;
+    int Indexed = 0; // 1 a strip by indices, 2 a list by indices
+    bool Wide = false; // 32 bit indices
+    bool Raw = false;  // drawn as 32 bit, without the 16 bit copy
+    const char* Expect = "ff8040";
+};
+
+void RunSelfCase(const FSelfCase& Case, void* Target)
+{
+    using namespace port::gfx;
+    SetRenderTarget(Case.Window ? nullptr : Target);
+    Clear(true, 0.f, 0.f, 0.f, 0.f, true, 1.f, true, 0);
+    DrawState Draw = {};
+    Draw.Matrix[0] = Draw.Matrix[5] = Draw.Matrix[10] = Draw.Matrix[15] = 1.f;
+    Draw.Tint[0] = Draw.Tint[1] = Draw.Tint[2] = 1.f;
+    Draw.Tint[3] = Case.TintAlpha;
+    const float Identity[6] = {1.f, 0.f, 0.f, 1.f, 0.f, 0.f};
+    memcpy(Draw.UV, Identity, sizeof(Identity));
+    memcpy(Draw.UV2, Identity, sizeof(Identity));
+    memcpy(Draw.MaskUV, Identity, sizeof(Identity));
+    Draw.Texture = Case.Texture;
+    Draw.CombineOp = -1;
+    Draw.CombineScale = 1.f;
+    Draw.ClampU = Draw.ClampV = true;
+    Draw.BlendMode = Case.Mode;
+    Draw.AlphaRef = Case.AlphaRef;
+    Draw.ProjectorFB = -1;
+    Draw.DepthTest = Case.DepthTest;
+    Draw.Cull = Case.Cull;
+    Draw.StencilTest = Case.StencilTest;
+    Draw.StencilRef = 0;
+    Draw.StencilFail = Draw.StencilZFail = Draw.StencilPass = 1;
+    Draw.StencilMask = Draw.StencilWriteMask = 0xff;
+    Draw.Work.ColorSource = Case.VertexColor ? 1 : 0;
+    // x, y, z, colour (d3d bgra bytes: r ff g 80 b 40 a ff), u, v
+    struct FVertex
+    {
+        float X, Y, Z;
+        uint32_t Color;
+        float U, V;
+    };
+    const FVertex Quad[4] = {{-1.f, 1.f, Case.Z, 0xffff8040u, 0.f, 0.f}, {1.f, 1.f, Case.Z, 0xffff8040u, 1.f, 0.f},
+                             {-1.f, -1.f, Case.Z, 0xffff8040u, 0.f, 1.f}, {1.f, -1.f, Case.Z, 0xffff8040u, 1.f, 1.f}};
+    static const uint16_t StripIndices[4] = {0, 1, 2, 3};
+    static const uint16_t ListIndices[6] = {0, 1, 2, 2, 1, 3};
+    static const uint32_t WideListIndices[6] = {0, 1, 2, 2, 1, 3};
+    Geometry G;
+    G.Primitive = Case.Indexed == 2 ? Prim::Triangles : Prim::TriangleStrip;
+    G.NumStreams = 1;
+    G.Streams[0].Data = Quad;
+    G.Streams[0].Bytes = sizeof(Quad);
+    G.Streams[0].Stride = sizeof(FVertex);
+    G.Attribs[AttribPosition] = {AttribType::Float3, 0, 0};
+    if (Case.VertexColor)
+        G.Attribs[AttribDiffuse] = {AttribType::Color, 0, 12};
+    G.Attribs[AttribUV] = {AttribType::Float2, 0, 16};
+    if (Case.Indexed)
+    {
+        G.IndexData = Case.Wide ? static_cast<const void*>(WideListIndices) : Case.Indexed == 2 ? ListIndices : StripIndices;
+        G.IndexSize = Case.Wide ? 4 : 2;
+        G.IndexCount = Case.Indexed == 2 ? 6 : 4;
+    }
+    G.VertexCount = 4;
+    GRawWideIndices = Case.Raw;
+    port::gfx::Draw(Draw, G);
+    GRawWideIndices = false;
+    glFinish();
+    uint8_t Pixel[4] = {};
+    const int X = Case.Window ? ScreenWidth / 2 : 8, Y = Case.Window ? ScreenHeight / 2 : 8;
+    glReadPixels(X, Y, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, Pixel);
+    VitaLog("selftest %s: got %02x%02x%02x alpha %02x, expected %s", Case.Name, Pixel[0], Pixel[1], Pixel[2], Pixel[3], Case.Expect);
+}
+
+void RunDrawSelfTest()
+{
+    using namespace port::gfx;
+    GInSelfTest = true;
+    void* Target = CreateRenderTarget(16, 16);
+    const uint32_t White[16] = {0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu,
+                                0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu};
+    void* Bgra = CreateTexture(Format::BGRA8, 4, 4, 1);
+    UploadTexture(Bgra, 0, 4, 4, White, 16);
+    // textures the size of the menu's, white with full alpha: many blocks, so a swizzle fault shows
+    std::vector<uint8_t> Blocks(64 * 64);
+    const uint8_t Dxt5Block[16] = {0xff, 0xff, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0};
+    const uint8_t Dxt3Block[16] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0};
+    const uint8_t Dxt1Block[8] = {0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0};
+    for (int i = 0; i < 256; i++)
+        memcpy(&Blocks[i * 16], Dxt5Block, 16);
+    void* Dxt5 = CreateTexture(Format::DXT5, 64, 64, 1);
+    UploadTexture(Dxt5, 0, 64, 64, Blocks.data(), 16 * 16);
+    for (int i = 0; i < 256; i++)
+        memcpy(&Blocks[i * 16], Dxt3Block, 16);
+    void* Dxt3 = CreateTexture(Format::DXT3, 64, 64, 1);
+    UploadTexture(Dxt3, 0, 64, 64, Blocks.data(), 16 * 16);
+    for (int i = 0; i < 256; i++)
+        memcpy(&Blocks[i * 8], Dxt1Block, 8);
+    void* Dxt1 = CreateTexture(Format::DXT1, 64, 64, 1);
+    UploadTexture(Dxt1, 0, 64, 64, Blocks.data(), 16 * 8);
+    std::vector<uint32_t> Icon(100 * 100, 0xffffffffu);
+    void* Bgra100 = CreateTexture(Format::BGRA8, 100, 100, 1);
+    UploadTexture(Bgra100, 0, 100, 100, Icon.data(), 400);
+
+    // case 0 checks the read back itself: a clear to red and nothing drawn, in the target and on the window
+    for (int Window = 0; Window < 2; Window++)
+    {
+        SetRenderTarget(Window ? nullptr : Target);
+        Clear(true, 1.f, 0.f, 0.f, 1.f, false, 1.f, false, 0);
+        glFinish();
+        uint8_t Pixel[4] = {};
+        glReadPixels(Window ? ScreenWidth / 2 : 8, Window ? ScreenHeight / 2 : 8, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, Pixel);
+        VitaLog("selftest 0%s clear to red, nothing drawn: got %02x%02x%02x alpha %02x, expected ff0000 (else the read back is broken)",
+            Window ? "w window" : " target", Pixel[0], Pixel[1], Pixel[2], Pixel[3]);
+    }
+
+    FSelfCase Cases[24];
+    int N = 0;
+    const auto Add = [&](const char* Name) -> FSelfCase& { Cases[N] = FSelfCase(); Cases[N].Name = Name; return Cases[N++]; };
+    // hypothesis 1: blending onto the window
+    Add("w1 window, opaque, vertex colour").Mode = Blend::Opaque;
+    Add("w2 window, alpha blend, vertex colour");
+    { FSelfCase& C = Add("w3 window, alpha blend and test, white texture, vertex colour (the menus)"); C.AlphaRef = 0.f; C.Texture = Bgra; }
+    // hypothesis 2: depth
+    { FSelfCase& C = Add("d1 target, depth test, z 0.5"); C.DepthTest = true; C.Z = 0.5f; }
+    { FSelfCase& C = Add("d2 window, depth test, z 0.5"); C.Window = true; C.DepthTest = true; C.Z = 0.5f; }
+    { FSelfCase& C = Add("d3 window, depth test, z 0"); C.Window = true; C.DepthTest = true; C.Z = 0.f; }
+    { FSelfCase& C = Add("d4 window, depth test, z 0.999"); C.Window = true; C.DepthTest = true; C.Z = 0.999f; }
+    // hypothesis 3: stencil equal to the cleared value
+    { FSelfCase& C = Add("s1 target, stencil equal 0"); C.StencilTest = 3; }
+    { FSelfCase& C = Add("s2 window, stencil equal 0"); C.Window = true; C.StencilTest = 3; }
+    // hypothesis 4: culling. the strip's first triangle runs clockwise on screen, so one of each pair is drawn, and
+    // the window and the target should agree
+    { FSelfCase& C = Add("c1 target, cull 1 (clockwise)"); C.Cull = 1; C.Expect = "000000 or ff8040, same as c3"; }
+    { FSelfCase& C = Add("c2 target, cull 2 (counter clockwise)"); C.Cull = 2; C.Expect = "the other of c1, same as c4"; }
+    { FSelfCase& C = Add("c3 window, cull 1 (clockwise)"); C.Window = true; C.Cull = 1; C.Expect = "same as c1"; }
+    { FSelfCase& C = Add("c4 window, cull 2 (counter clockwise)"); C.Window = true; C.Cull = 2; C.Expect = "same as c2"; }
+    // hypothesis 5: indexed draws
+    { FSelfCase& C = Add("i1 target, indexed strip"); C.Indexed = 1; }
+    { FSelfCase& C = Add("i2 target, indexed list"); C.Indexed = 2; }
+    { FSelfCase& C = Add("i3 window, indexed list, blend and test, texture"); C.Window = true; C.Indexed = 2; C.AlphaRef = 0.f; C.Texture = Bgra; }
+    // hypothesis 8: 32 bit indices, which the real menu draws use. raw cases bypass the 16 bit copy the draw now makes
+    { FSelfCase& C = Add("x1 target, 32 bit indices raw, opaque"); C.Indexed = 2; C.Wide = true; C.Raw = true; C.Mode = Blend::Opaque; }
+    { FSelfCase& C = Add("x2 window, 32 bit indices raw, blend and test, texture (the menus)"); C.Window = true; C.Indexed = 2; C.Wide = true; C.Raw = true; C.AlphaRef = 0.f; C.Texture = Bgra; }
+    { FSelfCase& C = Add("x3 window, 32 bit indices through the 16 bit copy, blend and test, texture"); C.Window = true; C.Indexed = 2; C.Wide = true; C.AlphaRef = 0.f; C.Texture = Bgra; }
+    // hypothesis 9: texture formats at the menu's sizes (the first test's were one 4x4 block)
+    { FSelfCase& C = Add("t1 window, blend and test, dxt5 64x64 white (menu panels, fonts)"); C.Window = true; C.Indexed = 2; C.Wide = true; C.AlphaRef = 0.f; C.Texture = Dxt5; C.Expect = "ff8040"; }
+    { FSelfCase& C = Add("t2 window, blend and test, dxt3 64x64 white"); C.Window = true; C.Indexed = 2; C.Wide = true; C.AlphaRef = 0.f; C.Texture = Dxt3; C.Expect = "ff8040"; }
+    { FSelfCase& C = Add("t3 window, blend and test, dxt1 64x64 white (title art, worked)"); C.Window = true; C.Indexed = 2; C.Wide = true; C.AlphaRef = 0.f; C.Texture = Dxt1; C.Expect = "ff8040"; }
+    { FSelfCase& C = Add("t4 window, blend and test, bgra 100x100 white (button icons)"); C.Window = true; C.Indexed = 2; C.Wide = true; C.AlphaRef = 0.f; C.Texture = Bgra100; C.Expect = "ff8040"; }
+    Cases[0].Window = Cases[1].Window = Cases[2].Window = true;
+    for (int i = 0; i < N; i++)
+        RunSelfCase(Cases[i], Target);
+    SetRenderTarget(nullptr);
+    Clear(true, 0.f, 0.f, 0.f, 1.f, true, 1.f, true, 0);
+    DestroyTexture(Bgra);
+    DestroyTexture(Dxt5);
+    DestroyTexture(Dxt3);
+    DestroyTexture(Dxt1);
+    DestroyTexture(Bgra100);
+    GInSelfTest = false;
+}
+
 }
 
 

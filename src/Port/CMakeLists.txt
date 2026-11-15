@@ -16,6 +16,7 @@ if(VITA)
         Vita/VitaApp.cpp
         Vita/VitaAudio.cpp
         Vita/VitaGfx.cpp
+        Vita/VitaLog.cpp
         Vita/HardwareShaderGlsl.cpp
     )
     target_include_directories(PortDrv PUBLIC Inc Movie Audio)

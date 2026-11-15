@@ -255,7 +255,11 @@ namespace
             const std::string Root = GameRoot();
             DIR* Dir = opendir(Root.empty() ? "." : Root.c_str());
             if (!Dir)
+            {
+                if (GLog)
+                    GLog->Logf(TEXT("Disc image: game folder %s could not be opened"), Root.c_str());
                 return;
+            }
             std::string Candidate;
             while (dirent* Entry = readdir(Dir))
             {
@@ -268,11 +272,19 @@ namespace
             }
             closedir(Dir);
             if (Candidate.empty())
+            {
+                if (GLog)
+                    GLog->Logf(TEXT("Disc image: no .iso in %s, only loose files are used"), Root.c_str());
                 return;
+            }
 #ifdef __vita__
             File = sceIoOpen(Candidate.c_str(), SCE_O_RDONLY, 0);
             if (File < 0)
+            {
+                if (GLog)
+                    GLog->Logf(TEXT("Disc image: %s could not be opened (0x%08x)"), Candidate.c_str(), static_cast<unsigned>(File));
                 return;
+            }
 #else
             File = fopen(Candidate.c_str(), "rb");
             if (!File)

@@ -9,6 +9,9 @@ if(VITA)
         -Wl,--no-whole-archive SceNetCtl_stub SceNet_stub SceSysmodule_stub ScePower_stub
         # whole, so libstdc++ sees pthread and its threads and mutexes work instead of being no-ops
         -Wl,--whole-archive pthread -Wl,--no-whole-archive)
+    # room after the code for the sce data vita-elf-create adds there; without it a build whose code ends just short
+    # of a page fails with "segment 1 overlaps"
+    target_link_options(deltasquad PRIVATE -Wl,--defsym,__sce_headroom=0x2000)
     # the larger memory budget: 365 MB of main memory instead of 256
     set(VITA_MKSFOEX_FLAGS "${VITA_MKSFOEX_FLAGS} -d ATTRIBUTE2=12")
     vita_create_self(eboot.bin deltasquad UNSAFE)
@@ -41,10 +44,16 @@ if(VITA)
     if(NOT EXISTS ${PORT_PACKAGE})
         message(WARNING "${PORT_PACKAGE} is missing: build the mac tree first, which compiles the port's scripts")
     endif()
+    set(LIVEAREA ${CMAKE_SOURCE_DIR}/src/Port/Vita/LiveArea)
     vita_create_vpk(deltasquad.vpk DLTA00001 eboot.bin VERSION 01.00 NAME "Delta Squad"
         FILE ${VPK_FILES}/System/VitaPort.ini System/VitaPort.ini
         FILE ${PORT_PACKAGE} PortSystem/XInterfaceCTMenus.u
-        ${BUTTON_VPK})
+        ${BUTTON_VPK}
+        # bubble and livearea, palette pngs as the vita requires
+        FILE ${LIVEAREA}/icon0.png sce_sys/icon0.png
+        FILE ${LIVEAREA}/bg.png sce_sys/livearea/contents/bg.png
+        FILE ${LIVEAREA}/startup.png sce_sys/livearea/contents/startup.png
+        FILE ${LIVEAREA}/template.xml sce_sys/livearea/contents/template.xml)
     return()
 endif()
 
