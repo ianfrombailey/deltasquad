@@ -7502,7 +7502,8 @@ void APawn::UpdateMovementAnimation(FLOAT DeltaTime)
                 }
             }
         }
-        else if (bEnableTurn && !MeshInstance->IsAnimating(0))
+        // xbox vtable slot 0xe0: turns only while no root motion moves the pawn
+        else if (bEnableTurn && !MeshInstance->GetMoveCoords(nullptr, 0))
         {
             INT Delta = static_cast<SWORD>(DesiredRotation.Yaw - Rotation.Yaw);
             const INT Limit = static_cast<INT>(MaxAimYaw * 145.63555908203125f);
@@ -7572,7 +7573,7 @@ void APawn::UpdateMovementAnimation(FLOAT DeltaTime)
             }
         }
 
-        if (bEnableTurn && !MeshInstance->IsAnimating(0))
+        if (bEnableTurn && !MeshInstance->GetMoveCoords(nullptr, 0))
         {
             INT Pitch;
             INT Yaw;

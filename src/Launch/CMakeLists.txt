@@ -45,10 +45,21 @@ if(VITA)
         message(WARNING "${PORT_PACKAGE} is missing: build the mac tree first, which compiles the port's scripts")
     endif()
     set(LIVEAREA ${CMAKE_SOURCE_DIR}/src/Port/Vita/LiveArea)
+    # compiled shaders made in vita3k (scratch genall.sh), copied to the card's shader cache on first boot
+    set(SHADER_CACHE ${CMAKE_SOURCE_DIR}/game/PortSystem/ShaderCache)
+    file(GLOB_RECURSE SHADER_FILES CONFIGURE_DEPENDS RELATIVE ${SHADER_CACHE} ${SHADER_CACHE}/*.gxp)
+    set(SHADER_VPK)
+    foreach(Name ${SHADER_FILES})
+        list(APPEND SHADER_VPK FILE ${SHADER_CACHE}/${Name} shader_cache/${Name})
+    endforeach()
+    list(LENGTH SHADER_FILES SHADER_COUNT)
+    file(WRITE ${VPK_FILES}/shader_count.txt "${SHADER_COUNT}")
+    list(APPEND SHADER_VPK FILE ${VPK_FILES}/shader_count.txt shader_cache/count.txt)
     vita_create_vpk(deltasquad.vpk DLTA00001 eboot.bin VERSION 01.00 NAME "Delta Squad"
         FILE ${VPK_FILES}/System/VitaPort.ini System/VitaPort.ini
         FILE ${PORT_PACKAGE} PortSystem/XInterfaceCTMenus.u
         ${BUTTON_VPK}
+        ${SHADER_VPK}
         # bubble and livearea, palette pngs as the vita requires
         FILE ${LIVEAREA}/icon0.png sce_sys/icon0.png
         FILE ${LIVEAREA}/bg.png sce_sys/livearea/contents/bg.png

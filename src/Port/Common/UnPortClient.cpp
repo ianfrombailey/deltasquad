@@ -203,6 +203,7 @@ UBOOL UPortClient::UpdateMovie()
 }
 
 void RunAutoTest(UEngine* Engine, UViewport* Viewport);
+void RunAiTrace(UViewport* Viewport);
 
 // dev aid: DELTASQUAD_EXEC_SEQ="SAVEGAME a@20,OPEN ?load=a@40" runs console commands at times in seconds
 static void RunExecSequence(UEngine* Engine)
@@ -829,6 +830,7 @@ void UPortClient::Tick()
     }
     RunExecSequence(Engine);
     RunAutoTest(Engine, Viewports.Num() ? Viewports[0] : nullptr);
+    RunAiTrace(Viewports.Num() ? Viewports[0] : nullptr);
 
     // port: the frame rate limit sleeps out the rest of each frame's time
     if (FrameLimit > 0)

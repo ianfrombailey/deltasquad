@@ -3,6 +3,7 @@
 set(PORT_COMMON
     Common/UnPortClient.cpp
     Common/PortAutoTest.cpp
+    Common/PortAiTrace.cpp
     Common/UnPortAudio.cpp
     Common/UnPortMovie.cpp
     Common/UnPortRenderDevice.cpp

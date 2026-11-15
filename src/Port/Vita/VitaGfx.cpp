@@ -1,11 +1,15 @@
 // the vita graphics backend, on vitaGL. a draw's state picks one of many small shader programs, each built the first
 // time it is needed with only the features that draw uses, since the gpu pays for every branch and sampler.
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <string>
 #include <unordered_map>
 #include <vector>
 #include <vitaGL.h>
+#include <psp2/io/dirent.h>
+#include <psp2/io/fcntl.h>
+#include <psp2/io/stat.h>
 #include <psp2/kernel/clib.h>
 #include <psp2/kernel/cpu.h>
 #include <psp2/kernel/processmgr.h>
@@ -881,9 +885,18 @@ const FProgram& ProgramFor(const DrawState& S, const FVertexFeatures& F)
         return Found->second;
     // a program not in the shader cache is compiled here, which is slow on the vita; the log shows each one
     const unsigned long long Start = sceKernelGetProcessTimeWide();
-    const std::string Head = Defines(S) + VertexDefines(F);
-    const GLuint Vertex = Compile(GL_VERTEX_SHADER, Head + GVaryings + GVertexSource);
-    const GLuint Fragment = Compile(GL_FRAGMENT_SHADER, Head + GVaryings + GFragmentSource);
+    // each stage gets only the defines it reads, so the shader cache shares a stage between programs that differ only
+    // in the other stage
+    std::string FragmentHead, VaryingHead;
+    const std::string All = Defines(S);
+    for (size_t Line = 0; Line < All.size();)
+    {
+        const size_t End = All.find('\n', Line) + 1;
+        (All.compare(Line, 10, "#define V_") == 0 ? VaryingHead : FragmentHead) += All.substr(Line, End - Line);
+        Line = End;
+    }
+    const GLuint Vertex = Compile(GL_VERTEX_SHADER, VertexDefines(F) + VaryingHead + GVaryings + GVertexSource);
+    const GLuint Fragment = Compile(GL_FRAGMENT_SHADER, FragmentHead + VaryingHead + GVaryings + GFragmentSource);
     FProgram P;
     P.Id = glCreateProgram();
     glAttachShader(P.Id, Vertex);
@@ -1045,11 +1058,27 @@ void ApplyRaster(int Cull, int ZBias)
         const bool Clockwise = (Cull == 2) != (GCurrentTarget != nullptr);
         glFrontFace(Clockwise ? GL_CW : GL_CCW);
     }
-    // pulls decals and projectors toward the camera, as the xbox z bias does
+    // pulls decals and projectors toward the camera, as the xbox z bias does. on hardware the projector's clipped
+    // triangles and its own shader program give depths that differ from the surface's by more than vita3k shows, so
+    // the bias is larger than the metal backend's. ux0:data/deltasquad/zbias ("factor units") overrides it.
+    static float Factor = -2.f, Units = -16.f;
+    static bool Read = false;
+    if (!Read)
+    {
+        Read = true;
+        if (FILE* F = fopen("ux0:data/deltasquad/zbias", "rb"))
+        {
+            float A, B;
+            if (fscanf(F, "%f %f", &A, &B) == 2)
+                Factor = A, Units = B;
+            fclose(F);
+        }
+        VitaLog("VitaGfx: z bias factor %.1f, units %.1f per bias step", Factor, Units);
+    }
     if (ZBias)
     {
         glEnable(GL_POLYGON_OFFSET_FILL);
-        glPolygonOffset(-1.f, -2.f * ZBias);
+        glPolygonOffset(Factor, Units * ZBias);
     }
     else
         glDisable(GL_POLYGON_OFFSET_FILL);
@@ -1234,16 +1263,103 @@ void RunDrawSelfTest();
 bool GInSelfTest = false; // the self test's draws are left out of the draw log
 }
 
+namespace {
+
+const char* const ShaderCachePath = "ux0:data/shader_cache/DLTA00001";
+
+int ReadCount(const char* Path)
+{
+    int Count = -1;
+    if (FILE* F = fopen(Path, "rb"))
+    {
+        if (fscanf(F, "%d", &Count) != 1)
+            Count = -1;
+        fclose(F);
+    }
+    return Count;
+}
+
+// copies the shaders compiled in vita3k from the vpk into vitaGL's cache on the card, once per set; files already on
+// the card are kept, since a file's name is the hash of its source
+void InstallShaderCache()
+{
+    const int Count = ReadCount("app0:shader_cache/count.txt");
+    const std::string Stamp = std::string(ShaderCachePath) + "/installed.txt";
+    if (Count <= 0 || ReadCount(Stamp.c_str()) == Count)
+        return;
+    const unsigned long long Start = sceKernelGetProcessTimeWide();
+    int Copied = 0;
+    std::vector<char> Buffer(64 * 1024);
+    sceIoMkdir("ux0:data/shader_cache", 0777);
+    sceIoMkdir(ShaderCachePath, 0777);
+    // vitaGL keeps its files under a folder named for its cache format, v2 (SHADER_CACHE_MAGIC)
+    sceIoMkdir((std::string(ShaderCachePath) + "/v2").c_str(), 0777);
+    for (const char* Stage : {"v2/v", "v2/f"})
+    {
+        const std::string From = std::string("app0:shader_cache/") + Stage, To = std::string(ShaderCachePath) + "/" + Stage;
+        sceIoMkdir(To.c_str(), 0777);
+        const SceUID Dirs = sceIoDopen(From.c_str());
+        if (Dirs < 0)
+            continue;
+        SceIoDirent Sub;
+        while (sceIoDread(Dirs, &Sub) > 0)
+        {
+            if (!SCE_S_ISDIR(Sub.d_stat.st_mode) || Sub.d_name[0] == '.')
+                continue;
+            const std::string FromDir = From + "/" + Sub.d_name, ToDir = To + "/" + Sub.d_name;
+            sceIoMkdir(ToDir.c_str(), 0777);
+            const SceUID Files = sceIoDopen(FromDir.c_str());
+            if (Files < 0)
+                continue;
+            SceIoDirent File;
+            while (sceIoDread(Files, &File) > 0)
+            {
+                if (SCE_S_ISDIR(File.d_stat.st_mode))
+                    continue;
+                const std::string Target = ToDir + "/" + File.d_name;
+                SceIoStat Existing;
+                if (sceIoGetstat(Target.c_str(), &Existing) >= 0)
+                    continue;
+                const SceUID In = sceIoOpen((FromDir + "/" + File.d_name).c_str(), SCE_O_RDONLY, 0);
+                if (In < 0)
+                    continue;
+                const SceUID Out = sceIoOpen(Target.c_str(), SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+                if (Out >= 0)
+                {
+                    int Read;
+                    while ((Read = sceIoRead(In, Buffer.data(), Buffer.size())) > 0)
+                        sceIoWrite(Out, Buffer.data(), Read);
+                    sceIoClose(Out);
+                    Copied++;
+                }
+                sceIoClose(In);
+            }
+            sceIoDclose(Files);
+        }
+        sceIoDclose(Dirs);
+    }
+    if (FILE* F = fopen(Stamp.c_str(), "wb"))
+    {
+        fprintf(F, "%d", Count);
+        fclose(F);
+    }
+    VitaLog("VitaGfx: shader cache installed, %d of %d files copied in %llu ms", Copied, Count,
+        (sceKernelGetProcessTimeWide() - Start) / 1000);
+}
+
+}
+
 void port::gfx::vgl::Open(int width, int height)
 {
     if (GOpen)
         return;
+    InstallShaderCache();
     // the display is the screen's own size; a game size that differs only moves the viewport
     // a frame goes back to the window after its frame effects and visits targets more than once; vitaGL plans one
     // scene per frame for each. measured in GEO_01A: up to 6 window scenes and 7 on one target; 8 is gxm's limit.
     vglSetupRenderTargetScenesNum(8, 8);
     // compiled shaders are kept on the card; named here because vitaGL's title id read is not terminated on vita3k
-    vglSetShaderCachePath("ux0:data/shader_cache/DLTA00001");
+    vglSetShaderCachePath(ShaderCachePath);
     VitaLog("VitaGfx: starting vitaGL");
     // the result only says whether vitaGL had to lower the resolution to the display's maximum
     if (vglInitExtended(0, ScreenWidth, ScreenHeight, 8 * 1024 * 1024, SCE_GXM_MULTISAMPLE_NONE))

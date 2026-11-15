@@ -651,6 +651,20 @@ void port::gfx::EndFrame(bool show)
     Rec().Add(ECmd::EndFrame).Flag = show;
     const unsigned long long End = sceKernelGetProcessTimeWide();
     Submit();
+    if (show)
+    {
+        // input lag: the next frame starts only once every shown frame but this one is on screen, so one frame is in
+        // flight behind the game instead of the render thread's and vitaGL's queues. the timeout covers a missed flip.
+        FPortZone Zone(PZ_RenderWait);
+        unsigned Presented, Displayed;
+        VitaLogFrameCounts(Presented, Displayed);
+        const unsigned Target = Presented; // this frame is counted by VitaLogFrame below
+        for (int i = 0; i < 400 && Displayed < Target; i++)
+        {
+            sceKernelDelayThread(250);
+            VitaLogFrameCounts(Presented, Displayed);
+        }
+    }
     const unsigned long long Waited = sceKernelGetProcessTimeWide() - End;
     // the frame before this one is drawn now (Submit waited for its batch), so its frame memory is free
     GFrameArena = 1 - GFrameArena;
