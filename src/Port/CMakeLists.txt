@@ -16,6 +16,7 @@ if(VITA)
         Vita/VitaApp.cpp
         Vita/VitaAudio.cpp
         Vita/VitaGfx.cpp
+        Vita/VitaGfxThread.cpp
         Vita/VitaLog.cpp
         Vita/HardwareShaderGlsl.cpp
     )

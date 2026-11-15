@@ -998,7 +998,7 @@ id<MTLRenderPipelineState> HwPipeline(FHwProgram* Program, const port::gfx::HwDr
 
 }
 
-void* port::gfx::CreateHwProgram(const char* vertexText, const char* pixelText, const char* macros, unsigned cubeStages)
+void* port::gfx::CreateHwProgram(const char* vertexText, const char* pixelText, const char* macros, unsigned cubeStages, unsigned colorInputs)
 {
     std::string Source;
     if (!TranslateHardwareShader(vertexText, pixelText, macros, cubeStages, Source))
@@ -1016,7 +1016,24 @@ void* port::gfx::CreateHwProgram(const char* vertexText, const char* pixelText, 
     return Program;
 }
 
-void port::gfx::DrawHw(const HwDrawState& state, Prim prim, const float* inputs, int vertexCount, int inputsPerVertex, const uint32_t* indices, int indexCount)
+int port::gfx::HwProgramInputCount(void* program)
+{
+    return 0;
+}
+
+// metal draws hardware shaders from built input rows
+bool port::gfx::SupportsHwStreams()
+{
+    return false;
+}
+
+void port::gfx::DrawHwStreams(const HwDrawState& state, Prim prim, const Stream* streams, int numStreams, const HwInput* inputs, int numInputs,
+    int firstVertex, int vertexCount, const uint32_t* indices, int indexCount, void* keptIndices16)
+{
+}
+
+void port::gfx::DrawHw(const HwDrawState& state, Prim prim, const float* inputs, int vertexCount, int inputsPerVertex, const uint32_t* indices, int indexCount,
+    void* keptInputs, void* keptIndices16)
 {
     if (!GCommands || !GTarget || vertexCount <= 0 || !state.Program)
         return;
@@ -1421,3 +1438,16 @@ void port::gfx::EndFrame(bool show)
     GBackBuffer = nil;
     GCurrentTarget = nullptr;
 }
+
+// the mac draws on the game thread: no frame memory, and jobs run at once
+void* port::gfx::FrameAlloc(int bytes)
+{
+    return nullptr;
+}
+
+void port::gfx::RunJob(void (*fn)(void*), void* arg)
+{
+    fn(arg);
+}
+
+void port::gfx::WaitJobs() {}

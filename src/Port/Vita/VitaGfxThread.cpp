@@ -1,0 +1,698 @@
+// the vita backend on its own core: the game thread records each port::gfx call with copies of the memory it points
+// at, and a render thread on core 1 replays the calls through vitaGL (VitaGfx.cpp) while the game builds the next
+// frame. handles are made on the game thread at once and get their gl objects when the render thread reaches them.
+#include <condition_variable>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <malloc.h>
+#include <mutex>
+#include <pthread.h>
+#include <vector>
+#include <psp2/kernel/processmgr.h>
+#include <psp2/kernel/threadmgr.h>
+#include "PortGfx.h"
+#include "VitaGfxImpl.h"
+#include "VitaLog.h"
+#include "PortProfile.h"
+
+using namespace port::gfx;
+
+namespace {
+
+enum class ECmd : uint8_t
+{
+    Run, BeginFrame, SetViewport, Clear, InitTexture, Upload, UploadCube, DestroyTexture, InitBuffer, InitNarrow,
+    DestroyBuffer, InitTarget, ResizeTarget, SetTarget, Draw, DrawHw, DrawHwStreams, EndFrame
+};
+
+struct FCmd
+{
+    ECmd Type;
+    bool Flag;
+    void* Handle;
+    const void* Data;
+    void* Extra;
+    void (*Fn)(void*);
+    int I[4];
+    float F[5];
+};
+
+struct FHwArgs
+{
+    HwDrawState State;
+    Prim Primitive;
+    const float* Inputs;
+    int VertexCount, InputsPerVertex;
+    const uint32_t* Indices;
+    int IndexCount;
+    void* KeptInputs;
+    void* KeptIndices16;
+};
+
+struct FHwStreamArgs
+{
+    HwDrawState State;
+    Prim Primitive;
+    Stream Streams[MaxStreams];
+    int NumStreams;
+    const HwInput* Inputs;
+    int NumInputs;
+    int FirstVertex, VertexCount;
+    const uint32_t* Indices;
+    int IndexCount;
+    void* KeptIndices16;
+};
+
+// a batch's copies: chunks kept between frames, large blocks freed each time
+constexpr size_t ChunkSize = 1 << 20;
+constexpr size_t KeptChunks = 4;
+// a batch this large goes to the render thread before its frame ends, as loading uploads whole levels
+constexpr size_t FlushBytes = 24 << 20;
+
+struct FArena
+{
+    std::vector<uint8_t*> Chunks;
+    std::vector<void*> Big;
+    size_t Index = 0, Used = 0, Total = 0;
+
+    void* Alloc(size_t Bytes)
+    {
+        Bytes = (Bytes + 15) & ~static_cast<size_t>(15);
+        Total += Bytes;
+        if (Bytes > ChunkSize / 4)
+        {
+            void* P = memalign(16, Bytes);
+            Big.push_back(P);
+            return P;
+        }
+        if (Index < Chunks.size() && Used + Bytes > ChunkSize)
+        {
+            Index++;
+            Used = 0;
+        }
+        if (Index == Chunks.size())
+            Chunks.push_back(static_cast<uint8_t*>(memalign(16, ChunkSize)));
+        void* P = Chunks[Index] + Used;
+        Used += Bytes;
+        return P;
+    }
+
+    void Reset()
+    {
+        for (void* P : Big)
+            free(P);
+        Big.clear();
+        while (Chunks.size() > KeptChunks)
+        {
+            free(Chunks.back());
+            Chunks.pop_back();
+        }
+        Index = Used = Total = 0;
+    }
+};
+
+enum EState { Free, Queued, Replaying };
+
+struct FBatch
+{
+    FArena Arena;
+    std::vector<FCmd> Cmds;
+    EState State = Free;
+
+    FCmd& Add(ECmd Type)
+    {
+        Cmds.emplace_back();
+        FCmd& C = Cmds.back();
+        memset(&C, 0, sizeof(C));
+        C.Type = Type;
+        return C;
+    }
+    const void* Copy(const void* Data, size_t Bytes)
+    {
+        if (!Data || !Bytes)
+            return nullptr;
+        void* P = Arena.Alloc(Bytes);
+        memcpy(P, Data, Bytes);
+        return P;
+    }
+    template <class T> T* New() { return static_cast<T*>(Arena.Alloc(sizeof(T))); }
+};
+
+FBatch GBatches[2];
+int GRecording = 0; // the batch the game thread fills
+std::mutex GLock;
+std::condition_variable GToRender, GToGame;
+bool GStarted = false;
+// without the render thread (ux0:data/deltasquad/norenderthread exists) batches replay on the game thread
+bool GThreaded = true;
+
+// FrameAlloc's memory: one arena per frame, the older one reset once its frame is drawn
+FArena GFrameArenas[2];
+int GFrameArena = 0;
+
+// a worker on core 0 runs jobs in order from a ring; a full ring runs the job at once
+struct FJob
+{
+    void (*Fn)(void*);
+    void* Arg;
+};
+constexpr unsigned MaxJobs = 1024;
+FJob GJobs[MaxJobs];
+unsigned GJobsQueued = 0, GJobsDone = 0; // under GJobLock
+// also under GJobLock: who is asleep, so a wake or finish is only signalled when someone waits for it
+bool GWorkerAsleep = false, GGameWaiting = false;
+std::mutex GJobLock;
+std::condition_variable GJobWake, GJobFinished;
+bool GWorker = false;
+
+void* WorkerThread(void*)
+{
+    sceKernelChangeThreadCpuAffinityMask(sceKernelGetThreadId(), SCE_KERNEL_CPU_MASK_USER_0);
+    PortProfileThread(PT_Worker);
+    for (;;)
+    {
+        FJob Job;
+        {
+            std::unique_lock<std::mutex> Lock(GJobLock);
+            GWorkerAsleep = true;
+            GJobWake.wait(Lock, [] { return GJobsDone != GJobsQueued; });
+            GWorkerAsleep = false;
+            Job = GJobs[GJobsDone % MaxJobs];
+        }
+        {
+            FPortZone Zone(PZ_Job);
+            Job.Fn(Job.Arg);
+        }
+        bool Signal;
+        {
+            std::lock_guard<std::mutex> Lock(GJobLock);
+            GJobsDone++;
+            Signal = GGameWaiting && GJobsDone == GJobsQueued;
+        }
+        if (Signal)
+            GJobFinished.notify_all();
+    }
+    return nullptr;
+}
+
+// the game thread's frame times, for the log
+unsigned long long GFrameStart = 0, GFirstDraw = 0;
+unsigned GDraws = 0;
+
+void Replay(FBatch& B)
+{
+    for (const FCmd& C : B.Cmds)
+    {
+        switch (C.Type)
+        {
+        case ECmd::Run: C.Fn(C.Extra); break;
+        case ECmd::BeginFrame: vgl::BeginFrame(); break;
+        case ECmd::SetViewport: vgl::SetViewport(C.I[0], C.I[1], C.I[2], C.I[3]); break;
+        case ECmd::Clear: vgl::Clear(C.I[0], C.F[0], C.F[1], C.F[2], C.F[3], C.I[1], C.F[4], C.I[2], static_cast<unsigned>(C.I[3])); break;
+        case ECmd::InitTexture: vgl::InitTexture(C.Handle); break;
+        case ECmd::Upload: vgl::UploadTexture(C.Handle, C.I[0], C.I[1], C.I[2], C.Data, C.I[3]); break;
+        case ECmd::UploadCube: vgl::UploadCubeFace(C.Handle, C.I[0], C.I[1], C.Data, C.I[3]); break;
+        case ECmd::DestroyTexture: vgl::DestroyTexture(C.Handle); break;
+        case ECmd::InitBuffer: vgl::InitBuffer(C.Handle, C.Data); break;
+        case ECmd::InitNarrow: vgl::InitNarrow(C.Handle, static_cast<const uint16_t*>(C.Data), C.I[0]); break;
+        case ECmd::DestroyBuffer: vgl::DestroyBuffer(C.Handle); break;
+        case ECmd::InitTarget: vgl::InitRenderTarget(C.Handle, C.I[0], C.I[1]); break;
+        case ECmd::ResizeTarget: vgl::ResizeRenderTarget(C.Handle, C.I[0], C.I[1]); break;
+        case ECmd::SetTarget: vgl::SetRenderTarget(C.Handle); break;
+        case ECmd::Draw: vgl::Draw(*static_cast<const DrawState*>(C.Extra), *static_cast<const Geometry*>(C.Data)); break;
+        case ECmd::DrawHw:
+        {
+            const FHwArgs& A = *static_cast<const FHwArgs*>(C.Extra);
+            vgl::DrawHw(A.State, A.Primitive, A.Inputs, A.VertexCount, A.InputsPerVertex, A.Indices, A.IndexCount, A.KeptInputs, A.KeptIndices16);
+            break;
+        }
+        case ECmd::DrawHwStreams:
+        {
+            const FHwStreamArgs& A = *static_cast<const FHwStreamArgs*>(C.Extra);
+            vgl::DrawHwStreams(A.State, A.Primitive, A.Streams, A.NumStreams, A.Inputs, A.NumInputs, A.FirstVertex, A.VertexCount, A.Indices,
+                A.IndexCount, A.KeptIndices16);
+            break;
+        }
+        case ECmd::EndFrame: vgl::EndFrame(C.Flag); break;
+        }
+    }
+}
+
+void* RenderThread(void*)
+{
+    sceKernelChangeThreadCpuAffinityMask(sceKernelGetThreadId(), SCE_KERNEL_CPU_MASK_USER_1);
+    PortProfileThread(PT_Render);
+    for (;;)
+    {
+        int Index;
+        {
+            std::unique_lock<std::mutex> Lock(GLock);
+            GToRender.wait(Lock, [] { return GBatches[0].State == Queued || GBatches[1].State == Queued; });
+            Index = GBatches[0].State == Queued ? 0 : 1;
+            GBatches[Index].State = Replaying;
+        }
+        FBatch& B = GBatches[Index];
+        const unsigned long long Start = sceKernelGetProcessTimeWide();
+        {
+            FPortZone Zone(PZ_Replay);
+            Replay(B);
+        }
+        VitaLogRender(sceKernelGetProcessTimeWide() - Start);
+        B.Cmds.clear();
+        B.Arena.Reset();
+        {
+            std::lock_guard<std::mutex> Lock(GLock);
+            B.State = Free;
+        }
+        GToGame.notify_all();
+    }
+    return nullptr;
+}
+
+FBatch& Rec()
+{
+    return GBatches[GRecording];
+}
+
+void WaitAllJobs()
+{
+    if (!GWorker)
+        return;
+    std::unique_lock<std::mutex> Lock(GJobLock);
+    if (GJobsDone == GJobsQueued)
+        return;
+    FPortZone Zone(PZ_JobWait);
+    GGameWaiting = true;
+    GJobFinished.wait(Lock, [] { return GJobsDone == GJobsQueued; });
+    GGameWaiting = false;
+}
+
+// hands the recorded batch to the render thread, then waits for the other batch to be free to record into
+void Submit()
+{
+    FBatch& B = Rec();
+    if (B.Cmds.empty())
+        return;
+    // the batch's draws may read what the jobs write
+    WaitAllJobs();
+    if (!GThreaded)
+    {
+        FPortZone Zone(PZ_Replay);
+        Replay(B);
+        B.Cmds.clear();
+        B.Arena.Reset();
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> Lock(GLock);
+        B.State = Queued;
+    }
+    GToRender.notify_one();
+    FPortZone Zone(PZ_RenderWait);
+    FBatch& Next = GBatches[1 - GRecording];
+    {
+        std::unique_lock<std::mutex> Lock(GLock);
+        GToGame.wait(Lock, [&] { return Next.State == Free; });
+    }
+    GRecording = 1 - GRecording;
+}
+
+// everything recorded so far is drawn and the render thread is idle
+void Drain()
+{
+    Submit();
+    FPortZone Zone(PZ_RenderWait);
+    std::unique_lock<std::mutex> Lock(GLock);
+    GToGame.wait(Lock, [] { return GBatches[0].State == Free && GBatches[1].State == Free; });
+}
+
+void FlushIfLarge()
+{
+    if (Rec().Arena.Total > FlushBytes)
+        Submit();
+}
+
+void CountDraw()
+{
+    GDraws++;
+    if (!GFirstDraw)
+        GFirstDraw = sceKernelGetProcessTimeWide();
+}
+
+struct FOpenArgs
+{
+    int Width, Height;
+};
+
+}
+
+void port::gfx::Open(int width, int height)
+{
+    if (GStarted)
+        return;
+    GStarted = true;
+    for (FBatch& B : GBatches)
+        B.Cmds.reserve(4096);
+    if (FILE* Off = fopen("ux0:data/deltasquad/norenderthread", "rb"))
+    {
+        fclose(Off);
+        GThreaded = false;
+        VitaLog("VitaGfx: no render thread, calls replay on the game thread");
+    }
+    pthread_attr_t Attr;
+    pthread_attr_init(&Attr);
+    // the shader compiler runs on this thread for the fixed function programs
+    pthread_attr_setstacksize(&Attr, 8 * 1024 * 1024);
+    pthread_t Thread;
+    if (GThreaded && pthread_create(&Thread, &Attr, RenderThread, nullptr) != 0)
+    {
+        VitaLog("ERROR: VitaGfx: could not start the render thread");
+        GThreaded = false;
+    }
+    pthread_attr_t WorkerAttr;
+    pthread_attr_init(&WorkerAttr);
+    pthread_attr_setstacksize(&WorkerAttr, 256 * 1024);
+    pthread_t Worker;
+    GWorker = GThreaded && pthread_create(&Worker, &WorkerAttr, WorkerThread, nullptr) == 0;
+    FOpenArgs Args{width, height};
+    FCmd& C = Rec().Add(ECmd::Run);
+    C.Fn = [](void* P) { vgl::Open(static_cast<FOpenArgs*>(P)->Width, static_cast<FOpenArgs*>(P)->Height); };
+    C.Extra = &Args;
+    Drain();
+}
+
+void port::gfx::Resize(int width, int height) {}
+void port::gfx::SetFullscreen(bool fullscreen) {}
+bool port::gfx::IsFullscreen() { return true; }
+void port::gfx::SetVSync(bool vsync) {}
+
+void port::gfx::BeginFrame()
+{
+    GFrameStart = sceKernelGetProcessTimeWide();
+    GFirstDraw = 0;
+    GDraws = 0;
+    Rec().Add(ECmd::BeginFrame);
+}
+
+void port::gfx::SetViewport(int x, int y, int width, int height)
+{
+    FCmd& C = Rec().Add(ECmd::SetViewport);
+    C.I[0] = x;
+    C.I[1] = y;
+    C.I[2] = width;
+    C.I[3] = height;
+}
+
+void port::gfx::Clear(bool color, float r, float g, float b, float a, bool depth, float z, bool stencil, unsigned stencilValue)
+{
+    FCmd& C = Rec().Add(ECmd::Clear);
+    C.I[0] = color;
+    C.I[1] = depth;
+    C.I[2] = stencil;
+    C.I[3] = static_cast<int>(stencilValue);
+    C.F[0] = r;
+    C.F[1] = g;
+    C.F[2] = b;
+    C.F[3] = a;
+    C.F[4] = z;
+}
+
+void* port::gfx::CreateTexture(Format format, int width, int height, int mips)
+{
+    void* T = vgl::NewTexture(format, mips, false);
+    Rec().Add(ECmd::InitTexture).Handle = T;
+    return T;
+}
+
+void port::gfx::UploadTexture(void* texture, int mip, int width, int height, const void* data, int bytesPerRow)
+{
+    FBatch& B = Rec();
+    FCmd& C = B.Add(ECmd::Upload);
+    C.Handle = texture;
+    C.I[0] = mip;
+    C.I[1] = width;
+    C.I[2] = height;
+    C.I[3] = bytesPerRow;
+    C.Data = B.Copy(data, vgl::UploadBytes(texture, width, height, bytesPerRow));
+    FlushIfLarge();
+}
+
+void port::gfx::DestroyTexture(void* texture)
+{
+    if (texture)
+        Rec().Add(ECmd::DestroyTexture).Handle = texture;
+}
+
+void* port::gfx::CreateBuffer(const void* data, int bytes)
+{
+    void* Buffer = vgl::NewBuffer(bytes);
+    FBatch& B = Rec();
+    FCmd& C = B.Add(ECmd::InitBuffer);
+    C.Handle = Buffer;
+    C.Data = B.Copy(data, bytes);
+    FlushIfLarge();
+    return Buffer;
+}
+
+void port::gfx::DestroyBuffer(void* buffer)
+{
+    if (buffer)
+        Rec().Add(ECmd::DestroyBuffer).Handle = buffer;
+}
+
+void* port::gfx::CreateHwProgram(const char* vertexText, const char* pixelText, const char* macros, unsigned cubeStages, unsigned colorInputs)
+{
+    // rare, and its answer is needed now: built here while the render thread waits
+    Drain();
+    return vgl::CreateHwProgram(vertexText, pixelText, macros, cubeStages, colorInputs);
+}
+
+int port::gfx::HwProgramInputCount(void* program)
+{
+    return vgl::HwProgramInputCount(program);
+}
+
+void port::gfx::DrawHw(const HwDrawState& state, Prim prim, const float* inputs, int vertexCount, int inputsPerVertex, const uint32_t* indices, int indexCount,
+    void* keptInputs, void* keptIndices16)
+{
+    if (vertexCount <= 0 || !state.Program)
+        return;
+    FPortZone Zone(PZ_Record);
+    CountDraw();
+    FBatch& B = Rec();
+    FHwArgs* A = B.New<FHwArgs>();
+    memcpy(&A->State, &state, sizeof(state));
+    A->Primitive = prim;
+    A->VertexCount = vertexCount;
+    A->InputsPerVertex = inputsPerVertex;
+    A->IndexCount = indexCount;
+    A->KeptInputs = keptInputs;
+    A->KeptIndices16 = keptIndices16;
+    // the backend reads the rows unless it draws the kept copy, and the indices unless it has the kept 16 bit ones
+    const bool UsesKept = keptInputs && vgl::HwRowWidth(state.Program, inputsPerVertex) == inputsPerVertex;
+    A->Inputs = UsesKept ? nullptr : static_cast<const float*>(B.Copy(inputs, static_cast<size_t>(vertexCount) * inputsPerVertex * 16));
+    A->Indices = keptIndices16 ? nullptr : static_cast<const uint32_t*>(B.Copy(indices, static_cast<size_t>(indexCount) * 4));
+    B.Add(ECmd::DrawHw).Extra = A;
+    FlushIfLarge();
+}
+
+bool port::gfx::SupportsHwStreams()
+{
+    return true;
+}
+
+void port::gfx::DrawHwStreams(const HwDrawState& state, Prim prim, const Stream* streams, int numStreams, const HwInput* inputs, int numInputs,
+    int firstVertex, int vertexCount, const uint32_t* indices, int indexCount, void* keptIndices16)
+{
+    if (vertexCount <= 0 || !state.Program)
+        return;
+    FPortZone Zone(PZ_Record);
+    CountDraw();
+    FBatch& B = Rec();
+    FHwStreamArgs* A = B.New<FHwStreamArgs>();
+    memcpy(&A->State, &state, sizeof(state));
+    A->Primitive = prim;
+    A->NumStreams = numStreams < MaxStreams ? numStreams : MaxStreams;
+    for (int i = 0; i < A->NumStreams; i++)
+    {
+        A->Streams[i] = streams[i];
+        Stream& S = A->Streams[i];
+        if (!S.Buffer && S.Data && S.Stride > 0 && !S.FrameData)
+        {
+            // only this draw's vertices are copied; the pointer is moved back so firstVertex still finds them
+            const size_t Skip = static_cast<size_t>(firstVertex) * S.Stride;
+            const uint8_t* Copied = static_cast<const uint8_t*>(B.Copy(static_cast<const uint8_t*>(S.Data) + Skip, static_cast<size_t>(vertexCount) * S.Stride));
+            S.Data = reinterpret_cast<const void*>(reinterpret_cast<uintptr_t>(Copied) - Skip);
+        }
+    }
+    A->Inputs = static_cast<const HwInput*>(B.Copy(inputs, sizeof(HwInput) * numInputs));
+    A->NumInputs = numInputs;
+    A->FirstVertex = firstVertex;
+    A->VertexCount = vertexCount;
+    A->Indices = keptIndices16 ? nullptr : static_cast<const uint32_t*>(B.Copy(indices, static_cast<size_t>(indexCount) * 4));
+    A->IndexCount = indexCount;
+    A->KeptIndices16 = keptIndices16;
+    B.Add(ECmd::DrawHwStreams).Extra = A;
+    FlushIfLarge();
+}
+
+void* port::gfx::CreateCubeTexture(Format format, int size)
+{
+    void* T = vgl::NewTexture(format, 1, true);
+    Rec().Add(ECmd::InitTexture).Handle = T;
+    return T;
+}
+
+void port::gfx::UploadCubeFace(void* texture, int face, int size, const void* data, int bytesPerRow)
+{
+    FBatch& B = Rec();
+    FCmd& C = B.Add(ECmd::UploadCube);
+    C.Handle = texture;
+    C.I[0] = face;
+    C.I[1] = size;
+    C.I[3] = bytesPerRow;
+    C.Data = B.Copy(data, vgl::UploadBytes(texture, size, size, bytesPerRow));
+    FlushIfLarge();
+}
+
+void* port::gfx::CreateRenderTarget(int width, int height)
+{
+    void* T = vgl::NewRenderTarget();
+    FCmd& C = Rec().Add(ECmd::InitTarget);
+    C.Handle = T;
+    C.I[0] = width;
+    C.I[1] = height;
+    return T;
+}
+
+void port::gfx::ResizeRenderTarget(void* target, int width, int height)
+{
+    FCmd& C = Rec().Add(ECmd::ResizeTarget);
+    C.Handle = target;
+    C.I[0] = width;
+    C.I[1] = height;
+}
+
+void port::gfx::SetRenderTarget(void* target)
+{
+    Rec().Add(ECmd::SetTarget).Handle = target;
+}
+
+void* port::gfx::RenderTargetColor(void* target)
+{
+    return vgl::RenderTargetColor(target);
+}
+
+void port::gfx::Draw(const DrawState& state, const Geometry& geometry)
+{
+    const int Count = geometry.IndexData ? geometry.IndexCount : geometry.VertexCount;
+    if (Count <= 0)
+        return;
+    FPortZone Zone(PZ_Record);
+    CountDraw();
+    FBatch& B = Rec();
+    // a kept 32 bit index buffer gets its 16 bit twin from its first draw when every index fits, read here while the
+    // engine's copy is surely alive
+    if (geometry.IndexData && geometry.IndexBuffer && !geometry.BaseVertex && geometry.IndexSize == 4 && vgl::TakeNarrowCheck(geometry.IndexBuffer))
+    {
+        const uint32_t* Base = static_cast<const uint32_t*>(geometry.IndexData) - geometry.FirstIndex;
+        const int Total = vgl::BufferBytes(geometry.IndexBuffer) / 4;
+        uint16_t* Narrow = static_cast<uint16_t*>(B.Arena.Alloc(static_cast<size_t>(Total) * 2));
+        uint32_t Highest = 0;
+        for (int i = 0; i < Total; i++)
+        {
+            uint32_t Value;
+            memcpy(&Value, Base + i, 4);
+            Highest = Value > Highest ? Value : Highest;
+            Narrow[i] = static_cast<uint16_t>(Value);
+        }
+        if (Highest < 0xffff && Total > 0)
+        {
+            FCmd& C = B.Add(ECmd::InitNarrow);
+            C.Handle = geometry.IndexBuffer;
+            C.Data = Narrow;
+            C.I[0] = Total;
+        }
+    }
+    DrawState* S = B.New<DrawState>();
+    memcpy(S, &state, sizeof(state));
+    Geometry* G = B.New<Geometry>();
+    memcpy(G, &geometry, sizeof(geometry));
+    for (int i = 0; i < G->NumStreams && i < MaxStreams; i++)
+    {
+        Stream& From = G->Streams[i];
+        if (!From.Buffer && From.Data && From.Bytes > 0 && !From.FrameData)
+            From.Data = B.Copy(From.Data, From.Bytes);
+    }
+    // the backend reads the list itself unless it draws a kept buffer
+    if (G->IndexData && (!G->IndexBuffer || G->BaseVertex))
+        G->IndexData = B.Copy(G->IndexData, static_cast<size_t>(Count) * G->IndexSize);
+    FCmd& C = B.Add(ECmd::Draw);
+    C.Extra = S;
+    C.Data = G;
+    FlushIfLarge();
+}
+
+// occlusion queries make the cpu wait on the gpu and are not emulated by vita3k, so nothing is counted and everything
+// is seen; the engine draws what its own visibility leaves
+void port::gfx::BeginQuery(int slot) {}
+void port::gfx::EndQuery() {}
+
+bool port::gfx::QueryResult(int slot, unsigned& samples)
+{
+    samples = 0xffffffu;
+    return true;
+}
+
+void port::gfx::EndFrame(bool show)
+{
+    Rec().Add(ECmd::EndFrame).Flag = show;
+    const unsigned long long End = sceKernelGetProcessTimeWide();
+    Submit();
+    const unsigned long long Waited = sceKernelGetProcessTimeWide() - End;
+    // the frame before this one is drawn now (Submit waited for its batch), so its frame memory is free
+    GFrameArena = 1 - GFrameArena;
+    GFrameArenas[GFrameArena].Reset();
+    if (show)
+    {
+        const unsigned long long First = GFirstDraw ? GFirstDraw : End;
+        VitaLogFrame(GFrameStart && First > GFrameStart ? First - GFrameStart : 0, End - First, Waited, GDraws);
+    }
+}
+
+void* port::gfx::FrameAlloc(int bytes)
+{
+    // without the render thread the batch replays at its end, before the next frame resets this
+    return GFrameArenas[GFrameArena].Alloc(static_cast<size_t>(bytes));
+}
+
+void port::gfx::RunJob(void (*fn)(void*), void* arg)
+{
+    if (!GWorker)
+    {
+        fn(arg);
+        return;
+    }
+    bool Wake = false;
+    {
+        std::lock_guard<std::mutex> Lock(GJobLock);
+        if (GJobsQueued - GJobsDone < MaxJobs)
+        {
+            GJobs[GJobsQueued % MaxJobs] = FJob{fn, arg};
+            GJobsQueued++;
+            fn = nullptr;
+            Wake = GWorkerAsleep;
+        }
+    }
+    if (fn)
+        fn(arg);
+    else if (Wake)
+        GJobWake.notify_one();
+}
+
+void port::gfx::WaitJobs()
+{
+    WaitAllJobs();
+}

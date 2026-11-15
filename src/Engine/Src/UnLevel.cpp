@@ -5,6 +5,7 @@
 #include "UnRender.h"
 #include "UnNetBunch.h"
 #include "Karma.h"
+#include "PortProfile.h"
 
 void KInitActorKarma(AActor* Actor);
 void KInitLevelKarma(ULevel* Level);
@@ -253,7 +254,10 @@ void ULevel::Tick(ELevelTick TickType, FLOAT DeltaSeconds)
             TickNetClient(DeltaSeconds);
     }
     if (Hash)
+    {
+        FPortZone PortHash(PZ_LevelHash);
         Hash->Tick();
+    }
 
     if (DeltaSeconds < 0.0005f || DeltaSeconds >= 0.4f)
         DeltaSeconds = DeltaSeconds < 0.0005f ? 0.0005f : 0.4f;
@@ -263,7 +267,7 @@ void ULevel::Tick(ELevelTick TickType, FLOAT DeltaSeconds)
         Info->TimeSeconds += DeltaSeconds;
     GUnknown462110 = Info->TimeSeconds;
     GUnknown462114 = DeltaSeconds;
-    UpdateTime(Info);
+    { FPortZone PortTime(PZ_LevelTime); UpdateTime(Info); }
 
     if (Info->bPlayersOnly)
         TickType = LEVELTICK_ViewportsOnly;
@@ -331,7 +335,8 @@ void ULevel::Tick(ELevelTick TickType, FLOAT DeltaSeconds)
         // tick every dynamic actor once, then the actors they spawn
         NewlySpawned = nullptr;
         INT Updated = 1;
-        KTickLevelKarma(this, DeltaSeconds);
+        { FPortZone PortKarma(PZ_Karma); KTickLevelKarma(this, DeltaSeconds); }
+        PortZoneEnter(PZ_LevelActors);
         for (INT i = iFirstDynamicActor; i < Actors.Num(); i++)
         {
             AActor* Actor = Actors[i];
@@ -350,10 +355,14 @@ void ULevel::Tick(ELevelTick TickType, FLOAT DeltaSeconds)
                     Updated += Actor->Tick(DeltaSeconds, TickType);
             }
         }
+        PortZoneLeave();
+        PortZoneEnter(PZ_LevelCleanup);
         KEndLevelTick();
+        PortZoneLeave();
     }
 
     // send what is due
+    PortZoneEnter(PZ_LevelNet);
     if (NetDriver)
     {
         if (!NetDriver->ServerConnection)
@@ -366,7 +375,9 @@ void ULevel::Tick(ELevelTick TickType, FLOAT DeltaSeconds)
             TickDemoRecord(DeltaSeconds);
         DemoRecDriver->TickFlush();
     }
+    PortZoneLeave();
 
+    FPortZone PortCleanup(PZ_LevelCleanup);
     InTick = 0;
     Ticked = !Ticked;
     MemMark.Pop();
@@ -1031,6 +1042,7 @@ namespace
 UBOOL ULevel::MoveActor(AActor* Actor, const FVector& Delta, const FRotator& NewRotation, FCheckResult& Hit, UBOOL Test,
     UBOOL IgnorePawns, UBOOL bIgnoreBases, UBOOL bNoFail, DWORD ExtraNodeFlags)
 {
+    FPortZone PortZone(PZ_MoveActor);
     if (Actor->bStatic || !Actor->bMovable)
         return 0;
 
@@ -2064,6 +2076,7 @@ UBOOL ULevel::EncroachingWorldGeometry(FCheckResult& Hit, const FVector& Locatio
 UBOOL ULevel::SingleLineCheck(FCheckResult& Hit, AActor* SourceActor, const FVector& End, const FVector& Start,
     DWORD TraceFlags, const FVector& Extent)
 {
+    FPortZone PortZone(PZ_LineCheck);
     FMemMark Mark(GMem);
     // 0x400 asks for one result
     FCheckResult* First = MultiLineCheck(GMem, End, Start, Extent, (TraceFlags & 4) ? GetLevelInfo() : nullptr, TraceFlags | 0x400, SourceActor);
@@ -2157,6 +2170,7 @@ AActor* ULevel::GetZoneActor(INT iZone)
 FCheckResult* ULevel::MultiLineCheck(FMemStack& Mem, const FVector& End, const FVector& Start, const FVector& Size,
     ALevelInfo* LevelInfo, DWORD TraceFlags, AActor* SourceActor)
 {
+    FPortZone PortZone(PZ_LineCheck);
     FCheckResult Hits[64];
     INT NumHits = 0;
     FVector TraceEnd = End;

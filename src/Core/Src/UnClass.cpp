@@ -816,7 +816,7 @@ void UStruct::Serialize(FArchive& Ar)
         Link(Ar, 1);
 }
 
-// 0x0009a9d1. object and name references are kept as 4 byte indices, see ReadScriptObject.
+// 0x0009a9d1. object and name references are kept in 4 bytes, see ReadScriptObject.
 BYTE UStruct::SerializeExpr(INT& iCode, FArchive& Ar)
 {
     auto Xfer = [&](INT Size)

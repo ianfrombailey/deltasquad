@@ -5,6 +5,7 @@
 #include "UnRender.h"
 #include "Karma.h"
 #include "UnEngineGlobals.h"
+#include "PortProfile.h"
 
 // ---------------------------------------------------------------------------------------------- old formats
 
@@ -1225,6 +1226,7 @@ void USkeletalMeshInstance::SetMesh(UMesh* InMesh)
 // 0x000434c9
 void USkeletalMeshInstance::UpdateAnimation(FLOAT DeltaSeconds)
 {
+    FPortZone PortZone(PZ_Animation);
     ULodMeshInstance::UpdateAnimation(DeltaSeconds);
     for (INT i = 0; i < Directors.Num(); i++)
         if (Directors[i].TurnRate >= 0.f)

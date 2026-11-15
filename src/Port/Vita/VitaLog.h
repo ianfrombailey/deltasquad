@@ -5,12 +5,13 @@
 void VitaLog(const char* Format, ...) __attribute__((format(printf, 1, 2)));
 // a line from the engine's log, with its event name
 extern "C" void VitaLogLine(const char* Prefix, const char* Text);
-// counts a presented frame and where its time went; the first one is logged with its time
-// BeforeUs: frame start to first draw (game logic); SceneUs: first draw to present; DrawUs: inside the backend's draws;
-// SwapUs: waiting on the gpu at present
-void VitaLogFrame(unsigned long long BeforeUs, unsigned long long SceneUs, unsigned long long DrawUs, unsigned long long SwapUs, unsigned Draws);
-// one frame's Draw time by stage (program, state, uniforms, textures, vertices, indices and draw call)
-void VitaLogDrawStages(const unsigned long long* StageUs);
+// counts a frame the game thread finished and where its time went; the first one is logged with its time
+// BeforeUs: frame start to first draw (game logic); SceneUs: first draw to the frame's end; WaitUs: waiting for the
+// render thread to take it
+void VitaLogFrame(unsigned long long BeforeUs, unsigned long long SceneUs, unsigned long long WaitUs, unsigned Draws);
+// the render thread: time replaying a batch of calls, and time in present (waiting on the gpu and display)
+void VitaLogRender(unsigned long long BusyUs);
+void VitaLogSwap(unsigned long long Us);
 // a shader program built, for the heartbeat's count
 void VitaLogCompile(unsigned long long Us);
 // a frame the display flipped to (from vitaGL's display queue callback)

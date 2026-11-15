@@ -256,3 +256,8 @@ public:
     // 0x001613e0. the light reaching a point with this surface normal, bShadowed cutting direct light.
     FLOAT SampleIntensity(const FVector& Point, const FVector& Normal, UBOOL bShadowed) const;
 };
+
+// port: set by a renderer while it fills a vertex stream it can wait for. SkinVertices then copies its bones into
+// memory from GPortSkinAlloc and hands its vertex loop to GPortSkinRun, which finishes it before the frame is drawn.
+extern void* (*GPortSkinAlloc)(INT Bytes);
+extern void (*GPortSkinRun)(void (*Fn)(void*), void* Arg);

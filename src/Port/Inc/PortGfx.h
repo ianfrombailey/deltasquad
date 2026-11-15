@@ -17,6 +17,7 @@ struct Stream
     const void* Data = nullptr;
     int Bytes = 0;          // the size of Data
     int Stride = 0;
+    bool FrameData = false; // Data came from FrameAlloc and is drawn where it is
 };
 
 enum class AttribType : uint8_t { None, Float2, Float3, Color }; // Color is d3d's bgra bytes
@@ -201,10 +202,33 @@ struct HwDrawState
     int SrcBlend, DestBlend; // the engine's numbering, which is D3D's
 };
 
-// macros holds the {NAME} blocks the vertex text pulls in; bit n of cubeStages marks stage n as a cubemap. null means
-// a program uses something the backend does not handle.
-void* CreateHwProgram(const char* vertexText, const char* pixelText, const char* macros, unsigned cubeStages);
-void DrawHw(const HwDrawState& state, Prim prim, const float* inputs, int vertexCount, int inputsPerVertex, const uint32_t* indices, int indexCount);
+// macros holds the {NAME} blocks the vertex text pulls in; bit n of cubeStages marks stage n as a cubemap; bit n of
+// colorInputs marks input register n as a vertex colour. null means a program uses something the backend does not
+// handle.
+void* CreateHwProgram(const char* vertexText, const char* pixelText, const char* macros, unsigned cubeStages, unsigned colorInputs);
+// keptInputs (a CreateBuffer of the same inputs) and keptIndices16 (a CreateBuffer of the indices as 16 bit) let a
+// backend skip copying them; inputs and indices stay valid for a backend that ignores them
+void DrawHw(const HwDrawState& state, Prim prim, const float* inputs, int vertexCount, int inputsPerVertex, const uint32_t* indices, int indexCount,
+    void* keptInputs = nullptr, void* keptIndices16 = nullptr);
+// the input registers a vertex row should hold for this program; rows built this wide need no padding. 0 when any
+// width will do.
+int HwProgramInputCount(void* program);
+
+// one input register of a hardware shader draw read straight from a stream: Components floats at Offset of each
+// vertex, the rest filled as gl does (0, 0, 1). Components 0 makes the register Constant.
+struct HwInput
+{
+    int Stream = 0;
+    int Offset = 0;
+    int Components = 0;
+    bool Bytes = false; // four normalized bytes in d3d's order (b, g, r, a) instead of floats
+    float Constant[4] = {0.f, 0.f, 0.f, 0.f};
+};
+// a backend that can draw a hardware shader from the streams themselves, skipping the built input rows
+bool SupportsHwStreams();
+// vertices firstVertex to firstVertex + vertexCount of the streams; indices count from firstVertex
+void DrawHwStreams(const HwDrawState& state, Prim prim, const Stream* streams, int numStreams, const HwInput* inputs, int numInputs,
+    int firstVertex, int vertexCount, const uint32_t* indices, int indexCount, void* keptIndices16);
 
 void* CreateCubeTexture(Format format, int size);
 void UploadCubeFace(void* texture, int face, int size, const void* data, int bytesPerRow);
@@ -222,5 +246,14 @@ void EndQuery();
 bool QueryResult(int slot, unsigned& samples);
 // shows the frame, or with show false finishes its work and keeps the last image up
 void EndFrame(bool show = true);
+
+// memory that stays valid until this frame's calls are drawn, for vertices the backend then draws without copying.
+// null from a backend that has none.
+void* FrameAlloc(int bytes);
+// work the backend may run on another core; all of it is done before anything recorded after it is drawn. a backend
+// without workers runs it at once.
+void RunJob(void (*fn)(void*), void* arg);
+// waits for every job run so far, before the cpu reads what they write
+void WaitJobs();
 
 }

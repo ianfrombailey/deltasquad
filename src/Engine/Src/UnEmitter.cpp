@@ -2,6 +2,7 @@
 #include "EngineClasses.h"
 #include "UnEngineGlobals.h"
 #include "UnRender.h"
+#include "PortProfile.h"
 
 namespace
 {
@@ -687,6 +688,7 @@ UBOOL AEmitter::Tick(FLOAT DeltaTime, ELevelTick TickType)
 {
     if (!AActor::Tick(DeltaTime, TickType))
         return 0;
+    FPortZone PortZone(PZ_EmitterTick);
     if (!Initialized)
         Initialize();
     if (bDeleteMe || TickType == LEVELTICK_ViewportsOnly)

@@ -2,6 +2,7 @@
 
 #include "Core.h"
 #include "UnMath.h"
+#include "PortProfile.h"
 
 Native     GNatives[MAX_NATIVES];
 Native     GCasts[MAX_CASTS];
@@ -54,13 +55,23 @@ namespace
     }
 
     // destroys the constructed values among a function's locals from Offset on
+    // port: walks each struct's PropertyLink chain, which holds only its properties, instead of a field iterator that
+    // checks every field's class; this runs on every script call
+    void DestroyStructValues(UStruct* Struct, BYTE* Data, INT FromOffset)
+    {
+        for (UStruct* S = Struct; S; S = S->GetInheritanceSuper())
+        {
+            for (UProperty* P = S->PropertyLink; P; P = static_cast<UProperty*>(P->Next))
+            {
+                if ((P->PropertyFlags & CPF_NeedCtorLink) && P->Offset >= FromOffset)
+                    P->DestroyValue(Data + P->Offset);
+            }
+        }
+    }
+
     void DestroyLocals(UFunction* Function, BYTE* Locals, INT FromOffset)
     {
-        for (TFieldIterator<UProperty> It(Function); It; ++It)
-        {
-            if ((It->PropertyFlags & CPF_NeedCtorLink) && It->Offset >= FromOffset)
-                It->DestroyValue(Locals + It->Offset);
-        }
+        DestroyStructValues(Function, Locals, FromOffset);
     }
 
     // 0x00099819. net fields sort by where they are in their package.
@@ -327,6 +338,7 @@ void UObject::StaticTick()
 // 0x000c15f0. calls a function from c++ with its parameters laid out in Parms; Result is unused.
 void UObject::ProcessEvent(UFunction* Function, void* Parms, void* Result)
 {
+    FPortZone PortZone(PZ_Script);
     if (!GIsScriptable)
         return;
 
@@ -1068,11 +1080,7 @@ void UObject::execStructMember(FFrame& Stack, RESULT_DECL)
             GPropAddr += Property->Offset;
         if (Result)
             Property->CopyCompleteValue(Result, Buffer + Property->Offset, nullptr);
-        for (TFieldIterator<UProperty> It(Struct); It; ++It)
-        {
-            if (It->PropertyFlags & CPF_NeedCtorLink)
-                It->DestroyValue(Buffer + It->Offset);
-        }
+        DestroyStructValues(Struct, Buffer, 0);
     }
 }
 IMPLEMENT_FUNCTION(UObject, EX_StructMember, execStructMember)

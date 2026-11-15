@@ -2,6 +2,7 @@
 
 #include "EngineClasses.h"
 #include "UnRender.h"
+#include "PortProfile.h"
 #include "UnRenderLevel.h"
 #include "UnEngineGlobals.h"
 #include "UnRenderUtil.h"
@@ -5900,11 +5901,9 @@ static void DrawHelmetHUD(UHelmet* Helmet, UViewport* Viewport, FRenderInterface
     Util->Flush();
 }
 
-extern double GPortProf[16];
-struct FEngProf2 { int K; double T; FEngProf2(int k) : K(k), T(appSeconds()) {} ~FEngProf2() { GPortProf[K] += appSeconds() - T; } };
 void FPlayerSceneNode::Render(FRenderInterface* RI)
 {
-    FEngProf2 PAll(8);
+    FPortZone PAll(PZ_PlayerNode);
     Viewport->BeginRenderEvent(TEXT("===PlayerSceneNode::Render==="), 0x7f, 0, 0xff, 0xff);
     if (GIsLoadingLevel)
         return;
@@ -5990,21 +5989,27 @@ void FPlayerSceneNode::Render(FRenderInterface* RI)
         if (FSAA)
             ResolveFrameSceneAA(RI);
         Viewport->BeginRenderEvent(TEXT("Accumulate WorkingTarget"), 0xff, 0xff, 0, 0xff);
+        PortZoneEnter(PZ_FrameFX);
         AccumulateFrameFX(FrameFX, Viewport, RI);
+        PortZoneLeave();
         Viewport->EndRenderEvent();
         Viewport->BeginRenderEvent(TEXT("Mip WorkingTarget"), 0xff, 0xff, 0, 0xff);
+        PortZoneEnter(PZ_FrameFX);
         MipFrameFX(FrameFX, Viewport, RI);
+        PortZoneLeave();
         Viewport->EndRenderEvent();
     }
 
     const DWORD StencilKeep = ~static_cast<DWORD>(Actor->RendMap == 8 ? 15 : 0);
     Viewport->BeginRenderEvent(TEXT("Draw To Front Buffer"), 0xff, 0xff, 0, 0xff);
+    PortZoneEnter(PZ_FrameFX);
     if (bUseFrameFX)
     {
         PresentFrameFX(FrameFX, Viewport, RI);
         EndLevelRender();
         RI->Clear(0, FColor(0, 0, 0, 255), 1, 1.f, 0, StencilKeep);
     }
+    PortZoneLeave();
     Viewport->EndRenderEvent();
     if (Viewport->InteractionMaster)
         Viewport->InteractionMaster->MasterProcessPreRender(Viewport->Canvas);
@@ -6014,22 +6019,27 @@ void FPlayerSceneNode::Render(FRenderInterface* RI)
     if (bHelmetHUD && FrameFX)
     {
         Viewport->BeginRenderEvent(TEXT("Draw HUD To WorkingTarget"), 0xff, 0xff, 0, 0xff);
+        PortZoneEnter(PZ_Helmet);
         BeginFrameScene(RI);
         RI->Clear(1, FColor(0, 0, 0, 0), 1, 1.f, 0, StencilKeep);
         if (!bNoHUD && Helmet)
             DrawHelmetStatus(Helmet, Viewport);
         EndFrameScene(RI);
+        PortZoneLeave();
         Viewport->EndRenderEvent();
     }
     Viewport->BeginRenderEvent(TEXT("Draw Helmet To Back Buffer"), 0xff, 0xff, 0, 0xff);
+    PortZoneEnter(PZ_Helmet);
     if (!bNoHUD && Helmet)
     {
         RI->Clear(0, FColor(0, 0, 0, 255), 1, 1.f, 0, StencilKeep);
         DrawHelmetHUD(Helmet, Viewport, RI);
     }
+    PortZoneLeave();
     Viewport->EndRenderEvent();
 
     Viewport->BeginRenderEvent(TEXT("Draw Additional UI"), 0xff, 0xff, 0, 0xff);
+    PortZoneEnter(PZ_UI);
     if (Viewport->InteractionMaster)
         Viewport->InteractionMaster->MasterProcessPostRender(Viewport->Canvas);
     Viewport->Canvas->Update();
@@ -6041,10 +6051,11 @@ void FPlayerSceneNode::Render(FRenderInterface* RI)
     }
     if (GAudioSubsystem)
         GAudioSubsystem->Render(0);
+    PortZoneLeave();
     Viewport->EndRenderEvent();
 
     Viewport->BeginRenderEvent(TEXT("Render Shadows"), 0xff, 0xff, 0, 0xff);
-    { FEngProf2 P9(9); RenderShadowBitmaps(Viewport); }
+    { FPortZone P9(PZ_ShadowBitmaps); RenderShadowBitmaps(Viewport); }
     Viewport->EndRenderEvent();
     if (FSAA)
         RI->SetAntiAliasing(0);

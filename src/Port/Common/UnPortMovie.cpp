@@ -12,6 +12,7 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include "PortProfile.h"
 
 void PortMovieAudioQueue(const float* Stereo, int Frames);
 int PortMovieAudioQueued();
@@ -139,6 +140,7 @@ public:
 
     void RenderToRGBAArray(BYTE* Pixels) override
     {
+        FPortZone Zone(PZ_Movie);
         Advance();
         if (!Current.empty())
             memcpy(Pixels, Current.data(), Current.size());

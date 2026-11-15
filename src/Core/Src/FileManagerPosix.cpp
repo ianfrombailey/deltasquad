@@ -15,6 +15,7 @@
 #include <vector>
 #ifdef __vita__
 #include <malloc.h>
+#include <psp2/io/devctl.h>
 #include <psp2/io/fcntl.h>
 #endif
 
@@ -685,10 +686,21 @@ namespace
         SQWORD GetDiskFreeSpace(const TCHAR* Path) override
         {
             const std::string HostPath = ToHostPath(Path);
+#ifdef __vita__
+            // newlib has no statvfs here: it answered 0 free, so the config cache never wrote a profile's User.ini
+            // and every profile read as damaged on the next boot. the device behind the path answers instead.
+            SceIoDevInfo Info = {};
+            const size_t Colon = HostPath.find(':');
+            const std::string Device = Colon == std::string::npos ? std::string("ux0:") : HostPath.substr(0, Colon + 1);
+            if (sceIoDevctl(Device.c_str(), 0x3001, nullptr, 0, &Info, sizeof(Info)) < 0)
+                return 0;
+            return static_cast<SQWORD>(Info.free_size);
+#else
             struct statvfs Stats;
             if (statvfs(HostPath.c_str(), &Stats) != 0)
                 return 0;
             return static_cast<SQWORD>(Stats.f_bavail) * static_cast<SQWORD>(Stats.f_frsize);
+#endif
         }
 
         UBOOL Move(const TCHAR* Dest, const TCHAR* Src, UBOOL Replace, UBOOL EvenIfReadOnly, UBOOL Attributes) override

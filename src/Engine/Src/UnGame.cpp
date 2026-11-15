@@ -4,6 +4,7 @@
 #include "UnEngineGlobals.h"
 #include "UnRender.h"
 #include "UnProfile.h"
+#include "PortProfile.h"
 
 void KInitGameKarma();
 void KTermGameKarma();
@@ -834,6 +835,7 @@ static UConsole* GetViewportConsole(UViewport* Viewport)
 
 void UGameEngine::Tick(FLOAT DeltaSeconds)
 {
+    FPortZone PortZone(PZ_EngineTick);
     if (Client && !Client->Viewports.Num())
     {
         GLog->Logf(TEXT("All Windows Closed"));
@@ -994,7 +996,7 @@ void UGameEngine::Tick(FLOAT DeltaSeconds)
             Info->bDropDetail = DeltaSeconds > 1.f / Clamp(Client->MinDesiredFrameRate, 1.f, 100.f) && !GIsBenchmarking;
             Info->bAggressiveLOD = DeltaSeconds > 1.f / Clamp(Client->MinDesiredFrameRate - 5.f, 1.f, 100.f) && !GIsBenchmarking;
         }
-        GLevel->Tick(LEVELTICK_All, DeltaSeconds);
+        { FPortZone PortLevel(PZ_LevelTick); GLevel->Tick(LEVELTICK_All, DeltaSeconds); }
     }
     if (Client && Client->Viewports.Num() && Viewport->Actor->XLevel != GLevel)
         Viewport->Actor->XLevel->Tick(LEVELTICK_All, DeltaSeconds);
@@ -1099,7 +1101,10 @@ void UGameEngine::Tick(FLOAT DeltaSeconds)
             }
         }
         if (Client)
+        {
+            FPortZone PortClient(PZ_ClientTick);
             Client->Tick();
+        }
     }
 
     // the xbox also ticks an object at 0x00459600 here; nothing ever sets it
@@ -2352,6 +2357,7 @@ namespace
 // 0x0011f6ab. one frame for a viewport.
 void UGameEngine::Draw(UViewport* Viewport, UBOOL Blit, BYTE* HitData, INT* HitSize)
 {
+    FPortZone PortZone(PZ_Draw);
     static INT FramesDrawn = 0;
     if (!GIsRunning || Viewport->Unknown18C || !Viewport->Actor)
         return;
@@ -2363,7 +2369,7 @@ void UGameEngine::Draw(UViewport* Viewport, UBOOL Blit, BYTE* HitData, INT* HitS
             APlayerController* Player = Viewport->Actor;
             FRotator Rotation = Player->Rotation;
             FPlayerSceneNode Node(Viewport, &Viewport->RenderTarget, Player, Player->Location, Rotation, Player->FovAngle);
-            Audio->Update(&Node);
+            { FPortZone PortAudio(PZ_Audio); Audio->Update(&Node); }
         }
         if (!Client->UpdateMovie())
             return;

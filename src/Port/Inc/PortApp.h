@@ -94,4 +94,7 @@ const char* ConsoleName();
 // called first on a helper thread (the audio stream loader) to keep it off the game thread's core
 void PinWorkerThread();
 
+// a dev option: seconds every frame steps the game by, for runs that draw the same frames; 0 for real time
+float FixedStep();
+
 }

@@ -7,6 +7,7 @@ void KTermActorKarma(AActor* Actor);
 #include "FConfigCacheIni.h"
 #include "UnPath.h"
 #include "UnProfile.h"
+#include "PortProfile.h"
 
 void KSetActorListed(AActor* Actor, UBOOL bListed);
 void KCloseActorPairs(AActor* Actor);
@@ -1620,6 +1621,7 @@ void AActor::execTouchingActors(FFrame& Stack, RESULT_DECL)
 
 UBOOL AActor::Tick(FLOAT DeltaSeconds, ELevelTick TickType)
 {
+    FPortZone PortZone(PZ_ActorTick);
     // an actor in stasis rests while nobody has seen it for five seconds in a standalone game (physics 0 none,
     // 5 rotating)
     if (bStasis && (Physics == 0 || Physics == 5) && Level->TimeSeconds - LastRenderTime > 5.f && Level->NetMode == 0)
@@ -1673,15 +1675,19 @@ UBOOL AActor::Tick(FLOAT DeltaSeconds, ELevelTick TickType)
 
     if (!bDeleteMe)
     {
-        TickSpecial(DeltaSeconds);
+        { FPortZone PortSpecial(PZ_TickSpecial); TickSpecial(DeltaSeconds); }
         if (MeshInstance)
+        {
+            FPortZone PortAttach(PZ_Attachments);
             MeshInstance->UpdateAttachments();
+        }
     }
     return 1;
 }
 
 void AActor::ProcessState(FLOAT DeltaSeconds)
 {
+    FPortZone PortZone(PZ_StateCode);
     // state code runs on the authority, and on simulated proxies when the state allows it (role 4 is authority)
     FStateFrame* Frame = GetStateFrame();
     if (!Frame || !Frame->Code || (Role < 4 && !(Frame->StateNode->StateFlags & STATE_Simulated)) || IsPendingKill())
@@ -1712,6 +1718,7 @@ void AActor::ProcessState(FLOAT DeltaSeconds)
 
 void AActor::UpdateAnimation(FLOAT DeltaSeconds)
 {
+    FPortZone PortZone(PZ_Animation);
     if (Mesh)
         Mesh->MeshGetInstance(this)->UpdateAnimation(DeltaSeconds);
 }
@@ -1739,6 +1746,7 @@ void AActor::TickAuthoritative(FLOAT DeltaSeconds)
 
 void AActor::performPhysics(FLOAT DeltaSeconds)
 {
+    FPortZone PortZone(PZ_Physics);
     // rotating actors nobody has seen for a second stop
     if (Physics == 5 && !bInterpolating && Level->TimeSeconds - LastRenderTime > 1.f)
         return;
@@ -3872,6 +3880,7 @@ APlayerController* AActor::GetTopPlayerController()
 
 void AActor::UpdateTimers(FLOAT DeltaSeconds)
 {
+    FPortZone PortZone(PZ_Timers);
     if (TimerRate <= 0.f)
         return;
     TimerCounter += DeltaSeconds;

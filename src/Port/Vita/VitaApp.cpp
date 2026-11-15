@@ -197,10 +197,12 @@ void LogSetup()
 
 int16_t StickValue(unsigned char Value, bool Flip)
 {
-    // -128 to 127, or 128 to -127 flipped; each side scaled by its own length so a full push is the full range.
-    // the flipped top end (128) once came to 33025, which wrapped to a full push the other way.
+    // clamped, since an unclamped full push once wrapped to a full push the other way (right stick up looked down).
+    // the vita's sticks stop short of the ends, where the xbox's reached them: the game's curve keeps its fastest
+    // turning for the last 5% of the range, so the outer 12% of travel counts as a full push
     const int Centred = Flip ? 128 - Value : Value - 128;
-    const int Scaled = Centred < 0 ? Centred * 32768 / (Flip ? 127 : 128) : Centred * 32767 / (Flip ? 128 : 127);
+    constexpr int Reach = 112;
+    const int Scaled = Centred * 32767 / Reach;
     return static_cast<int16_t>(Scaled < -32768 ? -32768 : Scaled > 32767 ? 32767 : Scaled);
 }
 
@@ -371,6 +373,20 @@ const char* port::DefaultAspect()
 const char* port::ButtonIconFolder()
 {
     return "Vita";
+}
+
+// ux0:data/deltasquad/fixedstep holds the step in seconds
+float port::FixedStep()
+{
+    float Step = 0.f;
+    if (FILE* File = fopen("ux0:data/deltasquad/fixedstep", "rb"))
+    {
+        if (fscanf(File, "%f", &Step) != 1)
+            Step = 0.f;
+        fclose(File);
+        VitaLog("fixed step %.4f s per frame", Step);
+    }
+    return Step;
 }
 
 void port::PinWorkerThread()

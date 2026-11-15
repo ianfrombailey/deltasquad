@@ -5,9 +5,10 @@
 #include "UnEngineGlobals.h"
 #include "UnRenderUtil.h"
 #include "UnRenderLevel.h"
-// port: engine render stage times, logged by the port render device
-double GPortProf[16];
-struct FEngProf { int K; double T; FEngProf(int k) : K(k), T(appSeconds()) {} ~FEngProf() { GPortProf[K] += appSeconds() - T; } };
+#if defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
+#include "PortProfile.h"
 
 
 // 0x004aacac: wraps at 0x1000, which marks a query that was never issued
@@ -2085,6 +2086,7 @@ namespace
     // 0x00171385. fades the actor's lights in and out as they become visible; returns up to four lights on it.
     TMemLink<FDynamicLight*>* BuildActorLighting(FLevelSceneNode* SceneNode, FActorRenderData* Data, const FSphere& Sphere, FDynamicLight** Lights, INT NumLights)
     {
+        FPortZone PortZone(PZ_ActorLighting);
         AActor* DataActor = Data->Actor;
         const INT ActorIndex = DataActor ? DataActor->GetIndex() : 0;
         const QWORD CacheId = static_cast<QWORD>(ActorIndex) * 0x100 + 0x30;
@@ -3017,6 +3019,7 @@ namespace
     // 0x0019fe7c
     void RenderStaticMeshActor(FActorRenderData* Data, FLevelSceneNode* SceneNode, TMemLink<FDynamicLight*>* Lighting, TMemLink<FProjectorRenderInfo*>* Projectors, FRenderInterface* RI)
     {
+        FPortZone PortZone(PZ_StaticMeshActor);
         // 0x004db4f0
         static UHardwareShader* ResetHologram = nullptr;
         AActor* Actor = Data->Actor;
@@ -3450,6 +3453,7 @@ namespace
     // 0x000fcc63
     void RenderEmitterActor(FActorRenderData* Data, FLevelSceneNode* SceneNode, TMemLink<FDynamicLight*>* Lighting, FRenderInterface* RI)
     {
+        FPortZone PortZone(PZ_EmitterActor);
         AEmitter* Emitter = static_cast<AEmitter*>(Data->Actor);
         if (!Emitter->Initialized)
         {
@@ -6122,7 +6126,7 @@ namespace
             {
                 RenderActorData(State, Draw->Actor);
                 if (State->Batches.NumBatches)
-                    { FEngProf P6(6); RenderStaticMeshBatches(State, SceneNode, RI); }
+                    { FPortZone P6(PZ_StaticMeshActor); RenderStaticMeshBatches(State, SceneNode, RI); }
             }
             FlushProjectedShadows(SceneNode, RI);
         }
@@ -6135,7 +6139,7 @@ namespace
 // 0x0017578d. gathers what the view can see and draws it.
 void RenderLevel(FLevelSceneNode* SceneNode, FRenderInterface* RI)
 {
-    FEngProf PAll(0);
+    FPortZone PAll(PZ_Level);
     ULevel* Level = SceneNode->Level;
     UModel* Model = SceneNode->Model;
     UViewport* Viewport = SceneNode->Viewport;
@@ -6184,7 +6188,7 @@ void RenderLevel(FLevelSceneNode* SceneNode, FRenderInterface* RI)
 
     if (!GGatherState)
     {
-        { FEngProf P1(1); GatherFrameObjects(State, Viewport, OcclusionMode, Lights, NumLights, Projectors, NumProjectors); }
+        { FPortZone P1(PZ_Gather); GatherFrameObjects(State, Viewport, OcclusionMode, Lights, NumLights, Projectors, NumProjectors); }
     }
     else
     {
@@ -6251,7 +6255,7 @@ void RenderLevel(FLevelSceneNode* SceneNode, FRenderInterface* RI)
             PushLink(State->Zones[0].AntiPortals, BuildAntiPortalVolume(SceneNode->ViewOrigin, Data));
     }
 
-    { FEngProf P2(2); TraverseBsp(State, Root); }
+    { FPortZone P2(PZ_BspWalk); TraverseBsp(State, Root); }
 
     // the actors that are not anti portals
     for (TMemLink<FActorRenderData*>* Link = State->Actors; Link; Link = Link->Next)
@@ -6276,15 +6280,15 @@ void RenderLevel(FLevelSceneNode* SceneNode, FRenderInterface* RI)
             RI->SetViewport(Viewport->Unknown88, Viewport->Unknown8C, Viewport->SizeX, Viewport->SizeY);
     }
 
-    { FEngProf P3(3); RenderLevelTerrain(State, SceneNode, RI, Lights, NumLights, Projectors, NumProjectors); }
+    { FPortZone P3(PZ_Terrain); RenderLevelTerrain(State, SceneNode, RI, Lights, NumLights, Projectors, NumProjectors); }
 
     RI->PushState(0x8000000e);
     RI->SetTransform(TT_LocalToWorld, FMatrix::Identity);
-    { FEngProf P4(4);
+    { FPortZone P4(PZ_BspDraw);
     for (TMemLink<INT>* Link = State->DrawSections; Link; Link = Link->Next)
         RenderBspDrawList(State->SectionDrawLists[Link->Value], SceneNode, RI);
     }
-    { FEngProf P5(5);
+    { FPortZone P5(PZ_Actors);
     for (TMemLink<FActorRenderData*>* Link = State->VisibleActors; Link; Link = Link->Next)
         RenderActorWithQuery(State, Link->Value);
     for (TMemLink<FActorRenderData*>* Link = State->LeafVisibleActors; Link; Link = Link->Next)
@@ -6308,7 +6312,7 @@ void RenderLevel(FLevelSceneNode* SceneNode, FRenderInterface* RI)
     if (OcclusionMode)
         GOcclusion.IssueQueries(SceneNode);
     RenderDecoLayers(State, SceneNode, RI);
-    { FEngProf P7(7); RenderTranslucents(State, SceneNode, RI, SavedShadows); }
+    { FPortZone P7(PZ_Translucent); RenderTranslucents(State, SceneNode, RI, SavedShadows); }
 
     if (!SceneNode->Parent && (Viewport->Actor->ShowFlags & 0x400000))
     {
@@ -6356,23 +6360,45 @@ static FVector BoneOrigin(const FMatrix& M)
 // port: the bones as the 3x4 part the pose uses. the xbox transforms each vertex by every bone with a full 4x4 and
 // sums the weighted results; blending the bones first and transforming once gives the same pose up to float rounding
 // with far less work, which the vita's cpu needs (skinning was a fifth of a frame).
-struct FBone34
+struct alignas(16) FBone34
 {
-    FLOAT M[4][3];
+    FLOAT M[4][4]; // the rows padded to four for neon
 };
 static FBone34 GSkinBones34[256];
 
+#if defined(__ARM_NEON)
 static inline void BlendBones34(FBone34& Out, const FBone34& Bone, FLOAT Weight)
 {
     for (INT Row = 0; Row < 4; Row++)
-        for (INT Col = 0; Col < 3; Col++)
+        vst1q_f32(Out.M[Row], vmulq_n_f32(vld1q_f32(Bone.M[Row]), Weight));
+}
+
+static inline void AddBone34(FBone34& Out, const FBone34& Bone, FLOAT Weight)
+{
+    for (INT Row = 0; Row < 4; Row++)
+        vst1q_f32(Out.M[Row], vmlaq_n_f32(vld1q_f32(Out.M[Row]), vld1q_f32(Bone.M[Row]), Weight));
+}
+
+static inline void SkinPose34(FPlane Out[2], const FVector& P, const FVector& N, const FBone34& B)
+{
+    const float32x4_t R0 = vld1q_f32(B.M[0]), R1 = vld1q_f32(B.M[1]), R2 = vld1q_f32(B.M[2]), R3 = vld1q_f32(B.M[3]);
+    const float32x4_t Pos = vmlaq_n_f32(vmlaq_n_f32(vmlaq_n_f32(R3, R0, P.X), R1, P.Y), R2, P.Z);
+    const float32x4_t Nrm = vmlaq_n_f32(vmlaq_n_f32(vmulq_n_f32(R0, N.X), R1, N.Y), R2, N.Z);
+    Out[0] = FPlane(vgetq_lane_f32(Pos, 0), vgetq_lane_f32(Pos, 1), vgetq_lane_f32(Pos, 2), 1.f);
+    Out[1] = FPlane(vgetq_lane_f32(Nrm, 0), vgetq_lane_f32(Nrm, 1), vgetq_lane_f32(Nrm, 2), 0.f);
+}
+#else
+static inline void BlendBones34(FBone34& Out, const FBone34& Bone, FLOAT Weight)
+{
+    for (INT Row = 0; Row < 4; Row++)
+        for (INT Col = 0; Col < 4; Col++)
             Out.M[Row][Col] = Bone.M[Row][Col] * Weight;
 }
 
 static inline void AddBone34(FBone34& Out, const FBone34& Bone, FLOAT Weight)
 {
     for (INT Row = 0; Row < 4; Row++)
-        for (INT Col = 0; Col < 3; Col++)
+        for (INT Col = 0; Col < 4; Col++)
             Out.M[Row][Col] += Bone.M[Row][Col] * Weight;
 }
 
@@ -6386,6 +6412,7 @@ static inline void SkinPose34(FPlane Out[2], const FVector& P, const FVector& N,
     Out[0].W = 1.f;
     Out[1].W = 0.f;
 }
+#endif
 
 static FVector UnpackSkinNormal(DWORD Packed)
 {
@@ -6400,22 +6427,17 @@ INT USkeletalMeshInstance::GetSkinnedVertexCount()
     return static_cast<USkeletalMesh*>(Mesh)->LODModels[CurrentLOD].Unknown14;
 }
 
-// 0x000483bb. poses the current lod's vertices into Dest, the packed runs by bone count.
-void USkeletalMeshInstance::SkinVertices(FUntransformedVertex* Dest)
-{
-    USkeletalMesh* SkelMesh = static_cast<USkeletalMesh*>(Mesh);
-    FStaticLODModel& LOD = SkelMesh->LODModels[CurrentLOD];
-    for (INT i = 0; i < SpaceBases.Num(); i++)
-    {
-        const FMatrix Bone = SkelMesh->RefBasesInverse[i] * SpaceBases[i];
-        for (INT Row = 0; Row < 4; Row++)
-            for (INT Col = 0; Col < 3; Col++)
-                GSkinBones34[i].M[Row][Col] = Bone.M[Row][Col];
-    }
+void* (*GPortSkinAlloc)(INT Bytes) = nullptr;
+void (*GPortSkinRun)(void (*Fn)(void*), void* Arg) = nullptr;
 
-    const FSkinPoint* Point = LOD.SkinPoints.GetData();
-    const DWORD* Data = LOD.SkinData.GetData() + 3;
-    DWORD Header = LOD.SkinData[2];
+namespace {
+
+// port: the vertex loop of SkinVertices, apart so it can run on another core. reads only the lod's packed runs and
+// the bones given.
+void SkinPoses(const FBone34* Bones, const FSkinPoint* Point, const DWORD* SkinData, FUntransformedVertex* Dest)
+{
+    const DWORD* Data = SkinData + 3;
+    DWORD Header = SkinData[2];
 
     // writes one pose to its vertex and to the copies that share it
     const auto WritePose = [&](const FPlane Pose[2], DWORD Entry, const DWORD* UV, INT ExtraOffset)
@@ -6450,7 +6472,7 @@ void USkeletalMeshInstance::SkinVertices(FUntransformedVertex* Dest)
         {
             const DWORD Entry = Data[0];
             FPlane Pose[2];
-            SkinPose34(Pose, Point->Point, UnpackSkinNormal(Point->Unknown0C), GSkinBones34[Entry >> 24]);
+            SkinPose34(Pose, Point->Point, UnpackSkinNormal(Point->Unknown0C), Bones[Entry >> 24]);
             WritePose(Pose, Entry, Data + 1, 3);
         }
         Header = *Data++;
@@ -6460,10 +6482,10 @@ void USkeletalMeshInstance::SkinVertices(FUntransformedVertex* Dest)
         for (DWORD n = Header & 0xffff; n; n--)
         {
             const DWORD Entry = Data[0];
-            const DWORD Bones = Data[1];
+            const DWORD BoneBytes = Data[1];
             FBone34 Blend;
-            BlendBones34(Blend, GSkinBones34[Entry >> 24], ((Entry >> 16) & 0xff) / 255.f);
-            AddBone34(Blend, GSkinBones34[(Bones >> 8) & 0xff], (Bones & 0xff) / 255.f);
+            BlendBones34(Blend, Bones[Entry >> 24], ((Entry >> 16) & 0xff) / 255.f);
+            AddBone34(Blend, Bones[(BoneBytes >> 8) & 0xff], (BoneBytes & 0xff) / 255.f);
             FPlane Pose[2];
             SkinPose34(Pose, Point->Point, UnpackSkinNormal(Point->Unknown0C), Blend);
             WritePose(Pose, Entry, Data + 2, 4);
@@ -6475,16 +6497,84 @@ void USkeletalMeshInstance::SkinVertices(FUntransformedVertex* Dest)
         for (DWORD n = Header & 0xffff; n; n--)
         {
             const DWORD Entry = Data[0];
-            const DWORD Bones = Data[1];
+            const DWORD BoneBytes = Data[1];
             FBone34 Blend;
-            BlendBones34(Blend, GSkinBones34[Entry >> 24], ((Entry >> 16) & 0xff) / 255.f);
-            AddBone34(Blend, GSkinBones34[(Bones >> 8) & 0xff], (Bones & 0xff) / 255.f);
-            AddBone34(Blend, GSkinBones34[Bones >> 24], ((Bones >> 16) & 0xff) / 255.f);
+            BlendBones34(Blend, Bones[Entry >> 24], ((Entry >> 16) & 0xff) / 255.f);
+            AddBone34(Blend, Bones[(BoneBytes >> 8) & 0xff], (BoneBytes & 0xff) / 255.f);
+            AddBone34(Blend, Bones[BoneBytes >> 24], ((BoneBytes >> 16) & 0xff) / 255.f);
             FPlane Pose[2];
             SkinPose34(Pose, Point->Point, UnpackSkinNormal(Point->Unknown0C), Blend);
             WritePose(Pose, Entry, Data + 2, 4);
         }
     }
+}
+
+// the 3x4 bone matrices the loop blends: the reference pose's inverse times the posed bone
+void MakeSkinBones(FBone34* Bones, const FMatrix* RefBasesInverse, const FMatrix* SpaceBases, INT NumBones)
+{
+    for (INT i = 0; i < NumBones; i++)
+    {
+        const FMatrix Bone = RefBasesInverse[i] * SpaceBases[i];
+        for (INT Row = 0; Row < 4; Row++)
+        {
+            for (INT Col = 0; Col < 3; Col++)
+                Bones[i].M[Row][Col] = Bone.M[Row][Col];
+            Bones[i].M[Row][3] = 0.f;
+        }
+    }
+}
+
+// port: a vertex loop left to GPortSkinRun, with its own copy of the posed bones; the mesh's reference pose and runs
+// do not change while it runs
+struct FSkinJob
+{
+    FUntransformedVertex* Dest;
+    const FSkinPoint* Points;
+    const DWORD* SkinData;
+    const FMatrix* RefBasesInverse;
+    INT NumBones;
+    FBone34* Bones;       // NumBones, after the posed bones
+    FMatrix SpaceBases[1]; // NumBones of them
+};
+
+void RunSkinJob(void* Arg)
+{
+    FPortZone PortZone(PZ_Skinning);
+    FSkinJob* Job = static_cast<FSkinJob*>(Arg);
+    MakeSkinBones(Job->Bones, Job->RefBasesInverse, Job->SpaceBases, Job->NumBones);
+    SkinPoses(Job->Bones, Job->Points, Job->SkinData, Job->Dest);
+}
+
+}
+
+// 0x000483bb. poses the current lod's vertices into Dest, the packed runs by bone count.
+void USkeletalMeshInstance::SkinVertices(FUntransformedVertex* Dest)
+{
+    FPortZone PortZone(PZ_Skinning);
+    USkeletalMesh* SkelMesh = static_cast<USkeletalMesh*>(Mesh);
+    FStaticLODModel& LOD = SkelMesh->LODModels[CurrentLOD];
+    const INT NumBones = Min(SpaceBases.Num(), 256);
+    // port: the bones and the loop go to another core when the renderer allows it and nothing reads the result here
+    if (GPortSkinRun && GPortSkinAlloc && !bDebugNormals && NumBones > 0)
+    {
+        const INT PosedBytes = static_cast<INT>(sizeof(FSkinJob) + sizeof(FMatrix) * (NumBones - 1));
+        const INT BonesAt = (PosedBytes + 15) & ~15;
+        if (BYTE* Memory = static_cast<BYTE*>(GPortSkinAlloc(BonesAt + static_cast<INT>(sizeof(FBone34)) * NumBones)))
+        {
+            FSkinJob* Job = reinterpret_cast<FSkinJob*>(Memory);
+            Job->Dest = Dest;
+            Job->Points = LOD.SkinPoints.GetData();
+            Job->SkinData = LOD.SkinData.GetData();
+            Job->RefBasesInverse = SkelMesh->RefBasesInverse.GetData();
+            Job->NumBones = NumBones;
+            Job->Bones = reinterpret_cast<FBone34*>(Memory + BonesAt);
+            memcpy(Job->SpaceBases, SpaceBases.GetData(), sizeof(FMatrix) * NumBones);
+            GPortSkinRun(RunSkinJob, Job);
+            return;
+        }
+    }
+    MakeSkinBones(GSkinBones34, SkelMesh->RefBasesInverse.GetData(), SpaceBases.GetData(), NumBones);
+    SkinPoses(GSkinBones34, LOD.SkinPoints.GetData(), LOD.SkinData.GetData(), Dest);
 
     if (!bDebugNormals)
         return;
@@ -6859,6 +6949,7 @@ static void DrawSkelSectionProjectors(FActorRenderData* Data, AActor* ProjectorB
 
 void USkeletalMeshInstance::Render(FActorRenderData* Data, FLevelSceneNode* SceneNode, TMemLink<FDynamicLight*>* Lights, TMemLink<FProjectorRenderInfo*>* Projectors, FRenderInterface* RI)
 {
+    FPortZone PortZone(PZ_SkeletalActor);
     USkeletalMesh* SkelMesh = static_cast<USkeletalMesh*>(Mesh);
     AActor* Owner = Data->Actor;
     if (!SkelMesh->LODModels.Num())

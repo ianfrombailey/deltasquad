@@ -1,6 +1,7 @@
 #include "EngineClasses.h"
 #include "UnEngineGlobals.h"
 #include "UnNetBunch.h"
+#include "PortProfile.h"
 
 namespace
 {
@@ -191,6 +192,7 @@ UBOOL AActor::ProcessRemoteFunction(UFunction* Function, void* Parms, FFrame* St
 // 0x00132b0d
 UBOOL APlayerController::Tick(FLOAT DeltaSeconds, ELevelTick TickType)
 {
+    FPortZone PortZone(PZ_ControllerTick);
     bTicked = XLevel->Ticked;
     TimeSinceLastFogChange += DeltaSeconds;
     GetViewTarget();
@@ -318,6 +320,7 @@ void AController::eventMonitoredPawnAlert()
 // 0x001307fa. a controller whose pawn is parked and unseen for over five seconds skips its tick, offline only.
 UBOOL AController::Tick(FLOAT DeltaTime, ELevelTick TickType)
 {
+    FPortZone PortZone(PZ_ControllerTick);
     if (bStasis || TickType == 1)
     {
         bTicked = XLevel->Ticked;

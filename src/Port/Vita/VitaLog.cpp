@@ -23,10 +23,9 @@ std::atomic<unsigned> GFrames{0};
 std::atomic<unsigned> GDisplayed{0};
 std::atomic<unsigned> GWideDraws{0};
 // sums since the last heartbeat, from the game thread
-std::atomic<unsigned long long> GBeforeUs{0}, GSceneUs{0}, GDrawUs{0}, GSwapUs{0}, GFrameUs{0}, GCompileUs{0};
+std::atomic<unsigned long long> GBeforeUs{0}, GSceneUs{0}, GSwapUs{0}, GWaitUs{0}, GRenderUs{0}, GFrameUs{0}, GCompileUs{0};
 std::atomic<unsigned> GDraws{0}, GCompiles{0}, GSlowFrames{0};
 unsigned long long GLastFrame = 0;
-std::atomic<unsigned long long> GStageSum[6];
 unsigned long long GLastLine = 0; // process time of the last line that was not a heartbeat
 
 void Write(const char* Text, bool Heartbeat = false)
@@ -94,7 +93,7 @@ extern "C" void VitaLogLine(const char* Prefix, const char* Text)
     Write(Line);
 }
 
-void VitaLogFrame(unsigned long long BeforeUs, unsigned long long SceneUs, unsigned long long DrawUs, unsigned long long SwapUs, unsigned Draws)
+void VitaLogFrame(unsigned long long BeforeUs, unsigned long long SceneUs, unsigned long long WaitUs, unsigned Draws)
 {
     const unsigned long long Now = sceKernelGetProcessTimeWide();
     if (GFrames.fetch_add(1) == 0)
@@ -107,17 +106,34 @@ void VitaLogFrame(unsigned long long BeforeUs, unsigned long long SceneUs, unsig
             GSlowFrames++;
     }
     GLastFrame = Now;
+    // every 150 frames, for comparing fixed step runs frame for frame
+    static unsigned long long WindowStart = 0, WindowCpu = 0;
+    static unsigned WindowFrames = 0;
+    if (!WindowStart)
+        WindowStart = Now;
+    WindowCpu += BeforeUs + SceneUs;
+    if (++WindowFrames == 150)
+    {
+        VitaLog("bench: frames to %u, %.2f ms a frame, game cpu %.2f ms", GFrames.load(), (Now - WindowStart) / 1000.0 / WindowFrames,
+            WindowCpu / 1000.0 / WindowFrames);
+        WindowStart = Now;
+        WindowCpu = 0;
+        WindowFrames = 0;
+    }
     GBeforeUs += BeforeUs;
     GSceneUs += SceneUs;
-    GDrawUs += DrawUs;
-    GSwapUs += SwapUs;
+    GWaitUs += WaitUs;
     GDraws += Draws;
 }
 
-void VitaLogDrawStages(const unsigned long long* StageUs)
+void VitaLogRender(unsigned long long BusyUs)
 {
-    for (int i = 0; i < 6; i++)
-        GStageSum[i] += StageUs[i];
+    GRenderUs += BusyUs;
+}
+
+void VitaLogSwap(unsigned long long Us)
+{
+    GSwapUs += Us;
 }
 
 void VitaLogCompile(unsigned long long Us)
@@ -164,26 +180,20 @@ void VitaLogHeartbeat()
     LastTime = Now;
     Write(Text, true);
     // where the frames' time went on the game thread: before the first draw (game logic), from the first draw to
-    // present (the engine building the scene, with the backend's own share), and waiting on the gpu at present
+    // present (the engine building the scene), and waiting on the gpu at present; the profile lines split it further
     const unsigned Count = Frames - FramesAtTiming;
     FramesAtTiming = Frames;
     const unsigned long long FrameUs = GFrameUs.exchange(0), BeforeUs = GBeforeUs.exchange(0), SceneUs = GSceneUs.exchange(0);
-    const unsigned long long DrawUs = GDrawUs.exchange(0), SwapUs = GSwapUs.exchange(0);
+    const unsigned long long SwapUs = GSwapUs.exchange(0), WaitUs = GWaitUs.exchange(0), RenderUs = GRenderUs.exchange(0);
     const unsigned Draws = GDraws.exchange(0), Compiles = GCompiles.exchange(0), Slow = GSlowFrames.exchange(0);
     const unsigned long long CompileUs = GCompileUs.exchange(0);
     if (Count)
     {
-        snprintf(Text, sizeof(Text), "frame time: %.1f ms average: game logic %.1f, scene %.1f (backend draws %.1f), gpu wait %.1f; "
-                 "%u draws per frame (%u with 32 bit indices); %u frames over 100 ms; %u shaders built taking %.1f s",
-            FrameUs / 1000.0 / Count, BeforeUs / 1000.0 / Count, SceneUs / 1000.0 / Count, DrawUs / 1000.0 / Count, SwapUs / 1000.0 / Count,
+        snprintf(Text, sizeof(Text), "frame time: %.1f ms average: game logic %.1f, scene %.1f, render wait %.1f; render thread %.1f "
+                 "of which present %.1f; %u draws per frame (%u with 32 bit indices); %u frames over 100 ms; %u shaders built taking %.1f s",
+            FrameUs / 1000.0 / Count, BeforeUs / 1000.0 / Count, SceneUs / 1000.0 / Count, WaitUs / 1000.0 / Count,
+            RenderUs / 1000.0 / Count, SwapUs / 1000.0 / Count,
             Draws / Count, GWideDraws.exchange(0) / Count, Slow, Compiles, CompileUs / 1000000.0);
-        Write(Text, true);
-        unsigned long long Stages[6];
-        for (int i = 0; i < 6; i++)
-            Stages[i] = GStageSum[i].exchange(0);
-        snprintf(Text, sizeof(Text), "backend draw stages per frame: program %.1f ms, state %.1f, uniforms %.1f, textures %.1f, vertices %.1f, "
-                 "indices and draw %.1f", Stages[0] / 1000.0 / Count, Stages[1] / 1000.0 / Count, Stages[2] / 1000.0 / Count,
-            Stages[3] / 1000.0 / Count, Stages[4] / 1000.0 / Count, Stages[5] / 1000.0 / Count);
         Write(Text, true);
     }
 }

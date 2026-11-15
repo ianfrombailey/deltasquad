@@ -1,3 +1,4 @@
+#include <atomic>
 #include <chrono>
 #include <thread>
 #include <ctime>
@@ -36,6 +37,135 @@ static void* CheckAlloc(void* Ptr, size_t Size)
 static void* CheckAlloc(void* Ptr, size_t) { return Ptr; }
 #endif
 
+#ifdef __vita__
+// port: small blocks come from size classes in one region with a free list each. newlib's malloc took a lock and
+// searched its bins for each of the thousands of small blocks the engine allocates and frees every frame. blocks
+// are never given back to the heap, only reused; larger blocks and an exhausted region go to malloc.
+namespace
+{
+    constexpr size_t PoolGranule = 16;
+    constexpr size_t PoolClasses = 16;                 // blocks of 16 to 256 bytes
+    constexpr size_t PoolPage = 64 * 1024;             // carved for one class at a time
+    constexpr size_t PoolBytes = 32 * 1024 * 1024;
+    constexpr size_t PoolPages = PoolBytes / PoolPage;
+
+    struct FPoolBlock
+    {
+        FPoolBlock* Next;
+    };
+
+    BYTE* GPoolBase = nullptr;
+    size_t GPoolPagesUsed = 0;
+    bool GPoolFailed = false;
+    BYTE GPageClass[PoolPages];
+    FPoolBlock* GPoolFree[PoolClasses];
+    std::atomic_flag GPoolLock = ATOMIC_FLAG_INIT;
+
+    struct FPoolGuard
+    {
+        FPoolGuard() { while (GPoolLock.test_and_set(std::memory_order_acquire)) {} }
+        ~FPoolGuard() { GPoolLock.clear(std::memory_order_release); }
+    };
+
+    bool InPool(const void* Ptr)
+    {
+        return GPoolBase && Ptr >= GPoolBase && Ptr < GPoolBase + PoolBytes;
+    }
+
+    size_t PoolBlockSize(const void* Ptr)
+    {
+        return (GPageClass[(static_cast<const BYTE*>(Ptr) - GPoolBase) / PoolPage] + 1) * PoolGranule;
+    }
+
+    // null when the region is used up or could not be made
+    void* PoolAlloc(size_t Size)
+    {
+        const size_t Class = (Size - 1) / PoolGranule;
+        FPoolGuard Guard;
+        if (FPoolBlock* Block = GPoolFree[Class])
+        {
+            GPoolFree[Class] = Block->Next;
+            return Block;
+        }
+        if (!GPoolBase && !GPoolFailed)
+        {
+            GPoolBase = static_cast<BYTE*>(memalign(PoolGranule, PoolBytes));
+            GPoolFailed = !GPoolBase;
+        }
+        if (!GPoolBase || GPoolPagesUsed == PoolPages)
+            return nullptr;
+        // a new page for the class: all but its first block go on the free list
+        const size_t BlockSize = (Class + 1) * PoolGranule;
+        BYTE* Page = GPoolBase + GPoolPagesUsed * PoolPage;
+        GPageClass[GPoolPagesUsed++] = static_cast<BYTE>(Class);
+        const size_t Count = PoolPage / BlockSize;
+        for (size_t i = Count - 1; i >= 1; i--)
+        {
+            FPoolBlock* Block = reinterpret_cast<FPoolBlock*>(Page + i * BlockSize);
+            Block->Next = GPoolFree[Class];
+            GPoolFree[Class] = Block;
+        }
+        return Page;
+    }
+
+    void PoolFree(void* Ptr)
+    {
+        const size_t Class = GPageClass[(static_cast<BYTE*>(Ptr) - GPoolBase) / PoolPage];
+        FPoolGuard Guard;
+        FPoolBlock* Block = static_cast<FPoolBlock*>(Ptr);
+        Block->Next = GPoolFree[Class];
+        GPoolFree[Class] = Block;
+    }
+}
+
+void* appMalloc(size_t Size)
+{
+    if (Size && Size <= PoolGranule * PoolClasses)
+    {
+        if (void* Block = PoolAlloc(Size))
+            return Block;
+    }
+    return CheckAlloc(malloc(Size), Size);
+}
+
+void* appRealloc(void* Ptr, size_t Size)
+{
+    if (!Size)
+    {
+        appFree(Ptr);
+        return nullptr;
+    }
+    if (!InPool(Ptr))
+        return CheckAlloc(realloc(Ptr, Size), Size);
+    // a block that still fits stays where it is, as a shrinking realloc does
+    const size_t Old = PoolBlockSize(Ptr);
+    if (Size <= Old)
+        return Ptr;
+    void* New = appMalloc(Size);
+    if (New)
+    {
+        memcpy(New, Ptr, Size < Old ? Size : Old);
+        PoolFree(Ptr);
+    }
+    return New;
+}
+
+void appFree(void* Ptr)
+{
+    if (InPool(Ptr))
+        PoolFree(Ptr);
+    else
+        free(Ptr);
+}
+
+// the size the allocator actually gave a block, as the xbox allocator reports for its memory stats
+size_t appMallocSize(void* Ptr)
+{
+    if (InPool(Ptr))
+        return PoolBlockSize(Ptr);
+    return malloc_usable_size(Ptr);
+}
+#else
 void* appMalloc(size_t Size)
 {
     return CheckAlloc(malloc(Size), Size);
@@ -65,6 +195,7 @@ size_t appMallocSize(void* Ptr)
     return malloc_usable_size(Ptr);
 #endif
 }
+#endif
 
 // stand-in log devices until the platform layer is written
 namespace

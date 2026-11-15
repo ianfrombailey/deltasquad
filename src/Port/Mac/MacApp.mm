@@ -259,6 +259,13 @@ const char* port::ButtonIconFolder()
 
 void port::PinWorkerThread() {}
 
+// DELTASQUAD_FIXED_STEP holds the step in seconds
+float port::FixedStep()
+{
+    const char* Step = getenv("DELTASQUAD_FIXED_STEP");
+    return Step ? static_cast<float>(atof(Step)) : 0.f;
+}
+
 const char* port::ButtonKeyName(int key)
 {
     return nullptr;

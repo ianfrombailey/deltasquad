@@ -1,5 +1,5 @@
 // the glsl version of the mac's HardwareShaderMsl.cpp. registers are single variables, not arrays, for vitaGL's
-// glsl translator; the vertex inputs are attributes a_v0 to a_v15.
+// glsl translator; the vertex inputs are attributes a_i0 to a_i15, read through a_v0 to a_v15.
 #include "HardwareShaderGlsl.h"
 
 #include <cctype>
@@ -591,7 +591,7 @@ std::string Registers()
 }
 
 bool TranslateHardwareShaderGlsl(const std::string& VertexText, const std::string& PixelText, const std::string& Macros, unsigned CubeStages,
-    std::string& OutVertex, std::string& OutFragment, unsigned& OutInputs)
+    unsigned ColorInputs, std::string& OutVertex, std::string& OutFragment, unsigned& OutInputs)
 {
     GInputs = 0;
     std::string VertexBody, PixelBody;
@@ -599,15 +599,24 @@ bool TranslateHardwareShaderGlsl(const std::string& VertexText, const std::strin
         return false;
     OutInputs = GInputs;
 
-    // u_half is the half pixel in x and y, then the render target flip
+    // u_half is the half pixel in x and y, then the render target flip, then 1 for colours in d3d's byte order
     OutVertex = "uniform vec4 c[96];\nuniform vec4 u_half;\n";
     for (int i = 0; i < 16; i++)
     {
         if (GInputs & (1u << i))
-            OutVertex += "attribute vec4 a_v" + std::to_string(i) + ";\n";
+            OutVertex += "attribute vec4 a_i" + std::to_string(i) + ";\n";
     }
     OutVertex += GVaryings;
     OutVertex += "void main()\n{\n";
+    // colours read straight from a stream come in d3d's byte order (b, g, r, a); u_half.w says so
+    for (int i = 0; i < 16; i++)
+    {
+        if (!(GInputs & (1u << i)))
+            continue;
+        const std::string N = std::to_string(i);
+        OutVertex += (ColorInputs & (1u << i)) ? "    vec4 a_v" + N + " = u_half.w > 0.5 ? a_i" + N + ".zyxw : a_i" + N + ";\n"
+                                               : "    vec4 a_v" + N + " = a_i" + N + ";\n";
+    }
     OutVertex += Registers();
     OutVertex += R"(    vec4 oPos = vec4(0.0);
     vec4 unusedFog = vec4(0.0);

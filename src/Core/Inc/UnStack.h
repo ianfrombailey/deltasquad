@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include "UnClass.h"
 #include "UnOutputDevice.h"
 
@@ -110,8 +111,22 @@ enum ECastToken : BYTE
 // the version EX_DebugInfo carries when it follows a function call
 enum { DEBUG_INFO_VERSION = 100 };
 
-// script code keeps object and name references in 4 bytes, as on the xbox, so code offsets match the packages.
-// an object is stored as its index in GObjObjects plus one (0 is null), a name as its name index.
+// script code keeps object and name references in 4 bytes, as on the xbox, so code offsets match the packages. a
+// name is stored as its name index. an object is its pointer where pointers are 4 bytes, as on the xbox, and
+// otherwise its index in GObjObjects plus one (0 is null), which costs a table read per operand.
+#if UINTPTR_MAX == 0xffffffffu
+inline UObject* ReadScriptObject(const BYTE* Code)
+{
+    UObject* Object;
+    memcpy(&Object, Code, sizeof(Object));
+    return Object;
+}
+
+inline void WriteScriptObject(BYTE* Code, UObject* Object)
+{
+    memcpy(Code, &Object, sizeof(Object));
+}
+#else
 inline UObject* ReadScriptObject(const BYTE* Code)
 {
     INT Index;
@@ -124,6 +139,7 @@ inline void WriteScriptObject(BYTE* Code, UObject* Object)
     const INT Index = Object ? Object->GetIndex() + 1 : 0;
     memcpy(Code, &Index, sizeof(Index));
 }
+#endif
 
 inline FName ReadScriptName(const BYTE* Code)
 {
@@ -204,7 +220,7 @@ struct FFrame : public FOutputDevice
         (Context->*GNatives[B])(*this, Result);
     }
 
-    // port: operands may be unaligned, and object and name operands are 4 byte indices (see ReadScriptObject)
+    // port: operands may be unaligned, and object and name operands are 4 bytes (see ReadScriptObject)
     INT ReadInt() { INT V; memcpy(&V, Code, sizeof(V)); Code += sizeof(V); return V; }
     FLOAT ReadFloat() { FLOAT V; memcpy(&V, Code, sizeof(V)); Code += sizeof(V); return V; }
     _WORD ReadWord() { _WORD V; memcpy(&V, Code, sizeof(V)); Code += sizeof(V); return V; }

@@ -16,6 +16,7 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
+#include "PortProfile.h"
 
 using namespace port::gfx;
 
@@ -870,9 +871,6 @@ void ResolveDetail(UMaterial* Material, FFlatMaterial& Out)
 
 // one stream's bytes and where each vertex function sits in them
 
-// port: render time by area, for the timing lines in the log
-double GProf[6]; unsigned GProfFrames = 0;
-struct FProfScope { int K; double T; FProfScope(int k) : K(k), T(appSeconds()) {} ~FProfScope() { GProf[K] += appSeconds() - T; } };
 struct FStreamView
 {
     const BYTE* Data = nullptr;      // cpu bytes; a kept stream's are read only when the hardware shader path needs them
@@ -1310,7 +1308,7 @@ private:
     void FillGeometry(port::gfx::Geometry& G);
     void FillWork(port::gfx::VertexWork& W, const port::gfx::Geometry& G);
     void SubmitFixed(EPrimitiveType Type, INT NumPrimitives, port::gfx::Geometry& G, const BYTE* CpuIndices, INT CpuIndexSize);
-    void SubmitHw(EPrimitiveType Type, INT NumPrimitives, const uint32_t* SourceIndices, INT VertexCount);
+    void SubmitHw(EPrimitiveType Type, INT NumPrimitives, const uint32_t* SourceIndices, INT VertexCount, void* KeptIndices16 = nullptr);
     void DrawIndices(EPrimitiveType Type, INT NumPrimitives, std::vector<uint32_t>& Source, INT Base);
     void* ResolveTexture(FBaseTexture* Base, bool& ClampU, bool& ClampV);
     void* TargetHandle(FBaseTexture* Target);
@@ -1327,19 +1325,65 @@ private:
 
     std::vector<FStreamView> Views;
     std::vector<std::vector<BYTE>> DynamicCopies;
-    std::map<QWORD, FCachedBytes> StreamCache;
-    std::map<QWORD, FCachedBytes> IndexCache;
-    std::map<QWORD, FKeptBuffer> GpuStreams;
-    std::map<QWORD, FKeptBuffer> GpuIndices;
-    std::map<QWORD, FCachedTexture> TextureCache;
-    std::map<QWORD, FCachedHwProgram> HwPrograms;
+    std::unordered_map<QWORD, FCachedBytes> StreamCache;
+    std::unordered_map<QWORD, FCachedBytes> IndexCache;
+    std::unordered_map<QWORD, FKeptBuffer> GpuStreams;
+    std::unordered_map<QWORD, FKeptBuffer> GpuIndices;
+    std::unordered_map<QWORD, FCachedTexture> TextureCache;
+    // the last plain textures resolved, by object, in front of TextureCache; cleared when a texture is flushed
+    struct FFastTexture
+    {
+        FBaseTexture* Base = nullptr;
+        QWORD CacheId = 0;
+        INT Revision = -1;
+        void* Handle = nullptr;
+    };
+    FFastTexture FastTextures[256];
+    std::unordered_map<QWORD, FCachedHwProgram> HwPrograms;
     std::vector<float> HwInputs;
     INT HwInputsPerVertex = 0;
+    const float* HwInputData = nullptr; // what the draw uses: HwInputs, or a cached copy
+    void* HwInputBuffer = nullptr;      // the backend's kept copy of a cached one
+    // a backend that draws hardware shaders from the streams gets which stream feeds each input register instead
+    bool bHwDirect = false;
+    port::gfx::HwInput HwDirectInputs[16];
+    port::gfx::Stream HwDirectStreams[port::gfx::MaxStreams];
+    INT HwDirectStreamCount = 0, HwDirectFirst = 0;
+    bool HwStreamInputs(INT First);
+    // inputs built from kept streams only depend on these, so they are built once (a fifth of a frame on the vita)
+    struct FHwInputsKey
+    {
+        UHardwareShader* Shader;
+        FVertexStream* Sources[4];
+        INT Revisions[4];
+        INT First, Count;
+        bool operator==(const FHwInputsKey& O) const { return memcmp(this, &O, sizeof(*this)) == 0; }
+    };
+    struct FHwInputsKeyHash
+    {
+        size_t operator()(const FHwInputsKey& K) const
+        {
+            size_t H = 1469598103934665603ull;
+            const BYTE* Bytes = reinterpret_cast<const BYTE*>(&K);
+            for (size_t i = 0; i < sizeof(K); i++)
+                H = (H ^ Bytes[i]) * 1099511628211ull;
+            return H;
+        }
+    };
+    struct FHwInputsCache
+    {
+        std::vector<float> Inputs;
+        void* Buffer = nullptr;
+        INT LastFrame = 0;
+    };
+    std::unordered_map<FHwInputsKey, FHwInputsCache, FHwInputsKeyHash> HwInputsCache;
+    size_t HwInputsCacheBytes = 0;
+    INT HwInputsSweepFrame = 0;
     FCachedHwProgram& GetHwProgram(UHardwareShader* Shader);
     void BuildHwInputs(INT First, INT Count);
     void FillHwConstants(port::gfx::HwDrawState& Hw);
-    std::map<QWORD, void*> RenderTargets;
-    std::map<QWORD, std::pair<INT, INT>> RenderTargetSizes;
+    std::unordered_map<QWORD, void*> RenderTargets;
+    std::unordered_map<QWORD, std::pair<INT, INT>> RenderTargetSizes;
 
     const BYTE* Indices = nullptr;
     void* IndexGpu = nullptr; // the backend's copy of a kept index buffer
@@ -1348,19 +1392,34 @@ private:
     std::vector<BYTE> DynamicIndices;
 
     std::vector<uint32_t> Remapped;
-    // a compiled push buffer read back once: its words (to notice a freed buffer's memory reused), its indices, and
-    // the backend's kept copy of them, so a static mesh draw does no per draw index work
+    // a compiled push buffer read back once: its indices and the backend's kept copy of them, so a mesh draw does no
+    // per draw index work. the engine says when a push buffer is freed (GPortPushBufferFreed), which drops its entry.
     struct FPushCache
     {
-        std::vector<DWORD> Raw;
+        bool bBuilt = false;
         std::vector<uint32_t> Indices;
         std::vector<_WORD> Narrow; // the indices as 16 bit when they fit
         void* Buffer = nullptr;
-        INT LastFrame = 0;
+        // for hardware shader draws: the indices counted from the lowest one, and their kept 16 bit copy
+        bool bRebased = false;
+        INT Lowest = 0, Highest = -1;
+        std::vector<uint32_t> Rebased;
+        void* RebasedBuffer = nullptr;
     };
     std::unordered_map<const void*, FPushCache> PushCache;
-    INT PushSweepFrame = 0;
-    std::vector<uint32_t> PushScratch;
+public:
+    void ForgetPushBuffer(const void* Data)
+    {
+        auto Found = PushCache.find(Data);
+        if (Found == PushCache.end())
+            return;
+        if (Found->second.Buffer)
+            port::gfx::DestroyBuffer(Found->second.Buffer);
+        if (Found->second.RebasedBuffer)
+            port::gfx::DestroyBuffer(Found->second.RebasedBuffer);
+        PushCache.erase(Found);
+    }
+private:
     size_t DynamicUsed = 0; // DynamicCopies in use this draw; the rest keep their memory for the next
     std::vector<DWORD> PushWords;
     std::vector<BYTE> PushVertices;
@@ -1368,6 +1427,14 @@ private:
 
     friend class UPortRenderDevice;
 };
+
+// the interface whose push buffer cache hears about freed push buffers
+FPortRenderInterface* GPushBufferOwner = nullptr;
+void PortPushBufferFreed(const void* Data)
+{
+    if (GPushBufferOwner)
+        GPushBufferOwner->ForgetPushBuffer(Data);
+}
 
 class UPortRenderDevice : public URenderDevice
 {
@@ -1389,6 +1456,8 @@ public:
     UPortRenderDevice()
     {
         RenderInterface = new FPortRenderInterface(this);
+        GPushBufferOwner = RenderInterface;
+        GPortPushBufferFreed = PortPushBufferFreed;
         Caps.MaxSimultaneousTerrainLayers = 1;
         Caps.PixelShaderVersion = 0;
         Caps.HardwareTL = 1;
@@ -1396,6 +1465,11 @@ public:
     }
     void Destroy() override
     {
+        if (GPushBufferOwner == RenderInterface)
+        {
+            GPushBufferOwner = nullptr;
+            GPortPushBufferFreed = nullptr;
+        }
         delete RenderInterface;
         RenderInterface = nullptr;
         Super::Destroy();
@@ -1476,19 +1550,13 @@ UViewport* LockedViewportOf(UPortRenderDevice* Device)
 void FPortRenderInterface::Reset()
 {
     FrameIndex++;
-    static double ProfStart = appSeconds();
-    if (appSeconds() - ProfStart > 5.0)
+    // the sampling profiler's last few seconds, logged from the game thread
+    char Report[8192];
+    if (PortProfileReport(Report, sizeof(Report)))
     {
-        const double Span = appSeconds() - ProfStart;
-        GLog->Logf(TEXT("Timing %% of wall time: dynamic vertices (skinning, particles) %.1f, fixed submit %.1f (state+work %.1f, backend draw %.1f), push passes %.1f, hw input build %.1f"),
-            GProf[0] * 100 / Span, GProf[1] * 100 / Span, GProf[2] * 100 / Span, GProf[3] * 100 / Span, GProf[4] * 100 / Span, GProf[5] * 100 / Span);
-        extern double GPortProf[16];
-        GLog->Logf(TEXT("Timing engine %%: level %.1f (gather %.1f, bsp walk %.1f, terrain %.1f, bsp draw %.1f, actors %.1f, mesh batches %.1f, translucent %.1f), player node %.1f, shadow bitmaps %.1f"),
-            GPortProf[0] * 100 / Span, GPortProf[1] * 100 / Span, GPortProf[2] * 100 / Span, GPortProf[3] * 100 / Span, GPortProf[4] * 100 / Span,
-            GPortProf[5] * 100 / Span, GPortProf[6] * 100 / Span, GPortProf[7] * 100 / Span, GPortProf[8] * 100 / Span, GPortProf[9] * 100 / Span);
-        memset(GPortProf, 0, sizeof(GPortProf));
-        memset(GProf, 0, sizeof(GProf));
-        ProfStart = appSeconds();
+        // one log line per thread
+        for (char* Line = strtok(Report, "\n"); Line; Line = strtok(nullptr, "\n"))
+            GLog->Logf(TEXT("%s"), Line);
     }
     bPrecaching = false;
     State = FState();
@@ -1550,6 +1618,7 @@ const BYTE* FPortRenderInterface::CachedStream(FVertexStream* Stream)
 
 void FPortRenderInterface::SetStreams(FVertexStream** Streams, INT NumStreams, bool bDynamic)
 {
+    FPortZone Zone(PZ_SetStreams);
     Views.clear();
     DynamicUsed = 0;
     for (INT i = 0; i < NumStreams; i++)
@@ -1559,12 +1628,31 @@ void FPortRenderInterface::SetStreams(FVertexStream** Streams, INT NumStreams, b
         ReadLayout(Streams[i], View);
         if (bDynamic || !Streams[i]->GetCacheId() || Streams[i]->HintDynamic())
         {
+            // a backend with frame memory gets the vertices written there, drawn without another copy; skinning
+            // meanwhile may run on another core
+            const INT Size = Streams[i]->GetSize();
+            BYTE* Direct = !View.PackedNormal() && Size > 0 ? static_cast<BYTE*>(port::gfx::FrameAlloc(Size)) : nullptr;
+            if (Direct)
+            {
+                GPortSkinAlloc = [](INT Bytes) { return port::gfx::FrameAlloc(Bytes); };
+                GPortSkinRun = port::gfx::RunJob;
+                { FPortZone Zone(PZ_DynamicCopy); Streams[i]->GetStreamData(Direct); }
+                GPortSkinAlloc = nullptr;
+                GPortSkinRun = nullptr;
+                View.Data = Direct;
+                View.Gpu = port::gfx::Stream();
+                View.Gpu.Stride = View.GpuStride();
+                View.Gpu.Data = Direct;
+                View.Gpu.Bytes = Size;
+                View.Gpu.FrameData = true;
+                continue;
+            }
             // the copies are kept between draws: a new one each draw was an allocation, a clear and a free
             if (DynamicUsed == DynamicCopies.size())
                 DynamicCopies.emplace_back();
             std::vector<BYTE>& Copy = DynamicCopies[DynamicUsed++];
             Copy.resize(Streams[i]->GetSize());
-            { FProfScope P(0); Streams[i]->GetStreamData(Copy.data()); }
+            { FPortZone Zone(PZ_DynamicCopy); Streams[i]->GetStreamData(Copy.data()); }
             SetTransient(View, Copy.data(), Streams[i]->GetSize());
         }
         else
@@ -1624,13 +1712,15 @@ void FPortRenderInterface::FlushResource(QWORD CacheId)
     auto Texture = TextureCache.find(CacheId);
     if (Texture != TextureCache.end())
     {
+        for (FFastTexture& Fast : FastTextures)
+            Fast = FFastTexture();
         if (Texture->second.Handle)
             DestroyTexture(Texture->second.Handle);
         TextureCache.erase(Texture);
     }
     StreamCache.erase(CacheId);
     IndexCache.erase(CacheId);
-    for (std::map<QWORD, FKeptBuffer>* Kept : {&GpuStreams, &GpuIndices})
+    for (std::unordered_map<QWORD, FKeptBuffer>* Kept : {&GpuStreams, &GpuIndices})
     {
         auto Found = Kept->find(CacheId);
         if (Found != Kept->end())
@@ -1666,6 +1756,13 @@ FCachedHwProgram& FPortRenderInterface::GetHwProgram(UHardwareShader* Shader)
         if (Base && Base->GetCubemapInterface())
             CubeStages |= 1u << i;
     }
+    // the registers fed vertex colours, which a backend may read in d3d's byte order
+    unsigned ColorInputs = 0;
+    for (INT i = 0; i < Min(Shader->StreamMapping.Num(), 16); i++)
+    {
+        if (Shader->StreamMapping[i] == FVF_Diffuse || Shader->StreamMapping[i] == FVF_Specular)
+            ColorInputs |= 1u << i;
+    }
     // as 0x0026aba2 and 0x00268f1e: the xbox texts win when they hold more than one character.
     // when the translator cannot take an xbox text, the pc text is tried.
     const TCHAR* MacroText = Macros ? *Macros->Macros : "";
@@ -1677,11 +1774,11 @@ FCachedHwProgram& FPortRenderInterface::GetHwProgram(UHardwareShader* Shader)
         if (bXboxVertex || bXboxPixel)
         {
             Program = port::gfx::CreateHwProgram(bXboxVertex ? *Shader->XVertexShaderText : *Shader->VertexShaderText,
-                bXboxPixel ? *Shader->XPixelShaderText : *Shader->PixelShaderText, MacroText, CubeStages);
+                bXboxPixel ? *Shader->XPixelShaderText : *Shader->PixelShaderText, MacroText, CubeStages, ColorInputs);
             bUsedXbox = Program != nullptr;
         }
         if (!Program)
-            Program = port::gfx::CreateHwProgram(*Shader->VertexShaderText, *Shader->PixelShaderText, MacroText, CubeStages);
+            Program = port::gfx::CreateHwProgram(*Shader->VertexShaderText, *Shader->PixelShaderText, MacroText, CubeStages, ColorInputs);
     }
     if (getenv("DELTASQUAD_TEX_LOG"))
         fprintf(stderr, "hwshader %s %s\n", Shader->GetName(), !Program ? "stand-in" : bUsedXbox ? "translated xbox" : (bXboxVertex || bXboxPixel) ? "translated pc, xbox failed" : "translated");
@@ -1691,57 +1788,217 @@ FCachedHwProgram& FPortRenderInterface::GetHwProgram(UHardwareShader* Shader)
     return Cached;
 }
 
+// each input register straight from a stream: floats, colours as bytes, and packed normals from the unpacked copy in
+// the backend's stream; other packed types need the built rows
+bool FPortRenderInterface::HwStreamInputs(INT First)
+{
+    if (!port::gfx::SupportsHwStreams() || Views.size() > port::gfx::MaxStreams)
+        return false;
+    UHardwareShader* Shader = State.Hardware;
+    const INT Mapped = Min(Shader->StreamMapping.Num(), 16);
+    for (INT Register = 0; Register < HwInputsPerVertex; Register++)
+    {
+        port::gfx::HwInput& In = HwDirectInputs[Register];
+        In = port::gfx::HwInput();
+        if (Register >= Mapped)
+            continue;
+        In.Constant[3] = 1.f;
+        const BYTE Function = Shader->StreamMapping[Register];
+        if (Function >= 16)
+            continue;
+        for (size_t v = 0; v < Views.size(); v++)
+        {
+            const FStreamView& View = Views[v];
+            if (View.Offsets[Function] == -1 || (!View.Gpu.Buffer && !View.Gpu.Data))
+                continue;
+            switch (View.Types[Function])
+            {
+            case CT_Float1: In.Components = 1; In.Offset = View.Offsets[Function]; break;
+            case CT_Float2: In.Components = 2; In.Offset = View.Offsets[Function]; break;
+            case CT_Float3: In.Components = 3; In.Offset = View.Offsets[Function]; break;
+            case CT_Float4: In.Components = 4; In.Offset = View.Offsets[Function]; break;
+            case CT_PackedNormal: In.Components = 3; In.Offset = View.GpuNormal(); break;
+            case CT_Color: In.Components = 4; In.Bytes = true; In.Offset = View.Offsets[Function]; break;
+            default: return false;
+            }
+            In.Stream = static_cast<int>(v);
+            break;
+        }
+    }
+    HwDirectStreamCount = static_cast<INT>(Views.size());
+    for (INT v = 0; v < HwDirectStreamCount; v++)
+        HwDirectStreams[v] = Views[v].Gpu;
+    HwDirectFirst = First;
+    return true;
+}
+
 void FPortRenderInterface::BuildHwInputs(INT First, INT Count)
 {
-    FProfScope PH(5);
+    FPortZone Zone(PZ_HwInputs);
     UHardwareShader* Shader = State.Hardware;
-    HwInputsPerVertex = Min(Shader->StreamMapping.Num(), 16);
-    HwInputs.assign(Count * HwInputsPerVertex * 4, 0.f);
+    // rows as wide as the program reads, so the backend needs no padded copy
+    const INT Mapped = Min(Shader->StreamMapping.Num(), 16);
+    HwInputsPerVertex = Max(Mapped, Min(port::gfx::HwProgramInputCount(State.HwProgram), 16));
+    HwInputData = HwInputs.data();
+    HwInputBuffer = nullptr;
+    bHwDirect = HwStreamInputs(First);
+    if (bHwDirect)
+        return;
+    // the rows below read the streams, which a job may still be writing
+    port::gfx::WaitJobs();
+
+    // only kept streams give the same inputs every time; a view refilled for one draw has no kept buffer
+    FHwInputsKey Key;
+    memset(&Key, 0, sizeof(Key));
+    bool bCacheable = Views.size() <= 4;
+    for (size_t i = 0; i < Views.size() && bCacheable; i++)
+    {
+        if (!Views[i].Source || !Views[i].Gpu.Buffer)
+            bCacheable = false;
+        else
+        {
+            Key.Sources[i] = Views[i].Source;
+            Key.Revisions[i] = Views[i].Source->GetRevision();
+        }
+    }
+    if (FrameIndex - HwInputsSweepFrame > 1000)
+    {
+        HwInputsSweepFrame = FrameIndex;
+        for (auto It = HwInputsCache.begin(); It != HwInputsCache.end();)
+        {
+            if (FrameIndex - It->second.LastFrame > 1000)
+            {
+                HwInputsCacheBytes -= It->second.Inputs.size() * sizeof(float);
+                if (It->second.Buffer)
+                    port::gfx::DestroyBuffer(It->second.Buffer);
+                It = HwInputsCache.erase(It);
+            }
+            else
+                ++It;
+        }
+    }
+    if (bCacheable)
+    {
+        Key.Shader = Shader;
+        Key.First = First;
+        Key.Count = Count;
+        auto Found = HwInputsCache.find(Key);
+        if (Found != HwInputsCache.end())
+        {
+            Found->second.LastFrame = FrameIndex;
+            HwInputData = Found->second.Inputs.data();
+            HwInputBuffer = Found->second.Buffer;
+            return;
+        }
+    }
+
+    HwInputs.resize(static_cast<size_t>(Count) * HwInputsPerVertex * 4);
+    HwInputData = HwInputs.data();
     for (FStreamView& View : Views)
     {
         if (!View.Data && View.Source)
             View.Data = CachedStream(View.Source);
     }
-    for (INT i = 0; i < Count; i++)
+    // each register reads from the first stream that has its component; found once, then copied in one loop per
+    // register (the per vertex search and switch was a fifth of a frame on the vita)
+    const INT Step = HwInputsPerVertex * 4;
+    for (INT Register = 0; Register < HwInputsPerVertex; Register++)
     {
-        for (INT Register = 0; Register < HwInputsPerVertex; Register++)
+        float* Row = HwInputs.data() + Register * 4;
+        // registers past the mapping are padding the program reads as zero
+        if (Register >= Mapped)
         {
-            float* Out = &HwInputs[(i * HwInputsPerVertex + Register) * 4];
-            Out[3] = 1.f;
-            const BYTE Function = Shader->StreamMapping[Register];
-            for (const FStreamView& View : Views)
+            for (INT i = 0; i < Count; i++, Row += Step)
+                Row[0] = Row[1] = Row[2] = Row[3] = 0.f;
+            continue;
+        }
+        const BYTE Function = Shader->StreamMapping[Register];
+        const FStreamView* From = nullptr;
+        for (const FStreamView& View : Views)
+        {
+            if (View.Data && Function < 16 && View.Offsets[Function] != -1)
             {
-                if (!View.Data || Function >= 16 || View.Offsets[Function] == -1)
-                    continue;
-                const BYTE* Base = View.Data + (First + i) * View.Stride + View.Offsets[Function];
-                switch (View.Types[Function])
-                {
-                case CT_Float4: memcpy(Out, Base, 16); break;
-                case CT_Float3: memcpy(Out, Base, 12); break;
-                case CT_Float2: memcpy(Out, Base, 8); break;
-                case CT_Float1: memcpy(Out, Base, 4); break;
-                case CT_PackedNormal:
-                {
-                    // the xbox unpacks these in the vertex fetch
-                    FPackedNormal Packed;
-                    memcpy(&Packed.Packed, Base, 4);
-                    const FVector N = Packed.Unpack();
-                    Out[0] = N.X;
-                    Out[1] = N.Y;
-                    Out[2] = N.Z;
-                    Out[3] = 1.f;
-                    break;
-                }
-                default:
-                    Out[0] = Base[2] / 255.f;
-                    Out[1] = Base[1] / 255.f;
-                    Out[2] = Base[0] / 255.f;
-                    Out[3] = Base[3] / 255.f;
-                    break;
-                }
+                From = &View;
                 break;
             }
         }
+        float* Out = HwInputs.data() + Register * 4;
+        if (!From)
+        {
+            for (INT i = 0; i < Count; i++, Out += Step)
+            {
+                Out[0] = Out[1] = Out[2] = 0.f;
+                Out[3] = 1.f;
+            }
+            continue;
+        }
+        const INT Stride = From->Stride;
+        const BYTE* Base = From->Data + static_cast<size_t>(First) * Stride + From->Offsets[Function];
+        switch (From->Types[Function])
+        {
+        case CT_Float4:
+            for (INT i = 0; i < Count; i++, Out += Step, Base += Stride)
+                memcpy(Out, Base, 16);
+            break;
+        case CT_Float3:
+            for (INT i = 0; i < Count; i++, Out += Step, Base += Stride)
+            {
+                memcpy(Out, Base, 12);
+                Out[3] = 1.f;
+            }
+            break;
+        case CT_Float2:
+            for (INT i = 0; i < Count; i++, Out += Step, Base += Stride)
+            {
+                memcpy(Out, Base, 8);
+                Out[2] = 0.f;
+                Out[3] = 1.f;
+            }
+            break;
+        case CT_Float1:
+            for (INT i = 0; i < Count; i++, Out += Step, Base += Stride)
+            {
+                memcpy(Out, Base, 4);
+                Out[1] = Out[2] = 0.f;
+                Out[3] = 1.f;
+            }
+            break;
+        case CT_PackedNormal:
+            // the xbox unpacks these in the vertex fetch
+            for (INT i = 0; i < Count; i++, Out += Step, Base += Stride)
+            {
+                FPackedNormal Packed;
+                memcpy(&Packed.Packed, Base, 4);
+                const FVector N = Packed.Unpack();
+                Out[0] = N.X;
+                Out[1] = N.Y;
+                Out[2] = N.Z;
+                Out[3] = 1.f;
+            }
+            break;
+        default:
+            for (INT i = 0; i < Count; i++, Out += Step, Base += Stride)
+            {
+                Out[0] = Base[2] * (1.f / 255.f);
+                Out[1] = Base[1] * (1.f / 255.f);
+                Out[2] = Base[0] * (1.f / 255.f);
+                Out[3] = Base[3] * (1.f / 255.f);
+            }
+            break;
+        }
+    }
+
+    // kept up to 24 MB; past that the inputs are built each draw as before
+    const size_t Bytes = HwInputs.size() * sizeof(float);
+    if (bCacheable && HwInputsCacheBytes + Bytes <= 24u * 1024 * 1024)
+    {
+        FHwInputsCache& Entry = HwInputsCache[Key];
+        Entry.Inputs = HwInputs;
+        Entry.LastFrame = FrameIndex;
+        Entry.Buffer = port::gfx::CreateBuffer(Entry.Inputs.data(), static_cast<int>(Bytes));
+        HwInputsCacheBytes += Bytes;
+        HwInputData = Entry.Inputs.data();
+        HwInputBuffer = Entry.Buffer;
     }
 }
 
@@ -1925,6 +2182,7 @@ DWORD* FPortRenderInterface::BeginPush(DWORD Size, UBOOL SetupMaterial, UBOOL Re
 
 void FPortRenderInterface::EndPush(DWORD* Push)
 {
+    FPortZone Zone(PZ_Canvas);
     if (Views.empty() || Views[0].Stride <= 0)
         return;
     const DWORD* Word = PushWords.data();
@@ -2234,6 +2492,7 @@ void FPortRenderInterface::FillWork(port::gfx::VertexWork& W, const port::gfx::G
 
 void* FPortRenderInterface::ResolveTexture(FBaseTexture* Base, bool& ClampU, bool& ClampV)
 {
+    FPortZone Zone(PZ_Textures);
     ClampU = ClampV = false;
     if (!Base)
         return nullptr;
@@ -2250,9 +2509,20 @@ void* FPortRenderInterface::ResolveTexture(FBaseTexture* Base, bool& ClampU, boo
     ClampU = Base->GetUClamp() != 0;
     ClampV = Base->GetVClamp() != 0;
 
-    FCachedTexture& Cached = TextureCache[Base->GetCacheId()];
-    if (Cached.Revision == Base->GetRevision())
+    const QWORD CacheId = Base->GetCacheId();
+    const INT Revision = Base->GetRevision();
+    FFastTexture& Fast = FastTextures[(reinterpret_cast<UPTRINT>(Base) >> 4) & 255];
+    if (Fast.Base == Base && Fast.CacheId == CacheId && Fast.Revision == Revision)
+        return Fast.Handle;
+    FCachedTexture& Cached = TextureCache[CacheId];
+    if (Cached.Revision == Revision)
+    {
+        Fast.Base = Base;
+        Fast.CacheId = CacheId;
+        Fast.Revision = Revision;
+        Fast.Handle = Cached.Handle;
         return Cached.Handle;
+    }
     if (Cached.Handle)
     {
         DestroyTexture(Cached.Handle);
@@ -2473,9 +2743,13 @@ void* FPortRenderInterface::ResolveComposite(FBaseTexture* Base, FCompositeTextu
 
 void FPortRenderInterface::FillDrawState(port::gfx::DrawState& Draw)
 {
-    Draw = port::gfx::DrawState();
+    // a blank state copied over, instead of building one each draw
+    PortZoneEnter(PZ_FillMatrix);
+    static const port::gfx::DrawState Blank{};
+    memcpy(&Draw, &Blank, sizeof(Draw));
     const FMatrix Combined = State.Transforms[TT_LocalToWorld] * State.Transforms[TT_WorldToCamera] * State.Transforms[TT_CameraToScreen];
     memcpy(Draw.Matrix, &Combined, sizeof(Draw.Matrix));
+    PortZoneLeave();
     memcpy(Draw.Tint, State.Material.Tint, sizeof(Draw.Tint));
     memcpy(Draw.UV, State.Material.UV, sizeof(Draw.UV));
     memcpy(Draw.UV2, State.Material.UV2, sizeof(Draw.UV2));
@@ -2496,6 +2770,7 @@ void FPortRenderInterface::FillDrawState(port::gfx::DrawState& Draw)
     const bool bFogBlack = State.Material.BlendMode == Blend::Add || State.Material.BlendMode == Blend::Premultiplied
         || State.Material.BlendMode == Blend::Darken || State.Material.BlendMode == Blend::Screen || State.Material.BlendMode == Blend::AlphaAdd;
     const bool bFogWhite = State.Material.BlendMode == Blend::Modulate;
+    PortZoneEnter(PZ_FillCubes);
     Draw.Cube = ResolveCubemap(State.Material.Cube);
     Draw.CubeMask = ResolveTexture(State.Material.CubeMask, CombineClampU, CombineClampV);
     {
@@ -2527,6 +2802,7 @@ void FPortRenderInterface::FillDrawState(port::gfx::DrawState& Draw)
         Draw.SpecMaskFromBase = State.Material.bSpecMaskFromBase;
         Draw.BumpLuma = Draw.Bump != nullptr && Draw.DiffuseEnv != nullptr;
     }
+    PortZoneLeave();
     Draw.StencilTest = State.StencilTest;
     Draw.StencilFail = State.StencilFail;
     Draw.StencilZFail = State.StencilZFail;
@@ -2626,9 +2902,16 @@ void FPortRenderInterface::SubmitFixed(EPrimitiveType Type, INT NumPrimitives, p
 {
     if (Views.empty() || bPrecaching)
         return;
-    FProfScope Whole(1);
-    port::gfx::DrawState Draw;
-    { FProfScope P(2); FillDrawState(Draw); FillWork(Draw.Work, G); }
+    FPortZone Whole(PZ_SubmitFixed);
+    static port::gfx::DrawState Draw;
+    {
+        FPortZone State(PZ_FillState);
+        FillDrawState(Draw);
+    }
+    {
+        FPortZone Work(PZ_FillWork);
+        FillWork(Draw.Work, G);
+    }
 
     const auto At = [&](INT i)
     {
@@ -2664,16 +2947,16 @@ void FPortRenderInterface::SubmitFixed(EPrimitiveType Type, INT NumPrimitives, p
         fprintf(stderr, "draw type %d prims %d count %d indexed %d tex %p blend %d depth %d/%d cull %d m0 %.3f m5 %.3f m14 %.3f target %p view %d %d %d %d\n",
             static_cast<int>(Type), NumPrimitives, Count, G.IndexData != nullptr, Draw.Texture, static_cast<int>(Draw.BlendMode), Draw.DepthTest,
             Draw.DepthWrite, Draw.Cull, Draw.Matrix[0], Draw.Matrix[5], Draw.Matrix[14], State.Target, State.ViewX, State.ViewY, State.ViewW, State.ViewH);
-    FProfScope P(3);
+    FPortZone Backend(PZ_BackendDraw);
     port::gfx::Draw(Draw, G);
 }
 
 // a draw through a material's own vertex and pixel programs, from the inputs BuildHwInputs made for VertexCount vertices
-void FPortRenderInterface::SubmitHw(EPrimitiveType Type, INT NumPrimitives, const uint32_t* SourceIndices, INT VertexCount)
+void FPortRenderInterface::SubmitHw(EPrimitiveType Type, INT NumPrimitives, const uint32_t* SourceIndices, INT VertexCount, void* KeptIndices16)
 {
     if (Views.empty() || bPrecaching || VertexCount <= 0)
         return;
-    FProfScope PS(1);
+    FPortZone Zone(PZ_SubmitHw);
     static port::gfx::HwDrawState Hw;
     FillDrawState(Hw.Base);
     const auto At = [&](INT i) { return SourceIndices ? SourceIndices[i] : static_cast<uint32_t>(i); };
@@ -2697,12 +2980,21 @@ void FPortRenderInterface::SubmitHw(EPrimitiveType Type, INT NumPrimitives, cons
     Hw.CubeStages = GetHwProgram(State.Hardware).CubeStages;
     if (Logging())
         fprintf(stderr, "hw draw type %d prims %d verts %d\n", static_cast<int>(Type), NumPrimitives, VertexCount);
+    FPortZone Draw(PZ_DrawHw);
+    if (bHwDirect)
+    {
+        const uint32_t* Indices = !Remapped.empty() ? Remapped.data() : SourceIndices;
+        const INT Count = !Remapped.empty() ? static_cast<INT>(Remapped.size()) : SourceIndices ? IndexCount : 0;
+        port::gfx::DrawHwStreams(Hw, Output, HwDirectStreams, HwDirectStreamCount, HwDirectInputs, HwInputsPerVertex, HwDirectFirst,
+            Indices ? VertexCount : Min(VertexCount, IndexCount), Indices, Count, Remapped.empty() ? KeptIndices16 : nullptr);
+        return;
+    }
     if (!Remapped.empty())
-        port::gfx::DrawHw(Hw, Output, HwInputs.data(), VertexCount, HwInputsPerVertex, Remapped.data(), static_cast<int>(Remapped.size()));
+        port::gfx::DrawHw(Hw, Output, HwInputData, VertexCount, HwInputsPerVertex, Remapped.data(), static_cast<int>(Remapped.size()), HwInputBuffer);
     else if (SourceIndices)
-        port::gfx::DrawHw(Hw, Output, HwInputs.data(), VertexCount, HwInputsPerVertex, SourceIndices, IndexCount);
+        port::gfx::DrawHw(Hw, Output, HwInputData, VertexCount, HwInputsPerVertex, SourceIndices, IndexCount, HwInputBuffer, KeptIndices16);
     else
-        port::gfx::DrawHw(Hw, Output, HwInputs.data(), Min(VertexCount, IndexCount), HwInputsPerVertex, nullptr, 0);
+        port::gfx::DrawHw(Hw, Output, HwInputData, Min(VertexCount, IndexCount), HwInputsPerVertex, nullptr, 0, HwInputBuffer);
 }
 
 static INT PrimitiveIndexCount(EPrimitiveType Type, INT NumPrimitives)
@@ -2797,39 +3089,17 @@ void FPortRenderInterface::DrawIndices(EPrimitiveType Type, INT NumPrimitives, s
 // reads the nv2a words back into indices. the indices are relative to the bound stream.
 void FPortRenderInterface::SetupPushPasses(INT* Passes, UBOOL bSorted)
 {
-    FProfScope PP(4);
+    FPortZone Zone(PZ_PushPasses);
     DrawCalls++;
     if (Views.empty())
         return;
     const FCompiledPushBuffer* Buffer = reinterpret_cast<const FCompiledPushBuffer*>(Passes);
     const DWORD* Words = static_cast<const DWORD*>(Buffer->Data);
     const size_t NumWords = Buffer->Size / sizeof(DWORD);
-    // entries no draw used for a while belong to unloaded meshes
-    if (FrameIndex - PushSweepFrame > 1000)
-    {
-        PushSweepFrame = FrameIndex;
-        for (auto It = PushCache.begin(); It != PushCache.end();)
-        {
-            if (FrameIndex - It->second.LastFrame > 1000)
-            {
-                if (It->second.Buffer)
-                    port::gfx::DestroyBuffer(It->second.Buffer);
-                It = PushCache.erase(It);
-            }
-            else
-                ++It;
-        }
-    }
     FPushCache& Cache = PushCache[Buffer->Data];
-    Cache.LastFrame = FrameIndex;
-    if (Cache.Raw.size() != NumWords || (NumWords && memcmp(Cache.Raw.data(), Words, NumWords * sizeof(DWORD))))
+    if (!Cache.bBuilt)
     {
-        Cache.Raw.assign(Words, Words + NumWords);
-        Cache.Indices.clear();
-        Cache.Narrow.clear();
-        if (Cache.Buffer)
-            port::gfx::DestroyBuffer(Cache.Buffer);
-        Cache.Buffer = nullptr;
+        Cache.bBuilt = true;
         const DWORD* Word = Words;
         const DWORD* End = Words + NumWords;
         while (Word < End)
@@ -2877,9 +3147,32 @@ void FPortRenderInterface::SetupPushPasses(INT* Passes, UBOOL bSorted)
             CullOverride = Culls[Pass];
         if (State.HwProgram)
         {
-            // the hardware shader path rebases the list, so it draws a copy
-            PushScratch = Cache.Indices;
-            DrawIndices(PT_TriangleList, NumTriangles, PushScratch, 0);
+            // the hardware shader path draws the list rebased to its lowest vertex, kept from the first draw
+            if (!Cache.bRebased)
+            {
+                Cache.bRebased = true;
+                INT Lowest = INT_MAX, Highest = -1;
+                for (uint32_t Value : Cache.Indices)
+                {
+                    Lowest = Min(Lowest, static_cast<INT>(Value));
+                    Highest = Max(Highest, static_cast<INT>(Value));
+                }
+                Cache.Lowest = Lowest;
+                Cache.Highest = Highest;
+                Cache.Rebased.resize(Cache.Indices.size());
+                for (size_t i = 0; i < Cache.Indices.size(); i++)
+                    Cache.Rebased[i] = Cache.Indices[i] - Lowest;
+                if (Highest - Lowest < 0xffff)
+                {
+                    std::vector<_WORD> Narrow(Cache.Rebased.begin(), Cache.Rebased.end());
+                    Cache.RebasedBuffer = port::gfx::CreateBuffer(Narrow.data(), static_cast<int>(Narrow.size() * 2));
+                }
+            }
+            if (!bPrecaching)
+            {
+                BuildHwInputs(Cache.Lowest, Cache.Highest - Cache.Lowest + 1);
+                SubmitHw(PT_TriangleList, NumTriangles, Cache.Rebased.data(), Cache.Highest - Cache.Lowest + 1, Cache.RebasedBuffer);
+            }
         }
         else if (!bPrecaching)
         {
@@ -2898,6 +3191,7 @@ void FPortRenderInterface::SetupPushPasses(INT* Passes, UBOOL bSorted)
 
 UBOOL FPortRenderInterface::DrawPrimitiveUP(INT NumPrimitives, INT Stride, void* Data, EPrimitiveType PrimitiveType)
 {
+    FPortZone Zone(PZ_Canvas);
     DrawCalls++;
     if (Views.empty() || NumPrimitives <= 0)
         return 1;

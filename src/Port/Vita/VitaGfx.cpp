@@ -10,26 +10,15 @@
 #include <psp2/kernel/cpu.h>
 #include <psp2/kernel/processmgr.h>
 #include "PortGfx.h"
+#include "VitaGfxImpl.h"
 #include "HardwareShaderGlsl.h"
 #include "VitaLog.h"
+#include "PortProfile.h"
 
 using namespace port::gfx;
 
 namespace {
 
-unsigned long long GFrameStart = 0; // when the game thread began drawing this frame
-unsigned GFrameDraws = 0;           // draws since then
-unsigned long long GFirstDraw = 0;  // when this frame's first draw came
-unsigned long long GDrawUs = 0;     // time spent inside Draw this frame
-// Draw's time by stage this frame: program, state, uniforms, textures, vertices, indices and the draw call
-unsigned long long GStageUs[6] = {};
-unsigned long long GStageMark = 0;
-void Stage(int Index)
-{
-    const unsigned long long Now = sceKernelGetProcessTimeWide();
-    GStageUs[Index] += Now - GStageMark;
-    GStageMark = Now;
-}
 int GTargetCount = 0;               // render targets made
 
 constexpr int ScreenWidth = 960;
@@ -598,7 +587,7 @@ struct FBuffer
 {
     GLuint Id = 0;
     int Bytes = 0;
-    // a 32 bit index buffer's 16 bit twin, made on its first draw when every index fits
+    // a 32 bit index buffer's 16 bit twin, made on its first draw when every index fits; the game thread checks once
     GLuint Narrow = 0;
     bool NarrowChecked = false;
 };
@@ -1152,16 +1141,21 @@ void UploadLevel(FTexture* T, GLenum Target, int Mip, int Width, int Height, con
     glTexImage2D(Target, Mip, GL_RGBA, Width, Height, 0, GL_RGBA, GL_UNSIGNED_BYTE, Pixels.data());
 }
 
+void InitTextureObject(FTexture* T)
+{
+    glGenTextures(1, &T->Id);
+    glBindTexture(T->Target, T->Id);
+    glTexParameteri(T->Target, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(T->Target, GL_TEXTURE_MIN_FILTER, T->Mips > 1 ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
+}
+
 FTexture* MakeTexture(GLenum Target, Format F, int Mips)
 {
     FTexture* T = new FTexture;
     T->Target = Target;
     T->Fmt = F;
     T->Mips = Mips;
-    glGenTextures(1, &T->Id);
-    glBindTexture(Target, T->Id);
-    glTexParameteri(Target, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(Target, GL_TEXTURE_MIN_FILTER, Mips > 1 ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
+    InitTextureObject(T);
     return T;
 }
 
@@ -1240,7 +1234,7 @@ void RunDrawSelfTest();
 bool GInSelfTest = false; // the self test's draws are left out of the draw log
 }
 
-void port::gfx::Open(int width, int height)
+void port::gfx::vgl::Open(int width, int height)
 {
     if (GOpen)
         return;
@@ -1248,8 +1242,6 @@ void port::gfx::Open(int width, int height)
     // a frame goes back to the window after its frame effects and visits targets more than once; vitaGL plans one
     // scene per frame for each. measured in GEO_01A: up to 6 window scenes and 7 on one target; 8 is gxm's limit.
     vglSetupRenderTargetScenesNum(8, 8);
-    // vitaGL's garbage collector stays off the game thread's core
-    vglSetupGarbageCollector(0x10000100, SCE_KERNEL_CPU_MASK_USER_0 | SCE_KERNEL_CPU_MASK_USER_1);
     // compiled shaders are kept on the card; named here because vitaGL's title id read is not terminated on vita3k
     vglSetShaderCachePath("ux0:data/shader_cache/DLTA00001");
     VitaLog("VitaGfx: starting vitaGL");
@@ -1265,23 +1257,14 @@ void port::gfx::Open(int width, int height)
     RunDrawSelfTest();
 }
 
-void port::gfx::Resize(int width, int height) {}
-void port::gfx::SetFullscreen(bool fullscreen) {}
-bool port::gfx::IsFullscreen() { return true; }
-void port::gfx::SetVSync(bool vsync) {}
-
-void port::gfx::BeginFrame()
+void port::gfx::vgl::BeginFrame()
 {
-    GFrameStart = sceKernelGetProcessTimeWide();
-    GFrameDraws = 0;
-    GFirstDraw = 0;
-    GDrawUs = 0;
     GCurrentTarget = nullptr;
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     SetViewport(0, 0, ScreenWidth, ScreenHeight);
 }
 
-void port::gfx::SetViewport(int x, int y, int width, int height)
+void port::gfx::vgl::SetViewport(int x, int y, int width, int height)
 {
     GViewportX = x;
     GViewportY = y;
@@ -1289,7 +1272,7 @@ void port::gfx::SetViewport(int x, int y, int width, int height)
     GViewportH = height;
 }
 
-void port::gfx::Clear(bool color, float r, float g, float b, float a, bool depth, float z, bool stencil, unsigned stencilValue)
+void port::gfx::vgl::Clear(bool color, float r, float g, float b, float a, bool depth, float z, bool stencil, unsigned stencilValue)
 {
     if (!color && !depth && !stencil)
         return;
@@ -1321,19 +1304,39 @@ void port::gfx::Clear(bool color, float r, float g, float b, float a, bool depth
     glDisable(GL_SCISSOR_TEST);
 }
 
-void* port::gfx::CreateTexture(Format format, int width, int height, int mips)
+void* port::gfx::vgl::NewTexture(Format format, int mips, bool cube)
 {
-    return MakeTexture(GL_TEXTURE_2D, format, mips);
+    FTexture* T = new FTexture;
+    T->Target = cube ? GL_TEXTURE_CUBE_MAP : GL_TEXTURE_2D;
+    T->Fmt = format;
+    T->Mips = cube ? 1 : mips;
+    return T;
 }
 
-void port::gfx::UploadTexture(void* texture, int mip, int width, int height, const void* data, int bytesPerRow)
+void port::gfx::vgl::InitTexture(void* texture)
+{
+    InitTextureObject(static_cast<FTexture*>(texture));
+}
+
+size_t port::gfx::vgl::UploadBytes(void* texture, int width, int height, int bytesPerRow)
+{
+    const FTexture* T = static_cast<const FTexture*>(texture);
+    if (Compressed(T->Fmt))
+        return static_cast<size_t>(bytesPerRow) * ((height + 3) / 4);
+    if (height <= 0)
+        return 0;
+    const int Row = width * (T->Fmt == Format::V8U8 ? 2 : 4);
+    return static_cast<size_t>(bytesPerRow) * (height - 1) + Row;
+}
+
+void port::gfx::vgl::UploadTexture(void* texture, int mip, int width, int height, const void* data, int bytesPerRow)
 {
     FTexture* T = static_cast<FTexture*>(texture);
     glBindTexture(GL_TEXTURE_2D, T->Id);
     UploadLevel(T, GL_TEXTURE_2D, mip, width, height, data, bytesPerRow);
 }
 
-void port::gfx::DestroyTexture(void* texture)
+void port::gfx::vgl::DestroyTexture(void* texture)
 {
     FTexture* T = static_cast<FTexture*>(texture);
     if (!T)
@@ -1342,12 +1345,12 @@ void port::gfx::DestroyTexture(void* texture)
     delete T;
 }
 
-void* port::gfx::CreateHwProgram(const char* vertexText, const char* pixelText, const char* macros, unsigned cubeStages)
+void* port::gfx::vgl::CreateHwProgram(const char* vertexText, const char* pixelText, const char* macros, unsigned cubeStages, unsigned colorInputs)
 {
     std::string VertexSource, FragmentSource;
     unsigned Inputs = 0;
     const unsigned long long Start = sceKernelGetProcessTimeWide();
-    if (!TranslateHardwareShaderGlsl(vertexText, pixelText, macros, cubeStages, VertexSource, FragmentSource, Inputs))
+    if (!TranslateHardwareShaderGlsl(vertexText, pixelText, macros, cubeStages, colorInputs, VertexSource, FragmentSource, Inputs))
     {
         VitaLog("VitaGfx: hardware shader not translated, drawn with the stand-in");
         return nullptr;
@@ -1368,7 +1371,7 @@ void* port::gfx::CreateHwProgram(const char* vertexText, const char* pixelText, 
     for (GLuint i = 0; i < 16; i++)
     {
         if (Inputs & (1u << i))
-            glBindAttribLocation(P->Id, i, ("a_v" + std::to_string(i)).c_str());
+            glBindAttribLocation(P->Id, i, ("a_i" + std::to_string(i)).c_str());
     }
     glLinkProgram(P->Id);
     VitaLogCompile(sceKernelGetProcessTimeWide() - Start);
@@ -1399,10 +1402,34 @@ void* port::gfx::CreateHwProgram(const char* vertexText, const char* pixelText, 
     return P;
 }
 
-void port::gfx::DrawHw(const HwDrawState& state, Prim prim, const float* inputs, int vertexCount, int inputsPerVertex, const uint32_t* indices, int indexCount)
+namespace {
+// the input rows a program reads: up to its highest input register
+int HwStride(const FHwProgram* P, int Given)
 {
-    if (!GOpen || vertexCount <= 0 || !state.Program)
-        return;
+    int Stride = Given;
+    for (int i = Given; i < 16; i++)
+    {
+        if (P->Inputs & (1u << i))
+            Stride = i + 1;
+    }
+    return Stride;
+}
+}
+
+int port::gfx::vgl::HwRowWidth(void* program, int given)
+{
+    return HwStride(static_cast<const FHwProgram*>(program), given);
+}
+
+int port::gfx::vgl::HwProgramInputCount(void* program)
+{
+    return program ? HwStride(static_cast<const FHwProgram*>(program), 0) : 0;
+}
+
+namespace {
+// a hardware shader draw's program, blending, depth, constants and textures
+const FHwProgram* ApplyHwState(const HwDrawState& state)
+{
     const FHwProgram* P = static_cast<const FHwProgram*>(state.Program);
     glUseProgram(P->Id);
     if (state.BlendEnable)
@@ -1448,14 +1475,70 @@ void port::gfx::DrawHw(const HwDrawState& state, Prim prim, const float* inputs,
     if (P->Signed >= 0)
         glUniform4fv(P->Signed, 4, Signed);
 
-    // inputs the vertex program reads past the ones given read zero, as the metal backend's do. vitaGL takes every
-    // attribute as an offset into one interleaved stream, so those registers are padded into the vertices.
-    int Stride = inputsPerVertex;
-    for (int i = inputsPerVertex; i < 16; i++)
+    return P;
+}
+
+// rows of one constant for input registers no stream feeds, grown to the largest draw
+struct FConstRows
+{
+    GLuint Id = 0;
+    int Rows = 0;
+};
+FConstRows GZeroRows, GOneRows;
+
+GLuint ConstRows(FConstRows& R, int Rows, float W)
+{
+    if (R.Rows < Rows)
     {
-        if (P->Inputs & (1u << i))
-            Stride = i + 1;
+        const int Count = std::max(std::max(Rows, R.Rows * 2), 1024);
+        std::vector<float> Data(static_cast<size_t>(Count) * 4, 0.f);
+        for (int i = 0; i < Count; i++)
+            Data[i * 4 + 3] = W;
+        if (!R.Id)
+            glGenBuffers(1, &R.Id);
+        glBindBuffer(GL_ARRAY_BUFFER, R.Id);
+        glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(Count) * 16, Data.data(), GL_STATIC_DRAW);
+        R.Rows = Count;
     }
+    return R.Id;
+}
+
+// a draw's 32 bit list as 16 bit, or the kept 16 bit copy
+void DrawHwIndices(Prim prim, int vertexCount, const uint32_t* indices, int indexCount, void* keptIndices16)
+{
+    if (keptIndices16)
+    {
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, static_cast<FBuffer*>(keptIndices16)->Id);
+        glDrawElements(PrimMode(prim), indexCount, GL_UNSIGNED_SHORT, nullptr);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+    }
+    else if (indices && vertexCount <= 0xffff)
+    {
+        // the lists are rebased to their own vertices, so they fit 16 bit
+        static std::vector<uint16_t> Narrow;
+        Narrow.resize(indexCount);
+        for (int i = 0; i < indexCount; i++)
+            Narrow[i] = static_cast<uint16_t>(indices[i]);
+        glDrawElements(PrimMode(prim), indexCount, GL_UNSIGNED_SHORT, Narrow.data());
+    }
+    else if (indices)
+        glDrawElements(PrimMode(prim), indexCount, GL_UNSIGNED_INT, indices);
+    else
+        glDrawArrays(PrimMode(prim), 0, vertexCount);
+}
+}
+
+void port::gfx::vgl::DrawHw(const HwDrawState& state, Prim prim, const float* inputs, int vertexCount, int inputsPerVertex, const uint32_t* indices, int indexCount,
+    void* keptInputs, void* keptIndices16)
+{
+    if (!GOpen || vertexCount <= 0 || !state.Program)
+        return;
+    const FHwProgram* P = ApplyHwState(state);
+
+    // inputs the vertex program reads past the ones given read zero, as the metal backend's do. vitaGL takes every
+    // attribute as an offset into one interleaved stream, so those registers are padded into the vertices; rows built
+    // as wide as HwProgramInputCount need none.
+    const int Stride = HwStride(P, inputsPerVertex);
     const float* Vertices = inputs;
     static std::vector<float> Padded;
     if (Stride > inputsPerVertex)
@@ -1465,20 +1548,28 @@ void port::gfx::DrawHw(const HwDrawState& state, Prim prim, const float* inputs,
             memcpy(&Padded[static_cast<size_t>(v) * Stride * 4], inputs + static_cast<size_t>(v) * inputsPerVertex * 4, inputsPerVertex * 16);
         Vertices = Padded.data();
     }
-    glBindBuffer(GL_ARRAY_BUFFER, 0);
-    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+    // a kept copy is drawn in place; otherwise one copy into a buffer (client arrays made vitaGL scan the indices and
+    // copy the vertices and indices again)
+    GLuint VertexBuffer;
+    if (keptInputs && Stride == inputsPerVertex)
+        VertexBuffer = static_cast<FBuffer*>(keptInputs)->Id;
+    else
+    {
+        VertexBuffer = TransientBuffer();
+        glBindBuffer(GL_ARRAY_BUFFER, VertexBuffer);
+        glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(vertexCount) * Stride * 16, Vertices, GL_STREAM_DRAW);
+    }
+    glBindBuffer(GL_ARRAY_BUFFER, VertexBuffer);
     for (GLuint i = 0; i < 16; i++)
     {
         if (!(P->Inputs & (1u << i)))
             continue;
         if (i >= AttribCount)
             glEnableVertexAttribArray(i);
-        glVertexAttribPointer(i, 4, GL_FLOAT, GL_FALSE, Stride * 16, Vertices + i * 4);
+        glVertexAttribPointer(i, 4, GL_FLOAT, GL_FALSE, Stride * 16, reinterpret_cast<const void*>(static_cast<intptr_t>(i * 16)));
     }
-    if (indices)
-        glDrawElements(PrimMode(prim), indexCount, GL_UNSIGNED_INT, indices);
-    else
-        glDrawArrays(PrimMode(prim), 0, vertexCount);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    DrawHwIndices(prim, vertexCount, indices, indexCount, keptIndices16);
     // the fixed function programs use the first arrays only
     for (GLuint i = AttribCount; i < 16; i++)
     {
@@ -1487,18 +1578,107 @@ void port::gfx::DrawHw(const HwDrawState& state, Prim prim, const float* inputs,
     }
 }
 
-void* port::gfx::CreateBuffer(const void* data, int bytes)
+void port::gfx::vgl::DrawHwStreams(const HwDrawState& state, Prim prim, const Stream* streams, int numStreams, const HwInput* inputs, int numInputs,
+    int firstVertex, int vertexCount, const uint32_t* indices, int indexCount, void* keptIndices16)
+{
+    if (!GOpen || vertexCount <= 0 || !state.Program)
+        return;
+    const FHwProgram* P = ApplyHwState(state);
+    // colours come straight from the stream in d3d's byte order
+    const float Half[4] = {1.f / static_cast<float>(GViewportW), 1.f / static_cast<float>(GViewportH), GCurrentTarget ? -1.f : 1.f, 1.f};
+    glUniform4fv(P->Half, 1, Half);
+    // each stream is its kept buffer, from the first vertex, or this draw's vertices copied once
+    GLuint Buffers[MaxStreams] = {};
+    GLintptr Bases[MaxStreams] = {};
+    for (int i = 0; i < numStreams && i < MaxStreams; i++)
+    {
+        const Stream& From = streams[i];
+        if (From.Buffer)
+        {
+            Buffers[i] = static_cast<FBuffer*>(From.Buffer)->Id;
+            Bases[i] = static_cast<GLintptr>(firstVertex) * From.Stride;
+        }
+        else if (From.Data && From.Stride > 0)
+        {
+            Buffers[i] = TransientBuffer();
+            glBindBuffer(GL_ARRAY_BUFFER, Buffers[i]);
+            glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(vertexCount) * From.Stride,
+                static_cast<const uint8_t*>(From.Data) + static_cast<size_t>(firstVertex) * From.Stride, GL_STREAM_DRAW);
+        }
+    }
+    for (GLuint i = 0; i < 16; i++)
+    {
+        if (!(P->Inputs & (1u << i)))
+            continue;
+        if (i >= AttribCount)
+            glEnableVertexAttribArray(i);
+        const HwInput* In = static_cast<int>(i) < numInputs ? &inputs[i] : nullptr;
+        if (In && In->Components > 0 && In->Stream < numStreams && Buffers[In->Stream])
+        {
+            glBindBuffer(GL_ARRAY_BUFFER, Buffers[In->Stream]);
+            const void* Offset = reinterpret_cast<const void*>(Bases[In->Stream] + In->Offset);
+            if (In->Bytes)
+                glVertexAttribPointer(i, 4, GL_UNSIGNED_BYTE, GL_TRUE, streams[In->Stream].Stride, Offset);
+            else
+                glVertexAttribPointer(i, In->Components, GL_FLOAT, GL_FALSE, streams[In->Stream].Stride, Offset);
+        }
+        else
+        {
+            // no stream: (0, 0, 0, 1) for a mapped register without a source, zero for the program's padding
+            const bool One = In && In->Constant[3] != 0.f;
+            glBindBuffer(GL_ARRAY_BUFFER, ConstRows(One ? GOneRows : GZeroRows, vertexCount, One ? 1.f : 0.f));
+            glVertexAttribPointer(i, 4, GL_FLOAT, GL_FALSE, 16, nullptr);
+        }
+    }
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    DrawHwIndices(prim, vertexCount, indices, indexCount, keptIndices16);
+    for (GLuint i = AttribCount; i < 16; i++)
+    {
+        if (P->Inputs & (1u << i))
+            glDisableVertexAttribArray(i);
+    }
+}
+
+void* port::gfx::vgl::NewBuffer(int bytes)
 {
     FBuffer* B = new FBuffer;
-    glGenBuffers(1, &B->Id);
-    glBindBuffer(GL_ARRAY_BUFFER, B->Id);
-    glBufferData(GL_ARRAY_BUFFER, bytes, data, GL_STATIC_DRAW);
-    glBindBuffer(GL_ARRAY_BUFFER, 0);
     B->Bytes = bytes;
     return B;
 }
 
-void port::gfx::DestroyBuffer(void* buffer)
+void port::gfx::vgl::InitBuffer(void* buffer, const void* data)
+{
+    FBuffer* B = static_cast<FBuffer*>(buffer);
+    glGenBuffers(1, &B->Id);
+    glBindBuffer(GL_ARRAY_BUFFER, B->Id);
+    glBufferData(GL_ARRAY_BUFFER, B->Bytes, data, GL_STATIC_DRAW);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+}
+
+int port::gfx::vgl::BufferBytes(void* buffer)
+{
+    return static_cast<FBuffer*>(buffer)->Bytes;
+}
+
+bool port::gfx::vgl::TakeNarrowCheck(void* buffer)
+{
+    FBuffer* B = static_cast<FBuffer*>(buffer);
+    if (B->NarrowChecked)
+        return false;
+    B->NarrowChecked = true;
+    return true;
+}
+
+void port::gfx::vgl::InitNarrow(void* buffer, const uint16_t* indices, int count)
+{
+    FBuffer* B = static_cast<FBuffer*>(buffer);
+    glGenBuffers(1, &B->Narrow);
+    glBindBuffer(GL_ARRAY_BUFFER, B->Narrow);
+    glBufferData(GL_ARRAY_BUFFER, count * 2, indices, GL_STATIC_DRAW);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+}
+
+void port::gfx::vgl::DestroyBuffer(void* buffer)
 {
     FBuffer* B = static_cast<FBuffer*>(buffer);
     if (!B)
@@ -1509,21 +1689,21 @@ void port::gfx::DestroyBuffer(void* buffer)
     delete B;
 }
 
-void* port::gfx::CreateCubeTexture(Format format, int size)
-{
-    return MakeTexture(GL_TEXTURE_CUBE_MAP, format, 1);
-}
-
-void port::gfx::UploadCubeFace(void* texture, int face, int size, const void* data, int bytesPerRow)
+void port::gfx::vgl::UploadCubeFace(void* texture, int face, int size, const void* data, int bytesPerRow)
 {
     FTexture* T = static_cast<FTexture*>(texture);
     glBindTexture(GL_TEXTURE_CUBE_MAP, T->Id);
     UploadLevel(T, GL_TEXTURE_CUBE_MAP_POSITIVE_X + face, 0, size, size, data, bytesPerRow);
 }
 
-void* port::gfx::CreateRenderTarget(int width, int height)
+void* port::gfx::vgl::NewRenderTarget()
 {
-    FTarget* T = new FTarget;
+    return new FTarget;
+}
+
+void port::gfx::vgl::InitRenderTarget(void* target, int width, int height)
+{
+    FTarget* T = static_cast<FTarget*>(target);
     glGenTextures(1, &T->Color.Id);
     glBindTexture(GL_TEXTURE_2D, T->Color.Id);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
@@ -1532,15 +1712,14 @@ void* port::gfx::CreateRenderTarget(int width, int height)
     glGenFramebuffers(1, &T->Framebuffer);
     GTargetCount++;
     MakeTargetStorage(T, width, height);
-    return T;
 }
 
-void port::gfx::ResizeRenderTarget(void* target, int width, int height)
+void port::gfx::vgl::ResizeRenderTarget(void* target, int width, int height)
 {
     MakeTargetStorage(static_cast<FTarget*>(target), width, height);
 }
 
-void port::gfx::SetRenderTarget(void* target)
+void port::gfx::vgl::SetRenderTarget(void* target)
 {
     FTarget* T = static_cast<FTarget*>(target);
     if (T == GCurrentTarget)
@@ -1552,27 +1731,23 @@ void port::gfx::SetRenderTarget(void* target)
         Clear(false, 0.f, 0.f, 0.f, 0.f, false, 1.f, true, GWindowStencil);
 }
 
-void* port::gfx::RenderTargetColor(void* target)
+void* port::gfx::vgl::RenderTargetColor(void* target)
 {
     return target ? &static_cast<FTarget*>(target)->Color : nullptr;
 }
 
-void port::gfx::Draw(const DrawState& state, const Geometry& geometry)
+void port::gfx::vgl::Draw(const DrawState& state, const Geometry& geometry)
 {
-    GFrameDraws++;
-    const unsigned long long DrawStart = sceKernelGetProcessTimeWide();
-    if (!GFirstDraw)
-        GFirstDraw = DrawStart;
-    GStageMark = DrawStart;
-    struct FDrawTimer
+    // the stages below each switch to their own profiler zone
+    PortZoneEnter(PZ_GlProgram);
+    struct FLeaveZone
     {
-        unsigned long long Start;
-        ~FDrawTimer()
-        {
-            Stage(5);
-            GDrawUs += sceKernelGetProcessTimeWide() - Start;
-        }
-    } Timer{DrawStart};
+        ~FLeaveZone() { PortZoneLeave(); }
+    } LeaveZone;
+    const auto Stage = [](EPortZone Next) {
+        PortZoneLeave();
+        PortZoneEnter(Next);
+    };
     const int Count = geometry.IndexData ? geometry.IndexCount : geometry.VertexCount;
     if (!GOpen || Count <= 0)
         return;
@@ -1602,7 +1777,7 @@ void port::gfx::Draw(const DrawState& state, const Geometry& geometry)
             const AttribSource& Col = geometry.Attribs[AttribDiffuse];
             const Stream& PosStream = geometry.Streams[Pos.Stream];
             int First = geometry.FirstVertex;
-            if (geometry.IndexData)
+            if (geometry.IndexData && (!geometry.IndexBuffer || geometry.BaseVertex))
             {
                 uint32_t Index = 0;
                 memcpy(&Index, static_cast<const uint8_t*>(geometry.IndexData), geometry.IndexSize);
@@ -1630,12 +1805,12 @@ void port::gfx::Draw(const DrawState& state, const Geometry& geometry)
             }
         }
     }
-    Stage(0);
+    Stage(PZ_GlState);
     glUseProgram(P.Id);
     ApplyBlend(state.BlendMode);
     ApplyDepthStencil(state);
     ApplyRaster(state.Cull, state.ZBias);
-    Stage(1);
+    Stage(PZ_GlUniforms);
 
     float Matrix[16];
     memcpy(Matrix, state.Matrix, sizeof(Matrix));
@@ -1743,7 +1918,7 @@ void port::gfx::Draw(const DrawState& state, const Geometry& geometry)
         glUniform4fv(P.EnvUV, 2, EnvUV);
     }
 
-    Stage(2);
+    Stage(PZ_GlTextures);
     // the same units the shader's samplers name; the clamped ones match the metal backend's samplers
     BindTexture(0, state.Texture, state.ClampU, state.ClampV);
     BindTexture(1, state.Lightmap, true, true);
@@ -1763,7 +1938,7 @@ void port::gfx::Draw(const DrawState& state, const Geometry& geometry)
     BindTexture(15, state.SpecMask, false, false);
 
 
-    Stage(3);
+    Stage(PZ_GlVertices);
     // each stream is a kept buffer or a refilled one; gl takes an attribute's offset into the buffer bound when it is set
     GLuint Streams[MaxStreams] = {};
     for (int i = 0; i < geometry.NumStreams; i++)
@@ -1797,7 +1972,7 @@ void port::gfx::Draw(const DrawState& state, const Geometry& geometry)
     }
     glBindBuffer(GL_ARRAY_BUFFER, 0);
 
-    Stage(4);
+    Stage(PZ_GlDraw);
     if (!geometry.IndexData)
     {
         glDrawArrays(PrimMode(geometry.Primitive), geometry.FirstVertex, Count);
@@ -1807,29 +1982,7 @@ void port::gfx::Draw(const DrawState& state, const Geometry& geometry)
     // menus froze there. a kept 32 bit buffer gets a 16 bit twin once when it fits, other lists go as a 16 bit copy.
     if (geometry.IndexBuffer && !geometry.BaseVertex && geometry.IndexSize == 4)
     {
-        FBuffer* B = static_cast<FBuffer*>(geometry.IndexBuffer);
-        if (!B->NarrowChecked)
-        {
-            B->NarrowChecked = true;
-            const uint8_t* Base = static_cast<const uint8_t*>(geometry.IndexData) - geometry.FirstIndex * 4;
-            const int Total = B->Bytes / 4;
-            std::vector<uint16_t> Narrow(Total);
-            uint32_t Highest = 0;
-            for (int i = 0; i < Total; i++)
-            {
-                uint32_t Value;
-                memcpy(&Value, Base + i * 4, 4);
-                Highest = std::max(Highest, Value);
-                Narrow[i] = static_cast<uint16_t>(Value);
-            }
-            if (Highest < 0xffff && Total > 0)
-            {
-                glGenBuffers(1, &B->Narrow);
-                glBindBuffer(GL_ARRAY_BUFFER, B->Narrow);
-                glBufferData(GL_ARRAY_BUFFER, Total * 2, Narrow.data(), GL_STATIC_DRAW);
-                glBindBuffer(GL_ARRAY_BUFFER, 0);
-            }
-        }
+        const FBuffer* B = static_cast<const FBuffer*>(geometry.IndexBuffer);
         if (B->Narrow)
         {
             glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, B->Narrow);
@@ -1902,32 +2055,35 @@ void port::gfx::Draw(const DrawState& state, const Geometry& geometry)
     glDrawElements(PrimMode(geometry.Primitive), Count, GL_UNSIGNED_INT, Based.data());
 }
 
-// occlusion queries make the cpu wait on the gpu and are not emulated by vita3k, so nothing is counted and everything
-// is seen; the engine draws what its own visibility leaves
-void port::gfx::BeginQuery(int slot) {}
-void port::gfx::EndQuery() {}
-
-bool port::gfx::QueryResult(int slot, unsigned& samples)
-{
-    samples = 0xffffffu;
-    return true;
-}
-
-void port::gfx::EndFrame(bool show)
+void port::gfx::vgl::EndFrame(bool show)
 {
     if (GOpen && show)
     {
         const unsigned long long SwapStart = sceKernelGetProcessTimeWide();
-        vglSwapBuffers(GL_FALSE);
-        const unsigned long long SwapEnd = sceKernelGetProcessTimeWide();
-        const unsigned long long First = GFirstDraw ? GFirstDraw : SwapStart;
-        VitaLogFrame(GFrameStart && First > GFrameStart ? First - GFrameStart : 0, SwapStart - First, GDrawUs, SwapEnd - SwapStart, GFrameDraws);
-        VitaLogDrawStages(GStageUs);
-        memset(GStageUs, 0, sizeof(GStageUs));
+        {
+            FPortZone Zone(PZ_Present);
+            vglSwapBuffers(GL_FALSE);
+        }
+        VitaLogSwap(sceKernelGetProcessTimeWide() - SwapStart);
     }
 }
 
 namespace {
+
+// the self test runs on the render thread inside Open, so it makes its objects directly
+void* NewSelfTexture(Format F)
+{
+    void* T = vgl::NewTexture(F, 1, false);
+    vgl::InitTexture(T);
+    return T;
+}
+
+void* NewSelfTarget(int Width, int Height)
+{
+    void* T = vgl::NewRenderTarget();
+    vgl::InitRenderTarget(T, Width, Height);
+    return T;
+}
 
 // a draw self test run once at start, for the log: each case draws one quad and reads back a pixel at its centre.
 // round 1 (hardware passed all of it) told apart vertex alpha, blending, alpha test, tint and texture formats in a
@@ -1952,9 +2108,8 @@ struct FSelfCase
 
 void RunSelfCase(const FSelfCase& Case, void* Target)
 {
-    using namespace port::gfx;
-    SetRenderTarget(Case.Window ? nullptr : Target);
-    Clear(true, 0.f, 0.f, 0.f, 0.f, true, 1.f, true, 0);
+    vgl::SetRenderTarget(Case.Window ? nullptr : Target);
+    vgl::Clear(true, 0.f, 0.f, 0.f, 0.f, true, 1.f, true, 0);
     DrawState Draw = {};
     Draw.Matrix[0] = Draw.Matrix[5] = Draw.Matrix[10] = Draw.Matrix[15] = 1.f;
     Draw.Tint[0] = Draw.Tint[1] = Draw.Tint[2] = 1.f;
@@ -2006,7 +2161,7 @@ void RunSelfCase(const FSelfCase& Case, void* Target)
         G.IndexCount = Case.Indexed == 2 ? 6 : 4;
     }
     G.VertexCount = 4;
-    port::gfx::Draw(Draw, G);
+    vgl::Draw(Draw, G);
     glFinish();
     uint8_t Pixel[4] = {};
     const int X = Case.Window ? ScreenWidth / 2 : 8, Y = Case.Window ? ScreenHeight / 2 : 8;
@@ -2016,13 +2171,12 @@ void RunSelfCase(const FSelfCase& Case, void* Target)
 
 void RunDrawSelfTest()
 {
-    using namespace port::gfx;
     GInSelfTest = true;
-    void* Target = CreateRenderTarget(16, 16);
+    void* Target = NewSelfTarget(16, 16);
     const uint32_t White[16] = {0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu,
                                 0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu};
-    void* Bgra = CreateTexture(Format::BGRA8, 4, 4, 1);
-    UploadTexture(Bgra, 0, 4, 4, White, 16);
+    void* Bgra = NewSelfTexture(Format::BGRA8);
+    vgl::UploadTexture(Bgra, 0, 4, 4, White, 16);
     // textures the size of the menu's, white with full alpha: many blocks, so a swizzle fault shows
     std::vector<uint8_t> Blocks(64 * 64);
     const uint8_t Dxt5Block[16] = {0xff, 0xff, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0};
@@ -2030,25 +2184,25 @@ void RunDrawSelfTest()
     const uint8_t Dxt1Block[8] = {0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0};
     for (int i = 0; i < 256; i++)
         memcpy(&Blocks[i * 16], Dxt5Block, 16);
-    void* Dxt5 = CreateTexture(Format::DXT5, 64, 64, 1);
-    UploadTexture(Dxt5, 0, 64, 64, Blocks.data(), 16 * 16);
+    void* Dxt5 = NewSelfTexture(Format::DXT5);
+    vgl::UploadTexture(Dxt5, 0, 64, 64, Blocks.data(), 16 * 16);
     for (int i = 0; i < 256; i++)
         memcpy(&Blocks[i * 16], Dxt3Block, 16);
-    void* Dxt3 = CreateTexture(Format::DXT3, 64, 64, 1);
-    UploadTexture(Dxt3, 0, 64, 64, Blocks.data(), 16 * 16);
+    void* Dxt3 = NewSelfTexture(Format::DXT3);
+    vgl::UploadTexture(Dxt3, 0, 64, 64, Blocks.data(), 16 * 16);
     for (int i = 0; i < 256; i++)
         memcpy(&Blocks[i * 8], Dxt1Block, 8);
-    void* Dxt1 = CreateTexture(Format::DXT1, 64, 64, 1);
-    UploadTexture(Dxt1, 0, 64, 64, Blocks.data(), 16 * 8);
+    void* Dxt1 = NewSelfTexture(Format::DXT1);
+    vgl::UploadTexture(Dxt1, 0, 64, 64, Blocks.data(), 16 * 8);
     std::vector<uint32_t> Icon(100 * 100, 0xffffffffu);
-    void* Bgra100 = CreateTexture(Format::BGRA8, 100, 100, 1);
-    UploadTexture(Bgra100, 0, 100, 100, Icon.data(), 400);
+    void* Bgra100 = NewSelfTexture(Format::BGRA8);
+    vgl::UploadTexture(Bgra100, 0, 100, 100, Icon.data(), 400);
 
     // case 0 checks the read back itself: a clear to red and nothing drawn, in the target and on the window
     for (int Window = 0; Window < 2; Window++)
     {
-        SetRenderTarget(Window ? nullptr : Target);
-        Clear(true, 1.f, 0.f, 0.f, 1.f, false, 1.f, false, 0);
+        vgl::SetRenderTarget(Window ? nullptr : Target);
+        vgl::Clear(true, 1.f, 0.f, 0.f, 1.f, false, 1.f, false, 0);
         glFinish();
         uint8_t Pixel[4] = {};
         glReadPixels(Window ? ScreenWidth / 2 : 8, Window ? ScreenHeight / 2 : 8, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, Pixel);
@@ -2092,13 +2246,13 @@ void RunDrawSelfTest()
     Cases[0].Window = Cases[1].Window = Cases[2].Window = true;
     for (int i = 0; i < N; i++)
         RunSelfCase(Cases[i], Target);
-    SetRenderTarget(nullptr);
-    Clear(true, 0.f, 0.f, 0.f, 1.f, true, 1.f, true, 0);
-    DestroyTexture(Bgra);
-    DestroyTexture(Dxt5);
-    DestroyTexture(Dxt3);
-    DestroyTexture(Dxt1);
-    DestroyTexture(Bgra100);
+    vgl::SetRenderTarget(nullptr);
+    vgl::Clear(true, 0.f, 0.f, 0.f, 1.f, true, 1.f, true, 0);
+    vgl::DestroyTexture(Bgra);
+    vgl::DestroyTexture(Dxt5);
+    vgl::DestroyTexture(Dxt3);
+    vgl::DestroyTexture(Dxt1);
+    vgl::DestroyTexture(Bgra100);
     GInSelfTest = false;
 }
 

@@ -74,10 +74,12 @@ static int GameMain(int argc, char** argv)
     GLog->Logf(TEXT("Entering Loop"));
     GIsRunning = 1;
     DOUBLE OldTime = appSeconds();
+    // port: a dev option steps every frame by the same time, so runs of a scene draw the same frames
+    const FLOAT FixedStep = port::FixedStep();
     while (GIsRunning && !GIsRequestingExit)
     {
         const DOUBLE NewTime = appSeconds();
-        GEngine->Tick(static_cast<FLOAT>(NewTime - OldTime));
+        GEngine->Tick(FixedStep > 0.f ? FixedStep : static_cast<FLOAT>(NewTime - OldTime));
         OldTime = NewTime;
     }
     GIsRunning = 0;
