@@ -18,6 +18,8 @@ void VitaLogCompile(unsigned long long Us);
 void VitaLogDisplayed();
 // a draw that passed 32 bit indices to vitaGL
 void VitaLogWideIndexDraw();
+// a render target switch, which on the vita ends a gpu scene; window says the switch was back to the screen
+void VitaLogTargetSwitch(bool window);
 // frames presented by the game and frames flipped to by the display so far
 void VitaLogFrameCounts(unsigned& Presented, unsigned& Displayed);
 // a status line: frames and rate since the last one, heap in use, seconds since the last other log line

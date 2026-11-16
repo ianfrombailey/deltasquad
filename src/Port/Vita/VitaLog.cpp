@@ -22,6 +22,7 @@ bool GOpened = false;
 std::atomic<unsigned> GFrames{0};
 std::atomic<unsigned> GDisplayed{0};
 std::atomic<unsigned> GWideDraws{0};
+std::atomic<unsigned> GTargetSwitches{0}, GWindowSwitches{0};
 // sums since the last heartbeat, from the game thread
 std::atomic<unsigned long long> GBeforeUs{0}, GSceneUs{0}, GSwapUs{0}, GWaitUs{0}, GRenderUs{0}, GFrameUs{0}, GCompileUs{0};
 std::atomic<unsigned> GDraws{0}, GCompiles{0}, GSlowFrames{0};
@@ -147,6 +148,11 @@ void VitaLogDisplayed()
     GDisplayed++;
 }
 
+void VitaLogTargetSwitch(bool window)
+{
+    (window ? GWindowSwitches : GTargetSwitches)++;
+}
+
 void VitaLogWideIndexDraw()
 {
     GWideDraws++;
@@ -172,7 +178,7 @@ void VitaLogHeartbeat()
         std::lock_guard<std::mutex> Guard(GLock);
         Last = GLastLine;
     }
-    char Text[256];
+    char Text[512];
     snprintf(Text, sizeof(Text), "heartbeat: %u frames total, %u flipped to by the display, %.1f fps, heap %u KB used of %u KB, last log line %llu s ago",
         Frames, GDisplayed.load(), Seconds > 0 ? (Frames - LastFrames) / Seconds : 0.0, static_cast<unsigned>(Info.uordblks / 1024),
         static_cast<unsigned>(Info.arena / 1024), Last ? (Now - Last) / 1000000 : 0);
@@ -190,10 +196,12 @@ void VitaLogHeartbeat()
     if (Count)
     {
         snprintf(Text, sizeof(Text), "frame time: %.1f ms average: game logic %.1f, scene %.1f, render wait %.1f; render thread %.1f "
-                 "of which present %.1f; %u draws per frame (%u with 32 bit indices); %u frames over 100 ms; %u shaders built taking %.1f s",
+                 "of which present %.1f; %u draws per frame (%u with 32 bit indices); %.1f target and %.1f screen switches per frame; "
+                 "%u frames over 100 ms; %u shaders built taking %.1f s",
             FrameUs / 1000.0 / Count, BeforeUs / 1000.0 / Count, SceneUs / 1000.0 / Count, WaitUs / 1000.0 / Count,
             RenderUs / 1000.0 / Count, SwapUs / 1000.0 / Count,
-            Draws / Count, GWideDraws.exchange(0) / Count, Slow, Compiles, CompileUs / 1000000.0);
+            Draws / Count, GWideDraws.exchange(0) / Count, GTargetSwitches.exchange(0) / static_cast<double>(Count),
+            GWindowSwitches.exchange(0) / static_cast<double>(Count), Slow, Compiles, CompileUs / 1000000.0);
         Write(Text, true);
     }
 }

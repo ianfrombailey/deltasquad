@@ -404,6 +404,29 @@ const char* port::ButtonKeyName(int key)
     // the xbox's triggers are l and r, back is select; black and white are the rear pad's upper quarters and the
     // stick clicks its lower ones
     static const char* const Names[] = {"CROSS", "CIRCLE", "SQUARE", "TRIANGLE", "REAR TOP RIGHT", "REAR TOP LEFT",
-        "L", "R", "UP", "DOWN", "LEFT", "RIGHT", "START", "SELECT", "L3", "R3"};
+        "L", "R", "UP", "DOWN", "LEFT", "RIGHT", "START", "SELECT", "REAR BOTTOM LEFT", "REAR BOTTOM RIGHT"};
     return key >= 200 && key <= 215 ? Names[key - 200] : nullptr;
+}
+
+bool port::AimAssist(float& coneScale, float& slowdown, float& pullRate, float& pullDegrees)
+{
+    // the vita's sticks are short and stiff: a wider auto aim cone, a firmer slowdown and a gentle pull onto targets
+    coneScale = 3.f;
+    slowdown = 0.4f;
+    pullRate = 4.f;
+    pullDegrees = 8.f;
+    return true;
+}
+
+const char* port::ButtonIconNote(int key)
+{
+    // the four rear pad quarters share one picture
+    switch (key)
+    {
+    case 204: return "REAR TOP RIGHT";
+    case 205: return "REAR TOP LEFT";
+    case 214: return "REAR BOTTOM LEFT";
+    case 215: return "REAR BOTTOM RIGHT";
+    default: return nullptr;
+    }
 }

@@ -24,7 +24,7 @@ namespace {
 enum class ECmd : uint8_t
 {
     Run, BeginFrame, SetViewport, Clear, InitTexture, Upload, UploadCube, DestroyTexture, InitBuffer, InitNarrow,
-    DestroyBuffer, InitTarget, ResizeTarget, SetTarget, Draw, DrawHw, DrawHwStreams, EndFrame
+    DestroyBuffer, InitTarget, ResizeTarget, DestroyTarget, SetTarget, Draw, DrawHw, DrawHwStreams, EndFrame
 };
 
 struct FCmd
@@ -220,6 +220,7 @@ void Replay(FBatch& B)
         case ECmd::DestroyBuffer: vgl::DestroyBuffer(C.Handle); break;
         case ECmd::InitTarget: vgl::InitRenderTarget(C.Handle, C.I[0], C.I[1]); break;
         case ECmd::ResizeTarget: vgl::ResizeRenderTarget(C.Handle, C.I[0], C.I[1]); break;
+        case ECmd::DestroyTarget: vgl::DestroyRenderTarget(C.Handle); break;
         case ECmd::SetTarget: vgl::SetRenderTarget(C.Handle); break;
         case ECmd::Draw: vgl::Draw(*static_cast<const DrawState*>(C.Extra), *static_cast<const Geometry*>(C.Data)); break;
         case ECmd::DrawHw:
@@ -573,6 +574,12 @@ void port::gfx::ResizeRenderTarget(void* target, int width, int height)
     C.Handle = target;
     C.I[0] = width;
     C.I[1] = height;
+}
+
+void port::gfx::DestroyRenderTarget(void* target)
+{
+    if (target)
+        Rec().Add(ECmd::DestroyTarget).Handle = target;
 }
 
 void port::gfx::SetRenderTarget(void* target)

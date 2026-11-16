@@ -3086,6 +3086,9 @@ namespace
             {
                 Out += Char;
                 Icons.AddItem(Button);
+                // port: the host's note for an icon shared by several keys
+                if (const TCHAR* Note = GPortKeyNote ? GPortKeyNote(Key) : nullptr)
+                    Out += FString(TEXT(" (")) + Note + TEXT(")");
             }
             else
             {

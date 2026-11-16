@@ -827,6 +827,22 @@ void port::gfx::ResizeRenderTarget(void* target, int width, int height)
     MakeTargetTextures(Target, width, height);
 }
 
+void port::gfx::DestroyRenderTarget(void* target)
+{
+    FTarget* Target = static_cast<FTarget*>(target);
+    if (Target == GCurrentTarget)
+    {
+        if (GClearColor || GClearDepth || GClearStencil)
+            EnsureEncoder();
+        EndEncoder();
+        GCurrentTarget = nullptr;
+        GTarget = GBackBuffer;
+        GCurrentDepth = GDepthTexture;
+    }
+    // command buffers in flight keep their own references to the textures
+    delete Target;
+}
+
 void port::gfx::SetRenderTarget(void* target)
 {
     FTarget* Target = static_cast<FTarget*>(target);

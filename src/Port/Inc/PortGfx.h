@@ -236,6 +236,7 @@ void UploadCubeFace(void* texture, int face, int size, const void* data, int byt
 void* CreateRenderTarget(int width, int height);
 // new contents at a new size, under the same handle
 void ResizeRenderTarget(void* target, int width, int height);
+void DestroyRenderTarget(void* target);
 void SetRenderTarget(void* target);
 void* RenderTargetColor(void* target);
 void Draw(const DrawState& state, const Geometry& geometry);

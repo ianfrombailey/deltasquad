@@ -14,7 +14,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 SOURCE = ROOT / "src" / "Port" / "Vita" / "Buttons"
 OUT = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "game" / "PortSystem" / "Buttons" / "Vita"
 
-# the xbox icon, then the vita picture drawn instead. black and white are on the rear touch pad.
+# the xbox icon, then the vita picture drawn instead. black, white and the stick clicks are on the rear touch pad.
 ICONS = {
     "AButton": "cross",
     "BButton": "circle",
@@ -33,8 +33,8 @@ ICONS = {
     "GameDRight": "dpad-right",
     "GameStart": "start",
     "GameBack": "select",
-    "GameLStick": "lstick",
-    "GameRStick": "rstick",
+    "GameLStick": "touchpad",
+    "GameRStick": "touchpad",
 }
 
 

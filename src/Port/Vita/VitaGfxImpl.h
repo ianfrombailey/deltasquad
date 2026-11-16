@@ -32,6 +32,7 @@ void DestroyBuffer(void* buffer);
 void* NewRenderTarget();
 void InitRenderTarget(void* target, int width, int height);
 void ResizeRenderTarget(void* target, int width, int height);
+void DestroyRenderTarget(void* target);
 void SetRenderTarget(void* target);
 void* RenderTargetColor(void* target);
 

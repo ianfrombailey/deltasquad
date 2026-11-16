@@ -631,9 +631,10 @@ AActor* ACTBot::PickEnemy()
     return Commanded->IsValidEnemy() ? Commanded : Situation->BestTarget;
 }
 
+// a bot with no squad counts as in combat
 UBOOL ACTBot::IsSquadInCombat() const
 {
-    return Pawn->Squad ? static_cast<ACTSquadNative*>(Pawn->Squad)->IsBattleRestricted() : 0;
+    return Pawn->Squad ? static_cast<ACTSquadNative*>(Pawn->Squad)->IsBattleRestricted() : 1;
 }
 
 void ACTBot::DoDodge(INT Dir, UGoalQueue* Queue)

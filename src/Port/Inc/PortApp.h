@@ -88,6 +88,11 @@ const char* DefaultAspect();
 const char* ButtonIconFolder();
 // the name a button prompt prints for a pad key (206 to 215) that has no picture; null keeps the xbox's key name
 const char* ButtonKeyName(int key);
+// text a button prompt prints after a key's picture when the picture alone does not say which button; null for none
+const char* ButtonIconNote(int key);
+// aim help on top of the xbox's: auto aim cone scale, turn slowdown over enemies, and the pull towards an enemy near the
+// crosshair (share of the gap per second, cone in degrees). false keeps the xbox's
+bool AimAssist(float& coneScale, float& slowdown, float& pullRate, float& pullDegrees);
 // the console name on-screen text shows in place of "Xbox"; null keeps the xbox's text
 const char* ConsoleName();
 

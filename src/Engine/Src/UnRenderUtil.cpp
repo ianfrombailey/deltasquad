@@ -743,6 +743,14 @@ void FCanvasUtil::GetStreamData(void* Dest)
         memcpy(Dest, CubeVertices.GetData(), CubeVertices.Num() * sizeof(FCanvasCubeVertex));
 }
 
+// 0x00156506. the render device frees what it made for the target.
+FAuxRenderTarget::~FAuxRenderTarget()
+{
+    UClient* Client = UTexture::__Client;
+    if (Client && Client->Viewports.GetData() && Client->Viewports.GetData()[0]->RenDev && CacheId)
+        Client->Viewports.GetData()[0]->RenDev->FlushResource(CacheId);
+}
+
 // 0x00156445
 void FCanvasUtil::GetRawStreamData(void** Dest, INT FirstVertex)
 {

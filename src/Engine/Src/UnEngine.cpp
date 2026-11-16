@@ -10,6 +10,8 @@ UAudioSubsystem*    GAudioSubsystem;
 UBOOL (*GMenuPadHintAt)(UViewport* Viewport, FLOAT X, FLOAT Y, INT& PadKey) = nullptr;
 UTexture* (*GPortKeyIcon)(UHelmet* Helmet, INT Key) = nullptr;
 const TCHAR* (*GPortKeyName)(INT Key) = nullptr;
+const TCHAR* (*GPortKeyNote)(INT Key) = nullptr;
+const FPortAimAssist* GPortAimAssist = nullptr;
 const TCHAR* GPortConsoleName = nullptr;
 
 const TCHAR* PortConsoleText(const TCHAR* Text, FString& Buffer)

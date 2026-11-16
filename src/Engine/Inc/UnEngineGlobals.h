@@ -394,6 +394,17 @@ extern UBOOL (*GMenuPadHintAt)(class UViewport* Viewport, FLOAT X, FLOAT Y, INT&
 // with no icon at all. null, or a null result, keeps the xbox's prompt.
 extern class UTexture* (*GPortKeyIcon)(class UHelmet* Helmet, INT Key);
 extern const TCHAR* (*GPortKeyName)(INT Key);
+// port: text after a pad key's icon in a button prompt, when the icon alone is ambiguous
+extern const TCHAR* (*GPortKeyNote)(INT Key);
+// port: stronger aim help for hosts with small sticks; null keeps the xbox's
+struct FPortAimAssist
+{
+    FLOAT ConeScale;   // widens the player's auto aim cone
+    FLOAT Slowdown;    // turn rate scale over an enemy, used when stronger than the profile's
+    FLOAT PullRate;    // share of the gap to a nearby enemy the view closes each second while the stick moves
+    FLOAT PullDegrees; // how far from the crosshair an enemy is pulled towards
+};
+extern const FPortAimAssist* GPortAimAssist;
 // port: the host's console name, which on-screen text shows in place of "Xbox". null keeps the text as it is.
 extern const TCHAR* GPortConsoleName;
 // port: Text with each "Xbox" (any case) replaced by GPortConsoleName, or Text itself when there is nothing to replace

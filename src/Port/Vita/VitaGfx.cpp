@@ -13,6 +13,8 @@
 #include <psp2/kernel/clib.h>
 #include <psp2/kernel/cpu.h>
 #include <psp2/kernel/processmgr.h>
+#include <psp2/kernel/sysmem.h>
+#include <psp2/gxm.h>
 #include "PortGfx.h"
 #include "VitaGfxImpl.h"
 #include "HardwareShaderGlsl.h"
@@ -23,7 +25,23 @@ using namespace port::gfx;
 
 namespace {
 
-int GTargetCount = 0;               // render targets made
+int GTargetCount = 0;               // render targets alive
+// ux0:data/deltasquad/scenetrace logs one frame's target switches every 10 s: each gpu scene with its size, clears, draws
+bool GSceneTrace = false, GTracing = false;
+unsigned long long GNextTrace = 0;
+int GSceneDraws = 0;
+std::string GTraceLine;
+// screen clears made before anything is drawn to the screen are held and made at its next draw, so a screen that is
+// only cleared before the frame moves to a target costs no gpu scene (a full colour and depth store and load)
+struct FPendingClear
+{
+    GLbitfield Bits;
+    float R, G, B, A, Z;
+    unsigned Stencil;
+    int X, Y, W, H;
+};
+std::vector<FPendingClear> GScreenClears;
+bool GScreenDrawn = false;
 
 constexpr int ScreenWidth = 960;
 constexpr int ScreenHeight = 544;
@@ -1192,7 +1210,24 @@ void MakeTargetStorage(FTarget* T, int Width, int Height)
 {
     // each target holds gxm render target memory, which ran out in the prologue; the log shows how many there are
     if (T->Width != Width || T->Height != Height)
-        VitaLog("VitaGfx: render target storage %dx%d (was %dx%d), %d targets made so far", Width, Height, T->Width, T->Height, GTargetCount);
+    {
+        // gxm memory for a target this size (vitaGL plans 8 scenes for each), and what is left outside vitaGL's pools
+        SceGxmRenderTargetParams Params;
+        memset(&Params, 0, sizeof(Params));
+        Params.width = Width;
+        Params.height = Height;
+        Params.scenesPerFrame = 8;
+        Params.multisampleMode = SCE_GXM_MULTISAMPLE_NONE;
+        Params.driverMemBlock = -1;
+        unsigned int Bytes = 0;
+        sceGxmGetRenderTargetMemSize(&Params, &Bytes);
+        SceKernelFreeMemorySizeInfo Free;
+        Free.size = sizeof(Free);
+        sceKernelGetFreeMemorySize(&Free);
+        VitaLog("VitaGfx: render target storage %dx%d (was %dx%d), %d targets alive; gxm needs %u KB, user ram free %u KB, vitaGL ram free %u KB",
+            Width, Height, T->Width, T->Height, GTargetCount, Bytes / 1024, Free.size_user / 1024,
+            static_cast<unsigned>(vglMemFree(VGL_MEM_RAM) / 1024));
+    }
     T->Width = T->Color.Width = Width;
     T->Height = T->Color.Height = Height;
     glBindTexture(GL_TEXTURE_2D, T->Color.Id);
@@ -1354,6 +1389,8 @@ void port::gfx::vgl::Open(int width, int height)
     if (GOpen)
         return;
     InstallShaderCache();
+    SceIoStat TraceStat;
+    GSceneTrace = sceIoGetstat("ux0:data/deltasquad/scenetrace", &TraceStat) >= 0;
     // the display is the screen's own size; a game size that differs only moves the viewport
     // a frame goes back to the window after its frame effects and visits targets more than once; vitaGL plans one
     // scene per frame for each. measured in GEO_01A: up to 6 window scenes and 7 on one target; 8 is gxm's limit.
@@ -1361,8 +1398,9 @@ void port::gfx::vgl::Open(int width, int height)
     // compiled shaders are kept on the card; named here because vitaGL's title id read is not terminated on vita3k
     vglSetShaderCachePath(ShaderCachePath);
     VitaLog("VitaGfx: starting vitaGL");
-    // the result only says whether vitaGL had to lower the resolution to the display's maximum
-    if (vglInitExtended(0, ScreenWidth, ScreenHeight, 8 * 1024 * 1024, SCE_GXM_MULTISAMPLE_NONE))
+    // the result only says whether vitaGL had to lower the resolution to the display's maximum. vitaGL takes all user
+    // ram but this much; gxm makes render targets there, and 8 MB ran out on the first level change after the prologue.
+    if (vglInitExtended(0, ScreenWidth, ScreenHeight, 32 * 1024 * 1024, SCE_GXM_MULTISAMPLE_NONE))
         VitaLog("VitaGfx: vitaGL lowered the resolution to the display's maximum");
     // counts the frames the display really flips to, for the log
     vglSetDisplayCallback([](void*) { VitaLogDisplayed(); });
@@ -1375,7 +1413,14 @@ void port::gfx::vgl::Open(int width, int height)
 
 void port::gfx::vgl::BeginFrame()
 {
+    if (GSceneTrace && sceKernelGetProcessTimeWide() >= GNextTrace)
+    {
+        GTracing = true;
+        GSceneDraws = 0;
+        GTraceLine = "scenes: screen";
+    }
     GCurrentTarget = nullptr;
+    GScreenDrawn = false;
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     SetViewport(0, 0, ScreenWidth, ScreenHeight);
 }
@@ -1388,36 +1433,69 @@ void port::gfx::vgl::SetViewport(int x, int y, int width, int height)
     GViewportH = height;
 }
 
+namespace {
+
+void GlClear(const FPendingClear& C)
+{
+    // a d3d clear stays inside the viewport
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(C.X, GlY(C.Y, C.H), C.W, C.H);
+    if (C.Bits & GL_COLOR_BUFFER_BIT)
+    {
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        glClearColor(C.R, C.G, C.B, C.A);
+    }
+    if (C.Bits & GL_DEPTH_BUFFER_BIT)
+    {
+        glDepthMask(GL_TRUE);
+        glClearDepthf(C.Z);
+    }
+    if (C.Bits & GL_STENCIL_BUFFER_BIT)
+    {
+        glStencilMask(0xff);
+        glClearStencil(C.Stencil);
+    }
+    glClear(C.Bits);
+    glDisable(GL_SCISSOR_TEST);
+}
+
+// the held screen clears, before the first draw of a screen scene
+void FlushScreenClears()
+{
+    if (GCurrentTarget)
+        return;
+    GScreenDrawn = true;
+    for (const FPendingClear& C : GScreenClears)
+        GlClear(C);
+    GScreenClears.clear();
+}
+
+}
+
 void port::gfx::vgl::Clear(bool color, float r, float g, float b, float a, bool depth, float z, bool stencil, unsigned stencilValue)
 {
     if (!color && !depth && !stencil)
         return;
-    // a d3d clear stays inside the viewport
-    glEnable(GL_SCISSOR_TEST);
-    glScissor(GViewportX, GlY(GViewportY, GViewportH), GViewportW, GViewportH);
-    GLbitfield Bits = 0;
-    if (color)
-    {
-        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-        glClearColor(r, g, b, a);
-        Bits |= GL_COLOR_BUFFER_BIT;
-    }
-    if (depth)
-    {
-        glDepthMask(GL_TRUE);
-        glClearDepthf(z);
-        Bits |= GL_DEPTH_BUFFER_BIT;
-    }
-    if (stencil)
-    {
-        glStencilMask(0xff);
-        glClearStencil(stencilValue & 0xff);
-        Bits |= GL_STENCIL_BUFFER_BIT;
-        if (!GCurrentTarget)
-            GWindowStencil = stencilValue & 0xff;
-    }
-    glClear(Bits);
-    glDisable(GL_SCISSOR_TEST);
+    FPendingClear C;
+    C.Bits = (color ? GL_COLOR_BUFFER_BIT : 0) | (depth ? GL_DEPTH_BUFFER_BIT : 0) | (stencil ? GL_STENCIL_BUFFER_BIT : 0);
+    C.R = r;
+    C.G = g;
+    C.B = b;
+    C.A = a;
+    C.Z = z;
+    C.Stencil = stencilValue & 0xff;
+    C.X = GViewportX;
+    C.Y = GViewportY;
+    C.W = GViewportW;
+    C.H = GViewportH;
+    if (stencil && !GCurrentTarget)
+        GWindowStencil = stencilValue & 0xff;
+    if (!GCurrentTarget && !GScreenDrawn)
+        GScreenClears.push_back(C);
+    else
+        GlClear(C);
+    if (GTracing)
+        GTraceLine += std::string(" clear ") + (color ? "c" : "") + (depth ? "z" : "") + (stencil ? "s" : "");
 }
 
 void* port::gfx::vgl::NewTexture(Format format, int mips, bool cube)
@@ -1649,6 +1727,9 @@ void port::gfx::vgl::DrawHw(const HwDrawState& state, Prim prim, const float* in
 {
     if (!GOpen || vertexCount <= 0 || !state.Program)
         return;
+    GSceneDraws++;
+    if (!GCurrentTarget && !GScreenDrawn)
+        FlushScreenClears();
     const FHwProgram* P = ApplyHwState(state);
 
     // inputs the vertex program reads past the ones given read zero, as the metal backend's do. vitaGL takes every
@@ -1699,6 +1780,9 @@ void port::gfx::vgl::DrawHwStreams(const HwDrawState& state, Prim prim, const St
 {
     if (!GOpen || vertexCount <= 0 || !state.Program)
         return;
+    GSceneDraws++;
+    if (!GCurrentTarget && !GScreenDrawn)
+        FlushScreenClears();
     const FHwProgram* P = ApplyHwState(state);
     // colours come straight from the stream in d3d's byte order
     const float Half[4] = {1.f / static_cast<float>(GViewportW), 1.f / static_cast<float>(GViewportH), GCurrentTarget ? -1.f : 1.f, 1.f};
@@ -1835,12 +1919,42 @@ void port::gfx::vgl::ResizeRenderTarget(void* target, int width, int height)
     MakeTargetStorage(static_cast<FTarget*>(target), width, height);
 }
 
+void port::gfx::vgl::DestroyRenderTarget(void* target)
+{
+    FTarget* T = static_cast<FTarget*>(target);
+    if (T == GCurrentTarget)
+    {
+        GCurrentTarget = nullptr;
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    }
+    // vitaGL frees the gxm render target once the gpu is done with it
+    glDeleteFramebuffers(1, &T->Framebuffer);
+    glDeleteRenderbuffers(1, &T->Depth);
+    glDeleteTextures(1, &T->Color.Id);
+    GTargetCount--;
+    VitaLog("VitaGfx: render target %dx%d freed, %d targets alive", T->Width, T->Height, GTargetCount);
+    delete T;
+}
+
 void port::gfx::vgl::SetRenderTarget(void* target)
 {
     FTarget* T = static_cast<FTarget*>(target);
     if (T == GCurrentTarget)
         return;
     GCurrentTarget = T;
+    VitaLogTargetSwitch(T == nullptr);
+    if (!T)
+        GScreenDrawn = false;
+    if (GTracing)
+    {
+        char Part[64];
+        snprintf(Part, sizeof(Part), " %d, ", GSceneDraws);
+        GTraceLine += Part;
+        if (T)
+            snprintf(Part, sizeof(Part), "%dx%d", T->Width, T->Height);
+        GTraceLine += T ? Part : "screen";
+        GSceneDraws = 0;
+    }
     glBindFramebuffer(GL_FRAMEBUFFER, T ? T->Framebuffer : 0);
     SetViewport(0, 0, TargetWidth(), TargetHeight());
     if (T && T->Width == ScreenWidth && T->Height == ScreenHeight)
@@ -1867,6 +1981,9 @@ void port::gfx::vgl::Draw(const DrawState& state, const Geometry& geometry)
     const int Count = geometry.IndexData ? geometry.IndexCount : geometry.VertexCount;
     if (!GOpen || Count <= 0)
         return;
+    GSceneDraws++;
+    if (!GCurrentTarget && !GScreenDrawn)
+        FlushScreenClears();
     const FVertexFeatures F = VertexFeatures(state, geometry);
     const FProgram& P = ProgramFor(state, F);
     // the first draws of each program with each kind of texture, so a log from hardware shows which draws go missing
@@ -2173,6 +2290,24 @@ void port::gfx::vgl::Draw(const DrawState& state, const Geometry& geometry)
 
 void port::gfx::vgl::EndFrame(bool show)
 {
+    // clears still held land on the screen before it is shown
+    if (!GScreenClears.empty())
+    {
+        if (GCurrentTarget)
+        {
+            GCurrentTarget = nullptr;
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        }
+        FlushScreenClears();
+    }
+    if (GTracing)
+    {
+        char Part[32];
+        snprintf(Part, sizeof(Part), " %d", GSceneDraws);
+        VitaLog("%s%s", GTraceLine.c_str(), Part);
+        GTracing = false;
+        GNextTrace = sceKernelGetProcessTimeWide() + 10000000ull;
+    }
     if (GOpen && show)
     {
         const unsigned long long SwapStart = sceKernelGetProcessTimeWide();
@@ -2281,6 +2416,7 @@ void RunSelfCase(const FSelfCase& Case, void* Target)
     glFinish();
     uint8_t Pixel[4] = {};
     const int X = Case.Window ? ScreenWidth / 2 : 8, Y = Case.Window ? ScreenHeight / 2 : 8;
+    FlushScreenClears();
     glReadPixels(X, Y, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, Pixel);
     VitaLog("selftest %s: got %02x%02x%02x alpha %02x, expected %s", Case.Name, Pixel[0], Pixel[1], Pixel[2], Pixel[3], Case.Expect);
 }
@@ -2321,6 +2457,7 @@ void RunDrawSelfTest()
         vgl::Clear(true, 1.f, 0.f, 0.f, 1.f, false, 1.f, false, 0);
         glFinish();
         uint8_t Pixel[4] = {};
+        FlushScreenClears();
         glReadPixels(Window ? ScreenWidth / 2 : 8, Window ? ScreenHeight / 2 : 8, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, Pixel);
         VitaLog("selftest 0%s clear to red, nothing drawn: got %02x%02x%02x alpha %02x, expected ff0000 (else the read back is broken)",
             Window ? "w window" : " target", Pixel[0], Pixel[1], Pixel[2], Pixel[3]);

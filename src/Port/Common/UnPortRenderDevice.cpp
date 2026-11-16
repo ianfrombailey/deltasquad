@@ -281,12 +281,29 @@ const TCHAR* PortKeyName(INT Key)
     return port::ButtonKeyName(Key);
 }
 
+const TCHAR* PortKeyNote(INT Key)
+{
+    const char* Note = port::ButtonIconNote(Key);
+    if (!Note)
+        return nullptr;
+    TCHAR* Result = appStaticString1024();
+    INT i = 0;
+    for (; Note[i] && i < 1023; i++)
+        Result[i] = static_cast<TCHAR>(Note[i]);
+    Result[i] = 0;
+    return Result;
+}
+
 struct FInstallPortKeys
 {
     FInstallPortKeys()
     {
         GPortKeyIcon = PortKeyIcon;
         GPortKeyName = PortKeyName;
+        GPortKeyNote = PortKeyNote;
+        static FPortAimAssist Aim;
+        if (port::AimAssist(Aim.ConeScale, Aim.Slowdown, Aim.PullRate, Aim.PullDegrees))
+            GPortAimAssist = &Aim;
         GPortConsoleName = port::ConsoleName();
     }
 } GInstallPortKeys;
@@ -1717,6 +1734,21 @@ void FPortRenderInterface::FlushResource(QWORD CacheId)
         if (Texture->second.Handle)
             DestroyTexture(Texture->second.Handle);
         TextureCache.erase(Texture);
+    }
+    auto Target = RenderTargets.find(CacheId);
+    if (Target != RenderTargets.end())
+    {
+        if (Target->second)
+        {
+            if (State.Target == Target->second)
+                State.Target = nullptr;
+            for (auto& Saved : Stack)
+                if (Saved.Target == Target->second)
+                    Saved.Target = nullptr;
+            port::gfx::DestroyRenderTarget(Target->second);
+        }
+        RenderTargets.erase(Target);
+        RenderTargetSizes.erase(CacheId);
     }
     StreamCache.erase(CacheId);
     IndexCache.erase(CacheId);

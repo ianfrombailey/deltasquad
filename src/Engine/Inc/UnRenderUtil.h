@@ -339,6 +339,8 @@ public:
     {
         CacheId = MakeCacheId(RRT_Texture);
     }
+    // 0x00156506
+    ~FAuxRenderTarget() override;
 
     // FBaseTexture interface
     INT GetWidth() override { return Width; }
