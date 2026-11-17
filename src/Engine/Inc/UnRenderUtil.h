@@ -147,6 +147,14 @@ public:
         UBOOL bKeepShape;
     };
     TArray<FPortPlaced> PortPlaced;
+    // a full screen picture drawn in a layer since the blocks were last built: the blocks over it keep their place on
+    // the stretched picture (move their middle with the stretch) rather than going to an edge or the centre
+    UBOOL PortBackdropSeen[2] = {0, 0};
+    void PortNoteBackdrop(const FPortRect& Piece)
+    {
+        if (Piece.Layer >= 0 && Piece.Layer < 2 && Piece.X2 - Piece.X1 >= PortLayoutW * 0.9f && Piece.Y2 - Piece.Y1 >= PortLayoutW * 0.75f * 0.9f)
+            PortBackdropSeen[Piece.Layer] = 1;
+    }
     UBOOL PortSkipped = 0;
 
     // the size to lay out in, and on a new frame the blocks from the frame before
@@ -173,6 +181,7 @@ public:
             return;
         PortEndDraw();
         PortPieces.Empty();
+        PortBackdropSeen[0] = PortBackdropSeen[1] = 0;
         PortCollecting = 1;
         Draw();
         PortEndDraw();

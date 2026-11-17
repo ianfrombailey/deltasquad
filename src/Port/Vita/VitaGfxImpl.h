@@ -29,6 +29,9 @@ bool TakeNarrowCheck(void* buffer);
 void InitNarrow(void* buffer, const uint16_t* indices, int count);
 void DestroyBuffer(void* buffer);
 
+// builds the next listed program ahead of its first draw, while the render thread has nothing to replay
+bool PrebuildPending();
+void PrebuildOne();
 void* NewRenderTarget();
 void InitRenderTarget(void* target, int width, int height);
 void ResizeRenderTarget(void* target, int width, int height);

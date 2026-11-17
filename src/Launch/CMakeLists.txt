@@ -55,6 +55,8 @@ if(VITA)
     list(LENGTH SHADER_FILES SHADER_COUNT)
     file(WRITE ${VPK_FILES}/shader_count.txt "${SHADER_COUNT}")
     list(APPEND SHADER_VPK FILE ${VPK_FILES}/shader_count.txt shader_cache/count.txt)
+    # program keys built ahead of their first draw (VitaGfx.cpp)
+    list(APPEND SHADER_VPK FILE ${CMAKE_SOURCE_DIR}/src/Port/Vita/ProgramKeys.txt shader_cache/keys.txt)
     vita_create_vpk(deltasquad.vpk DLTA00001 eboot.bin VERSION 01.00 NAME "Delta Squad"
         FILE ${VPK_FILES}/System/VitaPort.ini System/VitaPort.ini
         FILE ${PORT_PACKAGE} PortSystem/XInterfaceCTMenus.u

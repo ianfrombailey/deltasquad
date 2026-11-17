@@ -142,6 +142,9 @@ struct FBatch
 
 FBatch GBatches[2];
 int GRecording = 0; // the batch the game thread fills
+// the batch the render thread replays next. the game queues them in turn, so both can be queued at once and the
+// older one must go first.
+int GReplayNext = 0;
 std::mutex GLock;
 std::condition_variable GToRender, GToGame;
 bool GStarted = false;
@@ -241,18 +244,37 @@ void Replay(FBatch& B)
     }
 }
 
+// held while the render thread builds a program ahead, and by the game thread when it uses vitaGL itself
+std::mutex GPrebuildLock;
+// the last batch replayed ended a frame, so no gpu scene is open
+bool GAtFrameEnd = false;
+
 void* RenderThread(void*)
 {
     sceKernelChangeThreadCpuAffinityMask(sceKernelGetThreadId(), SCE_KERNEL_CPU_MASK_USER_1);
     PortProfileThread(PT_Render);
     for (;;)
     {
-        int Index;
+        int Index = -1;
         {
             std::unique_lock<std::mutex> Lock(GLock);
-            GToRender.wait(Lock, [] { return GBatches[0].State == Queued || GBatches[1].State == Queued; });
-            Index = GBatches[0].State == Queued ? 0 : 1;
-            GBatches[Index].State = Replaying;
+            const auto Ready = [] { return GBatches[GReplayNext].State == Queued; };
+            // with nothing to replay between frames (no gpu scene open), a program is built ahead instead of waiting
+            if (!Ready() && GAtFrameEnd && vgl::PrebuildPending())
+                Index = -1;
+            else
+            {
+                GToRender.wait(Lock, Ready);
+                Index = GReplayNext;
+                GReplayNext = 1 - GReplayNext;
+                GBatches[Index].State = Replaying;
+            }
+        }
+        if (Index < 0)
+        {
+            std::lock_guard<std::mutex> Guard(GPrebuildLock);
+            vgl::PrebuildOne();
+            continue;
         }
         FBatch& B = GBatches[Index];
         const unsigned long long Start = sceKernelGetProcessTimeWide();
@@ -260,6 +282,7 @@ void* RenderThread(void*)
             FPortZone Zone(PZ_Replay);
             Replay(B);
         }
+        GAtFrameEnd = !B.Cmds.empty() && B.Cmds.back().Type == ECmd::EndFrame;
         VitaLogRender(sceKernelGetProcessTimeWide() - Start);
         B.Cmds.clear();
         B.Arena.Reset();
@@ -465,8 +488,9 @@ void port::gfx::DestroyBuffer(void* buffer)
 
 void* port::gfx::CreateHwProgram(const char* vertexText, const char* pixelText, const char* macros, unsigned cubeStages, unsigned colorInputs)
 {
-    // rare, and its answer is needed now: built here while the render thread waits
+    // rare, and its answer is needed now: built here while the render thread waits, and not building ahead
     Drain();
+    std::lock_guard<std::mutex> Guard(GPrebuildLock);
     return vgl::CreateHwProgram(vertexText, pixelText, macros, cubeStages, colorInputs);
 }
 

@@ -56,9 +56,21 @@ FLOAT PoseHeight(USkeletalMeshInstance* Skel)
 void DumpProperties(UObject* O)
 {
     BYTE* Defaults = O->GetClass()->Defaults.GetData();
+    // DELTASQUAD_AI_TRACE_DUMPALL: every property, defaults too, each element of a fixed array
+    static const bool bAll = getenv("DELTASQUAD_AI_TRACE_DUMPALL") != nullptr;
     for (TFieldIterator<UProperty> It(O->GetClass()); It; ++It)
     {
         UProperty* P = *It;
+        if (bAll)
+        {
+            for (INT Index = 0; Index < P->ArrayDim; Index++)
+            {
+                TCHAR Value[2048] = TEXT("");
+                P->ExportText(Index, Value, reinterpret_cast<BYTE*>(O), nullptr, PPF_Localized);
+                GLog->Logf(TEXT("AID: %s.%s[%d] = %s"), O->GetName(), P->GetName(), Index, Value);
+            }
+            continue;
+        }
         if (P->Matches(O, reinterpret_cast<UObject*>(Defaults), 0))
             continue;
         TCHAR Value[2048] = TEXT("");
@@ -183,6 +195,48 @@ void RunAiTrace(UViewport* Viewport)
                     Info->Game ? Info->Game->bBlindEnemies : -1);
             }
     }
+    // DELTASQUAD_MARKER_TEST=<marker>,<seconds>: once, the player orders the squad onto that marker (ExecuteMarker)
+    static const char* MarkerTest = getenv("DELTASQUAD_MARKER_TEST");
+    static bool bMarkerDone = false;
+    if (MarkerTest && !bMarkerDone && Viewport->Actor->Pawn)
+    {
+        FString Name, When;
+        FString(MarkerTest).Split(TEXT(","), &Name, &When);
+        if (Now >= appAtof(*When))
+        {
+            bMarkerDone = true;
+            ULevel* Level = Viewport->Actor->XLevel;
+            for (INT i = 0; i < Level->Actors.Num(); i++)
+            {
+                AActor* A = Level->Actors[i];
+                UFunction* Fn = A ? A->FindFunction(FName(TEXT("ExecuteMarker"))) : nullptr;
+                if (!Fn || FString(A->GetName()) != Name)
+                    continue;
+                struct { APawn* Instigator; UBOOL Result; } Parms = { Viewport->Actor->Pawn, 0 };
+                A->ProcessEvent(Fn, &Parms);
+                GLog->Logf(TEXT("MARKER: t %.1f %s executed by the player: %d"), Now, A->GetName(), Parms.Result);
+            }
+        }
+    }
+    // DELTASQUAD_ANIM_CHECK=<anim,anim,...>: once, whether each pawn with a skeletal mesh finds those sequences
+    static const char* AnimCheck = getenv("DELTASQUAD_ANIM_CHECK");
+    static bool bAnimChecked = false;
+    if (AnimCheck && !bAnimChecked && Now > 2.f)
+    {
+        bAnimChecked = true;
+        TArray<FString> Names;
+        FString(AnimCheck).ParseIntoArray(TEXT(","), &Names);
+        for (AController* C = Info->ControllerList; C; C = C->nextController)
+        {
+            APawn* P = C->Pawn;
+            if (!P || !P->Mesh)
+                continue;
+            FString Found;
+            for (INT i = 0; i < Names.Num(); i++)
+                Found += FString::Printf(TEXT("%s=%d "), *Names[i], P->Mesh->GetAnimNamed(FName(*Names[i], FNAME_Find), 1) != nullptr);
+            GLog->Logf(TEXT("ANIM: %s (%s) mesh %s: %s"), P->GetName(), P->GetClass()->GetName(), P->Mesh->GetName(), *Found);
+        }
+    }
     // actors whose class names match DELTASQUAD_AI_TRACE_CLASS, every line
     static const char* Match = getenv("DELTASQUAD_AI_TRACE_CLASS");
     if (Match)
@@ -195,6 +249,9 @@ void RunAiTrace(UViewport* Viewport)
             if (!A || (!appStrstr(A->GetClass()->GetName(), *Want) && !appStrstr(*A->Tag, *Want)))
                 continue;
             APawn* AP = Cast<APawn>(A);
+            INT* ActionNum = TraceField<INT>(A, TEXT("ActionNum"));
+            if (ActionNum)
+                GLog->Logf(TEXT("AIC: t %.1f %s action %d"), Now, A->GetName(), *ActionNum);
             GLog->Logf(TEXT("AIC: t %.1f %s (%s tag %s) pos %.0f %.0f %.0f hidden %d phys %d state %s controller %s health %.0f team %d"), Now, A->GetName(),
                 A->GetClass()->GetName(), *A->Tag, A->Location.X, A->Location.Y, A->Location.Z, A->bHidden, A->Physics,
                 A->GetStateFrame() && A->GetStateFrame()->StateNode ? A->GetStateFrame()->StateNode->GetName() : TEXT("none"),

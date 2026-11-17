@@ -1,6 +1,7 @@
 // the vita graphics backend, on vitaGL. a draw's state picks one of many small shader programs, each built the first
 // time it is needed with only the features that draw uses, since the gpu pays for every branch and sampler.
 #include <cstdint>
+#include <malloc.h>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -20,6 +21,9 @@
 #include "HardwareShaderGlsl.h"
 #include "VitaLog.h"
 #include "PortProfile.h"
+
+// the newlib heap size VitaApp.cpp sets
+extern unsigned int _newlib_heap_size_user;
 
 using namespace port::gfx;
 
@@ -895,6 +899,189 @@ std::string Defines(const DrawState& S)
     return D;
 }
 
+// programs are built ahead of their first draw while the render thread waits for the game: the keys come from a list
+// shipped in the package (first-seen order from test runs) and one on the card that gains each new key a run builds
+std::vector<FProgramKey> GPrebuild;
+size_t GPrebuildNext = 0;
+std::unordered_map<FProgramKey, bool, FProgramKeyHash> GListedKeys;
+unsigned long long GPrebuildUs = 0;
+unsigned GPrebuilt = 0;
+bool GPrebuilding = false;
+const char* const LearnedKeysPath = "ux0:data/deltasquad/programkeys.txt";
+
+void LoadProgramKeys(const char* Path)
+{
+    FILE* File = fopen(Path, "rb");
+    if (!File)
+        return;
+    unsigned long long Fragment, Vertex;
+    while (fscanf(File, "%llx %llx", &Fragment, &Vertex) == 2)
+    {
+        const FProgramKey Key = {Fragment, Vertex};
+        if (GListedKeys.emplace(Key, true).second)
+            GPrebuild.push_back(Key);
+    }
+    fclose(File);
+}
+
+void NoteProgramKey(const FProgramKey& Key)
+{
+    if (!GListedKeys.emplace(Key, true).second)
+        return;
+    if (FILE* File = fopen(LearnedKeysPath, "ab"))
+    {
+        fprintf(File, "%016llx %016llx\n", static_cast<unsigned long long>(Key.Fragment), static_cast<unsigned long long>(Key.Vertex));
+        fclose(File);
+    }
+}
+
+// the draw state and vertex features a key was made from; textures only need to be present, so they point at a stand-in
+void DecodeProgramKey(const FProgramKey& Key, DrawState& S, FVertexFeatures& F)
+{
+    static int StandIn;
+    void* const Present = &StandIn;
+    uint64_t K = Key.Fragment;
+    const auto Get = [&](int Bits) -> int
+    {
+        const int V = static_cast<int>(K & ((1ull << Bits) - 1));
+        K >>= Bits;
+        return V;
+    };
+    const auto Tex = [&](void*& Field) { Field = Get(1) ? Present : nullptr; };
+    S.ProjectorFB = -1;
+    S.CombineOp = -1;
+    S.AlphaRef = -1.f;
+    if (Get(1))
+    {
+        S.ProjectorFB = Get(3);
+        Tex(S.Texture2);
+        S.ProjectorBase = Get(3);
+        Tex(S.Gradient);
+        S.Fog = Get(1);
+        S.AlphaRef = Get(1) ? 0.f : -1.f;
+    }
+    else
+    {
+        Tex(S.Texture);
+        const bool Combine = Get(1);
+        const int CombineOp = Get(3);
+        S.AlphaOp = Get(3);
+        S.MaskSource = Get(2);
+        if (Combine)
+        {
+            S.Texture2 = Present;
+            S.CombineOp = CombineOp;
+        }
+        Tex(S.MaskTexture);
+        S.InvertMask = Get(1);
+        S.ParticleMode = Get(2);
+        Tex(S.Opacity);
+        S.IgnoreTextureAlpha = Get(1);
+        S.TerrainWeight = Get(2);
+        Tex(S.Lightmap);
+        S.Modulate2X = Get(1);
+        S.MaskEmission = Get(1);
+        Tex(S.DiffuseEnv);
+        S.DiffuseEnvCube = Get(1);
+        S.DiffuseEnvOp = Get(1);
+        Tex(S.Bump);
+        S.BumpLuma = Get(1);
+        Tex(S.SpecEnv);
+        S.SpecEnvCube = Get(1);
+        S.SpecOp = Get(2);
+        Tex(S.SpecMask);
+        S.SpecMaskFromBase = Get(1);
+        Tex(S.Detail);
+        Tex(S.Emissive);
+        Tex(S.EmissiveMask);
+        S.EmissiveColorEnable = Get(1);
+        Tex(S.Cube);
+        Tex(S.CubeMask);
+        Tex(S.EnvTexture);
+        S.Fog = Get(1);
+        S.AlphaRef = Get(1) ? 0.f : -1.f;
+    }
+    K = Key.Vertex;
+    for (int i = 0; i < AttribCount; i++)
+        F.Attr[i] = Get(1);
+    F.ColorSource = Get(2);
+    F.Lit = Get(1);
+    F.Lights = Get(5);
+    F.StaticAdd = Get(1);
+    F.Terrain = Get(1);
+    F.Projector = Get(2);
+    F.ProjAtten = Get(1);
+    F.CubeReflect = Get(1);
+    F.CubeGen = Get(1);
+    F.DiffuseGen = Get(1);
+    F.SpecGen = Get(1);
+    F.CoordsGen = Get(1);
+    F.CoordsToRefl = Get(1);
+    F.Camera = F.CubeGen || F.DiffuseGen || F.SpecGen || F.CoordsGen;
+}
+
+const FProgram& ProgramFor(const DrawState& S, const FVertexFeatures& F);
+
+}
+
+bool port::gfx::vgl::PrebuildPending()
+{
+    return GOpen && GPrebuildNext < GPrebuild.size();
+}
+
+void port::gfx::vgl::PrebuildOne()
+{
+    // vitaGL keeps a linked program's code on the newlib heap; building ahead stops while the heap is low
+    const struct mallinfo Heap = mallinfo();
+    const size_t HeapFree = _newlib_heap_size_user - static_cast<size_t>(Heap.uordblks);
+    if (HeapFree < 24u * 1024 * 1024)
+    {
+        VitaLog("VitaGfx: building ahead stopped after %u programs (%llu ms), heap free %u KB", GPrebuilt, GPrebuildUs / 1000,
+            static_cast<unsigned>(HeapFree / 1024));
+        GPrebuildNext = GPrebuild.size();
+        GPrebuilt = 0;
+        return;
+    }
+    while (GPrebuildNext < GPrebuild.size())
+    {
+        const FProgramKey Key = GPrebuild[GPrebuildNext++];
+        if (GPrograms.count(Key))
+            continue;
+        DrawState S{};
+        FVertexFeatures F;
+        DecodeProgramKey(Key, S, F);
+        // a key from an older build that no longer decodes to itself is skipped
+        if (FragmentKey(S) != Key.Fragment || VertexKey(F) != Key.Vertex)
+            continue;
+        const unsigned long long Start = sceKernelGetProcessTimeWide();
+        GPrebuilding = true;
+        ProgramFor(S, F);
+        GPrebuilding = false;
+        const unsigned long long Us = sceKernelGetProcessTimeWide() - Start;
+        GPrebuildUs += Us;
+        // a slow build was compiled rather than read from the cache, or its read waited on the card while the game
+        // loaded; after three, the compiler is left to draws, as before building ahead
+        static int SlowBuilds = 0;
+        if (Us > 300000)
+        {
+            VitaLog("VitaGfx: slow build ahead: program %016llx %016llx took %llu ms", static_cast<unsigned long long>(Key.Fragment),
+                static_cast<unsigned long long>(Key.Vertex), Us / 1000);
+            if (++SlowBuilds >= 3)
+            {
+                VitaLog("VitaGfx: building ahead stopped after three slow builds");
+                GPrebuildNext = GPrebuild.size();
+                return;
+            }
+        }
+        GPrebuilt++;
+        break;
+    }
+    if (GPrebuildNext >= GPrebuild.size() && GPrebuilt)
+        VitaLog("VitaGfx: %u programs built ahead in %llu ms of render thread idle time", GPrebuilt, GPrebuildUs / 1000);
+}
+
+namespace {
+
 const FProgram& ProgramFor(const DrawState& S, const FVertexFeatures& F)
 {
     const FProgramKey Key = {FragmentKey(S), VertexKey(F)};
@@ -929,8 +1116,12 @@ const FProgram& ProgramFor(const DrawState& S, const FVertexFeatures& F)
             glBindAttribLocation(P.Id, Next++, Attributes[i]);
     }
     glLinkProgram(P.Id);
-    VitaLogCompile(sceKernelGetProcessTimeWide() - Start);
-    VitaLog("VitaGfx: program %u ready in %llu ms (key %016llx %016llx)", static_cast<unsigned>(GPrograms.size() + 1),
+    // only a build on demand holds up a frame
+    if (!GPrebuilding)
+        VitaLogCompile(sceKernelGetProcessTimeWide() - Start);
+    NoteProgramKey(Key);
+    if (!GPrebuilding)
+        VitaLog("VitaGfx: program %u ready in %llu ms (key %016llx %016llx)", static_cast<unsigned>(GPrograms.size() + 1),
         (sceKernelGetProcessTimeWide() - Start) / 1000, static_cast<unsigned long long>(Key.Fragment), static_cast<unsigned long long>(Key.Vertex));
     GLint Ok = 0;
     glGetProgramiv(P.Id, GL_LINK_STATUS, &Ok);
@@ -1078,8 +1269,9 @@ void ApplyRaster(int Cull, int ZBias)
     }
     // pulls decals and projectors toward the camera, as the xbox z bias does. on hardware the projector's clipped
     // triangles and its own shader program give depths that differ from the surface's by more than vita3k shows, so
-    // the bias is larger than the metal backend's. ux0:data/deltasquad/zbias ("factor units") overrides it.
-    static float Factor = -2.f, Units = -16.f;
+    // the bias is larger than the metal backend's; -2/-16 still left shadows flickering on hardware (test 9).
+    // ux0:data/deltasquad/zbias ("factor units") overrides it.
+    static float Factor = -4.f, Units = -64.f;
     static bool Read = false;
     if (!Read)
     {
@@ -1391,6 +1583,13 @@ void port::gfx::vgl::Open(int width, int height)
     InstallShaderCache();
     SceIoStat TraceStat;
     GSceneTrace = sceIoGetstat("ux0:data/deltasquad/scenetrace", &TraceStat) >= 0;
+    // ux0:data/deltasquad/noprebuild turns building ahead off
+    if (sceIoGetstat("ux0:data/deltasquad/noprebuild", &TraceStat) < 0)
+    {
+        LoadProgramKeys("app0:shader_cache/keys.txt");
+        LoadProgramKeys(LearnedKeysPath);
+    }
+    VitaLog("VitaGfx: %u program keys to build ahead", static_cast<unsigned>(GPrebuild.size()));
     // the display is the screen's own size; a game size that differs only moves the viewport
     // a frame goes back to the window after its frame effects and visits targets more than once; vitaGL plans one
     // scene per frame for each. measured in GEO_01A: up to 6 window scenes and 7 on one target; 8 is gxm's limit.

@@ -1228,8 +1228,10 @@ void UPortViewport::UpdateInput(UBOOL Reset, FLOAT DeltaSeconds)
     FVector Right = State.RightStick;
     Direction = FVector(Right.X, Right.Y, 0.f).SafeNormal();
     FLOAT U = Right.X, V = Right.Y;
-    ApplyStickCurve(U, Direction.X, Player->JoyResponseCurveU, Player->JoyDeadZone, Player->JoyTimeToMaxU, &Player->JoyMaxTimerU, Player->JoyAccelU, Player->JoySensitivityUV);
-    ApplyStickCurve(V, Direction.Y, Player->JoyResponseCurveV, Player->JoyDeadZone, Player->JoyTimeToMaxV, &Player->JoyMaxTimerV, Player->JoyAccelV, Player->JoySensitivityUV);
+    // port: the host can turn off the ramp to full speed at a full push
+    static const UBOOL bLookRamp = port::LookAcceleration();
+    ApplyStickCurve(U, Direction.X, Player->JoyResponseCurveU, Player->JoyDeadZone, bLookRamp ? Player->JoyTimeToMaxU : 0.f, &Player->JoyMaxTimerU, Player->JoyAccelU, Player->JoySensitivityUV);
+    ApplyStickCurve(V, Direction.Y, Player->JoyResponseCurveV, Player->JoyDeadZone, bLookRamp ? Player->JoyTimeToMaxV : 0.f, &Player->JoyMaxTimerV, Player->JoyAccelV, Player->JoySensitivityUV);
     const UBOOL bRightMoved = U != 0.f || V != 0.f;
     if ((bRightMoved || State.bRightSent) && !bIgnoreInput)
     {

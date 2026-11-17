@@ -276,6 +276,11 @@ const char* port::ButtonIconNote(int key)
     return nullptr;
 }
 
+bool port::LookAcceleration()
+{
+    return true;
+}
+
 // dev aid: DELTASQUAD_AIM_ASSIST=1 tries the vita's aim help on the mac
 bool port::AimAssist(float& coneScale, float& slowdown, float& pullRate, float& pullDegrees)
 {

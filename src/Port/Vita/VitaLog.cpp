@@ -23,6 +23,7 @@ std::atomic<unsigned> GFrames{0};
 std::atomic<unsigned> GDisplayed{0};
 std::atomic<unsigned> GWideDraws{0};
 std::atomic<unsigned> GTargetSwitches{0}, GWindowSwitches{0};
+std::atomic<unsigned> GFrameCompiles{0}; // programs built on demand since the last frame
 // sums since the last heartbeat, from the game thread
 std::atomic<unsigned long long> GBeforeUs{0}, GSceneUs{0}, GSwapUs{0}, GWaitUs{0}, GRenderUs{0}, GFrameUs{0}, GCompileUs{0};
 std::atomic<unsigned> GDraws{0}, GCompiles{0}, GSlowFrames{0};
@@ -103,8 +104,14 @@ void VitaLogFrame(unsigned long long BeforeUs, unsigned long long SceneUs, unsig
     {
         const unsigned long long Frame = Now - GLastFrame;
         GFrameUs += Frame;
+        const unsigned Built = GFrameCompiles.exchange(0);
         if (Frame > 100000)
+        {
             GSlowFrames++;
+            // what a hitch is made of, frame by frame
+            VitaLog("slow frame: %.1f ms: game logic %.1f, scene %.1f, render wait %.1f; %u programs built on demand", Frame / 1000.0,
+                BeforeUs / 1000.0, SceneUs / 1000.0, WaitUs / 1000.0, Built);
+        }
     }
     GLastFrame = Now;
     // every 150 frames, for comparing fixed step runs frame for frame
@@ -140,6 +147,7 @@ void VitaLogSwap(unsigned long long Us)
 void VitaLogCompile(unsigned long long Us)
 {
     GCompiles++;
+    GFrameCompiles++;
     GCompileUs += Us;
 }
 

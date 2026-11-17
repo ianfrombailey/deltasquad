@@ -408,6 +408,12 @@ const char* port::ButtonKeyName(int key)
     return key >= 200 && key <= 215 ? Names[key - 200] : nullptr;
 }
 
+bool port::LookAcceleration()
+{
+    // a full push turns at full speed at once
+    return false;
+}
+
 bool port::AimAssist(float& coneScale, float& slowdown, float& pullRate, float& pullDegrees)
 {
     // the vita's sticks are short and stiff: a wider auto aim cone, a firmer slowdown and a gentle pull onto targets

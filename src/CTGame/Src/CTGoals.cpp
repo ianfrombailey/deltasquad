@@ -1113,6 +1113,10 @@ void UGOAL_PlayAnim::OnActivate()
             P->PlayAnim(Anim);
         }
     }
+    // port: squad deploys skip their animations on the vita; each one a marker plays is logged
+    if (Bot->CurrentState && Bot->CurrentState->IsA(UStateMarker::StaticClass()))
+        GLog->Logf(TEXT("marker anim: t %.2f %s starts %s on channel %d: found %d, playing %d"), Bot->Level->TimeSeconds, P->GetName(), *Sequence,
+            Channel, P->Mesh && P->Mesh->GetAnimNamed(Sequence, 1) != nullptr, P->IsPlayingAnim(Sequence, Bone));
     if (DisableImpactAnims)
     {
         P->MinImpactInterval = -1.f;
@@ -1155,7 +1159,15 @@ BYTE UGOAL_PlayAnim::UpdateSelf(FLOAT DeltaTime)
     Time -= DeltaTime;
     APawn* P = Bot->Pawn;
     if ((!bLoop || Time >= 0.f) && P->Mesh && P->Mesh->GetAnimNamed(Sequence, 1))
-        return P->IsPlayingAnim(Sequence, Bone) ? GS_InProgress : GS_Success;
+    {
+        if (P->IsPlayingAnim(Sequence, Bone))
+            return GS_InProgress;
+        if (Bot->CurrentState && Bot->CurrentState->IsA(UStateMarker::StaticClass()))
+            GLog->Logf(TEXT("marker anim: t %.2f %s ends %s (no longer playing)"), Bot->Level->TimeSeconds, P->GetName(), *Sequence);
+        return GS_Success;
+    }
+    if (Bot->CurrentState && Bot->CurrentState->IsA(UStateMarker::StaticClass()))
+        GLog->Logf(TEXT("marker anim: t %.2f %s ends %s (time up or not found)"), Bot->Level->TimeSeconds, P->GetName(), *Sequence);
     return GS_Success;
 }
 

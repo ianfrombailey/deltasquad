@@ -87,7 +87,9 @@ void FCanvasUtil::PortBuildBlocks()
                 const FLOAT HB = B.Y2 - B.Y1;
                 const FLOAT Overlap = Min(A.Y2, B.Y2) - Max(A.Y1, B.Y1);
                 const FLOAT Gap = Max(B.X1 - A.X2, A.X1 - B.X2);
-                if (Overlap >= Min(HA, HB) * 0.5f && Gap <= Max(HA, HB) * 3.f)
+                // pieces of very different heights (a button beside a panel's frame) are not one row. a quarter let the
+                // mission screen's start button join the picture panel's edge at the vita's scale.
+                if (Overlap >= Min(HA, HB) * 0.5f && Gap <= Max(HA, HB) * 3.f && Min(HA, HB) >= Max(HA, HB) * 0.5f)
                     Parent[Root(i)] = Root(j);
             }
         }
@@ -163,9 +165,15 @@ void FCanvasUtil::PortBuildBlocks()
         const FPortRect& P = PortPieces[i];
         B = {Min(B.X1, P.X1), Min(B.Y1, P.Y1), Max(B.X2, P.X2), Max(B.Y2, P.Y2), B.Layer};
     }
+    // a menu drawn over a full screen picture keeps its blocks on the picture, as the pc's wide layout does
+    const UBOOL Backdrop[2] = {PortBackdropSeen[0], PortBackdropSeen[1]};
+    PortBackdropSeen[0] = PortBackdropSeen[1] = 0;
     for (INT i = 0; i < PortBlocks.Num(); i++)
     {
-        PortBlockShifts.AddItem(PortThirdsShift(PortBlocks[i].X1, PortBlocks[i].X2));
+        const FPortRect& B = PortBlocks[i];
+        const UBOOL bOnBackdrop = B.Layer == 1 && Backdrop[1];
+        // over a backdrop a block keeps its place on the stretched picture: its middle moves with the stretch
+        PortBlockShifts.AddItem(bOnBackdrop ? (B.X1 + B.X2) * 0.5f * (PortScreenW / PortLayoutW - 1.f) : PortThirdsShift(B.X1, B.X2));
         PortBlockStretch.AddItem(PortBlocks[i].X2 - PortBlocks[i].X1 >= PortLayoutW * 0.9f);
         PortBlockSub.AddItem(0);
     }
@@ -239,6 +247,7 @@ void FCanvasUtil::PortBuildBlocks()
 // port: keeps a piece for the next blocks. a piece across the width stretches alone and joins nothing.
 void FCanvasUtil::PortRecord(const FPortRect& Piece)
 {
+    PortNoteBackdrop(Piece);
     // a screen drawn without the engine ticking never starts a new frame, so stop collecting
     if (Piece.X2 - Piece.X1 < PortLayoutW * 0.9f && PortPieces.Num() < 4096)
         PortPieces.AddItem(Piece);
@@ -262,6 +271,7 @@ FLOAT FCanvasUtil::PortThirdsShift(FLOAT X1, FLOAT X2) const
 void FCanvasUtil::PortPlace(const FPortRect& Piece, UBOOL bKeepShape, FLOAT& Shift, UBOOL& bStretch)
 {
     PortFind(Piece, bKeepShape, Shift, bStretch);
+    PortNoteBackdrop(Piece);
     if (Piece.X2 - Piece.X1 >= PortLayoutW * 0.9f)
         return;
     if (PortPlaced.Num() < 4096)
