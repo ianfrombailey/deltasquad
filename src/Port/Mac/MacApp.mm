@@ -276,9 +276,9 @@ const char* port::ButtonIconNote(int key)
     return nullptr;
 }
 
-bool port::LookAcceleration()
+bool port::LookResponse(float stickX, float stickY, float seconds, float& lookX, float& lookY)
 {
-    return true;
+    return false;
 }
 
 // dev aid: DELTASQUAD_AIM_ASSIST=1 tries the vita's aim help on the mac

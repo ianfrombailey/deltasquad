@@ -558,6 +558,9 @@ namespace
     DWORD FArchiveFileReaderVita::UseCount = 0;
 #endif
 
+    // writes collect in memory and reach the file on Flush, at close, or past 4 MB. a package save serializes in small
+    // pieces and asks Tell and Seek all the time; on the vita each of those was a call into the memory card, and a
+    // checkpoint save took four seconds.
     class FArchiveFileWriterPosix : public FArchive
     {
     public:
@@ -566,19 +569,66 @@ namespace
         {
             ArIsSaving = true;
             ArIsPersistent = true;
+            // an appended file carries on from its end
+            fseek(File, 0, SEEK_END);
+            Pos = BufferStart = static_cast<INT>(ftell(File));
         }
-        ~FArchiveFileWriterPosix() override { fclose(File); }
+        ~FArchiveFileWriterPosix() override
+        {
+            WriteBuffer();
+            fclose(File);
+        }
 
         void Serialize(void* V, INT Length) override
         {
-            if (Length && fwrite(V, Length, 1, File) != 1)
-                ArIsError = true;
+            if (!Length)
+                return;
+            // a write outside the collected span sends what is collected first
+            if (Pos < BufferStart || Pos > BufferStart + static_cast<INT>(Buffer.size()))
+            {
+                WriteBuffer();
+                BufferStart = Pos;
+            }
+            const size_t Offset = static_cast<size_t>(Pos - BufferStart);
+            if (Offset + Length > Buffer.size())
+                Buffer.resize(Offset + Length);
+            memcpy(Buffer.data() + Offset, V, Length);
+            Pos += Length;
+            if (Buffer.size() >= 4 * 1024 * 1024)
+            {
+                WriteBuffer();
+                BufferStart = Pos;
+            }
         }
-        INT Tell() override { return static_cast<INT>(ftell(File)); }
-        void Seek(INT Pos) override { fseek(File, Pos, SEEK_SET); }
+        INT Tell() override { return Pos; }
+        void Seek(INT InPos) override { Pos = InPos; }
+        UBOOL Close() override
+        {
+            WriteBuffer();
+            BufferStart = Pos;
+            fflush(File);
+            return !ArIsError;
+        }
+        void Flush() override
+        {
+            WriteBuffer();
+            BufferStart = Pos;
+            fflush(File);
+        }
 
     private:
+        void WriteBuffer()
+        {
+            if (Buffer.empty())
+                return;
+            if (fseek(File, BufferStart, SEEK_SET) != 0 || fwrite(Buffer.data(), Buffer.size(), 1, File) != 1)
+                ArIsError = true;
+            Buffer.clear();
+        }
+
         FILE* File;
+        std::vector<BYTE> Buffer;
+        INT BufferStart = 0, Pos = 0;
     };
 
     class FFileManagerPosix : public FFileManager

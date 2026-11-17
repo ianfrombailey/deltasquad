@@ -5017,8 +5017,10 @@ AActor* UHelmet::GetTargetedIconActor()
 void UHelmet::execLoadSubtitles(FFrame& Stack, RESULT_DECL)
 {
     P_FINISH;
-    if (GEngine && GEngine->IsA(UGameEngine::StaticClass()))
-        LoadSubtitles(this, FString(GetOutermostPackage()->GetName()));
+    // the map's package names its groups: the game engine's level (+0x118), not the helmet, which is transient
+    UGameEngine* GameEngine = Cast<UGameEngine>(GEngine);
+    if (GameEngine && GameEngine->GLevel)
+        LoadSubtitles(this, FString(GameEngine->GLevel->GetOutermostPackage()->GetName()));
 }
 
 // 0x000cdfd9

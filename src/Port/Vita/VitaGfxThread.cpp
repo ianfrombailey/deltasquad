@@ -204,10 +204,176 @@ void* WorkerThread(void*)
 unsigned long long GFrameStart = 0, GFirstDraw = 0;
 unsigned GDraws = 0;
 
+// the textures a draw samples
+template <class F> void ForDrawTextures(const DrawState& S, F&& Each)
+{
+    for (void* T : {S.Texture, S.Lightmap, S.Texture2, S.MaskTexture, S.Emissive, S.EmissiveMask, S.Cube, S.CubeMask, S.EnvTexture,
+             S.Gradient, S.Detail, S.Opacity, S.DiffuseEnv, S.Bump, S.SpecEnv, S.SpecMask})
+        if (T)
+            Each(T);
+}
+
+template <class F> void ForCmdTextures(const FCmd& C, F&& Each)
+{
+    if (C.Type == ECmd::Draw)
+        ForDrawTextures(*static_cast<const DrawState*>(C.Extra), Each);
+    else if (C.Type == ECmd::DrawHw || C.Type == ECmd::DrawHwStreams)
+    {
+        const HwDrawState& S = C.Type == ECmd::DrawHw ? static_cast<const FHwArgs*>(C.Extra)->State : static_cast<const FHwStreamArgs*>(C.Extra)->State;
+        ForDrawTextures(S.Base, Each);
+        for (void* T : S.Textures)
+            if (T)
+                Each(T);
+    }
+}
+
+bool Has(const std::vector<const void*>& List, const void* P)
+{
+    for (const void* Q : List)
+        if (Q == P)
+            return true;
+    return false;
+}
+
+// the order a batch replays in. a frame splits the screen's and the world target's scenes each time it draws a small
+// target (a shadow bitmap) in the middle of them, and the vita's gpu stores and reloads the whole split scene. a target
+// scene that reads nothing drawn earlier in the frame, and whose target nothing earlier reads or draws, goes ahead of
+// the frame instead. things made this frame (new textures, buffers and targets) can go ahead too, since nothing
+// earlier can use them.
+std::vector<unsigned> GOrder;
+
+unsigned PlanOrder(const FBatch& B)
+{
+    const std::vector<FCmd>& Cmds = B.Cmds;
+    const unsigned N = static_cast<unsigned>(Cmds.size());
+    GOrder.clear();
+    unsigned Begin = 0;
+    while (Begin < N && Cmds[Begin].Type != ECmd::BeginFrame)
+        Begin++;
+    if (Begin == N)
+    {
+        for (unsigned i = 0; i < N; i++)
+            GOrder.push_back(i);
+        return 0;
+    }
+    unsigned End = Begin + 1;
+    while (End < N && Cmds[End].Type != ECmd::EndFrame)
+        End++;
+    static std::vector<char> Move;
+    static std::vector<const void*> Fresh, Written, Read, Changed, Resized;
+    Move.assign(N, 0);
+    Fresh.clear();
+    Written.clear();
+    Read.clear();
+    Changed.clear();
+    Resized.clear();
+    bool Blocked = false;
+    // a command that stays where it is
+    const auto Stay = [&](unsigned k)
+    {
+        const FCmd& C = Cmds[k];
+        switch (C.Type)
+        {
+        case ECmd::Run: Blocked = true; break;
+        case ECmd::InitTexture:
+        case ECmd::InitBuffer:
+        case ECmd::InitTarget:
+            Fresh.push_back(C.Handle);
+            Move[k] = 1;
+            break;
+        case ECmd::InitNarrow: Move[k] = 1; break;
+        case ECmd::Upload:
+        case ECmd::UploadCube:
+            if (Has(Fresh, C.Handle))
+                Move[k] = 1;
+            else
+                Changed.push_back(C.Handle);
+            break;
+        case ECmd::ResizeTarget: Resized.push_back(C.Handle); break;
+        default: ForCmdTextures(C, [&](void* T) { Read.push_back(T); }); break;
+        }
+    };
+    unsigned Moved = 0;
+    for (unsigned i = Begin + 1; i < End;)
+    {
+        if (Cmds[i].Type != ECmd::SetTarget || !Cmds[i].Handle)
+        {
+            Stay(i++);
+            continue;
+        }
+        void* Target = Cmds[i].Handle;
+        void* Color = vgl::RenderTargetColor(Target);
+        unsigned j = i + 1;
+        while (j < End && Cmds[j].Type != ECmd::SetTarget)
+            j++;
+        bool Ok = !Blocked && !Has(Written, Color) && !Has(Read, Color) && !Has(Resized, Target);
+        for (unsigned k = i + 1; k < j && Ok; k++)
+        {
+            const FCmd& C = Cmds[k];
+            switch (C.Type)
+            {
+            case ECmd::SetViewport:
+            case ECmd::Clear:
+            case ECmd::InitTexture:
+            case ECmd::InitBuffer:
+            case ECmd::InitTarget:
+            case ECmd::InitNarrow:
+                break;
+            case ECmd::Upload:
+            case ECmd::UploadCube:
+                Ok = Has(Fresh, C.Handle);
+                break;
+            case ECmd::Draw:
+            case ECmd::DrawHw:
+            case ECmd::DrawHwStreams:
+                ForCmdTextures(C, [&](void* T) { Ok = Ok && T != Color && !Has(Written, T) && !Has(Changed, T); });
+                break;
+            default: Ok = false; break;
+            }
+        }
+        for (unsigned k = i; k < j; k++)
+        {
+            if (Ok)
+            {
+                Move[k] = 1;
+                const ECmd T = Cmds[k].Type;
+                if (T == ECmd::InitTexture || T == ECmd::InitBuffer || T == ECmd::InitTarget)
+                    Fresh.push_back(Cmds[k].Handle);
+            }
+            else if (k > i)
+                Stay(k);
+        }
+        if (Ok)
+            Moved++;
+        else
+            Written.push_back(Color);
+        i = j;
+    }
+    for (unsigned i = 0; i < Begin; i++)
+        GOrder.push_back(i);
+    for (unsigned i = Begin + 1; i < End; i++)
+        if (Move[i])
+            GOrder.push_back(i);
+    GOrder.push_back(Begin);
+    for (unsigned i = Begin + 1; i < N; i++)
+        if (!Move[i])
+            GOrder.push_back(i);
+    return Moved;
+}
+
 void Replay(FBatch& B)
 {
+    VitaLogMovedScenes(PlanOrder(B));
+    // a frame's batch starts with its moved scenes or its BeginFrame
     for (const FCmd& C : B.Cmds)
+        if (C.Type == ECmd::BeginFrame)
+        {
+            vgl::StartTimedFrame();
+            break;
+        }
+    for (unsigned Index : GOrder)
     {
+        const FCmd& C = B.Cmds[Index];
         switch (C.Type)
         {
         case ECmd::Run: C.Fn(C.Extra); break;

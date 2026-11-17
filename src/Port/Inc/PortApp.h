@@ -93,8 +93,9 @@ const char* ButtonIconNote(int key);
 // aim help on top of the xbox's: auto aim cone scale, turn slowdown over enemies, and the pull towards an enemy near the
 // crosshair (share of the gap per second, cone in degrees). false keeps the xbox's
 bool AimAssist(float& coneScale, float& slowdown, float& pullRate, float& pullDegrees);
-// false turns off the xbox's look acceleration: the second the right stick takes to reach full speed once pushed all the way
-bool LookAcceleration();
+// the host's own right stick response: from the stick (each axis -1 to 1, up positive) and the frame's seconds, the look
+// rates (-1 to 1) that the game's sensitivity then scales. false keeps the xbox's curve and its ramp to full speed.
+bool LookResponse(float stickX, float stickY, float seconds, float& lookX, float& lookY);
 // the console name on-screen text shows in place of "Xbox"; null keeps the xbox's text
 const char* ConsoleName();
 

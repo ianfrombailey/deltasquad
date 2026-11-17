@@ -14,7 +14,7 @@
 namespace {
 
 const char* const GZoneNames[PZ_Count] = {
-    "none", "engine tick", "level tick", "karma", "audio", "client tick", "draw", "player view", "level", "gather lights",
+    "none", "engine tick", "level tick", "karma", "karma trilists", "karma contacts", "karma world step", "audio", "client tick", "draw", "player view", "level", "gather lights",
     "bsp walk", "bsp draw", "terrain", "actors", "static mesh actors", "skeletal actors", "emitters", "actor lighting",
     "translucent", "shadow bitmaps", "helmet", "ui", "frame effects", "present", "set streams", "skinning", "particle vertices",
     "other dynamic vertices", "push passes", "fixed submit", "draw state", "vertex work", "hw submit", "hw inputs",

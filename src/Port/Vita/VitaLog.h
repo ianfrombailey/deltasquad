@@ -20,6 +20,8 @@ void VitaLogDisplayed();
 void VitaLogWideIndexDraw();
 // a render target switch, which on the vita ends a gpu scene; window says the switch was back to the screen
 void VitaLogTargetSwitch(bool window);
+// target scenes the render thread moved ahead of their frame
+void VitaLogMovedScenes(unsigned count);
 // frames presented by the game and frames flipped to by the display so far
 void VitaLogFrameCounts(unsigned& Presented, unsigned& Displayed);
 // a status line: frames and rate since the last one, heap in use, seconds since the last other log line

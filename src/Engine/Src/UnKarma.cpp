@@ -8,6 +8,7 @@
 #include "Karma.h"
 #include "UnEngineGlobals.h"
 #include "UnRenderUtil.h"
+#include "PortProfile.h"
 
 // 0x0008ee9e
 FArchive& operator<<(FArchive& Ar, FKAggregateGeom& G)
@@ -2028,11 +2029,17 @@ void KTickLevelKarma(ULevel* Level, FLOAT DeltaSeconds)
         const FLOAT Capped = KSettings.GammaMax > Gamma ? Gamma : KSettings.GammaMax;
         MdtWorldSetGamma(Level->KarmaWorld, KSettings.GammaMin > Capped ? KSettings.GammaMin : Capped);
         KGData->TimeStep = TimeStep;
-        for (INT i = 0; i < Level->Ragdolls.Num(); i++)
-            KUpdateRagdollTrilist(Level->Ragdolls[i]);
-        KUpdateContacts(Level->Unknown1148, Level);
+        {
+            FPortZone Zone(PZ_KarmaTrilist);
+            for (INT i = 0; i < Level->Ragdolls.Num(); i++)
+                KUpdateRagdollTrilist(Level->Ragdolls[i]);
+        }
+        { FPortZone Zone(PZ_KarmaContacts); KUpdateContacts(Level->Unknown1148, Level); }
         if (KGData->Unknown15024)
+        {
+            FPortZone Zone(PZ_KarmaWorld);
             KWorldStep(Level->KarmaWorld, TimeStep, Level);
+        }
     }
 }
 

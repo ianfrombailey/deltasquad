@@ -122,6 +122,26 @@ void WatchAdvisors(ALevelInfo* Info)
     }
 }
 
+// port: every 5 s, where each squad member's shadow projector is against its pawn, for shadows left behind on the vita
+void WatchShadows(ALevelInfo* Info, ULevel* Level)
+{
+    static FLOAT Next = 0.f;
+    if (Info->TimeSeconds < Next && Info->TimeSeconds + 10.f > Next)
+        return;
+    Next = Info->TimeSeconds + 5.f;
+    for (INT i = 0; i < Level->Actors.Num(); i++)
+    {
+        AShadowProjector* S = Cast<AShadowProjector>(Level->Actors[i]);
+        if (!S || !S->ShadowActor || !appStrstr(S->ShadowActor->GetName(), TEXT("Commando")))
+            continue;
+        const FVector Off = S->Location - S->ShadowActor->Location;
+        GLog->Logf(TEXT("shadow: t %.1f %s at %.0f %.0f %.0f, %.0f from its pawn; active %d hidden %d dynamic %d render info %d texture %d invalid %d"),
+            Info->TimeSeconds, S->ShadowActor->GetName(), S->Location.X, S->Location.Y, S->Location.Z, Off.Size(), S->bShadowActive,
+            S->ShadowActor->bHidden, S->bDynamicAttach, S->RenderInfo != nullptr, S->ShadowTexture != nullptr,
+            S->ShadowTexture ? S->ShadowTexture->Invalid : -1);
+    }
+}
+
 }
 
 void RunAiTrace(UViewport* Viewport)
@@ -132,6 +152,7 @@ void RunAiTrace(UViewport* Viewport)
     if (!Info)
         return;
     WatchAdvisors(Info);
+    WatchShadows(Info, Viewport->Actor->XLevel);
     static const char* Text = getenv("DELTASQUAD_AI_TRACE");
     if (!Text)
         return;

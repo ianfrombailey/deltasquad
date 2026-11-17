@@ -8,6 +8,9 @@ enum EPortZone
     PZ_EngineTick,      // UGameEngine::Tick, all of it
     PZ_LevelTick,       // the level's actors, scripts and physics
     PZ_Karma,           // karma physics step
+    PZ_KarmaTrilist,    // ragdolls' nearby triangles
+    PZ_KarmaContacts,   // contacts for the step
+    PZ_KarmaWorld,      // the world step: collision and dynamics
     PZ_Audio,           // audio update
     PZ_ClientTick,      // the client: input and drawing the views
     PZ_Draw,            // UGameEngine::Draw

@@ -1,4 +1,5 @@
 // the vita host: the game thread, the pad, and the launch arguments.
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -408,10 +409,34 @@ const char* port::ButtonKeyName(int key)
     return key >= 200 && key <= 215 ? Names[key - 200] : nullptr;
 }
 
-bool port::LookAcceleration()
+// a soft look for the vita's short sticks: a small round dead zone that the curve starts from without a jump, a curve
+// gentle in the middle (0.25 m + 0.75 m^3, scaled to 80% at a full push), a full push that ramps from 80% to full speed
+// over half a second, and 40 ms of smoothing against the sticks' jitter
+bool port::LookResponse(float stickX, float stickY, float seconds, float& lookX, float& lookY)
 {
-    // a full push turns at full speed at once
-    return false;
+    constexpr float DeadZone = 0.12f, FullPush = 0.95f, RampSeconds = 0.5f, SmoothSeconds = 0.04f;
+    static float Ramp = 0.f, OutX = 0.f, OutY = 0.f;
+    const float Length = sqrtf(stickX * stickX + stickY * stickY);
+    float TargetX = 0.f, TargetY = 0.f;
+    if (Length > DeadZone)
+    {
+        const float M = fminf((Length - DeadZone) / (1.f - DeadZone), 1.f);
+        Ramp = Length >= FullPush ? fminf(Ramp + seconds / RampSeconds, 1.f) : 0.f;
+        const float Speed = (0.25f * M + 0.75f * M * M * M) * (0.8f + 0.2f * Ramp);
+        TargetX = stickX / Length * Speed;
+        TargetY = stickY / Length * Speed;
+    }
+    else
+        Ramp = 0.f;
+    const float Blend = 1.f - expf(-seconds / SmoothSeconds);
+    OutX += (TargetX - OutX) * Blend;
+    OutY += (TargetY - OutY) * Blend;
+    // a released stick stops at once instead of drifting on the smoothing's tail
+    if (TargetX == 0.f && TargetY == 0.f)
+        OutX = OutY = 0.f;
+    lookX = OutX;
+    lookY = OutY;
+    return true;
 }
 
 bool port::AimAssist(float& coneScale, float& slowdown, float& pullRate, float& pullDegrees)

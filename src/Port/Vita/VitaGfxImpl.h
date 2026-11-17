@@ -38,6 +38,8 @@ void ResizeRenderTarget(void* target, int width, int height);
 void DestroyRenderTarget(void* target);
 void SetRenderTarget(void* target);
 void* RenderTargetColor(void* target);
+// times the frame about to replay when one is due (every 10 s); called before its first command
+void StartTimedFrame();
 
 // compiles and links; the render thread must be idle while another thread calls it
 void* CreateHwProgram(const char* vertexText, const char* pixelText, const char* macros, unsigned cubeStages, unsigned colorInputs);

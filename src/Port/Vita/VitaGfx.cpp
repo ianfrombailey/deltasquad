@@ -30,11 +30,26 @@ using namespace port::gfx;
 namespace {
 
 int GTargetCount = 0;               // render targets alive
-// ux0:data/deltasquad/scenetrace logs one frame's target switches every 10 s: each gpu scene with its size, clears, draws
-bool GSceneTrace = false, GTracing = false;
-unsigned long long GNextTrace = 0;
+// every 10 s one frame is timed: the gpu is waited on at each scene's end, and the log shows each scene's target,
+// clears, draws, the render thread's time recording it and the gpu's time left after that
+bool GTracing = false;
+unsigned long long GNextTrace = 0, GSceneStart = 0, GTraceCpu = 0, GTraceGpu = 0;
 int GSceneDraws = 0;
 std::string GTraceLine;
+// ends the timed scene: waits for the gpu and adds the scene's numbers to the line
+void EndTimedScene()
+{
+    const unsigned long long Recorded = sceKernelGetProcessTimeWide();
+    glFinish();
+    const unsigned long long Done = sceKernelGetProcessTimeWide();
+    GTraceCpu += Recorded - GSceneStart;
+    GTraceGpu += Done - Recorded;
+    char Part[64];
+    snprintf(Part, sizeof(Part), " %dd %.1f/%.1f", GSceneDraws, (Recorded - GSceneStart) / 1000.0, (Done - Recorded) / 1000.0);
+    GTraceLine += Part;
+    GSceneDraws = 0;
+    GSceneStart = sceKernelGetProcessTimeWide();
+}
 // screen clears made before anything is drawn to the screen are held and made at its next draw, so a screen that is
 // only cleared before the frame moves to a target costs no gpu scene (a full colour and depth store and load)
 struct FPendingClear
@@ -77,8 +92,8 @@ varying vec2 v_uvCM;
 #ifdef V_REFL
 varying vec3 v_refl;
 #endif
-#ifdef V_VIEWW
-varying float v_viewW;
+#ifdef V_FOG
+varying float v_fog;
 #endif
 #ifdef V_PROJ
 varying vec3 v_proj;
@@ -144,7 +159,8 @@ uniform vec4 u_lights[N_LIGHTS * 5];
 #endif
 uniform vec4 u_terrain[2]; uniform vec4 u_proj[6]; uniform vec4 u_gen[16]; uniform vec4 u_envuv[2];
 vec2 rows(vec3 t, int i) { return vec2(dot(t, u_rows[i].xyz), dot(t, u_rows[i + 1].xyz)); }
-vec3 safeNormal(vec3 v) { float l = dot(v, v); return l < 1e-8 ? vec3(0.0) : v * inversesqrt(l); }
+// no select on the vertex's own values: a vertex program that branches per vertex runs one vertex at a time on the sgx
+vec3 safeNormal(vec3 v) { return v * inversesqrt(max(dot(v, v), 1e-16)); }
 #ifdef CAMERA
 // a generated env vector: flags (normal, world, sphere), then the matrix's columns
 vec3 gen(vec4 f, vec4 c0, vec4 c1, vec4 c2, vec3 n, vec3 r)
@@ -195,21 +211,22 @@ void main()
         vec4 ls = u_lights[i * 5 + 2];
         vec4 lc = u_lights[i * 5 + 3];
         vec4 la = u_lights[i * 5 + 4];
+        // the light's kind (lp.w) is the same for every vertex, so only those tests branch; the per vertex range and
+        // spot tests are arithmetic, which keeps the program running four vertices at a time
         float a = 0.0;
         if (lp.w == 2.0)
             a = max(0.0, -dot(ld.xyz, wn)) * 1.75;
         else if (lp.w != 0.0)
         {
             vec3 l = lp.xyz - wpos;
-            float d = length(l);
-            if (d < ld.w && d > 0.0)
-                a = max(0.0, dot(l, wn) / d) / (la.x + la.y * d + la.z * d * d);
+            float d2 = dot(l, l);
+            float inv = inversesqrt(max(d2, 1e-12));
+            float d = d2 * inv;
+            float inRange = (1.0 - step(ld.w, d)) * step(1e-12, d2);
+            a = max(0.0, dot(l, wn) * inv) / max(la.x + la.y * d + la.z * d * d, 1e-6) * inRange;
             // the d3d spot factor, with falloff 1
-            if (lp.w == 4.0 && a > 0.0)
-            {
-                float rho = -dot(l, ls.xyz) / d;
-                a *= rho <= lc.w ? 0.0 : (rho < ls.w ? (rho - lc.w) / (ls.w - lc.w) : 1.0);
-            }
+            if (lp.w == 4.0)
+                a *= clamp((-dot(l, ls.xyz) * inv - lc.w) / max(ls.w - lc.w, 1e-6), 0.0, 1.0);
         }
         sum += lc.rgb * a;
     }
@@ -326,8 +343,9 @@ void main()
 #ifdef V_SENV
     v_senv = senv;
 #endif
-#ifdef V_VIEWW
-    v_viewW = p.w;
+#ifdef V_FOG
+    // the fog factor is linear in depth, so the vertices' values interpolate to each pixel's; u_flip.zw is the fog range
+    v_fog = clamp((u_flip.w - p.w) / max(u_flip.w - u_flip.z, 0.001), 0.0, 1.0);
 #endif
 #ifdef V_PROJ
     // modifiers apply before the per pixel divide, so they scale the homogeneous coordinate
@@ -351,7 +369,7 @@ uniform vec4 u_fp[5];
 vec3 fogged(vec3 c)
 {
 #ifdef FOG
-    return mix(u_fp[1].rgb, c, clamp((u_fp[0].w - v_viewW) / max(u_fp[0].w - u_fp[0].z, 0.001), 0.0, 1.0));
+    return mix(u_fp[1].rgb, c, v_fog);
 #else
     return c;
 #endif
@@ -369,7 +387,8 @@ vec4 bump()
 void main()
 {
 #ifdef PROJECTOR
-    vec4 p = texture2D(t0, v_proj.xy / v_proj.z);
+    // a projected read is fetched before the program runs; a divide here would make it wait on the fetch
+    vec4 p = texture2DProj(t0, v_proj);
     vec3 rgb = p.rgb;
     float alpha = p.a;
 #ifdef BASE
@@ -584,7 +603,9 @@ struct FTarget
     FTexture Color;
     GLuint Framebuffer = 0;
     GLuint Depth = 0;
-    int Width = 0, Height = 0;
+    int Width = 0, Height = 0;      // the size the game sees
+    float Scale = 1.f;              // its storage's size against that
+    int StoreW = 0, StoreH = 0;
 };
 
 struct FProgram
@@ -746,6 +767,41 @@ int TargetHeight() { return GCurrentTarget ? GCurrentTarget->Height : ScreenHeig
 // gl counts rows from the bottom of the window; a render target is drawn upside down, so its rows count from the top
 int GlY(int Y, int H) { return GCurrentTarget ? Y : TargetHeight() - (Y + H); }
 
+// the 3d world draws to screen sized targets; on the vita they are stored smaller and stretched at present, which saves
+// gpu time. ux0:data/deltasquad/renderscale holds another scale (1 is the full 960x544).
+float RenderScale()
+{
+    static float Scale = -1.f;
+    if (Scale < 0.f)
+    {
+        Scale = 0.875f;
+        if (FILE* F = fopen("ux0:data/deltasquad/renderscale", "rb"))
+        {
+            float Value;
+            if (fscanf(F, "%f", &Value) == 1 && Value >= 0.5f && Value <= 1.f)
+                Scale = Value;
+            fclose(F);
+        }
+        VitaLog("VitaGfx: screen sized targets stored at %.2f scale (%dx%d)", Scale, static_cast<int>(ScreenWidth * Scale + 0.5f),
+            static_cast<int>(ScreenHeight * Scale + 0.5f));
+    }
+    return Scale;
+}
+
+// a span of the game's pixels in the current target's stored pixels
+void StoredSpan(int At, int Size, int& OutAt, int& OutSize)
+{
+    const float S = GCurrentTarget ? GCurrentTarget->Scale : 1.f;
+    if (S == 1.f)
+    {
+        OutAt = At;
+        OutSize = Size;
+        return;
+    }
+    OutAt = static_cast<int>(At * S + 0.5f);
+    OutSize = static_cast<int>((At + Size) * S + 0.5f) - OutAt;
+}
+
 GLuint Compile(GLenum Type, const std::string& Source)
 {
     const GLuint Shader = glCreateShader(Type);
@@ -846,7 +902,7 @@ std::string Defines(const DrawState& S)
         Flag(S.Texture2 != nullptr, "V_UVB");
         Flag(true, "V_PROJ");
         Flag(S.Gradient != nullptr, "V_GRAD");
-        Flag(S.Fog, "V_VIEWW");
+        Flag(S.Fog, "V_FOG");
         return D;
     }
     const bool Combine = S.Texture && S.Texture2 && S.CombineOp >= 0;
@@ -889,7 +945,7 @@ std::string Defines(const DrawState& S)
     Flag(S.EmissiveMask != nullptr, "V_UVEM");
     Flag(S.CubeMask != nullptr, "V_UVCM");
     Flag(S.Cube || S.EnvTexture, "V_REFL");
-    Flag(S.Fog, "V_VIEWW");
+    Flag(S.Fog, "V_FOG");
     Flag(S.Detail != nullptr, "V_UVD");
     Flag(S.Opacity != nullptr, "V_UVO");
     Flag(S.DiffuseEnv != nullptr, "V_ENV");
@@ -1255,7 +1311,26 @@ void ApplyDepthStencil(const DrawState& S)
     glStencilMask(S.StencilWriteMask & 0xff);
 }
 
-void ApplyRaster(int Cull, int ZBias)
+// the depth (0 to 1) a z bias step moves a draw toward the camera; ux0:data/deltasquad/zbias holds another step
+float DepthBiasStep()
+{
+    static float Step = -1.f;
+    if (Step < 0.f)
+    {
+        Step = 2e-5f;
+        if (FILE* F = fopen("ux0:data/deltasquad/zbias", "rb"))
+        {
+            float Value;
+            if (fscanf(F, "%f", &Value) == 1 && Value >= 0.f)
+                Step = Value;
+            fclose(F);
+        }
+        VitaLog("VitaGfx: z bias step %g of the depth range", Step);
+    }
+    return Step;
+}
+
+void ApplyRaster(int Cull)
 {
     if (Cull == 0)
         glDisable(GL_CULL_FACE);
@@ -1267,32 +1342,10 @@ void ApplyRaster(int Cull, int ZBias)
         const bool Clockwise = (Cull == 2) != (GCurrentTarget != nullptr);
         glFrontFace(Clockwise ? GL_CW : GL_CCW);
     }
-    // pulls decals and projectors toward the camera, as the xbox z bias does. on hardware the projector's clipped
-    // triangles and its own shader program give depths that differ from the surface's by more than vita3k shows, so
-    // the bias is larger than the metal backend's; -2/-16 still left shadows flickering on hardware (test 9).
-    // ux0:data/deltasquad/zbias ("factor units") overrides it.
-    static float Factor = -4.f, Units = -64.f;
-    static bool Read = false;
-    if (!Read)
-    {
-        Read = true;
-        if (FILE* F = fopen("ux0:data/deltasquad/zbias", "rb"))
-        {
-            float A, B;
-            if (fscanf(F, "%f %f", &A, &B) == 2)
-                Factor = A, Units = B;
-            fclose(F);
-        }
-        VitaLog("VitaGfx: z bias factor %.1f, units %.1f per bias step", Factor, Units);
-    }
-    if (ZBias)
-    {
-        glEnable(GL_POLYGON_OFFSET_FILL);
-        glPolygonOffset(Factor, Units * ZBias);
-    }
-    else
-        glDisable(GL_POLYGON_OFFSET_FILL);
-    glViewport(GViewportX, GlY(GViewportY, GViewportH), GViewportW, GViewportH);
+    int X, Y, W, H;
+    StoredSpan(GViewportX, GViewportW, X, W);
+    StoredSpan(GViewportY, GViewportH, Y, H);
+    glViewport(X, GlY(Y, H), W, H);
 }
 
 GLenum PrimMode(Prim P)
@@ -1400,14 +1453,16 @@ FTexture* MakeTexture(GLenum Target, Format F, int Mips)
 
 void MakeTargetStorage(FTarget* T, int Width, int Height)
 {
+    const float Scale = Width == ScreenWidth && Height == ScreenHeight ? RenderScale() : 1.f;
+    const int StoreW = static_cast<int>(Width * Scale + 0.5f), StoreH = static_cast<int>(Height * Scale + 0.5f);
     // each target holds gxm render target memory, which ran out in the prologue; the log shows how many there are
     if (T->Width != Width || T->Height != Height)
     {
         // gxm memory for a target this size (vitaGL plans 8 scenes for each), and what is left outside vitaGL's pools
         SceGxmRenderTargetParams Params;
         memset(&Params, 0, sizeof(Params));
-        Params.width = Width;
-        Params.height = Height;
+        Params.width = StoreW;
+        Params.height = StoreH;
         Params.scenesPerFrame = 8;
         Params.multisampleMode = SCE_GXM_MULTISAMPLE_NONE;
         Params.driverMemBlock = -1;
@@ -1416,16 +1471,20 @@ void MakeTargetStorage(FTarget* T, int Width, int Height)
         SceKernelFreeMemorySizeInfo Free;
         Free.size = sizeof(Free);
         sceKernelGetFreeMemorySize(&Free);
-        VitaLog("VitaGfx: render target storage %dx%d (was %dx%d), %d targets alive; gxm needs %u KB, user ram free %u KB, vitaGL ram free %u KB",
-            Width, Height, T->Width, T->Height, GTargetCount, Bytes / 1024, Free.size_user / 1024,
+        VitaLog("VitaGfx: render target storage %dx%d stored %dx%d (was %dx%d), %d targets alive; gxm needs %u KB, user ram free %u KB, vitaGL ram free %u KB",
+            Width, Height, StoreW, StoreH, T->Width, T->Height, GTargetCount, Bytes / 1024, Free.size_user / 1024,
             static_cast<unsigned>(vglMemFree(VGL_MEM_RAM) / 1024));
     }
+    // the colour texture keeps the game's size, which texel coordinates into it are divided by
     T->Width = T->Color.Width = Width;
     T->Height = T->Color.Height = Height;
+    T->Scale = Scale;
+    T->StoreW = StoreW;
+    T->StoreH = StoreH;
     glBindTexture(GL_TEXTURE_2D, T->Color.Id);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, Width, Height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, StoreW, StoreH, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
     glBindRenderbuffer(GL_RENDERBUFFER, T->Depth);
-    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, Width, Height);
+    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, StoreW, StoreH);
     glBindFramebuffer(GL_FRAMEBUFFER, T->Framebuffer);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, T->Color.Id, 0);
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, T->Depth);
@@ -1582,7 +1641,6 @@ void port::gfx::vgl::Open(int width, int height)
         return;
     InstallShaderCache();
     SceIoStat TraceStat;
-    GSceneTrace = sceIoGetstat("ux0:data/deltasquad/scenetrace", &TraceStat) >= 0;
     // ux0:data/deltasquad/noprebuild turns building ahead off
     if (sceIoGetstat("ux0:data/deltasquad/noprebuild", &TraceStat) < 0)
     {
@@ -1610,13 +1668,26 @@ void port::gfx::vgl::Open(int width, int height)
     RunDrawSelfTest();
 }
 
+void port::gfx::vgl::StartTimedFrame()
+{
+    if (!GOpen || sceKernelGetProcessTimeWide() < GNextTrace)
+        return;
+    // the gpu starts the frame idle, so each wait below is this frame's own work
+    glFinish();
+    GTracing = true;
+    GSceneDraws = 0;
+    GTraceCpu = GTraceGpu = 0;
+    GSceneStart = sceKernelGetProcessTimeWide();
+    GTraceLine = "gpu frame (scene: draws, record ms/gpu ms):";
+    GTraceLine += GCurrentTarget ? " target" : " screen";
+}
+
 void port::gfx::vgl::BeginFrame()
 {
-    if (GSceneTrace && sceKernelGetProcessTimeWide() >= GNextTrace)
+    if (GTracing && GCurrentTarget)
     {
-        GTracing = true;
-        GSceneDraws = 0;
-        GTraceLine = "scenes: screen";
+        EndTimedScene();
+        GTraceLine += ", screen";
     }
     GCurrentTarget = nullptr;
     GScreenDrawn = false;
@@ -1638,7 +1709,10 @@ void GlClear(const FPendingClear& C)
 {
     // a d3d clear stays inside the viewport
     glEnable(GL_SCISSOR_TEST);
-    glScissor(C.X, GlY(C.Y, C.H), C.W, C.H);
+    int X, Y, W, H;
+    StoredSpan(C.X, C.W, X, W);
+    StoredSpan(C.Y, C.H, Y, H);
+    glScissor(X, GlY(Y, H), W, H);
     if (C.Bits & GL_COLOR_BUFFER_BIT)
     {
         glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
@@ -1833,11 +1907,12 @@ const FHwProgram* ApplyHwState(const HwDrawState& state)
     else
         glDisable(GL_BLEND);
     ApplyDepthStencil(state.Base);
-    ApplyRaster(state.Base.Cull, state.Base.ZBias);
+    ApplyRaster(state.Base.Cull);
 
     if (P->C >= 0)
         glUniform4fv(P->C, 96, state.VertexConstants);
-    const float Half[4] = {1.f / static_cast<float>(GViewportW), 1.f / static_cast<float>(GViewportH), GCurrentTarget ? -1.f : 1.f, 0.f};
+    const float ViewScale = GCurrentTarget ? GCurrentTarget->Scale : 1.f;
+    const float Half[4] = {1.f / (GViewportW * ViewScale), 1.f / (GViewportH * ViewScale), GCurrentTarget ? -1.f : 1.f, 0.f};
     glUniform4fv(P->Half, 1, Half);
     if (P->PixelC >= 0)
         glUniform4fv(P->PixelC, 8, state.PixelConstants);
@@ -1984,7 +2059,8 @@ void port::gfx::vgl::DrawHwStreams(const HwDrawState& state, Prim prim, const St
         FlushScreenClears();
     const FHwProgram* P = ApplyHwState(state);
     // colours come straight from the stream in d3d's byte order
-    const float Half[4] = {1.f / static_cast<float>(GViewportW), 1.f / static_cast<float>(GViewportH), GCurrentTarget ? -1.f : 1.f, 1.f};
+    const float ViewScale = GCurrentTarget ? GCurrentTarget->Scale : 1.f;
+    const float Half[4] = {1.f / (GViewportW * ViewScale), 1.f / (GViewportH * ViewScale), GCurrentTarget ? -1.f : 1.f, 1.f};
     glUniform4fv(P->Half, 1, Half);
     // each stream is its kept buffer, from the first vertex, or this draw's vertices copied once
     GLuint Buffers[MaxStreams] = {};
@@ -2146,13 +2222,11 @@ void port::gfx::vgl::SetRenderTarget(void* target)
         GScreenDrawn = false;
     if (GTracing)
     {
+        EndTimedScene();
         char Part[64];
-        snprintf(Part, sizeof(Part), " %d, ", GSceneDraws);
-        GTraceLine += Part;
         if (T)
-            snprintf(Part, sizeof(Part), "%dx%d", T->Width, T->Height);
-        GTraceLine += T ? Part : "screen";
-        GSceneDraws = 0;
+            snprintf(Part, sizeof(Part), ", %dx%d", T->Width, T->Height);
+        GTraceLine += T ? Part : ", screen";
     }
     glBindFramebuffer(GL_FRAMEBUFFER, T ? T->Framebuffer : 0);
     SetViewport(0, 0, TargetWidth(), TargetHeight());
@@ -2241,17 +2315,26 @@ void port::gfx::vgl::Draw(const DrawState& state, const Geometry& geometry)
     glUseProgram(P.Id);
     ApplyBlend(state.BlendMode);
     ApplyDepthStencil(state);
-    ApplyRaster(state.Cull, state.ZBias);
+    ApplyRaster(state.Cull);
     Stage(PZ_GlUniforms);
 
     float Matrix[16];
     memcpy(Matrix, state.Matrix, sizeof(Matrix));
+    const float ViewScale = GCurrentTarget ? GCurrentTarget->Scale : 1.f;
     // xbox pixel centres sit on whole coordinates and gl's on halves: move everything half a pixel right and down.
     // this is before the target flip, as in the hardware shader path.
     for (int Col = 0; Col < 4; Col++)
     {
-        Matrix[Col * 4 + 0] += Matrix[Col * 4 + 3] / static_cast<float>(GViewportW);
-        Matrix[Col * 4 + 1] -= Matrix[Col * 4 + 3] / static_cast<float>(GViewportH);
+        Matrix[Col * 4 + 0] += Matrix[Col * 4 + 3] / (GViewportW * ViewScale);
+        Matrix[Col * 4 + 1] -= Matrix[Col * 4 + 3] / (GViewportH * ViewScale);
+    }
+    // the xbox z bias pulls decals and projectors toward the camera. gxm's depth bias did not stop shadows fighting
+    // the floor on hardware, so the depth moves here instead: z - step * w, a fixed step in depth.
+    if (state.ZBias)
+    {
+        const float Step = DepthBiasStep() * static_cast<float>(state.ZBias);
+        for (int Col = 0; Col < 4; Col++)
+            Matrix[Col * 4 + 2] -= Step * Matrix[Col * 4 + 3];
     }
     glUniformMatrix4fv(P.Matrix, 1, GL_FALSE, Matrix);
     glUniform4fv(P.Tint, 1, state.Tint);
@@ -2267,7 +2350,7 @@ void port::gfx::vgl::Draw(const DrawState& state, const Geometry& geometry)
     SplitUV(state.BumpUV, Rows + 64);
     SplitUV(state.SpecMaskUV, Rows + 72);
     glUniform4fv(P.Rows, 20, Rows);
-    const float Flip[4] = {GCurrentTarget ? -1.f : 1.f, 0.f, 0.f, 0.f};
+    const float Flip[4] = {GCurrentTarget ? -1.f : 1.f, 0.f, state.FogStart, state.FogEnd};
     glUniform4fv(P.Flip, 1, Flip);
     const float Params[20] = {
         state.AlphaRef, state.CombineScale, state.FogStart, state.FogEnd,
@@ -2501,9 +2584,8 @@ void port::gfx::vgl::EndFrame(bool show)
     }
     if (GTracing)
     {
-        char Part[32];
-        snprintf(Part, sizeof(Part), " %d", GSceneDraws);
-        VitaLog("%s%s", GTraceLine.c_str(), Part);
+        EndTimedScene();
+        VitaLog("%s; total record %.1f ms, gpu %.1f ms", GTraceLine.c_str(), GTraceCpu / 1000.0, GTraceGpu / 1000.0);
         GTracing = false;
         GNextTrace = sceKernelGetProcessTimeWide() + 10000000ull;
     }
