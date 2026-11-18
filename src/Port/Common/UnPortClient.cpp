@@ -539,6 +539,11 @@ void UPortClient::SetResolution(INT X, INT Y)
 void UPortClient::LoadVideoSettings()
 {
     FrameLimit = appAtoi(*ReadVideoSetting(TEXT("FrameLimit"), TEXT("0")));
+#ifdef __vita__
+    // the vita has no video options menu and always runs without vsync
+    port::gfx::SetVSync(false);
+    return;
+#endif
     port::gfx::SetVSync(ReadVideoSetting(TEXT("VSync"), TEXT("ON")) == TEXT("ON"));
     if (ReadVideoSetting(TEXT("DisplayMode"), TEXT("WINDOWED")) == TEXT("FULLSCREEN"))
         port::gfx::SetFullscreen(true);
@@ -665,6 +670,16 @@ UBOOL UPortClient::Exec(const TCHAR* Cmd, FOutputDevice& Ar)
             FString Key;
             if (ParseToken(Str, Key, 0))
                 SetVideoSetting(Key, Trimmed(Str));
+            return 1;
+        }
+        // whether the options menu offers video options at all
+        if (ParseCommand(&Str, TEXT("AVAILABLE")))
+        {
+#ifdef __vita__
+            Ar.Log(TEXT("0"));
+#else
+            Ar.Log(TEXT("1"));
+#endif
             return 1;
         }
         if (ParseCommand(&Str, TEXT("RESOLUTIONS")))

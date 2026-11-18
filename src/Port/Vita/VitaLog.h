@@ -26,3 +26,5 @@ void VitaLogMovedScenes(unsigned count);
 void VitaLogFrameCounts(unsigned& Presented, unsigned& Displayed);
 // a status line: frames and rate since the last one, heap in use, seconds since the last other log line
 void VitaLogHeartbeat();
+// waits until the writer has put every queued line on the card
+void VitaLogFlush();

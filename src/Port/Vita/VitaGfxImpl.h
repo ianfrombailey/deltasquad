@@ -8,6 +8,8 @@
 namespace port::gfx::vgl {
 
 void Open(int width, int height);
+// whether the display waits for vblank before showing a frame; only sets a flag the display callback reads
+void SetVSync(bool vsync);
 void BeginFrame();
 void SetViewport(int x, int y, int width, int height);
 void Clear(bool color, float r, float g, float b, float a, bool depth, float z, bool stencil, unsigned stencilValue);

@@ -1095,6 +1095,65 @@ namespace
     }
 }
 
+namespace
+{
+    // port: every 30 s, the classes whose line checks were most, with how many had an extent, for the line checks zone
+    void PortCountLineCheck(AActor* Source, UBOOL bExtent)
+    {
+        static TMap<INT, INT> Calls;
+        static TMap<INT, INT> Boxes;
+        static DOUBLE Next = 0.0;
+        const INT Key = Source ? Source->GetClass()->GetFName().GetIndex() : 0;
+        if (INT* Count = Calls.Find(Key))
+            (*Count)++;
+        else
+            Calls.Set(Key, 1);
+        if (bExtent)
+        {
+            if (INT* Count = Boxes.Find(Key))
+                (*Count)++;
+            else
+                Boxes.Set(Key, 1);
+        }
+        static INT Checks = 0;
+        if ((++Checks & 255) != 0)
+            return;
+        const DOUBLE Now = appSeconds();
+        if (Now < Next)
+            return;
+        const UBOOL bFirst = Next == 0.0;
+        Next = Now + 30.0;
+        if (!bFirst)
+        {
+            INT Total = 0;
+            for (INT i = 0; i < Calls.Num(); i++)
+                Total += Calls.ValueAt(i);
+            FString Line;
+            TArray<INT> Used;
+            for (INT n = 0; n < 10; n++)
+            {
+                INT Best = INDEX_NONE;
+                for (INT i = 0; i < Calls.Num(); i++)
+                {
+                    INT Seen;
+                    if (!Used.FindItem(i, Seen) && (Best == INDEX_NONE || Calls.ValueAt(i) > Calls.ValueAt(Best)))
+                        Best = i;
+                }
+                if (Best == INDEX_NONE)
+                    break;
+                Used.AddItem(Best);
+                const INT Name = Calls.KeyAt(Best);
+                const INT* Box = Boxes.Find(Name);
+                Line += FString::Printf(TEXT("%s %d (%d boxes), "), !Name ? TEXT("none") : FName::GetEntry(Name) ? FName::GetEntry(Name)->Name : TEXT("?"),
+                    Calls.ValueAt(Best), Box ? *Box : 0);
+            }
+            GLog->Logf(TEXT("line checks in 30 s: %d; %s"), Total, *Line);
+        }
+        Calls.Empty();
+        Boxes.Empty();
+    }
+}
+
 // moves an actor, stopping at the first thing that blocks it, and drags its attached actors along.
 // returns whether it moved at all.
 UBOOL ULevel::MoveActor(AActor* Actor, const FVector& Delta, const FRotator& NewRotation, FCheckResult& Hit, UBOOL Test,
@@ -2238,6 +2297,7 @@ FCheckResult* ULevel::MultiLineCheck(FMemStack& Mem, const FVector& End, const F
     ALevelInfo* LevelInfo, DWORD TraceFlags, AActor* SourceActor)
 {
     FPortZone PortZone(PZ_LineCheck);
+    PortCountLineCheck(SourceActor, !Size.IsZero());
     FCheckResult Hits[64];
     INT NumHits = 0;
     FVector TraceEnd = End;

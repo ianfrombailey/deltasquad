@@ -1,6 +1,10 @@
 // port code: replaces the xbox file manager. not part of the decompilation.
 
+#include <algorithm>
 #include <cctype>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
 #include <cstdio>
 #include <cerrno>
 #include <cstring>
@@ -558,14 +562,38 @@ namespace
     DWORD FArchiveFileReaderVita::UseCount = 0;
 #endif
 
+    // files a writer thread is still putting on disk. anything that opens, sizes, moves or deletes one of them waits
+    // for it first; a folder listing or delete waits for all of them.
+    std::mutex GWritingLock;
+    std::condition_variable GWritingDone;
+    std::vector<std::string> GWritingPaths;
+
+    void WaitForWrite(const std::string& Path)
+    {
+        std::unique_lock<std::mutex> Guard(GWritingLock);
+        GWritingDone.wait(Guard, [&] { return std::find(GWritingPaths.begin(), GWritingPaths.end(), Path) == GWritingPaths.end(); });
+    }
+
+    void WaitForAllWrites()
+    {
+        std::unique_lock<std::mutex> Guard(GWritingLock);
+        GWritingDone.wait(Guard, [] { return GWritingPaths.empty(); });
+    }
+
+    // the process waits for its files at exit
+    struct FWritesAtExit
+    {
+        ~FWritesAtExit() { WaitForAllWrites(); }
+    } GWritesAtExit;
+
     // writes collect in memory and reach the file on Flush, at close, or past 4 MB. a package save serializes in small
     // pieces and asks Tell and Seek all the time; on the vita each of those was a call into the memory card, and a
     // checkpoint save took four seconds.
     class FArchiveFileWriterPosix : public FArchive
     {
     public:
-        explicit FArchiveFileWriterPosix(FILE* InFile)
-            : File(InFile)
+        FArchiveFileWriterPosix(FILE* InFile, const std::string& InPath)
+            : File(InFile), Path(InPath)
         {
             ArIsSaving = true;
             ArIsPersistent = true;
@@ -573,20 +601,38 @@ namespace
             fseek(File, 0, SEEK_END);
             Pos = BufferStart = static_cast<INT>(ftell(File));
         }
+        // what is still in memory goes to the file on a thread of its own, so a save does not wait for the card
         ~FArchiveFileWriterPosix() override
         {
-            WriteBuffer();
-            fclose(File);
+            KeepBuffer();
+            if (Kept.empty())
+            {
+                fclose(File);
+                return;
+            }
+            {
+                std::lock_guard<std::mutex> Guard(GWritingLock);
+                GWritingPaths.push_back(Path);
+            }
+            std::thread([File = File, Path = Path, Spans = std::move(Kept)]() {
+                for (const auto& Span : Spans)
+                    if (fseek(File, Span.first, SEEK_SET) == 0)
+                        fwrite(Span.second.data(), Span.second.size(), 1, File);
+                fclose(File);
+                std::lock_guard<std::mutex> Guard(GWritingLock);
+                GWritingPaths.erase(std::find(GWritingPaths.begin(), GWritingPaths.end(), Path));
+                GWritingDone.notify_all();
+            }).detach();
         }
 
         void Serialize(void* V, INT Length) override
         {
             if (!Length)
                 return;
-            // a write outside the collected span sends what is collected first
+            // a write outside the collected span keeps what is collected for later and starts a new span
             if (Pos < BufferStart || Pos > BufferStart + static_cast<INT>(Buffer.size()))
             {
-                WriteBuffer();
+                KeepBuffer();
                 BufferStart = Pos;
             }
             const size_t Offset = static_cast<size_t>(Pos - BufferStart);
@@ -596,7 +642,7 @@ namespace
             Pos += Length;
             if (Buffer.size() >= 4 * 1024 * 1024)
             {
-                WriteBuffer();
+                KeepBuffer();
                 BufferStart = Pos;
             }
         }
@@ -604,30 +650,46 @@ namespace
         void Seek(INT InPos) override { Pos = InPos; }
         UBOOL Close() override
         {
-            WriteBuffer();
+            WriteKept();
             BufferStart = Pos;
             fflush(File);
             return !ArIsError;
         }
         void Flush() override
         {
-            WriteBuffer();
+            WriteKept();
             BufferStart = Pos;
             fflush(File);
         }
 
     private:
-        void WriteBuffer()
+        // the collected span joins the kept ones; past 16 MB kept they are written now
+        void KeepBuffer()
         {
             if (Buffer.empty())
                 return;
-            if (fseek(File, BufferStart, SEEK_SET) != 0 || fwrite(Buffer.data(), Buffer.size(), 1, File) != 1)
-                ArIsError = true;
-            Buffer.clear();
+            KeptBytes += Buffer.size();
+            Kept.emplace_back(BufferStart, std::move(Buffer));
+            Buffer = std::vector<BYTE>();
+            if (KeptBytes >= 16 * 1024 * 1024)
+                WriteKept();
+        }
+        // spans in the order written, so a later write over an earlier one wins
+        void WriteKept()
+        {
+            KeepBuffer();
+            for (const auto& Span : Kept)
+                if (fseek(File, Span.first, SEEK_SET) != 0 || fwrite(Span.second.data(), Span.second.size(), 1, File) != 1)
+                    ArIsError = true;
+            Kept.clear();
+            KeptBytes = 0;
         }
 
         FILE* File;
+        std::string Path;
         std::vector<BYTE> Buffer;
+        std::vector<std::pair<INT, std::vector<BYTE>>> Kept;
+        size_t KeptBytes = 0;
         INT BufferStart = 0, Pos = 0;
     };
 
@@ -639,6 +701,7 @@ namespace
 #ifdef __vita__
             // the system's own open does not know the c library's working directory
             std::string Path = ToHostPath(Filename);
+            WaitForWrite(Path);
             if (Path.find(':') == std::string::npos)
             {
                 char Cwd[512];
@@ -671,6 +734,7 @@ namespace
             return new FArchiveFileReaderVita(Path, Handle, HandleSize);
 #else
             const std::string Path = ToHostPath(Filename);
+            WaitForWrite(Path);
             FILE* File = fopen(Path.c_str(), "rb");
             std::string Relative;
             if (!File && GameRelative(Path, Relative))
@@ -700,19 +764,22 @@ namespace
         {
             if ((WriteFlags & FILEWRITE_NoReplaceExisting) && FileSize(Filename) >= 0)
                 return nullptr;
-            FILE* File = fopen(ToHostPath(Filename).c_str(), (WriteFlags & FILEWRITE_Append) ? "ab" : "wb");
+            const std::string Path = ToHostPath(Filename);
+            WaitForWrite(Path);
+            FILE* File = fopen(Path.c_str(), (WriteFlags & FILEWRITE_Append) ? "ab" : "wb");
             if (!File)
             {
                 if (WriteFlags & FILEWRITE_NoFail)
                     GError->Logf(TEXT("Failed to write file: %s"), Filename);
                 return nullptr;
             }
-            return new FArchiveFileWriterPosix(File);
+            return new FArchiveFileWriterPosix(File, Path);
         }
 
         INT FileSize(const TCHAR* Filename) override
         {
             const std::string Path = ToHostPath(Filename);
+            WaitForWrite(Path);
             FILE* File = fopen(Path.c_str(), "rb");
             std::string Relative;
             if (!File && GameRelative(Path, Relative))
@@ -756,6 +823,8 @@ namespace
         UBOOL Move(const TCHAR* Dest, const TCHAR* Src, UBOOL Replace, UBOOL EvenIfReadOnly, UBOOL Attributes) override
         {
             const std::string HostDest = ToHostPath(Dest);
+            WaitForWrite(HostDest);
+            WaitForWrite(ToHostPath(Src));
             struct stat Info;
             if (!Replace && stat(HostDest.c_str(), &Info) == 0)
                 return 0;
@@ -764,6 +833,7 @@ namespace
 
         UBOOL DeleteDirectory(const TCHAR* Path) override
         {
+            WaitForAllWrites();
             std::string HostPath = ToHostPath(Path);
             while (!HostPath.empty() && HostPath.back() == '/')
                 HostPath.pop_back();
@@ -785,6 +855,7 @@ namespace
         QWORD GetFileTime(const TCHAR* Filename) override
         {
             struct stat Info;
+            WaitForWrite(ToHostPath(Filename));
             return stat(ToHostPath(Filename).c_str(), &Info) == 0 ? static_cast<QWORD>(Info.st_mtime) : 0;
         }
 
@@ -796,6 +867,7 @@ namespace
 
         UBOOL Delete(const TCHAR* Filename, UBOOL RequireExists, UBOOL EvenReadOnly) override
         {
+            WaitForWrite(ToHostPath(Filename));
             return unlink(ToHostPath(Filename).c_str()) == 0 || !RequireExists;
         }
 
@@ -809,6 +881,7 @@ namespace
         TArray<FString> FindFiles(const TCHAR* Wildcard, UBOOL Files, UBOOL Directories) override
         {
             TArray<FString> Result;
+            WaitForAllWrites();
             const std::string HostPath = ToHostPath(Wildcard);
             const size_t Slash = HostPath.rfind('/');
             const std::string Folder = Slash == std::string::npos ? std::string(".") : HostPath.substr(0, Slash);

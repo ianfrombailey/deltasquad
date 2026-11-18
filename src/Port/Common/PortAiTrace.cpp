@@ -4,6 +4,7 @@
 #include "UnEngineGlobals.h"
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 
 namespace
 {
@@ -25,22 +26,43 @@ int Yaw(const FVector& V)
     return static_cast<int>(std::atan2(V.Y, V.X) * 32768.0 / 3.14159265358979) & 0xffff;
 }
 
-// the queue's goals, head first, by class name
-FString Goals(UObject* Bot, const TCHAR* QueueName)
+// a queue's goals, head first, by class name; each goal's own subgoals follow it in braces
+FString QueueGoals(UObject* Queue, int Depth)
 {
-    UObject** Queue = TraceField<UObject*>(Bot, QueueName);
     FString Out;
-    if (!Queue || !*Queue)
-        return Out;
-    UObject** Head = TraceField<UObject*>(*Queue, TEXT("Head"));
+    UObject** Head = Queue ? TraceField<UObject*>(Queue, TEXT("Head")) : nullptr;
     UObject* Goal = Head ? *Head : nullptr;
     for (int i = 0; Goal && i < 4; i++)
     {
-        Out += FString(Goal->GetClass()->GetName()) + TEXT(" ");
+        Out += FString(Goal->GetClass()->GetName());
+        if (Depth < 3)
+        {
+            const FString Sub = QueueGoals(Goal, Depth + 1);
+            if (Sub.Len())
+                Out += FString(TEXT("{")) + Sub + TEXT("}");
+        }
+        Out += TEXT(" ");
         UObject** Next = TraceField<UObject*>(Goal, TEXT("NextGoal"));
         Goal = Next ? *Next : nullptr;
     }
     return Out;
+}
+
+FString Goals(UObject* Bot, const TCHAR* QueueName)
+{
+    UObject** Queue = TraceField<UObject*>(Bot, QueueName);
+    return Queue && *Queue ? QueueGoals(*Queue, 0) : FString();
+}
+
+// the sequence on the pawn's first animation channel
+const TCHAR* AnimName(APawn* P)
+{
+    USkeletalMeshInstance* Skel = Cast<USkeletalMeshInstance>(P->MeshInstance);
+    if (!Skel || !Skel->Channels.Num())
+        return TEXT("none");
+    static FString Name;
+    Name = *Skel->Channels[0].Sequence;
+    return *Name;
 }
 
 // the posed skeleton's height in mesh space; a crouch is lower than a stand
@@ -155,6 +177,80 @@ void WatchShadows(ALevelInfo* Info, ULevel* Level)
     }
 }
 
+
+// port: a squad mate with a living non-squad pawn within 15 m that has not fired for 5 s, every 5 s while it lasts.
+// walks the controller list four times a second; one sight check per line.
+void WatchIdleMates(ALevelInfo* Info)
+{
+    static FLOAT NextCheck = 0.f;
+    const FLOAT Now = Info->TimeSeconds;
+    if (Now < NextCheck && Now + 1.f > NextCheck)
+        return;
+    NextCheck = Now + 0.25f;
+    struct FMate { AController* C; FLOAT LastFire; FLOAT NextLine; };
+    static FMate Mates[4] = {};
+    for (AController* C = Info->ControllerList; C; C = C->nextController)
+    {
+        APawn* P = C->Pawn;
+        if (!P || C->IsA(APlayerController::StaticClass()) || !appStrstr(P->GetName(), TEXT("Commando")) || P->Health <= 0.f)
+            continue;
+        INT Slot = 0;
+        while (Slot < 4 && Mates[Slot].C && Mates[Slot].C != C)
+            Slot++;
+        if (Slot == 4)
+        {
+            // a new level: start over
+            memset(Mates, 0, sizeof(Mates));
+            Slot = 0;
+        }
+        FMate& M = Mates[Slot];
+        if (M.C != C || M.LastFire > Now)
+            M = {C, Now, 0.f};
+        const TCHAR* WeaponState = TEXT("none");
+        if (P->Weapon && P->Weapon->GetStateFrame() && P->Weapon->GetStateFrame()->StateNode)
+            WeaponState = P->Weapon->GetStateFrame()->StateNode->GetName();
+        if (C->bFire || C->bAltFire || appStrstr(WeaponState, TEXT("Fire")))
+        {
+            M.LastFire = Now;
+            continue;
+        }
+        if (Now - M.LastFire < 5.f || Now < M.NextLine)
+            continue;
+        APawn* Near = nullptr;
+        FLOAT NearDist = 1500.f;
+        for (AController* O = Info->ControllerList; O; O = O->nextController)
+        {
+            APawn* Q = O->Pawn;
+            if (!Q || Q == P || Q->Health <= 0.f || O->IsA(APlayerController::StaticClass()) || appStrstr(Q->GetName(), TEXT("Commando"))
+                || appStrstr(Q->GetName(), TEXT("Clone")))
+                continue;
+            const FLOAT D = (Q->Location - P->Location).Size();
+            if (D < NearDist)
+            {
+                Near = Q;
+                NearDist = D;
+            }
+        }
+        if (!Near)
+            continue;
+        M.NextLine = Now + 5.f;
+        UObject** State = TraceField<UObject*>(C, TEXT("CurrentState"));
+        INT* Reload = P->Weapon ? TraceField<INT>(P->Weapon, TEXT("ReloadCount")) : nullptr;
+        GLog->Logf(TEXT("idle mate: t %.1f %s no shot for %.1f s; nearest %s %.0f away seen %d; enemy %s (%.0f away, last seen %.1f s ago) seen %d; ")
+                   TEXT("weapon %s state %s reload count %d; focus %s; state %s main [%s] squad [%s] speed %.0f phys %d; movetarget %s (%.0f away), ")
+                   TEXT("destination %.0f away, move timer %.1f, anim %s"),
+            Now, P->GetName(), Now - M.LastFire, Near->GetName(), NearDist, C->LineOfSightTo(Near, 0),
+            C->Enemy ? C->Enemy->GetName() : TEXT("none"), C->Enemy ? (C->Enemy->Location - P->Location).Size() : -1.f, Now - C->LastSeenTime,
+            C->Enemy && C->Enemy != Near ? C->LineOfSightTo(C->Enemy, 0) : -1,
+            P->Weapon ? P->Weapon->GetClass()->GetName() : TEXT("none"), WeaponState,
+            Reload ? *Reload : -1,
+            C->Focus ? C->Focus->GetName() : TEXT("none"), State && *State ? (*State)->GetClass()->GetName() : TEXT("none"),
+            *Goals(C, TEXT("MainGoals")), *Goals(C, TEXT("SquadGoals")), P->Velocity.Size(), P->Physics,
+            C->MoveTarget ? C->MoveTarget->GetName() : TEXT("none"), C->MoveTarget ? (C->MoveTarget->Location - P->Location).Size() : -1.f,
+            (C->Destination - P->Location).Size(), C->MoveTimer, AnimName(P));
+    }
+}
+
 }
 
 void RunAiTrace(UViewport* Viewport)
@@ -164,6 +260,7 @@ void RunAiTrace(UViewport* Viewport)
     ALevelInfo* Info = Viewport->Actor->Level;
     if (!Info)
         return;
+    WatchIdleMates(Info);
     static const char* Text = getenv("DELTASQUAD_AI_TRACE");
     if (!Text)
         return;

@@ -31,9 +31,9 @@
 
 static const int OutputRate = 44100;
 // the port's distance and direction cues, in unreal units (100 a metre)
-static const float PortFullVolumeDistance = 200.f;
-static const float PortFalloffRolloff = 0.5f;
-static const float PortBehindVolume = 0.3f;
+static const float PortFullVolumeDistance = 400.f;
+static const float PortFalloffRolloff = 0.25f;
+static const float PortBehindVolume = 0.15f;
 static const float PortBehindDull = 0.6f;
 static const float PortFilterReference = 5000.f;
 static const int SamplesPerBlock = xboxadpcm::SamplesPerBlock;
@@ -911,11 +911,11 @@ void FPortSource::UpdateGains()
         const FLOAT Distance = Relative.Size();
         if (!(Flags & 0x1000))
         {
-            // full inside 2 m (100 units a metre), half at 6 m, then a taper to nothing at the radius
+            // full inside 4 m (100 units a metre), 0.67 at 12 m, then a taper to nothing at the radius
             const FLOAT Reach = SmoothedRadius * 100.f;
             FLOAT Falloff = Distance > PortFullVolumeDistance ? 1.f / (1.f + PortFalloffRolloff * (Distance / PortFullVolumeDistance - 1.f)) : 1.f;
             const FLOAT Fraction = Reach > 0.f ? Distance / Reach : 1.f;
-            Falloff *= Clamp(1.f - Fraction * Fraction, 0.f, 1.f);
+            Falloff *= Clamp(1.f - Fraction * Fraction * Fraction * Fraction, 0.f, 1.f);
             // the reverb falls off by the room rolloff factor, and stops past the radius
             const FLOAT Rolloff = Min(static_cast<UPortAudioSubsystem*>(Audio)->RoomRolloff, 1.f);
             SendGain = Fraction < 1.f ? Left * (1.f + (Falloff - 1.f) * Rolloff) : 0.f;

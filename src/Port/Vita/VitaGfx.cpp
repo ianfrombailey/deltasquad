@@ -400,8 +400,9 @@ vec4 bump()
 void main()
 {
 #ifdef PROJECTOR
-    // a projected read is fetched before the program runs; a divide here would make it wait on the fetch
-    vec4 p = texture2DProj(t0, v_proj);
+    // a projected read is fetched before the program runs; a divide here would make it wait on the fetch. behind the
+    // projector the divide mirrors the image (a shadow on the ceiling above its pawn), so those pixels read the clamped edge
+    vec4 p = v_proj.z > 0.0 ? texture2DProj(t0, v_proj) : texture2D(t0, vec2(-1.0, -1.0));
     vec3 rgb = p.rgb;
     float alpha = p.a;
 #ifdef BASE
@@ -1689,6 +1690,8 @@ void port::gfx::vgl::Open(int width, int height)
     // ram but this much; gxm makes render targets there, and 8 MB ran out on the first level change after the prologue.
     if (vglInitExtended(0, ScreenWidth, ScreenHeight, 32 * 1024 * 1024, SCE_GXM_MULTISAMPLE_NONE))
         VitaLog("VitaGfx: vitaGL lowered the resolution to the display's maximum");
+    // vitaGL waits for vblank by default; the vita runs without it
+    vglWaitVblankStart(GL_FALSE);
     // counts the frames the display really flips to, for the log
     vglSetDisplayCallback([](void*) { VitaLogDisplayed(); });
     for (GLuint i = 0; i < AttribCount; i++)
@@ -1696,6 +1699,11 @@ void port::gfx::vgl::Open(int width, int height)
     GOpen = true;
     VitaLog("VitaGfx: vitaGL open at %dx%d, the game asks for %dx%d", ScreenWidth, ScreenHeight, width, height);
     RunDrawSelfTest();
+}
+
+void port::gfx::vgl::SetVSync(bool vsync)
+{
+    vglWaitVblankStart(vsync ? GL_TRUE : GL_FALSE);
 }
 
 void port::gfx::vgl::StartTimedFrame()
@@ -2009,6 +2017,10 @@ const FHwProgram* ApplyHwState(const HwDrawState& state)
     {
         const bool Cube = (state.CubeStages & (1u << i)) != 0;
         FTexture* T = static_cast<FTexture*>(state.Textures[i]);
+        // a texture of the other kind would bind to the unit's other slot and leave the sampler reading whatever was
+        // last bound there, freed textures included
+        if (T && (T->Target == GL_TEXTURE_CUBE_MAP) != Cube)
+            T = nullptr;
         if (!T)
             T = EmptyTexture(Cube);
         BindTexture(i, T, state.ClampU[i], state.ClampV[i]);

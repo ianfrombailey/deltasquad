@@ -15,6 +15,7 @@
 #include <map>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 #include "PortProfile.h"
 
@@ -2783,6 +2784,13 @@ void* FPortRenderInterface::ResolveCubemap(FBaseTexture* Base)
     {
         FBaseTexture* FaceBase = Cube->GetFace(Face);
         FTexture* Source = FaceBase ? FaceBase->GetTextureInterface() : nullptr;
+        if (FaceBase && (FaceBase->GetFormat() != SourceFormat || FaceBase->GetWidth() != First->GetWidth() || FaceBase->GetNumMips() != First->GetNumMips()))
+        {
+            static std::unordered_set<QWORD> Logged;
+            if (Logged.insert(Base->GetCacheId()).second)
+                GLog->Logf(TEXT("cubemap face %d: format %d %dx%d %d mips, face 0 format %d %dx%d %d mips"), Face, FaceBase->GetFormat(), FaceBase->GetWidth(),
+                    FaceBase->GetHeight(), FaceBase->GetNumMips(), SourceFormat, First->GetWidth(), First->GetHeight(), First->GetNumMips());
+        }
         if (!Source || !ReadFace(Source, Mip, Size, Row))
         {
             DestroyTexture(Handle);
@@ -3055,6 +3063,21 @@ void FPortRenderInterface::SubmitHw(EPrimitiveType Type, INT NumPrimitives, cons
         Hw.BumpScale[i] = State.HwBump[i];
     }
     Hw.CubeStages = GetHwProgram(State.Hardware).CubeStages;
+    {
+        // a stage bound with a cube where the program samples 2d, or the other way, logged once a shader
+        unsigned Bound = 0;
+        for (INT i = 0; i < 4; i++)
+        {
+            FBaseTexture* Base = State.HwTextures[i] ? State.HwTextures[i]->GetRenderInterface() : nullptr;
+            if (Base && Base->GetCubemapInterface())
+                Bound |= 1u << i;
+        }
+        static std::unordered_set<UHardwareShader*> Logged;
+        if (Bound != Hw.CubeStages && Logged.insert(State.Hardware).second)
+            GLog->Logf(TEXT("hw shader %s: cube stages bound 0x%x, program built for 0x%x; textures %s %s %s %s"), State.Hardware->GetName(), Bound,
+                Hw.CubeStages, State.HwTextures[0] ? State.HwTextures[0]->GetName() : TEXT("none"), State.HwTextures[1] ? State.HwTextures[1]->GetName() : TEXT("none"),
+                State.HwTextures[2] ? State.HwTextures[2]->GetName() : TEXT("none"), State.HwTextures[3] ? State.HwTextures[3]->GetName() : TEXT("none"));
+    }
     if (Logging())
         fprintf(stderr, "hw draw type %d prims %d verts %d\n", static_cast<int>(Type), NumPrimitives, VertexCount);
     FPortZone Draw(PZ_DrawHw);

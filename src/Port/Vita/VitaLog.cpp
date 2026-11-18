@@ -1,14 +1,19 @@
-// the vita's log file. every line goes straight to the card, so a crash or hang loses nothing written before it.
+// the vita's log file. a writer thread on an idle core puts each line on the card as soon as it is queued, so a crash
+// or hang loses at most the line being written, and the game thread never waits for the card.
+#include <condition_variable>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
 #include <atomic>
 #include <malloc.h>
 #include <mutex>
+#include <pthread.h>
+#include <string>
 #include <psp2/io/fcntl.h>
 #include <psp2/io/stat.h>
 #include <psp2/kernel/clib.h>
 #include <psp2/kernel/processmgr.h>
+#include <psp2/kernel/threadmgr.h>
 #include "VitaLog.h"
 
 namespace {
@@ -30,6 +35,33 @@ std::atomic<unsigned> GDraws{0}, GCompiles{0}, GSlowFrames{0};
 unsigned long long GLastFrame = 0;
 unsigned long long GLastLine = 0; // process time of the last line that was not a heartbeat
 
+std::condition_variable GQueued, GWritten;
+std::string GPending; // lines waiting for the writer, under GLock
+bool GWriting = false;
+
+void* WriterThread(void*)
+{
+    // cores 0 and 1; the game thread is on core 2
+    sceKernelChangeThreadCpuAffinityMask(sceKernelGetThreadId(), SCE_KERNEL_CPU_MASK_USER_0 | SCE_KERNEL_CPU_MASK_USER_1);
+    std::string Lines;
+    for (;;)
+    {
+        {
+            std::unique_lock<std::mutex> Guard(GLock);
+            GWriting = false;
+            GWritten.notify_all();
+            GQueued.wait(Guard, [] { return !GPending.empty(); });
+            Lines.swap(GPending);
+            GWriting = true;
+        }
+        sceClibPrintf("%s", Lines.c_str());
+        if (GFile >= 0)
+            sceIoWrite(GFile, Lines.data(), Lines.size());
+        Lines.clear();
+    }
+    return nullptr;
+}
+
 void Write(const char* Text, bool Heartbeat = false)
 {
     std::lock_guard<std::mutex> Guard(GLock);
@@ -40,6 +72,9 @@ void Write(const char* Text, bool Heartbeat = false)
         sceIoRemove(PreviousPath);
         sceIoRename(LogPath, PreviousPath);
         GFile = sceIoOpen(LogPath, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+        pthread_t Thread;
+        pthread_create(&Thread, nullptr, WriterThread, nullptr);
+        pthread_detach(Thread);
     }
     const unsigned long long Micro = sceKernelGetProcessTimeWide();
     if (!Heartbeat)
@@ -55,9 +90,10 @@ void Write(const char* Text, bool Heartbeat = false)
         Line[Length++] = '\n';
         Line[Length] = 0;
     }
-    sceClibPrintf("%s", Line);
-    if (GFile >= 0)
-        sceIoWrite(GFile, Line, Length);
+    // a card that stops taking writes must not grow the queue without end
+    if (GPending.size() < 4 * 1024 * 1024)
+        GPending.append(Line, Length);
+    GQueued.notify_one();
 }
 
 }
@@ -217,4 +253,11 @@ void VitaLogHeartbeat()
             GWindowSwitches.exchange(0) / static_cast<double>(Count), GMovedScenes.exchange(0) / static_cast<double>(Count), Slow, Compiles, CompileUs / 1000000.0);
         Write(Text, true);
     }
+}
+
+void VitaLogFlush()
+{
+    std::unique_lock<std::mutex> Guard(GLock);
+    if (GOpened)
+        GWritten.wait(Guard, [] { return GPending.empty() && !GWriting; });
 }

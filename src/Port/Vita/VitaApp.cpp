@@ -261,6 +261,7 @@ int port::RunApp(int (*game)(int, char**), int argc, char** argv)
             VitaLogHeartbeat();
     }
     pthread_join(Thread, nullptr);
+    VitaLogFlush();
     return 0;
 }
 

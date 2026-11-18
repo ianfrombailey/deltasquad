@@ -576,7 +576,7 @@ void port::gfx::Open(int width, int height)
 void port::gfx::Resize(int width, int height) {}
 void port::gfx::SetFullscreen(bool fullscreen) {}
 bool port::gfx::IsFullscreen() { return true; }
-void port::gfx::SetVSync(bool vsync) {}
+void port::gfx::SetVSync(bool vsync) { vgl::SetVSync(vsync); }
 
 void port::gfx::BeginFrame()
 {
