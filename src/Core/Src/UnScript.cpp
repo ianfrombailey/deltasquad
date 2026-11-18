@@ -1,3 +1,4 @@
+#include <cstdio>
 #include <alloca.h>
 
 #include "Core.h"
@@ -5,6 +6,7 @@
 #include "PortProfile.h"
 
 Native     GNatives[MAX_NATIVES];
+const char* GPortNativeNames[MAX_NATIVES];
 Native     GCasts[MAX_CASTS];
 INT        GNativeDuplicate;
 INT        GCastDuplicate;
@@ -124,10 +126,20 @@ void UClass::RegisterNatives()
 {
     if (!NativeFunctionTable)
         return;
+    // port: Core's natives are the operators and string and math functions, too small and frequent to time
+    const UBOOL bTimed = GetOuter() && appStricmp(GetOuter()->GetName(), TEXT("Core")) != 0;
     for (FNativeEntry* Entry = NativeFunctionTable; Entry->Name; Entry++)
     {
         if (Entry->Index)
+        {
             GRegisterNative(Entry->Index, Entry->Func);
+            if (bTimed && Entry->Index > 0 && Entry->Index < MAX_NATIVES)
+            {
+                char* Name = static_cast<char*>(malloc(strlen(GetName()) + strlen(Entry->Name) + 2));
+                sprintf(Name, "%s.%s", GetName(), Entry->Name);
+                GPortNativeNames[Entry->Index] = Name;
+            }
+        }
     }
 }
 
@@ -1311,7 +1323,15 @@ IMPLEMENT_FUNCTION(UObject, EX_LetDelegate, execLetDelegate)
     void UObject::execHighNative##n(FFrame& Stack, RESULT_DECL) \
     { \
         const INT B = *Stack.Code++; \
-        (this->*GNatives[n * 0x100 + B])(Stack, Result); \
+        const INT Index = n * 0x100 + B; \
+        if (GPortNativeNames[Index]) \
+        { \
+            PortZoneEnterTagged(PZ_ScriptNative, -Index, 0); \
+            (this->*GNatives[Index])(Stack, Result); \
+            PortZoneLeave(); \
+            return; \
+        } \
+        (this->*GNatives[Index])(Stack, Result); \
     } \
     IMPLEMENT_FUNCTION(UObject, EX_ExtendedNative + n, execHighNative##n)
 IMPLEMENT_HIGH_NATIVE(0)

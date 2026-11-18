@@ -1714,7 +1714,8 @@ void port::gfx::vgl::Open(int width, int height)
     VitaLog("VitaGfx: starting vitaGL");
     // the result only says whether vitaGL had to lower the resolution to the display's maximum. vitaGL takes all user
     // ram but this much; gxm makes render targets there, and 8 MB ran out on the first level change after the prologue.
-    if (vglInitExtended(0, ScreenWidth, ScreenHeight, 32 * 1024 * 1024, SCE_GXM_MULTISAMPLE_NONE))
+    // with 32 MB kept, 27 MB of it stayed free while vitaGL's own pool ran dry (test 8's crash), so 20 MB is kept
+    if (vglInitExtended(0, ScreenWidth, ScreenHeight, 20 * 1024 * 1024, SCE_GXM_MULTISAMPLE_NONE))
         VitaLog("VitaGfx: vitaGL lowered the resolution to the display's maximum");
     // vitaGL waits for vblank by default; the vita runs without it
     vglWaitVblankStart(GL_FALSE);
@@ -1775,13 +1776,14 @@ void port::gfx::vgl::UpdateDynamicScale(unsigned long long WaitedUs)
     if (AverageMs > 0.75)
         CalmSince = Now;
     // frames counted since the last change, so the average reflects the current scale
-    if (Frames < 20 || Now - LastChange < 1500000)
+    // changes are spaced so vitaGL can free the old storage between them
+    if (Frames < 20 || Now - LastChange < 4000000)
         return;
     const float Current = GWantedScale.load();
     float Next = Current;
     if (AverageMs > 3.0 && Current > MinScale)
         Next = std::max(MinScale, Current - ScaleStep);
-    else if (Now - CalmSince > 3000000 && Current < MaxScale && Now - LastChange > 4000000)
+    else if (Now - CalmSince > 10000000 && Current < MaxScale && Now - LastChange > 10000000)
         Next = std::min(MaxScale, Current + ScaleStep);
     if (Next == Current)
         return;
@@ -1818,6 +1820,17 @@ void port::gfx::vgl::BeginFrame()
     }
     // a larger scale needs larger target textures (cdram first) and gxm render target memory (user ram); with
     // little of either left the scale stays (checked here, on vitaGL's thread)
+    // any change makes new target storage before the old is freed, and vitaGL's ram pool running dry crashed test 8
+    if (Wanted != GAppliedScale && vglMemFree(VGL_MEM_RAM) < 4u * 1024 * 1024)
+    {
+        static unsigned long long NextNote = 0;
+        if (FrameStart > NextNote)
+        {
+            NextNote = FrameStart + 30000000ull;
+            VitaLog("VitaGfx: dynamic scale stays %.4f, vitaGL ram free %u KB", GAppliedScale, static_cast<unsigned>(vglMemFree(VGL_MEM_RAM) / 1024));
+        }
+        GWantedScale = Wanted = GAppliedScale;
+    }
     if (Wanted > GAppliedScale)
     {
         sceKernelGetFreeMemorySize(&FreeInfo);

@@ -106,6 +106,11 @@ enum EPortZone
     PZ_LightUpdate,     // FDynamicLight::Update in the frame's gather (tagged by the light's actor class)
     PZ_SpawnActor,      // ULevel::SpawnActor, its script events included (tagged by class)
     PZ_DestroyActor,    // ULevel::DestroyActor (tagged by class)
+    PZ_AudioMusic,      // the audio update's iMUSE tick
+    PZ_AudioListener,   // its listener, environment and environmental audio
+    PZ_AudioPriority,   // its per source base update and priority sort
+    PZ_AudioPlay,       // a port voice starting: its wave read from the cache or the card, and the mixer handover
+    PZ_ScriptNative,    // an engine or game native with a fixed index called from script (tagged by its name)
     PZ_Count
 };
 

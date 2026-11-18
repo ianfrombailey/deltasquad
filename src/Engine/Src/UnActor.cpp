@@ -5157,7 +5157,7 @@ void UParticleEmitter::Reset()
 void UParticleEmitter::execTrigger(FFrame& Stack, RESULT_DECL)
 {
     P_FINISH;
-    PortJoinParticles();
+    PortJoinParticlesFor(Owner);
     if (TriggerDisabled)
         Disabled = !Disabled;
     if (ResetOnTrigger)
@@ -6232,7 +6232,7 @@ void AProjector::FillParticleProjector(UParticleMaterial* Material, INT Index)
 void AEmitter::Kill()
 {
     // port: not while the worker updates this tick's particles
-    PortJoinParticles();
+    PortJoinParticlesFor(this);
     for (INT i = 0; i < Emitters.Num(); i++)
     {
         UParticleEmitter* Emitter = Emitters[i];
@@ -6369,7 +6369,7 @@ void UParticleEmitter::execSetStartLocationRange(FFrame& Stack, RESULT_DECL)
     P_GET_FLOAT(ZMax);
     P_GET_FLOAT(ZMin);
     P_FINISH;
-    PortJoinParticles();
+    PortJoinParticlesFor(Owner);
     SetStartLocationRange(XMax, XMin, YMax, YMin, ZMax, ZMin);
 }
 
@@ -8380,7 +8380,7 @@ void ABrush::CopyPosRotScaleFrom(ABrush* Other)
 void AEmitter::PostScriptDestroyed()
 {
     // port: the worker may still be updating these emitters
-    PortJoinParticles();
+    PortJoinParticlesFor(this);
     for (INT i = 0; i < Emitters.Num(); i++)
     {
         delete Emitters[i];

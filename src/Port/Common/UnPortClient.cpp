@@ -228,7 +228,14 @@ static void RunExecSequence(UEngine* Engine)
     while (Next < Items.size() && appSeconds() - Start >= Items[Next].first)
     {
         GLog->Logf(TEXT("ExecSeq: %s"), Items[Next].second.c_str());
-        Engine->Exec(Items[Next].second.c_str(), *GLog);
+        // "EVENT <tag>" triggers the event from the first player, as a scripted trigger would
+        if (Items[Next].second.compare(0, 6, "EVENT ") == 0 && Engine->Client && Engine->Client->Viewports.Num() && Engine->Client->Viewports[0]->Actor)
+        {
+            APlayerController* PC = Engine->Client->Viewports[0]->Actor;
+            PC->eventTriggerEvent(FName(Items[Next].second.c_str() + 6), PC, PC->Pawn);
+        }
+        else
+            Engine->Exec(Items[Next].second.c_str(), *GLog);
         Next++;
     }
 }

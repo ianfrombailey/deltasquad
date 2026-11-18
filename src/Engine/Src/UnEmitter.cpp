@@ -791,6 +791,18 @@ namespace
     }
 }
 
+void PortJoinParticlesFor(AEmitter* Owner)
+{
+    for (INT j = 0; j < GPortNumJobs; j++)
+    {
+        if (GPortJobs[j].Owner == Owner)
+        {
+            PortJoinParticles();
+            return;
+        }
+    }
+}
+
 void PortJoinParticles()
 {
     if (!GPortNumJobs || GPortJoining)

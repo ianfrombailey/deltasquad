@@ -3,6 +3,7 @@
 #include <cstdint>
 #include "UnClass.h"
 #include "UnOutputDevice.h"
+#include "PortProfile.h"
 
 // script bytecode tokens, named as UELib names them. tokens from EX_ExtendedNative up call native functions.
 enum EExprToken : BYTE
@@ -164,6 +165,9 @@ enum ERuntimeUCFlags : DWORD
 
 // handlers by bytecode token (and by fixed native index from EX_FirstNative up), and casts by cast token
 extern Native GNatives[MAX_NATIVES];
+// port: "Class.Function" for each engine and game native with a fixed index (not Core's operators), for the
+// profiler's script natives zone; null for the rest
+extern const char* GPortNativeNames[MAX_NATIVES];
 extern Native GCasts[MAX_CASTS];
 // the last index registered twice or out of range
 extern INT    GNativeDuplicate;
@@ -217,6 +221,14 @@ struct FFrame : public FOutputDevice
     void Step(UObject* Context, RESULT_DECL)
     {
         const INT B = *Code++;
+        // port: engine and game natives are timed by name; a native's tag is minus its index
+        if (B >= 0x70 && GPortNativeNames[B])
+        {
+            PortZoneEnterTagged(PZ_ScriptNative, -B, 0);
+            (Context->*GNatives[B])(*this, Result);
+            PortZoneLeave();
+            return;
+        }
         (Context->*GNatives[B])(*this, Result);
     }
 

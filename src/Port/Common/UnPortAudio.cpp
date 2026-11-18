@@ -1,6 +1,7 @@
 // the audio device. plays the xact banks the xbox build plays, through the port's sound output. the banks stay in
 // their files: short waves are read whole when first played and long ones stream from a loader thread.
 #include "EngineClasses.h"
+#include "PortProfile.h"
 #include "UnEngineGlobals.h"
 #include "UnAudio.h"
 #include "PortAudio.h"
@@ -390,6 +391,9 @@ struct FMixVoice
     float CurrentFilter = 1.f;
     float LowLeft = 0.f;
     float LowRight = 0.f;
+    // held while the mixer mixes this voice and while the game thread starts or stops it. the mixer used to hold one
+    // lock over its whole 3 to 5 ms mix, and every sound the game started or stopped waited for it
+    std::mutex Lock;
 
     // the bytes of a wave block, given the count since play started; null while a stream has not read it yet
     const uint8_t* BlockData(uint32_t WaveBlock, uint64_t Count) const
@@ -637,6 +641,7 @@ public:
 
     void MixVoice(FPortSource* Source, float* Out, int Frames)
     {
+        std::lock_guard<std::mutex> Guard(Source->Voice.Lock);
         if (Source->Voice.Wave && !Source->Voice.bPaused.load())
             Source->Voice.Mix(Out, SendBuffer.data(), Frames);
     }
@@ -785,7 +790,7 @@ void FPortSource::Clear()
     std::shared_ptr<FWaveStream> Stream;
     FWaveBytes Resident;
     {
-        std::lock_guard<std::mutex> Guard(Subsystem->MixerLock);
+        std::lock_guard<std::mutex> Guard(Voice.Lock);
         Voice.Wave = nullptr;
         Stream.swap(Voice.Stream);
         Resident.swap(Voice.Resident);
@@ -799,6 +804,7 @@ void FPortSource::Clear()
 
 UBOOL FPortSource::Play()
 {
+    FPortZone PortZone(PZ_AudioPlay, Sound ? Sound->GetFName().GetIndex() : 0, 0);
     UPortAudioSubsystem* Subsystem = static_cast<UPortAudioSubsystem*>(Audio);
     const FXactWave* Wave = Sound ? Subsystem->WaveFor(Sound) : nullptr;
     if (!Wave || !Wave->Blocks)
@@ -828,7 +834,7 @@ UBOOL FPortSource::Play()
     std::shared_ptr<FWaveStream> OldStream;
     FWaveBytes OldResident;
     {
-        std::lock_guard<std::mutex> Guard(Subsystem->MixerLock);
+        std::lock_guard<std::mutex> Guard(Voice.Lock);
         OldStream.swap(Voice.Stream);
         OldResident.swap(Voice.Resident);
         Voice.Resident = Resident;

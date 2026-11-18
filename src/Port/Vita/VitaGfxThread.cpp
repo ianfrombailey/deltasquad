@@ -880,7 +880,8 @@ void port::gfx::EndFrame(bool show)
     const unsigned long long Waited = sceKernelGetProcessTimeWide() - End;
     if (show)
     {
-        vgl::UpdateDynamicScale(Waited);
+        // only the wait for the display says the gpu is behind; a wait for the render thread is cpu time
+        vgl::UpdateDynamicScale(Waited - (Submitted - End));
         // the part spent waiting for the render thread to free a batch, and the part waiting for the display
         VitaLogWaitSplit(Submitted - End, Waited - (Submitted - End));
     }

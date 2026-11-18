@@ -267,3 +267,5 @@ extern void (*GPortParticleWait)();
 // finishes the particle updates handed to the worker this tick; anything that reads, changes or deletes an
 // emitter's particles first calls it
 void PortJoinParticles();
+// the same, only when this emitter actor has an update on the worker; for script changing one emitter mid tick
+void PortJoinParticlesFor(class AEmitter* Owner);

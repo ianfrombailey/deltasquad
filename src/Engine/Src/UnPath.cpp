@@ -2416,7 +2416,7 @@ void UParticleEmitter::execSpawnParticle(FFrame& Stack, RESULT_DECL)
     P_GET_INT(Amount);
     P_FINISH;
     // port: the worker's update reads and clears the count
-    PortJoinParticles();
+    PortJoinParticlesFor(Owner);
     DeferredParticles += Amount;
 }
 

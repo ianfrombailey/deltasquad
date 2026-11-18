@@ -25,23 +25,37 @@ public:
     bool IsActive() const { return bActive; }
 
 private:
+    // a ring of samples. the vita's cpu has no integer divide, so the ring wraps by comparison: a modulo per read and
+    // write was a library call each, over thirty per sample
     struct FDelay
     {
         std::vector<float> Buffer;
         int Pos = 0;
-        void Resize(int Length) { Buffer.assign(Length > 0 ? Length : 1, 0.f); Pos = 0; }
+        int N = 1;
+        void Resize(int Length)
+        {
+            N = Length > 0 ? Length : 1;
+            Buffer.assign(N, 0.f);
+            Pos = 0;
+        }
         float Read(int Back) const
         {
-            const int N = static_cast<int>(Buffer.size());
             int I = Pos - Back;
-            while (I < 0)
+            if (I < 0)
+            {
                 I += N;
-            return Buffer[I % N];
+                if (I < 0)
+                    I = (I % N + N) % N;
+            }
+            return Buffer[I];
         }
+        // the sample written the whole length ago, as Read(N)
+        float Oldest() const { return Buffer[Pos]; }
         void Write(float V)
         {
             Buffer[Pos] = V;
-            Pos = (Pos + 1) % static_cast<int>(Buffer.size());
+            if (++Pos == N)
+                Pos = 0;
         }
     };
 
@@ -53,6 +67,7 @@ private:
     float InputLowpass = 0.f, InputState = 0.f;
     float ReflectionsGain = 0.f, ReverbGain = 0.f;
     int ReflectionsDelay = 0, LateDelay = 0;
+    int TapDelay[6] = {};
     FDelay PreDelay;
     FDelay Diffuser[Diffusers];
     float DiffuserCoefficient = 0.f;

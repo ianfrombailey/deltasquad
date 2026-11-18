@@ -306,7 +306,19 @@ FAbstractSource* UAudioSubsystem::GetNewQueuedSource()
 void UAudioSubsystem::EmptyQueuedSources()
 {
     for (INT i = 0; i < QueuedSources.Num(); i++)
+    {
+        // port: a queued line that never took a voice is dropped here
+        FAbstractSource* Q = QueuedSources[i];
+        if (Q->Sound && Q->Sound->GetParams()->Category == 1 && Q->bInUse)
+        {
+            UBOOL bPlaying = 0;
+            for (INT v = 0; v < GetSourceCount(); v++)
+                bPlaying |= GetSourceByIndex(v)->Sound == Q->Sound && GetSourceByIndex(v)->Id == Q->Id;
+            if (!bPlaying)
+                GLog->Logf(TEXT("dialogue: %s dropped from the queue, priority %.2f"), Q->Sound->GetName(), Q->Priority);
+        }
         delete QueuedSources[i];
+    }
     QueuedSources.Empty();
 }
 
@@ -976,6 +988,10 @@ INT UAudioSubsystem::PlayUSound(AActor* Actor, USound* Sound, const FVector& Loc
         return 0;
     FLOAT Radius = Params->RadiusXBox <= 0.f ? Params->Radius : Params->RadiusXBox;
     Source->Init(0, Actor, Rendered, Sound, NewFlags, Slot, Index, &Location, BaseVolume, Volume, Pitch, FadeTime, Radius, Priority);
+    // port: dialogue (category 1) requests, to follow lines that start late, out of order or not at all
+    if (Params->Category == 1)
+        GLog->Logf(TEXT("dialogue: t %.2f request %s by %s, %.2f s long, slot %08x, %.0f away"), Actor ? Actor->Level->TimeSeconds : 0.f, Rendered->GetName(),
+            Actor ? Actor->GetName() : TEXT("none"), Rendered->GetDuration(), Slot, (Location - GetListener(Index)->Location).Size());
     return Source->Id;
 }
 
@@ -1911,7 +1927,7 @@ void UAudioSubsystem::Update(FSceneNode* SceneNode)
     else if (1.f <= DeltaTime)
         DeltaTime = 1.f;
     UpdateDuckVolume(DeltaTime);
-    GetListener(ViewportIndex)->Update(SceneNode);
+    { FPortZone PortListener(PZ_AudioListener); GetListener(ViewportIndex)->Update(SceneNode); }
     const UBOOL bRealtime = SceneViewport->IsRealtime();
     if (!bRealtime && bWasRealtime)
     {
@@ -1932,6 +1948,7 @@ void UAudioSubsystem::Update(FSceneNode* SceneNode)
         if (ViewportIndex == 0)
         {
             FListener* Listener = GetListener(0);
+            FPortZone PortListener(PZ_AudioListener);
             UpdateListener(Listener);
             SetEnvironmentEffect(Listener->Effect, Listener->EffectXbox);
             UpdateAudioEnvData(*Listener);
@@ -1946,6 +1963,7 @@ void UAudioSubsystem::Update(FSceneNode* SceneNode)
             if (DebugFlags & 0x100)
                 AmbientTime = appSeconds() - StartAmbients;
         }
+        FPortZone PortMusic(PZ_AudioMusic);
         IMuseTick();
     }
     PlatformTick(static_cast<FLOAT>(GetListener(ViewportIndex)->DeltaTime));
@@ -1963,6 +1981,7 @@ void UAudioSubsystem::Update(FSceneNode* SceneNode)
     if (ViewportIndex >= 1)
         return;
 
+    PortZoneEnter(PZ_AudioPriority);
     TArray<FAbstractSource*> Sources = QueuedSources;
     for (INT i = 0; i < GetSourceCount(); i++)
     {
@@ -1980,6 +1999,7 @@ void UAudioSubsystem::Update(FSceneNode* SceneNode)
         SourceBaseUpdateTime = appSeconds() - StartPriority;
     if (NumSources)
         SortSourcesByPriority(Sources.GetData(), NumSources);
+    PortZoneLeave();
 
     // the priority of the first source that gets no voice
     const FLOAT Cutoff = NumSources < GetSourceCount() + 1 ? 0.f : Sources[GetSourceCount()]->Priority;
@@ -1987,7 +2007,11 @@ void UAudioSubsystem::Update(FSceneNode* SceneNode)
     {
         FAbstractSource* Source = GetSourceByIndex(i);
         if (Source->IsPlaying() && Source->Priority <= Cutoff && !(GetSourceByIndex(i)->SlotFlags & 1))
+        {
+            if (Source->Sound && Source->Sound->GetParams()->Category == 1)
+                GLog->Logf(TEXT("dialogue: %s stopped by priority %.2f (cutoff %.2f)"), Source->Sound->GetName(), Source->Priority, Cutoff);
             Source->Stop();
+        }
     }
 
     DOUBLE StartPlay = 0.0;
@@ -2002,6 +2026,8 @@ void UAudioSubsystem::Update(FSceneNode* SceneNode)
         // category 1 sounds may be subtitled
         if (!Source->Sound || Source->Sound->GetParams()->Category != 1)
             continue;
+        GLog->Logf(TEXT("dialogue: t %.2f start %s, priority %.2f (cutoff %.2f), %d sources wanted"), SceneViewport->Actor->Level->TimeSeconds,
+            Source->Sound->GetName(), Source->Priority, Cutoff, NumSources);
         if (Source->Actor && UObject::IsValid(Source->Actor))
         {
             APawn* Pawn = Cast<APawn>(Source->Actor);

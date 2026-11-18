@@ -28,7 +28,7 @@ const char* const GZoneNames[PZ_Count] = {
     "player input", "reflex goals", "focus rotation",
     "audio update", "audio ambients", "audio sources", "audio platform",
     "line bsp", "line terrain", "line octree", "line static mesh", "line mesh", "line model", "line cylinder",
-    "point checks", "name lookups", "find object", "load object", "pose", "light update", "spawn actor", "destroy actor"};
+    "point checks", "name lookups", "find object", "load object", "pose", "light update", "spawn actor", "destroy actor", "audio music", "audio listener", "audio priority", "audio play", "script natives"};
 static_assert(sizeof(GZoneNames) / sizeof(GZoneNames[0]) == PZ_Count, "a zone without a name");
 
 // deep enough for script calling script through natives

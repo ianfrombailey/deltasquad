@@ -16,6 +16,28 @@ T* TraceField(UObject* Object, const TCHAR* Name)
     return Property ? reinterpret_cast<T*>(reinterpret_cast<BYTE*>(Object) + Property->Offset) : nullptr;
 }
 
+// a script bool by name: 1, 0, or -1 when the class has no such property
+int TraceBool(UObject* Object, const TCHAR* Name)
+{
+    UBoolProperty* Property = Object ? FindField<UBoolProperty>(Object->GetClass(), Name) : nullptr;
+    if (!Property)
+        return -1;
+    return (*reinterpret_cast<DWORD*>(reinterpret_cast<BYTE*>(Object) + Property->Offset) & Property->BitMask()) ? 1 : 0;
+}
+
+// every animation channel's sequence and rate
+FString Channels(APawn* P)
+{
+    FString Out;
+    ULodMeshInstance* Inst = Cast<ULodMeshInstance>(P->MeshInstance);
+    if (!Inst)
+        return Out;
+    for (INT i = 0; i < Inst->Channels.Num(); i++)
+        if (Inst->Channels[i].Sequence != NAME_None)
+            Out += FString::Printf(TEXT("%d:%s/%.2f@%.2f "), i, *Inst->Channels[i].Sequence, Inst->Channels[i].Rate, Inst->Channels[i].Frame);
+    return Out;
+}
+
 const TCHAR* NameOf(UObject* Object)
 {
     return Object ? Object->GetName() : TEXT("none");
@@ -248,6 +270,23 @@ void WatchIdleMates(ALevelInfo* Info)
             *Goals(C, TEXT("MainGoals")), *Goals(C, TEXT("SquadGoals")), P->Velocity.Size(), P->Physics,
             C->MoveTarget ? C->MoveTarget->GetName() : TEXT("none"), C->MoveTarget ? (C->MoveTarget->Location - P->Location).Size() : -1.f,
             (C->Destination - P->Location).Size(), C->MoveTimer, AnimName(P));
+        // what decides a shot: facing the enemy (0.4 in UpdateCombat), turning, the state's offensive mode and move
+        // mode, the shot counter and gun safety; and every animation channel, for a goal waiting on an animation
+        UObject* StateObject = State ? *State : nullptr;
+        INT* ShotCounter = TraceField<INT>(C, TEXT("ShotCounter"));
+        INT* MoveMode = StateObject ? TraceField<INT>(StateObject, TEXT("CurMoveMode")) : nullptr;
+        FLOAT Facing = -2.f;
+        if (C->Enemy)
+        {
+            const FVector Dir = (C->Enemy->Location - P->Location).SafeNormal();
+            Facing = Dir | P->Rotation.Vector();
+        }
+        GLog->Logf(TEXT("idle mate detail: t %.1f %s facing %.2f (yaw %d, enemy yaw %d) aim %d turn %d exact %d; offensive %d critical %d safe %d fire %d shots %d; ")
+                   TEXT("move mode %08x (a singleton per mode); channels %s"),
+            Now, P->GetName(), Facing, P->Rotation.Yaw & 0xffff, C->Enemy ? Yaw(C->Enemy->Location - P->Location) : -1, P->bEnableAim, P->bEnableTurn,
+            P->bRotateToDesired, StateObject ? TraceBool(StateObject, TEXT("InOffensiveMode")) : -1, TraceBool(C, TEXT("ExecutingCriticalGoal")),
+            TraceBool(C, TEXT("bLastSafeToShoot")), C->bFire, ShotCounter ? *ShotCounter : -1,
+            MoveMode ? static_cast<unsigned>(*MoveMode) : 0u, *Channels(P));
     }
 }
 
@@ -303,6 +342,22 @@ void RunAiTrace(UViewport* Viewport)
                 }
                 DumpProperties(O);
             }
+        }
+    }
+    // DELTASQUAD_AI_TRACE_DUMPCLASS=<text>: once, the properties (and actions) of every actor whose class name holds it
+    static const char* DumpClass = getenv("DELTASQUAD_AI_TRACE_DUMPCLASS");
+    static bool bClassDumped = false;
+    if (DumpClass && !bClassDumped && Now > 2.f)
+    {
+        bClassDumped = true;
+        ULevel* Level = Viewport->Actor->XLevel;
+        for (INT i = 0; i < Level->Actors.Num(); i++)
+        {
+            AActor* A = Level->Actors[i];
+            if (!A || !appStrstr(A->GetClass()->GetName(), DumpClass))
+                continue;
+            GLog->Logf(TEXT("AID: actor %s (%s) at %.0f %.0f %.0f"), A->GetName(), A->GetClass()->GetName(), A->Location.X, A->Location.Y, A->Location.Z);
+            DumpProperties(A);
         }
     }
     // DELTASQUAD_AI_TRACE_WHY=<pawn name>: why each other pawn is or isn't an enemy candidate for it

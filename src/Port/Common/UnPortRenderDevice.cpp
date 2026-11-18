@@ -1626,7 +1626,10 @@ void FPortRenderInterface::Reset()
     // every 30 s, who the game thread's time in the tagged zones went to
     static char TagReport[16384];
     if (PortProfileTagReport(TagReport, sizeof(TagReport), [](int Index) -> const char* {
-            FNameEntry* Entry = Index > 0 && Index < FName::GetMaxNames() ? FName::GetEntry(Index) : nullptr;
+            // a script native's tag is minus its index
+            if (Index < 0)
+                return -Index < MAX_NATIVES && GPortNativeNames[-Index] ? GPortNativeNames[-Index] : "?";
+            FNameEntry* Entry = Index < FName::GetMaxNames() ? FName::GetEntry(Index) : nullptr;
             return Entry ? Entry->Name : "?";
         }))
     {
