@@ -111,6 +111,8 @@ enum EPortZone
     PZ_AudioPriority,   // its per source base update and priority sort
     PZ_AudioPlay,       // a port voice starting: its wave read from the cache or the card, and the mixer handover
     PZ_ScriptNative,    // an engine or game native with a fixed index called from script (tagged by its name)
+    PZ_ActorLights,     // an actor's light pick across its leaves in RenderActorData
+    PZ_ActorProjectors, // its projector pick across its leaves
     PZ_Count
 };
 

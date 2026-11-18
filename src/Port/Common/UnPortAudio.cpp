@@ -25,6 +25,7 @@
 #include <thread>
 #include <unistd.h>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 #ifdef __vita__
 #include <psp2/io/fcntl.h>
@@ -211,24 +212,33 @@ struct FXactBank
 
 using FWaveBytes = std::shared_ptr<const std::vector<uint8_t>>;
 
-// short waves read whole, least recently played dropped first once over the budget. game thread only.
+// short waves read whole, least recently played dropped first once over the budget. the game thread finds waves
+// here; port: the loader thread reads missing ones in and inserts them, since a read from the card on the game thread
+// took 16 ms a wave
 struct FWaveCache
 {
     std::list<std::pair<const FXactWave*, FWaveBytes>> Order;
     std::unordered_map<const FXactWave*, decltype(Order)::iterator> Index;
     size_t Total = 0;
+    std::mutex Lock;
 
-    FWaveBytes Get(const FXactWave& Wave)
+    // the cached bytes, or null when the wave is not in yet
+    FWaveBytes Find(const FXactWave& Wave)
     {
+        std::lock_guard<std::mutex> Guard(Lock);
         auto Found = Index.find(&Wave);
-        if (Found != Index.end())
-        {
-            Order.splice(Order.begin(), Order, Found->second);
-            return Found->second->second;
-        }
-        auto Bytes = std::make_shared<std::vector<uint8_t>>(Wave.Bytes);
-        if (!Wave.Bank->Waves.ReadAt(Wave.Offset, Bytes->data(), Wave.Bytes))
+        if (Found == Index.end())
             return nullptr;
+        Order.splice(Order.begin(), Order, Found->second);
+        return Found->second->second;
+    }
+
+    // the loader's read of a whole wave
+    void Insert(const FXactWave& Wave, const FWaveBytes& Bytes)
+    {
+        std::lock_guard<std::mutex> Guard(Lock);
+        if (Index.find(&Wave) != Index.end())
+            return;
         Order.emplace_front(&Wave, Bytes);
         Index[&Wave] = Order.begin();
         Total += Wave.Bytes;
@@ -242,11 +252,11 @@ struct FWaveCache
             Index.erase(It->first);
             It = Order.erase(It);
         }
-        return Bytes;
     }
 
     void Clear()
     {
+        std::lock_guard<std::mutex> Guard(Lock);
         Order.clear();
         Index.clear();
         Total = 0;
@@ -271,7 +281,8 @@ struct FWaveStream
     FWaveStream(const FXactWave& InWave, bool bInLoop) : Wave(&InWave), bLoop(bInLoop)
     {
         ChunkBlocks = std::max<uint32_t>(StreamChunkBytes / Wave->BlockBytes(), 1);
-        RingBlocks = ChunkBlocks * StreamChunks;
+        // a short wave (one not cached yet) needs no more ring than itself
+        RingBlocks = std::max<uint32_t>(std::min<uint32_t>(ChunkBlocks * StreamChunks, Wave->Blocks), 1);
         Ring.resize(static_cast<size_t>(RingBlocks) * Wave->BlockBytes());
     }
 
@@ -318,6 +329,21 @@ struct FStreamLoader
     std::condition_variable Wake;
     std::vector<std::shared_ptr<FWaveStream>> Streams;
     bool bQuit = false;
+    // waves to read whole into the cache, each once
+    FWaveCache* Cache = nullptr;
+    std::vector<const FXactWave*> Fills;
+    std::unordered_set<const FXactWave*> Pending;
+
+    void AddFill(const FXactWave* Wave)
+    {
+        {
+            std::lock_guard<std::mutex> Guard(Lock);
+            if (!Pending.insert(Wave).second)
+                return;
+            Fills.push_back(Wave);
+        }
+        Wake.notify_all();
+    }
 
     void Start()
     {
@@ -353,11 +379,23 @@ struct FStreamLoader
         {
             Streams.erase(std::remove_if(Streams.begin(), Streams.end(), [](const std::shared_ptr<FWaveStream>& S) { return S->bStopped.load() || S->bDone; }), Streams.end());
             std::vector<std::shared_ptr<FWaveStream>> Work = Streams;
+            std::vector<const FXactWave*> FillWork;
+            FillWork.swap(Fills);
             Guard.unlock();
             bool bAny = false;
             for (const std::shared_ptr<FWaveStream>& Stream : Work)
                 bAny |= Stream->Fill();
+            // streams first, so a playing voice is never kept waiting by a cache read
+            for (const FXactWave* Wave : FillWork)
+            {
+                auto Bytes = std::make_shared<std::vector<uint8_t>>(Wave->Bytes);
+                if (Cache && Wave->Bank->Waves.ReadAt(Wave->Offset, Bytes->data(), Wave->Bytes))
+                    Cache->Insert(*Wave, Bytes);
+                bAny = true;
+            }
             Guard.lock();
+            for (const FXactWave* Wave : FillWork)
+                Pending.erase(Wave);
             if (!bAny)
                 Wake.wait_for(Guard, std::chrono::milliseconds(10));
         }
@@ -369,6 +407,8 @@ struct FMixVoice
 {
     const FXactWave* Wave = nullptr;
     bool bLoop = false;
+    // its first block decoded; a stream the loader has not read yet stays silent until then
+    bool bPrimed = false;
     // a short wave's bytes, or a long wave's stream
     FWaveBytes Resident;
     std::shared_ptr<FWaveStream> Stream;
@@ -432,6 +472,12 @@ struct FMixVoice
 
     void Mix(float* Out, float* SendOut, int Frames)
     {
+        if (!bPrimed)
+        {
+            if (!DecodeCurrent())
+                return;
+            bPrimed = true;
+        }
         const float TargetSend = Send.load(std::memory_order_relaxed);
         const float RampSend = (TargetSend - CurrentSend) / Frames;
         if (TargetSend == 0.f && CurrentSend == 0.f)
@@ -586,6 +632,7 @@ public:
         Transient = new FPortSource(this);
 
         GAudioSubsystem = this;
+        Loader.Cache = &WaveCache;
         Loader.Start();
         bOutputStarted = port::StartAudio(OutputRate, &UPortAudioSubsystem::Render, this);
         if (!bOutputStarted)
@@ -621,10 +668,29 @@ public:
         if (!Self->MixerLock.try_lock())
             return;
         Self->SendBuffer.assign(Frames * 2, 0.f);
+        // port: every 860 buffers (about 10 s), the mixer's time in voices (decoding included) and in the reverb
+        static double VoiceSeconds = 0.0, ReverbSeconds = 0.0;
+        static unsigned Buffers = 0, VoicesMixed = 0;
+        const auto T0 = std::chrono::steady_clock::now();
         for (FPortSource* Source : Self->Voices)
+        {
+            VoicesMixed += Source->Voice.Wave && !Source->Voice.bPaused.load() ? 1 : 0;
             Self->MixVoice(Source, Out, Frames);
+        }
         Self->MixVoice(Self->Transient, Out, Frames);
+        const auto T1 = std::chrono::steady_clock::now();
         Self->Reverb.Process(Self->SendBuffer.data(), Out, Frames);
+        const auto T2 = std::chrono::steady_clock::now();
+        VoiceSeconds += std::chrono::duration<double>(T1 - T0).count();
+        ReverbSeconds += std::chrono::duration<double>(T2 - T1).count();
+        if (++Buffers == 860)
+        {
+            GLog->Logf(TEXT("audio mix parts: %.2f ms a buffer in voices (%.1f voices on average, %.3f ms each), %.2f ms in the reverb (%s)"),
+                VoiceSeconds * 1000.0 / Buffers, VoicesMixed / static_cast<double>(Buffers),
+                VoicesMixed ? VoiceSeconds * 1000.0 / VoicesMixed : 0.0, ReverbSeconds * 1000.0 / Buffers, Self->Reverb.IsActive() ? "on" : "off");
+            VoiceSeconds = ReverbSeconds = 0.0;
+            Buffers = VoicesMixed = 0;
+        }
         Self->MixMovie(Out, Frames);
         Self->MixerLock.unlock();
         for (int i = 0; i < Frames * 2; i++)
@@ -802,6 +868,33 @@ void FPortSource::Clear()
     FAbstractSource::Clear();
 }
 
+// port: every 30 s, what starting voices cost the game thread: cache hits and misses, card reads, stream starts and
+// waits for a voice's lock
+namespace
+{
+    struct FPlayStats
+    {
+        INT Starts = 0, Hits = 0, Misses = 0, Streams = 0;
+        DOUBLE ReadSeconds = 0.0, StreamSeconds = 0.0, LockSeconds = 0.0, Next = 0.0;
+        SQWORD ReadBytes = 0;
+    };
+    FPlayStats GPlayStats;
+
+    void ReportPlayStats()
+    {
+        FPlayStats& S = GPlayStats;
+        const DOUBLE Now = appSeconds();
+        if (Now < S.Next)
+            return;
+        if (S.Next != 0.0)
+            GLog->Logf(TEXT("audio starts in 30 s: %d; %d cache hits, %d misses (%d KB read by the loader, %.0f ms on the game thread); %d streams started in %.0f ms; voice lock waits %.1f ms"),
+                S.Starts, S.Hits, S.Misses, static_cast<INT>(S.ReadBytes / 1024), S.ReadSeconds * 1000.0, S.Streams, S.StreamSeconds * 1000.0,
+                S.LockSeconds * 1000.0);
+        S = FPlayStats();
+        S.Next = Now + 30.0;
+    }
+}
+
 UBOOL FPortSource::Play()
 {
     FPortZone PortZone(PZ_AudioPlay, Sound ? Sound->GetFName().GetIndex() : 0, 0);
@@ -816,14 +909,26 @@ UBOOL FPortSource::Play()
     // a short wave from the cache; a long one starts with its first read done here so it plays at once
     FWaveBytes Resident;
     std::shared_ptr<FWaveStream> Stream;
+    ReportPlayStats();
+    GPlayStats.Starts++;
+    const DOUBLE ReadStart = appSeconds();
     if (Wave->Bytes <= ResidentWaveBytes)
-        Resident = Subsystem->WaveCache.Get(*Wave);
+        Resident = Subsystem->WaveCache.Find(*Wave);
+    if (Resident)
+        GPlayStats.Hits++;
     else
     {
+        // port: nothing is read here. a short wave not cached yet plays as a stream the loader thread fills, and is
+        // read whole into the cache for next time; the voice is silent until its first block is in, a few ms
+        if (Wave->Bytes <= ResidentWaveBytes)
+        {
+            GPlayStats.Misses++;
+            GPlayStats.ReadBytes += Wave->Bytes;
+            Subsystem->Loader.AddFill(Wave);
+        }
         Stream = std::make_shared<FWaveStream>(*Wave, bLoop);
-        Stream->Fill();
-        if (!Stream->Block(0))
-            Stream.reset();
+        GPlayStats.Streams++;
+        GPlayStats.StreamSeconds += appSeconds() - ReadStart;
     }
     if (!Resident && !Stream)
     {
@@ -834,7 +939,9 @@ UBOOL FPortSource::Play()
     std::shared_ptr<FWaveStream> OldStream;
     FWaveBytes OldResident;
     {
+        const DOUBLE LockStart = appSeconds();
         std::lock_guard<std::mutex> Guard(Voice.Lock);
+        GPlayStats.LockSeconds += appSeconds() - LockStart;
         OldStream.swap(Voice.Stream);
         OldResident.swap(Voice.Resident);
         Voice.Resident = Resident;
@@ -850,7 +957,7 @@ UBOOL FPortSource::Play()
         Voice.LowLeft = 0.f;
         Voice.LowRight = 0.f;
         Voice.bFinished.store(false);
-        Voice.DecodeCurrent();
+        Voice.bPrimed = Voice.DecodeCurrent();
     }
     if (OldStream)
         OldStream->bStopped.store(true);

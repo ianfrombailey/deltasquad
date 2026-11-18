@@ -6035,13 +6035,19 @@ void FPlayerSceneNode::Render(FRenderInterface* RI)
     Viewport->EndRenderEvent();
     if (Viewport->InteractionMaster)
         Viewport->InteractionMaster->MasterProcessPreRender(Viewport->Canvas);
+    // port: the helmet's three parts are told apart in the profile's "time by helmet" line
+    static const FName NAME_PortHelmetVision(TEXT("HelmetVision"), FNAME_Add), NAME_PortHelmetStatus(TEXT("HelmetStatus"), FNAME_Add),
+        NAME_PortHelmetHUD(TEXT("HelmetHUD"), FNAME_Add);
     if (Helmet)
+    {
+        FPortZone PortVision(PZ_Helmet, NAME_PortHelmetVision.GetIndex(), 0);
         UpdateHelmetVision(Helmet, Viewport);
+    }
     // the status display goes to the scene target, which the helmet's interior shows
     if (bHelmetHUD && FrameFX)
     {
         Viewport->BeginRenderEvent(TEXT("Draw HUD To WorkingTarget"), 0xff, 0xff, 0, 0xff);
-        PortZoneEnter(PZ_Helmet);
+        PortZoneEnterTagged(PZ_Helmet, NAME_PortHelmetStatus.GetIndex(), 0);
         BeginFrameScene(RI);
         RI->Clear(1, FColor(0, 0, 0, 0), 1, 1.f, 0, StencilKeep);
         if (!bNoHUD && Helmet)
@@ -6051,7 +6057,7 @@ void FPlayerSceneNode::Render(FRenderInterface* RI)
         Viewport->EndRenderEvent();
     }
     Viewport->BeginRenderEvent(TEXT("Draw Helmet To Back Buffer"), 0xff, 0xff, 0, 0xff);
-    PortZoneEnter(PZ_Helmet);
+    PortZoneEnterTagged(PZ_Helmet, NAME_PortHelmetHUD.GetIndex(), 0);
     if (!bNoHUD && Helmet)
     {
         RI->Clear(0, FColor(0, 0, 0, 255), 1, 1.f, 0, StencilKeep);

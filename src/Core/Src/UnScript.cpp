@@ -126,19 +126,16 @@ void UClass::RegisterNatives()
 {
     if (!NativeFunctionTable)
         return;
-    // port: Core's natives are the operators and string and math functions, too small and frequent to time
-    const UBOOL bTimed = GetOuter() && appStricmp(GetOuter()->GetName(), TEXT("Core")) != 0;
+    // port: UObject's natives are the operators and string and math functions, too small and frequent to time. this
+    // runs in static initializers, before names exist, so the entry's own name is kept
+    const UBOOL bTimed = this != UObject::StaticClass();
     for (FNativeEntry* Entry = NativeFunctionTable; Entry->Name; Entry++)
     {
         if (Entry->Index)
         {
             GRegisterNative(Entry->Index, Entry->Func);
             if (bTimed && Entry->Index > 0 && Entry->Index < MAX_NATIVES)
-            {
-                char* Name = static_cast<char*>(malloc(strlen(GetName()) + strlen(Entry->Name) + 2));
-                sprintf(Name, "%s.%s", GetName(), Entry->Name);
-                GPortNativeNames[Entry->Index] = Name;
-            }
+                GPortNativeNames[Entry->Index] = Entry->Name;
         }
     }
 }

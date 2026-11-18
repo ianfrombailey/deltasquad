@@ -96,6 +96,8 @@ namespace
     // visible actors filed for drawing, and those the xbox's occlusion queries could have hidden (the vita answers
     // every query with visible)
     INT GPortFiledActors = 0, GPortQueryableActors = 0;
+    // bsp nodes the walks visited
+    INT GPortBspNodes = 0;
 }
 
 namespace
@@ -1097,6 +1099,7 @@ namespace
 
         while (Frame)
         {
+            GPortBspNodes++;
             const FBspNode& Node = Model->Nodes[Frame->iNode];
             if (!Frame->bVisited)
             {
@@ -3037,7 +3040,7 @@ namespace
     // 0x0019fe7c
     void RenderStaticMeshActor(FActorRenderData* Data, FLevelSceneNode* SceneNode, TMemLink<FDynamicLight*>* Lighting, TMemLink<FProjectorRenderInfo*>* Projectors, FRenderInterface* RI)
     {
-        FPortZone PortZone(PZ_StaticMeshActor);
+        FPortZone PortZone(PZ_StaticMeshActor, Data->Actor && Data->Actor->StaticMesh ? Data->Actor->StaticMesh->GetFName().GetIndex() : 0, 0);
         // 0x004db4f0
         static UHardwareShader* ResetHologram = nullptr;
         AActor* Actor = Data->Actor;
@@ -3471,7 +3474,7 @@ namespace
     // 0x000fcc63
     void RenderEmitterActor(FActorRenderData* Data, FLevelSceneNode* SceneNode, TMemLink<FDynamicLight*>* Lighting, FRenderInterface* RI)
     {
-        FPortZone PortZone(PZ_EmitterActor);
+        FPortZone PortZone(PZ_EmitterActor, Data->Actor ? Data->Actor->GetClass()->GetFName().GetIndex() : 0, 0);
         AEmitter* Emitter = static_cast<AEmitter*>(Data->Actor);
         if (!Emitter->Initialized)
         {
@@ -4152,6 +4155,7 @@ namespace
                 UObject** StaticLights = Leaf.Unknown4 == INDEX_NONE ? nullptr : &Model->UnknownAC[Leaf.Unknown4];
                 FDynamicLight** DynamicLights = State->LeafLights[iLeaf];
 
+                PortZoneEnter(PZ_ActorLights);
                 for (INT Pass = 0; Pass < 2; Pass++)
                 {
                     if (Pass == 0 && Leaf.Unknown4 == INDEX_NONE)
@@ -4203,8 +4207,10 @@ namespace
                     }
                 }
 
+                PortZoneLeave();
                 if (Actor->bAcceptsProjectors)
                 {
+                    FPortZone PortProjectors(PZ_ActorProjectors);
                     for (FProjectorRenderInfo** Link = State->LeafProjectors[iLeaf]; Link && *Link; Link++)
                     {
                         FProjectorRenderInfo* Info = *Link;
@@ -5078,6 +5084,8 @@ namespace
 
     void RenderActorWithQuery(FLevelRenderState* State, FActorRenderData* Data)
     {
+        // port: each actor's whole render by class, for the profile's "time by actors" line
+        FPortZone PortZone(PZ_Actors, Data->Actor ? Data->Actor->GetClass()->GetFName().GetIndex() : 0, 0);
         BeginActorQuery(State->SceneNode, Data);
         RenderActorData(State, Data);
         EndActorQuery(State->SceneNode, Data);
@@ -6177,11 +6185,12 @@ namespace
         const INT Frames = GPortPlayerFrames - FramesAtStart;
         if (Next != 0.0 && Frames > 0)
             GLog->Logf(TEXT("level renders in 30 s: %.2f a frame (%.2f child scenes), %.2f gathers a frame walking %.0f dynamic actors each, %.1f lights updated a frame; ")
-                       TEXT("%.1f visible actors filed a frame, %.1f of them occlusion query candidates; %.1f skeletons posed a frame"),
+                       TEXT("%.1f visible actors filed a frame, %.1f of them occlusion query candidates; %.1f skeletons posed a frame; %.0f bsp nodes walked a frame"),
                 GPortLevelRenders / static_cast<FLOAT>(Frames), GPortChildRenders / static_cast<FLOAT>(Frames), GPortGathers / static_cast<FLOAT>(Frames),
                 GPortGathers ? GPortGatherActors / static_cast<FLOAT>(GPortGathers) : 0.f, GPortGatherLights / static_cast<FLOAT>(Frames),
-                GPortFiledActors / static_cast<FLOAT>(Frames), GPortQueryableActors / static_cast<FLOAT>(Frames), GPortPoses / static_cast<FLOAT>(Frames));
-            GPortFiledActors = GPortQueryableActors = GPortPoses = 0;
+                GPortFiledActors / static_cast<FLOAT>(Frames), GPortQueryableActors / static_cast<FLOAT>(Frames), GPortPoses / static_cast<FLOAT>(Frames),
+                GPortBspNodes / static_cast<FLOAT>(Frames));
+            GPortFiledActors = GPortQueryableActors = GPortPoses = GPortBspNodes = 0;
         Next = Now + 30.0;
         FramesAtStart = GPortPlayerFrames;
         GPortLevelRenders = GPortGathers = GPortGatherActors = GPortGatherLights = GPortChildRenders = 0;
@@ -7004,7 +7013,7 @@ static void DrawSkelSectionProjectors(FActorRenderData* Data, AActor* ProjectorB
 
 void USkeletalMeshInstance::Render(FActorRenderData* Data, FLevelSceneNode* SceneNode, TMemLink<FDynamicLight*>* Lights, TMemLink<FProjectorRenderInfo*>* Projectors, FRenderInterface* RI)
 {
-    FPortZone PortZone(PZ_SkeletalActor);
+    FPortZone PortZone(PZ_SkeletalActor, Mesh ? Mesh->GetFName().GetIndex() : 0, 0);
     USkeletalMesh* SkelMesh = static_cast<USkeletalMesh*>(Mesh);
     AActor* Owner = Data->Actor;
     if (!SkelMesh->LODModels.Num())

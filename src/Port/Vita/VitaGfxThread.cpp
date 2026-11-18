@@ -860,6 +860,19 @@ bool port::gfx::QueryResult(int slot, unsigned& samples)
 void port::gfx::EndFrame(bool show)
 {
     Rec().Add(ECmd::EndFrame).Flag = show;
+    // port: every 300 frames, what a frame records for the render thread
+    {
+        static unsigned long long Bytes = 0, Cmds = 0;
+        static unsigned Frames = 0;
+        Bytes += Rec().Arena.Total;
+        Cmds += Rec().Cmds.size();
+        if (++Frames == 300)
+        {
+            VitaLog("recorded per frame: %.0f KB, %.0f commands", Bytes / 1024.0 / Frames, Cmds / static_cast<double>(Frames));
+            Bytes = Cmds = 0;
+            Frames = 0;
+        }
+    }
     const unsigned long long End = sceKernelGetProcessTimeWide();
     Submit();
     const unsigned long long Submitted = sceKernelGetProcessTimeWide();

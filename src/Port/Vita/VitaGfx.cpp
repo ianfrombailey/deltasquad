@@ -77,6 +77,9 @@ bool GScreenDrawn = false;
 // every draw on any target bumps this; a clear repeating the last one with nothing drawn since is skipped (each
 // clear is a full screen quad in vitaGL)
 unsigned GDrawSerial = 0;
+// port: vertex bytes handed to vitaGL per draw and program binds, for the 10 s memory line (render thread)
+unsigned long long GPortVertexBytes = 0;
+unsigned GPortProgramBinds = 0, GPortDrawsCounted = 0;
 
 constexpr int ScreenWidth = 960;
 constexpr int ScreenHeight = 544;
@@ -1216,6 +1219,7 @@ const FProgram& ProgramFor(const DrawState& S, const FVertexFeatures& F)
     if (!Ok)
         VitaLog("ERROR: VitaGfx: program link failed for key %016llx %016llx\n", static_cast<unsigned long long>(Key.Fragment), static_cast<unsigned long long>(Key.Vertex));
     glUseProgram(P.Id);
+    GPortProgramBinds++;
     // each sampler keeps its own unit
     static const char* const Samplers[] = {"t0", "t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8", "t9", "t10", "t11", "t12", "t13", "t14", "t15"};
     for (int i = 0; i < 16; i++)
@@ -1802,6 +1806,7 @@ float port::gfx::vgl::CurrentScale()
 void port::gfx::vgl::BeginFrame()
 {
     // a new scale for the screen sized targets takes effect between frames, so no frame mixes two
+    GPortDrawsCounted++; // frames begun
     float Wanted = GWantedScale.load();
     SceKernelFreeMemorySizeInfo FreeInfo;
     FreeInfo.size = sizeof(FreeInfo);
@@ -1817,6 +1822,13 @@ void port::gfx::vgl::BeginFrame()
             static_cast<unsigned>(vglMemFree(VGL_MEM_VRAM) / 1024), static_cast<unsigned>(vglMemFree(VGL_MEM_RAM) / 1024),
             static_cast<unsigned>(vglMemFree(VGL_MEM_PHYCONT) / 1024), static_cast<unsigned>(vglMemFree(VGL_MEM_BUDGET) / 1024),
             static_cast<unsigned>(FreeInfo.size_user / 1024), GAppliedScale);
+        static unsigned FramesAtLine = 0;
+        const unsigned FrameCount = GPortDrawsCounted;
+        VitaLog("VitaGfx: in the last 10 s, per frame: %.0f KB of vertices copied to vitaGL, %.0f program binds",
+            GPortVertexBytes / 1024.0 / (FrameCount - FramesAtLine > 0 ? FrameCount - FramesAtLine : 1), GPortProgramBinds / static_cast<double>(FrameCount - FramesAtLine > 0 ? FrameCount - FramesAtLine : 1));
+        GPortVertexBytes = 0;
+        GPortProgramBinds = 0;
+        FramesAtLine = FrameCount;
     }
     // a larger scale needs larger target textures (cdram first) and gxm render target memory (user ram); with
     // little of either left the scale stays (checked here, on vitaGL's thread)
@@ -2121,6 +2133,7 @@ const FHwProgram* ApplyHwState(const HwDrawState& state)
             P = Base->AlphaTested;
     }
     glUseProgram(P->Id);
+    GPortProgramBinds++;
     if (state.BlendEnable)
     {
         glEnable(GL_BLEND);
@@ -2259,6 +2272,7 @@ void port::gfx::vgl::DrawHw(const HwDrawState& state, Prim prim, const float* in
         VertexBuffer = TransientBuffer();
         glBindBuffer(GL_ARRAY_BUFFER, VertexBuffer);
         glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(vertexCount) * Stride * 16, Vertices, GL_STREAM_DRAW);
+        GPortVertexBytes += static_cast<unsigned long long>(vertexCount) * Stride * 16;
     }
     glBindBuffer(GL_ARRAY_BUFFER, VertexBuffer);
     for (GLuint i = 0; i < 16; i++)
@@ -2311,6 +2325,7 @@ void port::gfx::vgl::DrawHwStreams(const HwDrawState& state, Prim prim, const St
             glBindBuffer(GL_ARRAY_BUFFER, Buffers[i]);
             glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(vertexCount) * From.Stride,
                 static_cast<const uint8_t*>(From.Data) + static_cast<size_t>(firstVertex) * From.Stride, GL_STREAM_DRAW);
+            GPortVertexBytes += static_cast<unsigned long long>(vertexCount) * From.Stride;
         }
     }
     for (GLuint i = 0; i < 16; i++)
@@ -2552,6 +2567,7 @@ void port::gfx::vgl::Draw(const DrawState& state, const Geometry& geometry)
     }
     Stage(PZ_GlState);
     glUseProgram(P.Id);
+    GPortProgramBinds++;
     ApplyBlend(state.BlendMode);
     ApplyDepthStencil(state);
     ApplyRaster(state.Cull);
@@ -2705,6 +2721,7 @@ void port::gfx::vgl::Draw(const DrawState& state, const Geometry& geometry)
             Streams[i] = TransientBuffer();
             glBindBuffer(GL_ARRAY_BUFFER, Streams[i]);
             glBufferData(GL_ARRAY_BUFFER, From.Bytes, From.Data, GL_STREAM_DRAW);
+            GPortVertexBytes += From.Bytes;
         }
     }
     for (int a = 0; a < AttribCount; a++)

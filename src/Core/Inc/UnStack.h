@@ -165,7 +165,7 @@ enum ERuntimeUCFlags : DWORD
 
 // handlers by bytecode token (and by fixed native index from EX_FirstNative up), and casts by cast token
 extern Native GNatives[MAX_NATIVES];
-// port: "Class.Function" for each engine and game native with a fixed index (not Core's operators), for the
+// port: the name of each native with a fixed index outside UObject's operators and functions, for the
 // profiler's script natives zone; null for the rest
 extern const char* GPortNativeNames[MAX_NATIVES];
 extern Native GCasts[MAX_CASTS];

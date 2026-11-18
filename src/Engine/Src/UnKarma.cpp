@@ -2022,6 +2022,33 @@ void KTickLevelKarma(ULevel* Level, FLOAT DeltaSeconds)
         Steps = 2;
 
     const FLOAT StepTime = Time / Steps;
+    // port: every 30 s, karma's steps a frame (two past DoDoubleTickTimestep, as on the xbox at 30 fps), ragdolls and
+    // enabled bodies and constraints
+    {
+        static INT Frames = 0, StepCount = 0, Ragdolls = 0, Bodies = 0, Constraints = 0;
+        static DOUBLE Next = 0.0;
+        Frames++;
+        StepCount += Steps;
+        Ragdolls += Level->Ragdolls.Num();
+        if (Level->KarmaWorld)
+        {
+            Bodies += Level->KarmaWorld->EnabledBodyCount;
+            Constraints += Level->KarmaWorld->EnabledConstraintCount;
+        }
+        if ((Frames & 63) == 0)
+        {
+            const DOUBLE Now = appSeconds();
+            if (Now >= Next)
+            {
+                if (Next != 0.0)
+                    GLog->Logf(TEXT("karma in 30 s: %.2f steps a frame, %.1f ragdolls, %.1f enabled bodies, %.1f enabled constraints"),
+                        StepCount / static_cast<FLOAT>(Frames), Ragdolls / static_cast<FLOAT>(Frames), Bodies / static_cast<FLOAT>(Frames),
+                        Constraints / static_cast<FLOAT>(Frames));
+                Next = Now + 30.0;
+                Frames = StepCount = Ragdolls = Bodies = Constraints = 0;
+            }
+        }
+    }
     for (; Steps; Steps--)
     {
         const FLOAT TimeStep = KSettings.MaxTimestep >= StepTime ? StepTime : KSettings.MaxTimestep;
