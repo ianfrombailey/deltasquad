@@ -76,8 +76,13 @@ static int GameMain(int argc, char** argv)
     DOUBLE OldTime = appSeconds();
     // port: a dev option steps every frame by the same time, so runs of a scene draw the same frames
     const FLOAT FixedStep = port::FixedStep();
+    // port: DELTASQUAD_FRAME_MS holds each frame to at least that long, to run at a slow console's frame times
+    const char* FrameMsText = getenv("DELTASQUAD_FRAME_MS");
+    const DOUBLE MinFrame = FrameMsText ? atof(FrameMsText) / 1000.0 : 0.0;
     while (GIsRunning && !GIsRequestingExit)
     {
+        if (MinFrame > 0.0 && appSeconds() - OldTime < MinFrame)
+            appSleep(static_cast<FLOAT>(MinFrame - (appSeconds() - OldTime)));
         const DOUBLE NewTime = appSeconds();
         GEngine->Tick(FixedStep > 0.f ? FixedStep : static_cast<FLOAT>(NewTime - OldTime));
         OldTime = NewTime;

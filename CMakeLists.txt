@@ -25,6 +25,9 @@ if(VITA)
     add_compile_options(-fno-math-errno)
     # small engine functions inline across files (matrix maths, IsA and the like); about 8% less game thread time
     set(CMAKE_INTERPROCEDURAL_OPTIMIZATION ON)
+    # -O3 over the build type's -O2, at compile and at the lto link where the code is generated
+    add_compile_options(-O3)
+    add_link_options(-O3)
 endif()
 
 add_subdirectory(src/Core)

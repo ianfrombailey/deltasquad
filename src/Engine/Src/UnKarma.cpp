@@ -5664,6 +5664,9 @@ void KDrawLevelConstraints(ULevel* Level)
 {
     if (!Level->KarmaWorld)
         return;
+    // port: with no debug draw flags nothing is drawn, so the walk over every enabled constraint is skipped
+    if (!KGData->Unknown15020)
+        return;
     MeDict* Dict = &Level->KarmaWorld->EnabledConstraints;
     for (MeDictNode* Node = MeDictFirst(Dict); Node; Node = MeDictNext(Dict, Node))
         KDrawConstraint(static_cast<MdtConstraint*>(Node->Data), KGData->Unknown15020, KDrawLine);

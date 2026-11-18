@@ -2,6 +2,7 @@
 // glsl translator; the vertex inputs are attributes a_i0 to a_i15, read through a_v0 to a_v15.
 #include "HardwareShaderGlsl.h"
 
+#include <algorithm>
 #include <cctype>
 #include <cstdlib>
 #include <cstring>
@@ -591,7 +592,7 @@ std::string Registers()
 }
 
 bool TranslateHardwareShaderGlsl(const std::string& VertexText, const std::string& PixelText, const std::string& Macros, unsigned CubeStages,
-    unsigned ColorInputs, std::string& OutVertex, std::string& OutFragment, unsigned& OutInputs)
+    unsigned ColorInputs, bool bAlphaTest, std::string& OutVertex, std::string& OutFragment, unsigned& OutInputs)
 {
     GInputs = 0;
     std::string VertexBody, PixelBody;
@@ -599,8 +600,61 @@ bool TranslateHardwareShaderGlsl(const std::string& VertexText, const std::strin
         return false;
     OutInputs = GInputs;
 
+    // a stage whose coordinates the pixel program only reads through plain 2d samples (tex, texbem) takes its texel
+    // scale in the vertex program (u_vts), so a tex read is no longer dependent on maths in the pixel program
+    std::string VertexScale;
+    for (int Stage = 0; Stage < 4; Stage++)
+    {
+        if (CubeStages & (1u << Stage))
+            continue;
+        const std::string N = std::to_string(Stage);
+        const std::string Var = "vt" + N;
+        const std::string Plain = "texture2D(s" + N + ", (" + Var + ".xy) * u_ts[" + N + "].xy)";
+        const std::string BumpHead = "texture2D(s" + N + ", (" + Var + ".xy + ";
+        const std::string BumpTail = ") * u_ts[" + N + "].xy)";
+        size_t Uses = 0, Reads = 0;
+        for (size_t At = PixelBody.find(Var); At != std::string::npos; At = PixelBody.find(Var, At + 1))
+            Uses++;
+        for (size_t At = PixelBody.find(Plain); At != std::string::npos; At = PixelBody.find(Plain, At + 1))
+            Reads++;
+        for (size_t At = PixelBody.find(BumpHead); At != std::string::npos; At = PixelBody.find(BumpHead, At + 1))
+            Reads++;
+        if (!Uses || Uses != Reads)
+            continue;
+        std::string Body;
+        for (size_t At = 0;;)
+        {
+            const size_t P = PixelBody.find(Plain, At), B = PixelBody.find(BumpHead, At);
+            const size_t Next = std::min(P, B);
+            if (Next == std::string::npos)
+            {
+                Body += PixelBody.substr(At);
+                break;
+            }
+            Body += PixelBody.substr(At, Next - At);
+            if (Next == P)
+            {
+                Body += "texture2D(s" + N + ", " + Var + ".xy)";
+                At = P + Plain.size();
+            }
+            else
+            {
+                // the bump offset is in texels too, so it alone keeps the pixel side scale
+                const size_t Tail = PixelBody.find(BumpTail, B);
+                if (Tail == std::string::npos)
+                    return false;
+                const std::string Offset = PixelBody.substr(B + BumpHead.size(), Tail - B - BumpHead.size());
+                Body += "texture2D(s" + N + ", " + Var + ".xy + (" + Offset + ") * u_ts[" + N + "].xy)";
+                At = Tail + BumpTail.size();
+            }
+        }
+        PixelBody = Body;
+        VertexScale += "    " + Var + ".xy *= u_vts[" + N + "].xy;\n";
+    }
     // u_half is the half pixel in x and y, then the render target flip, then 1 for colours in d3d's byte order
     OutVertex = "uniform vec4 c[96];\nuniform vec4 u_half;\n";
+    if (!VertexScale.empty())
+        OutVertex += "uniform vec4 u_vts[4];\n";
     for (int i = 0; i < 16; i++)
     {
         if (GInputs & (1u << i))
@@ -624,6 +678,7 @@ bool TranslateHardwareShaderGlsl(const std::string& VertexText, const std::strin
     vd0 = vec4(0.0); vd1 = vec4(0.0); vt0 = vec4(0.0); vt1 = vec4(0.0); vt2 = vec4(0.0); vt3 = vec4(0.0);
 )";
     OutVertex += VertexBody;
+    OutVertex += VertexScale;
     // as the metal backend: half a pixel right and down, then d3d depth to gl's and the target flip
     OutVertex += R"(    oPos.x += u_half.x * oPos.w;
     oPos.y -= u_half.y * oPos.w;
@@ -642,10 +697,8 @@ bool TranslateHardwareShaderGlsl(const std::string& VertexText, const std::strin
     OutFragment += "    float m0 = 0.0; float m1 = 0.0; float m2 = 0.0;\n";
     OutFragment += Registers();
     OutFragment += PixelBody;
-    OutFragment += R"(    if (u_aref >= 0.0 && r0.w < u_aref)
-        discard;
-    gl_FragColor = r0;
-}
-)";
+    if (bAlphaTest)
+        OutFragment += "    if (r0.w < u_aref)\n        discard;\n";
+    OutFragment += "    gl_FragColor = r0;\n}\n";
     return true;
 }

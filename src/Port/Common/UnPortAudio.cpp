@@ -11,6 +11,7 @@
 #include <atomic>
 #include <cctype>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstdint>
 #include <cstring>
@@ -29,6 +30,12 @@
 #endif
 
 static const int OutputRate = 44100;
+// the port's distance and direction cues, in unreal units (100 a metre)
+static const float PortFullVolumeDistance = 200.f;
+static const float PortFalloffRolloff = 0.5f;
+static const float PortBehindVolume = 0.3f;
+static const float PortBehindDull = 0.6f;
+static const float PortFilterReference = 5000.f;
 static const int SamplesPerBlock = xboxadpcm::SamplesPerBlock;
 
 static uint32_t ReadU32(const uint8_t* Data) { uint32_t V; memcpy(&V, Data, 4); return V; }
@@ -378,6 +385,11 @@ struct FMixVoice
     // what positional voices feed the reverb, 0 for the rest
     std::atomic<float> Send{ 0.f };
     float CurrentSend = 0.f;
+    // a one pole low pass on the direct sound (1 passes all), for occlusion and sounds behind the listener
+    std::atomic<float> Filter{ 1.f };
+    float CurrentFilter = 1.f;
+    float LowLeft = 0.f;
+    float LowRight = 0.f;
 
     // the bytes of a wave block, given the count since play started; null while a stream has not read it yet
     const uint8_t* BlockData(uint32_t WaveBlock, uint64_t Count) const
@@ -424,6 +436,8 @@ struct FMixVoice
         const float TargetRight = Right.load(std::memory_order_relaxed);
         const float RampLeft = (TargetLeft - CurrentLeft) / Frames;
         const float RampRight = (TargetRight - CurrentRight) / Frames;
+        const float TargetFilter = Filter.load(std::memory_order_relaxed);
+        const float RampFilter = (TargetFilter - CurrentFilter) / Frames;
         const double Rate = Step.load(std::memory_order_relaxed);
         bool bStarved = false;
         for (int i = 0; i < Frames; i++)
@@ -431,6 +445,7 @@ struct FMixVoice
             CurrentLeft += RampLeft;
             CurrentRight += RampRight;
             CurrentSend += RampSend;
+            CurrentFilter += RampFilter;
             // a stream the loader has not caught up with holds its place in silence until the next buffer
             while (!bStarved && Position >= SamplesPerBlock)
             {
@@ -464,8 +479,10 @@ struct FMixVoice
             }
             if (Wave->Channels == 1)
                 Channel[1] = Channel[0];
-            Out[i * 2] += Channel[0] * CurrentLeft;
-            Out[i * 2 + 1] += Channel[1] * CurrentRight;
+            LowLeft += (Channel[0] - LowLeft) * CurrentFilter;
+            LowRight += (Channel[1] - LowRight) * CurrentFilter;
+            Out[i * 2] += LowLeft * CurrentLeft;
+            Out[i * 2 + 1] += LowRight * CurrentRight;
             if (SendOut)
             {
                 SendOut[i * 2] += Channel[0] * CurrentSend;
@@ -823,6 +840,9 @@ UBOOL FPortSource::Play()
         Voice.Position = 0.0;
         Voice.CurrentLeft = 0.f;
         Voice.CurrentRight = 0.f;
+        Voice.CurrentFilter = Voice.Filter.load(std::memory_order_relaxed);
+        Voice.LowLeft = 0.f;
+        Voice.LowRight = 0.f;
         Voice.bFinished.store(false);
         Voice.DecodeCurrent();
     }
@@ -871,7 +891,9 @@ void UPortAudioSubsystem::SetEnvironmentEffect(UI3DL2Listener* Effect, UI3DL2Lis
     GLog->Logf(TEXT("PortAudio: reverb %s"), Listener ? Listener->GetPathName() : TEXT("off"));
 }
 
-// volume by category, then a distance falloff and a pan for sounds with a place. the falloff and pan are the port's own.
+// volume by category, then a distance falloff, a pan and filtering for sounds with a place. the falloff, pan and
+// behind cue are the port's own: on the xbox the global rolloff is 0, so sounds kept full volume and hrtf placed them.
+// the occlusion filter follows the xbox source's i3dl2 occlusion (0x00246d5a).
 void FPortSource::UpdateGains()
 {
     if (!Sound)
@@ -880,6 +902,8 @@ void FPortSource::UpdateGains()
     FLOAT Left = Volume * Master;
     FLOAT Right = Left;
     FLOAT SendGain = 0.f;
+    // the high band's gain against the low band's at the filter's reference frequency
+    FLOAT HighRatio = 1.f;
     if (!(Flags & 0x100))
     {
         FListener* Listener = Audio->GetListener(ViewportIndex);
@@ -887,12 +911,16 @@ void FPortSource::UpdateGains()
         const FLOAT Distance = Relative.Size();
         if (!(Flags & 0x1000))
         {
-            const FLOAT Attenuation = Clamp(1.f - Distance / (SmoothedRadius * 100.f), 0.f, 1.f);
-            // the reverb falls off with distance by the room rolloff factor, and stops past the radius
+            // full inside 2 m (100 units a metre), half at 6 m, then a taper to nothing at the radius
+            const FLOAT Reach = SmoothedRadius * 100.f;
+            FLOAT Falloff = Distance > PortFullVolumeDistance ? 1.f / (1.f + PortFalloffRolloff * (Distance / PortFullVolumeDistance - 1.f)) : 1.f;
+            const FLOAT Fraction = Reach > 0.f ? Distance / Reach : 1.f;
+            Falloff *= Clamp(1.f - Fraction * Fraction, 0.f, 1.f);
+            // the reverb falls off by the room rolloff factor, and stops past the radius
             const FLOAT Rolloff = Min(static_cast<UPortAudioSubsystem*>(Audio)->RoomRolloff, 1.f);
-            SendGain = Attenuation > 0.f ? Left * (1.f + (Attenuation - 1.f) * Rolloff) : 0.f;
-            Left *= Attenuation;
-            Right *= Attenuation;
+            SendGain = Fraction < 1.f ? Left * (1.f + (Falloff - 1.f) * Rolloff) : 0.f;
+            Left *= Falloff;
+            Right *= Falloff;
         }
         else
             SendGain = Left;
@@ -901,12 +929,39 @@ void FPortSource::UpdateGains()
             const FLOAT Pan = Clamp(Relative.X / Distance, -1.f, 1.f);
             Left *= Min(1.f, 1.f - Pan);
             Right *= Min(1.f, 1.f + Pan);
+            // behind the listener: a little quieter and duller
+            const FLOAT Behind = Clamp(-Relative.Z / Distance, 0.f, 1.f);
+            Left *= 1.f - PortBehindVolume * Behind;
+            Right *= 1.f - PortBehindVolume * Behind;
+            HighRatio *= 1.f - PortBehindDull * Behind;
         }
+        if (!(Flags & 0x800) && BaseRadius > 0.f)
+        {
+            // as the xbox: occlusion shrinks the radius; the open fraction to the fifth power is the occlusion level
+            // in hundredths of a decibel times -10000 at the reference, and the low band gets that times the level
+            FLOAT Open = 1.f - SmoothedRadius / BaseRadius;
+            if (!(Open >= 1e-5f))
+                Open = 1e-5f;
+            const FLOAT Occlusion = Clamp(Open * Open * Open * Open * Open, 0.f, 1.f);
+            const FLOAT LowGain = powf(10.f, -5.f * Occlusion * Occlusion);
+            Left *= LowGain;
+            Right *= LowGain;
+            HighRatio *= powf(10.f, -5.f * Occlusion * (1.f - Occlusion));
+        }
+    }
+    // a one pole low pass with HighRatio of the gain at the reference
+    FLOAT FilterAlpha = 1.f;
+    if (HighRatio < 0.99f)
+    {
+        const FLOAT Ratio = Max(HighRatio, 1e-4f);
+        const FLOAT Cutoff = PortFilterReference / appSqrt(1.f / (Ratio * Ratio) - 1.f);
+        FilterAlpha = 1.f - expf(-2.f * 3.14159265f * Cutoff / OutputRate);
     }
     const FXactWave* Wave = static_cast<UPortAudioSubsystem*>(Audio)->WaveFor(Sound);
     Voice.Left.store(Left, std::memory_order_relaxed);
     Voice.Right.store(Right, std::memory_order_relaxed);
     Voice.Send.store(SendGain, std::memory_order_relaxed);
+    Voice.Filter.store(FilterAlpha, std::memory_order_relaxed);
     if (Wave)
         Voice.Step.store(Pitch * Wave->Rate / OutputRate, std::memory_order_relaxed);
 }

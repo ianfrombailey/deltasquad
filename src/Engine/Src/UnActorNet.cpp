@@ -281,12 +281,18 @@ UBOOL APlayerController::Tick(FLOAT DeltaSeconds, ELevelTick TickType)
         {
             UViewport* Viewport = Cast<UViewport>(Player);
             if (Viewport)
+            {
+                FPortZone InputZone(PZ_PlayerInput);
                 Viewport->ReadInput(DeltaSeconds);
+            }
             // 0x001322ae
             if (IsProbing(NAME_PlayerTick))
                 ProcessEvent(FindFunctionChecked(NAME_PlayerTick), &DeltaSeconds);
             if (Viewport)
+            {
+                FPortZone InputZone(PZ_PlayerInput);
                 Viewport->ReadInput(-1.f);
+            }
         }
         ProcessState(DeltaSeconds);
         UpdateTimers(DeltaSeconds);
@@ -341,6 +347,7 @@ UBOOL AController::Tick(FLOAT DeltaTime, ELevelTick TickType)
     {
         if (Pawn->bEnableTurn || Pawn->bEnableAim || Pawn->bEnableHead)
         {
+            FPortZone FocusZone(PZ_FocusRotation);
             Pawn->DesiredRotation = GetFocusRotation();
             Rotation = Pawn->DesiredRotation;
         }

@@ -376,6 +376,9 @@ extern FCoronaRender       GCoronas;
 extern FMemStack           GEngineMem;
 // 0x00462120
 extern FMemCache           GCache;
+// port: the player's InTacticalVisionMode event. when the player's class runs CTPlayer's own version (return
+// Helmet.bInTacticalVisionMode) the flag is read here instead of through the script, which is called per actor drawn
+UBOOL PortInTacticalVisionMode(class APlayerController* Player);
 // 0x00462118
 extern UEngine*            GEngine;
 // 0x0046211c

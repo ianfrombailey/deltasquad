@@ -308,12 +308,32 @@ struct FInstallPortKeys
     }
 } GInstallPortKeys;
 
+// the index of the first class in Flatten's branch order that Class is or derives from, else -1; cached per class
+INT FlattenKind(UClass* Class)
+{
+    static TMap<UClass*, INT> Cache;
+    if (const INT* Found = Cache.Find(Class))
+        return *Found;
+    UClass* const Order[] = {UProjectorMaterial::StaticClass(), UProjectorMultiMaterial::StaticClass(), UTerrainMaterial::StaticClass(),
+        UFinalBlend::StaticClass(), UMaterialSwitch::StaticClass(), UModifier::StaticClass(), UShader::StaticClass(), UCombiner::StaticClass(),
+        UParticleMaterial::StaticClass(), UConstantColor::StaticClass(), UFadeColor::StaticClass(), UHsHologram::StaticClass(),
+        UHardwareShaderWrapper::StaticClass(), UHardwareShader::StaticClass(), UBitmapMaterial::StaticClass()};
+    INT Kind = -1;
+    for (INT i = 0; i < ARRAY_COUNT(Order) && Kind < 0; i++)
+        if (Class->IsChildOf(Order[i]))
+            Kind = i;
+    Cache.Set(Class, Kind);
+    return Kind;
+}
+
 void Flatten(UMaterial* Material, FFlatMaterial& Out, INT Depth = 0)
 {
     if (!Material || Depth > 16)
         return;
+    // port: which branch below the material's class takes, found once per class in the same order as the casts
+    const INT Kind = FlattenKind(Material->GetClass());
     // follows 0x00274399. the projected texture goes in Texture, and the base material in Texture2
-    if (UProjectorMaterial* Projector = Cast<UProjectorMaterial>(Material))
+    if (UProjectorMaterial* Projector = Kind == 0 ? static_cast<UProjectorMaterial*>(Material) : nullptr)
     {
         Flatten(Projector->Projected, Out, Depth + 1);
         Out.Texture2 = nullptr;
@@ -349,7 +369,7 @@ void Flatten(UMaterial* Material, FFlatMaterial& Out, INT Depth = 0)
         return;
     }
     // the caller draws until the entries run out, so each set material consumes one. the xbox packs several per pass
-    if (UProjectorMultiMaterial* Multi = Cast<UProjectorMultiMaterial>(Material))
+    if (UProjectorMultiMaterial* Multi = Kind == 1 ? static_cast<UProjectorMultiMaterial*>(Material) : nullptr)
     {
         Out.bHasBlend = true;
         Out.DepthWrite = false;
@@ -383,7 +403,7 @@ void Flatten(UMaterial* Material, FFlatMaterial& Out, INT Depth = 0)
     }
     // follows 0x00277cf1 with one layer a pass. methods 0 and 1 add each layer scaled by its weight over a first pass
     // that replaces; method 2 blends a transparent layer by its alpha map
-    if (UTerrainMaterial* Terrain = Cast<UTerrainMaterial>(Material))
+    if (UTerrainMaterial* Terrain = Kind == 2 ? static_cast<UTerrainMaterial*>(Material) : nullptr)
     {
         if (!Terrain->Layers.Num())
             return;
@@ -409,7 +429,7 @@ void Flatten(UMaterial* Material, FFlatMaterial& Out, INT Depth = 0)
         }
         return;
     }
-    if (UFinalBlend* Final = Cast<UFinalBlend>(Material))
+    if (UFinalBlend* Final = Kind == 3 ? static_cast<UFinalBlend*>(Material) : nullptr)
     {
         bool Write = Final->ZWrite != 0;
         const Blend Mode = FinalBlendMode(Final->FrameBufferBlending, Write);
@@ -429,12 +449,12 @@ void Flatten(UMaterial* Material, FFlatMaterial& Out, INT Depth = 0)
             Out.bHasBlend = true;
         }
     }
-    else if (UMaterialSwitch* Switch = Cast<UMaterialSwitch>(Material))
+    else if (UMaterialSwitch* Switch = Kind == 4 ? static_cast<UMaterialSwitch*>(Material) : nullptr)
     {
         if (Switch->Current >= 0 && Switch->Current < Switch->Materials.Num())
             Flatten(Switch->Materials[Switch->Current], Out, Depth + 1);
     }
-    else if (UModifier* Modifier = Cast<UModifier>(Material))
+    else if (UModifier* Modifier = Kind == 5 ? static_cast<UModifier*>(Material) : nullptr)
     {
         // the modifier walk collects the colour as a constant factor, blended by its alpha when asked
         if (UColorModifier* ColorModifier = Cast<UColorModifier>(Modifier))
@@ -469,7 +489,7 @@ void Flatten(UMaterial* Material, FFlatMaterial& Out, INT Depth = 0)
         }
         Flatten(Modifier->Material, Out, Depth + 1);
     }
-    else if (UShader* Shader = Cast<UShader>(Material))
+    else if (UShader* Shader = Kind == 6 ? static_cast<UShader*>(Material) : nullptr)
     {
         if (Shader->TwoSided)
             Out.TwoSided = true;
@@ -564,7 +584,7 @@ void Flatten(UMaterial* Material, FFlatMaterial& Out, INT Depth = 0)
             memcpy(Out.EmissiveMaskUV, EmissiveMask.UV, sizeof(Out.EmissiveMaskUV));
         }
     }
-    else if (UCombiner* Combiner = Cast<UCombiner>(Material))
+    else if (UCombiner* Combiner = Kind == 7 ? static_cast<UCombiner*>(Material) : nullptr)
     {
         // inputs inherit any modifier outside the combiner, so copy it before Material1 adds its own
         FFlatMaterial Second, Mask;
@@ -599,7 +619,7 @@ void Flatten(UMaterial* Material, FFlatMaterial& Out, INT Depth = 0)
                 && (Combiner->Mask || Combiner->CombineOperation >= 5 || Combiner->AlphaOperation == 0 || Combiner->AlphaOperation == 5);
         }
     }
-    else if (UParticleMaterial* Particle = Cast<UParticleMaterial>(Material))
+    else if (UParticleMaterial* Particle = Kind == 8 ? static_cast<UParticleMaterial*>(Material) : nullptr)
     {
         Out.bHasBlend = true;
         Out.TwoSided = Particle->RenderTwoSided != 0;
@@ -624,14 +644,14 @@ void Flatten(UMaterial* Material, FFlatMaterial& Out, INT Depth = 0)
         Out.bUseGlobalColor = Particle->UseTFactor != 0;
         Flatten(Particle->BitmapMaterial, Out, Depth + 1);
     }
-    else if (UConstantColor* Constant = Cast<UConstantColor>(Material))
+    else if (UConstantColor* Constant = Kind == 9 ? static_cast<UConstantColor*>(Material) : nullptr)
     {
         Out.Tint[0] = Constant->Color.R / 255.f;
         Out.Tint[1] = Constant->Color.G / 255.f;
         Out.Tint[2] = Constant->Color.B / 255.f;
         Out.Tint[3] = Constant->Color.A / 255.f;
     }
-    else if (UFadeColor* Fade = Cast<UFadeColor>(Material))
+    else if (UFadeColor* Fade = Kind == 10 ? static_cast<UFadeColor*>(Material) : nullptr)
     {
         const FColor Color = Fade->GetColor(GFlattenTime);
         Out.Tint[0] = Color.R / 255.f;
@@ -639,7 +659,7 @@ void Flatten(UMaterial* Material, FFlatMaterial& Out, INT Depth = 0)
         Out.Tint[2] = Color.B / 255.f;
         Out.Tint[3] = Color.A / 255.f;
     }
-    else if (UHsHologram* Hologram = Cast<UHsHologram>(Material))
+    else if (UHsHologram* Hologram = Kind == 11 ? static_cast<UHsHologram*>(Material) : nullptr)
     {
         // the hologram shader is not run yet: its diffuse texture, added in its colour
         Out.bIgnoreVertexColor = true;
@@ -655,11 +675,11 @@ void Flatten(UMaterial* Material, FFlatMaterial& Out, INT Depth = 0)
         }
         Flatten(Hologram->DiffuseTexture, Out, Depth + 1);
     }
-    else if (UHardwareShaderWrapper* Wrapper = Cast<UHardwareShaderWrapper>(Material))
+    else if (UHardwareShaderWrapper* Wrapper = Kind == 12 ? static_cast<UHardwareShaderWrapper*>(Material) : nullptr)
     {
         Flatten(Wrapper->ShaderImplementation, Out, Depth + 1);
     }
-    else if (UHardwareShader* Hardware = Cast<UHardwareShader>(Material))
+    else if (UHardwareShader* Hardware = Kind == 13 ? static_cast<UHardwareShader*>(Material) : nullptr)
     {
         // the pixel shader is not run yet: its first texture stands in, and the vertex colour there is a shader constant
         Out.bIgnoreVertexColor = true;
@@ -672,7 +692,7 @@ void Flatten(UMaterial* Material, FFlatMaterial& Out, INT Depth = 0)
         }
         Flatten(Hardware->Textures[0], Out, Depth + 1);
     }
-    else if (UBitmapMaterial* Bitmap = Cast<UBitmapMaterial>(Material))
+    else if (UBitmapMaterial* Bitmap = Kind == 14 ? static_cast<UBitmapMaterial*>(Material) : nullptr)
     {
         // as the xbox's 0x26ca5f: the material picks the bitmap for this moment, which also ticks movies and queues shadows
         if (UClient* Client = UTexture::__Client)
@@ -989,13 +1009,23 @@ class FPortRenderInterface : public FRenderInterface
 public:
     explicit FPortRenderInterface(UPortRenderDevice* InDevice) : Device(InDevice) { Reset(); }
 
-    void PushState(DWORD Flags) override { Stack.push_back(State); }
+    void PushState(DWORD Flags) override
+    {
+        Stack.push_back(State);
+        Stack.back().HwSave = -1;
+    }
     void PopState(DWORD Flags) override
     {
         if (!Stack.empty())
         {
             State = Stack.back();
             Stack.pop_back();
+            if (State.HwSave >= 0)
+            {
+                HwConstants = HwSaves[State.HwSave];
+                HwSaves.resize(State.HwSave);
+                State.HwSave = -1;
+            }
             port::gfx::SetRenderTarget(State.Target);
             port::gfx::SetViewport(State.ViewX, State.ViewY, State.ViewW, State.ViewH);
         }
@@ -1191,8 +1221,13 @@ public:
         State.HwProgram = Material ? GetHwProgram(Material).Program : nullptr;
         if (Material)
         {
-            memcpy(State.HwVS, Material->VSConstants, sizeof(State.HwVS));
-            memcpy(State.HwPS, Material->PSConstants, sizeof(State.HwPS));
+            if (!Stack.empty() && Stack.back().HwSave < 0)
+            {
+                Stack.back().HwSave = static_cast<INT>(HwSaves.size());
+                HwSaves.push_back(HwConstants);
+            }
+            memcpy(HwConstants.VS, Material->VSConstants, sizeof(HwConstants.VS));
+            memcpy(HwConstants.PS, Material->PSConstants, sizeof(HwConstants.PS));
             memcpy(State.HwTextures, Material->Textures, sizeof(State.HwTextures));
             State.HwAlphaBlending = Material->AlphaBlending != 0;
             State.HwAlphaTest = Material->AlphaTest != 0;
@@ -1289,8 +1324,8 @@ private:
         UHardwareShader* Hardware = nullptr;
         void* HwProgram = nullptr;
         INT ZBias = 0;
-        FSConstantsInfo HwVS[96];
-        FSConstantsInfo HwPS[8];
+        // HwVS and HwPS live outside the state (HwConstants): they are most of its size, and push and pop copy it
+        INT HwSave = -1;
         UBitmapMaterial* HwTextures[4] = {};
         FLOAT HwBump[4] = {};
         bool HwAlphaBlending = false, HwAlphaTest = false;
@@ -1336,6 +1371,15 @@ private:
 
     UPortRenderDevice* Device;
     FState State;
+    // the hardware shader constants of State; a pushed state saves them only when they are written while it is the top
+    // of the stack, and its pop puts them back, so a pop leaves the values the push saw
+    struct FHwConstants
+    {
+        FSConstantsInfo VS[96];
+        FSConstantsInfo PS[8];
+    };
+    FHwConstants HwConstants;
+    std::vector<FHwConstants> HwSaves;
     FLOAT DiffuseFade = 1.f;
     FLOAT SpecularFade = 1.f;
     std::vector<FState> Stack;
@@ -1579,6 +1623,7 @@ void FPortRenderInterface::Reset()
     State = FState();
     State.Transforms[0] = State.Transforms[1] = State.Transforms[2] = FMatrix::Identity;
     Stack.clear();
+    HwSaves.clear();
     Views.clear();
     Indices = nullptr;
     IndexGpu = nullptr;
@@ -2066,7 +2111,7 @@ void FPortRenderInterface::FillHwConstants(port::gfx::HwDrawState& Hw)
     // follows 0x0025b71f, the xbox driver's constant fill
     for (INT i = 0; i < 96; i++)
     {
-        const FSConstantsInfo& Info = State.HwVS[i];
+        const FSConstantsInfo& Info = HwConstants.VS[i];
         const BYTE Type = Info.Type;
         if (Type >= 14 && Type <= 25)
         {
@@ -2196,7 +2241,7 @@ void FPortRenderInterface::FillHwConstants(port::gfx::HwDrawState& Hw)
     }
     for (INT i = 0; i < 8; i++)
     {
-        const FPlane& Value = State.HwPS[i].Value;
+        const FPlane& Value = HwConstants.PS[i].Value;
         float* Out = &Hw.PixelConstants[i * 4];
         Out[0] = Value.X;
         Out[1] = Value.Y;

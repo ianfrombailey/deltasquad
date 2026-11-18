@@ -2389,7 +2389,7 @@ void UGameEngine::Draw(UViewport* Viewport, UBOOL Blit, BYTE* HitData, INT* HitS
     FRotator CameraRotation = Viewport->Actor->Rotation;
     {
         struct { AActor* ViewActor; FVector Location; FRotator Rotation; } Parms = { CameraActor, CameraLocation, CameraRotation };
-        Viewport->Actor->ProcessEvent(Viewport->Actor->FindFunctionChecked(FName(TEXT("PlayerCalcView"), FNAME_Intrinsic)), &Parms);
+        Viewport->Actor->ProcessEvent(Viewport->Actor->FindFunctionChecked([]() { static const FName Name(TEXT("PlayerCalcView"), FNAME_Intrinsic); return Name; }()), &Parms);
         CameraActor = Parms.ViewActor;
         CameraLocation = Parms.Location;
         CameraRotation = Parms.Rotation;

@@ -25,6 +25,9 @@
 extern "C" {
 unsigned int _newlib_heap_size_user = 256 * 1024 * 1024;
 unsigned int _pthread_stack_default_user = 1024 * 1024;
+// the main thread runs the static initializers; at -O3 one of them (the native layout tables) has a 541 KB frame,
+// past the default 256 KB
+__attribute__((used, externally_visible)) int sceUserMainThreadStackSize = 2 * 1024 * 1024;
 }
 
 namespace {

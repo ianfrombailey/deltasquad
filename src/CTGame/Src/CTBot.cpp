@@ -1,4 +1,5 @@
 #include "CTGamePrivate.h"
+#include "PortProfile.h"
 
 using namespace CTGame;
 
@@ -1795,6 +1796,7 @@ void ACTBot::Update(FLOAT DeltaSeconds)
     NextDecisionTime -= DeltaSeconds;
     if (ReflexGoals->Head)
     {
+        FPortZone ReflexZone(PZ_ReflexGoals);
         ReflexGoals->UpdateSubgoals(DeltaSeconds);
         bWasProcessingReflexes = 1;
         return;
@@ -1807,6 +1809,7 @@ void ACTBot::Update(FLOAT DeltaSeconds)
     }
     if (!CurrentState || (0.f > NextDecisionTime && !ExecutingCriticalGoal && CurrentState->CanShutdown()))
     {
+        FPortZone DecideZone(PZ_BotDecide);
         DecideNextState();
         NextDecisionTime = (appRand() * (0.4f / 32767.f) + 0.8f) * DecisionInterval;
     }
@@ -1827,7 +1830,10 @@ void ACTBot::Update(FLOAT DeltaSeconds)
             Phase = 2;
         }
         if (Phase == 2)
+        {
+            FPortZone StateZone(PZ_BotState);
             CurrentState->Update(DeltaSeconds);
+        }
         else if (Phase == 3 && CurrentState->OnShutdown())
         {
             Phase = 0;
@@ -1843,9 +1849,13 @@ void ACTBot::Update(FLOAT DeltaSeconds)
         }
     }
     if (bBotCombatEnabled)
+    {
+        FPortZone CombatZone(PZ_BotCombat);
         UpdateCombat(DeltaSeconds);
+    }
     if (bWantsToFire)
         UpdateGunSafety(DeltaSeconds);
+    FPortZone GestureZone(PZ_BotGestures);
     UpdateGestures(DeltaSeconds);
 }
 

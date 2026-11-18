@@ -335,6 +335,60 @@ void UObject::StaticTick()
         GError->Logf(TEXT("Duplicate cast registered: %i"), GCastDuplicate);
 }
 
+namespace
+{
+    // port: every 30 s, the script events called most, to find what the script events zone spends its time on
+    void PortCountEvent(UFunction* Function)
+    {
+        // keyed by the outer's and the function's name indices, which outlive the function across level changes
+        static TMap<QWORD, INT> Calls;
+        static DOUBLE Next = 0.0;
+        static INT Seen = 0;
+        const QWORD Key = (static_cast<QWORD>(Function->GetOuter() ? Function->GetOuter()->GetFName().GetIndex() : 0) << 32)
+            | static_cast<DWORD>(Function->GetFName().GetIndex());
+        INT* Count = Calls.Find(Key);
+        if (Count)
+            (*Count)++;
+        else
+            Calls.Set(Key, 1);
+        // the clock is a system call on the vita
+        if ((++Seen & 1023) != 0)
+            return;
+        const DOUBLE Now = appSeconds();
+        if (Now < Next)
+            return;
+        const UBOOL bFirst = Next == 0.0;
+        Next = Now + 30.0;
+        if (!bFirst)
+        {
+            INT Total = 0;
+            for (INT i = 0; i < Calls.Num(); i++)
+                Total += Calls.ValueAt(i);
+            FString Line;
+            TArray<INT> Used;
+            for (INT n = 0; n < 12; n++)
+            {
+                INT Best = INDEX_NONE;
+                for (INT i = 0; i < Calls.Num(); i++)
+                {
+                    INT Where;
+                    if (!Used.FindItem(i, Where) && (Best == INDEX_NONE || Calls.ValueAt(i) > Calls.ValueAt(Best)))
+                        Best = i;
+                }
+                if (Best == INDEX_NONE)
+                    break;
+                Used.AddItem(Best);
+                const QWORD Key = Calls.KeyAt(Best);
+                Line += FString::Printf(TEXT("%s.%s %d, "), FName::GetEntry(static_cast<INT>(Key >> 32)) ? FName::GetEntry(static_cast<INT>(Key >> 32))->Name : TEXT("?"),
+                    FName::GetEntry(static_cast<INT>(Key & 0xffffffff)) ? FName::GetEntry(static_cast<INT>(Key & 0xffffffff))->Name : TEXT("?"),
+                    Calls.ValueAt(Best));
+            }
+            GLog->Logf(TEXT("script events in 30 s: %d; %s"), Total, *Line);
+        }
+        Calls.Empty();
+    }
+}
+
 // 0x000c15f0. calls a function from c++ with its parameters laid out in Parms; Result is unused.
 void UObject::ProcessEvent(UFunction* Function, void* Parms, void* Result)
 {
@@ -350,6 +404,7 @@ void UObject::ProcessEvent(UFunction* Function, void* Parms, void* Result)
         return;
     if ((Function->FunctionFlags & FUNC_Native) && ProcessRemoteFunction(Function, Parms, nullptr))
         return;
+    PortCountEvent(Function);
 
     const UBOOL Trace = GIsUTracing && !(Function->FunctionFlags & FUNC_Operator);
     if (Trace)

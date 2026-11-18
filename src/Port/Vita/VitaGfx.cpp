@@ -6,6 +6,7 @@
 #include <cstring>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 #include <vitaGL.h>
 #include <psp2/io/dirent.h>
@@ -36,6 +37,14 @@ bool GTracing = false;
 unsigned long long GNextTrace = 0, GSceneStart = 0, GTraceCpu = 0, GTraceGpu = 0;
 int GSceneDraws = 0;
 std::string GTraceLine;
+// in the timed frame each screen draw is waited on too, to show which of them the screen's time goes to
+unsigned long long GDrawMark = 0;
+struct FTimedScreenDraw
+{
+    const char* Kind;
+    int Count;
+    ~FTimedScreenDraw();
+};
 // ends the timed scene: waits for the gpu and adds the scene's numbers to the line
 void EndTimedScene()
 {
@@ -49,6 +58,7 @@ void EndTimedScene()
     GTraceLine += Part;
     GSceneDraws = 0;
     GSceneStart = sceKernelGetProcessTimeWide();
+    GDrawMark = GSceneStart;
 }
 // screen clears made before anything is drawn to the screen are held and made at its next draw, so a screen that is
 // only cleared before the frame moves to a target costs no gpu scene (a full colour and depth store and load)
@@ -61,6 +71,9 @@ struct FPendingClear
 };
 std::vector<FPendingClear> GScreenClears;
 bool GScreenDrawn = false;
+// every draw on any target bumps this; a clear repeating the last one with nothing drawn since is skipped (each
+// clear is a full screen quad in vitaGL)
+unsigned GDrawSerial = 0;
 
 constexpr int ScreenWidth = 960;
 constexpr int ScreenHeight = 544;
@@ -963,6 +976,8 @@ std::unordered_map<FProgramKey, bool, FProgramKeyHash> GListedKeys;
 unsigned long long GPrebuildUs = 0;
 unsigned GPrebuilt = 0;
 bool GPrebuilding = false;
+// ux0:data/deltasquad/prebuildall keeps building ahead past slow builds, to fill the shader cache with every listed key
+bool GPrebuildAll = false;
 const char* const LearnedKeysPath = "ux0:data/deltasquad/programkeys.txt";
 
 void LoadProgramKeys(const char* Path)
@@ -1122,7 +1137,7 @@ void port::gfx::vgl::PrebuildOne()
         {
             VitaLog("VitaGfx: slow build ahead: program %016llx %016llx took %llu ms", static_cast<unsigned long long>(Key.Fragment),
                 static_cast<unsigned long long>(Key.Vertex), Us / 1000);
-            if (++SlowBuilds >= 3)
+            if (++SlowBuilds >= 3 && !GPrebuildAll)
             {
                 VitaLog("VitaGfx: building ahead stopped after three slow builds");
                 GPrebuildNext = GPrebuild.size();
@@ -1497,8 +1512,13 @@ void MakeTargetStorage(FTarget* T, int Width, int Height)
 struct FHwProgram
 {
     GLuint Id = 0;
-    GLint C, Half, PixelC, TexScale, Signed, Bump, AlphaRef;
+    GLint C, Half, PixelC, TexScale, VertexTexScale, Signed, Bump, AlphaRef;
     unsigned Inputs = 0; // the input registers the vertex program reads
+    // the program is built without the alpha test, whose discard costs hidden surface removal; draws that test alpha
+    // use a second program with it, built on first use from the kept texts
+    std::string VertexText, PixelText, Macros;
+    unsigned CubeStages = 0, ColorInputs = 0;
+    FHwProgram* AlphaTested = nullptr;
 };
 
 // the engine's blend numbering is d3d's
@@ -1597,14 +1617,23 @@ void InstallShaderCache()
             const SceUID Files = sceIoDopen(FromDir.c_str());
             if (Files < 0)
                 continue;
+            // the files already there, from one listing rather than a stat per file (15 s for 1231 on hardware)
+            std::unordered_set<std::string> Present;
+            const SceUID Have = sceIoDopen(ToDir.c_str());
+            if (Have >= 0)
+            {
+                SceIoDirent Entry;
+                while (sceIoDread(Have, &Entry) > 0)
+                    Present.insert(Entry.d_name);
+                sceIoDclose(Have);
+            }
             SceIoDirent File;
             while (sceIoDread(Files, &File) > 0)
             {
                 if (SCE_S_ISDIR(File.d_stat.st_mode))
                     continue;
                 const std::string Target = ToDir + "/" + File.d_name;
-                SceIoStat Existing;
-                if (sceIoGetstat(Target.c_str(), &Existing) >= 0)
+                if (Present.count(File.d_name))
                     continue;
                 const SceUID In = sceIoOpen((FromDir + "/" + File.d_name).c_str(), SCE_O_RDONLY, 0);
                 if (In < 0)
@@ -1646,6 +1675,7 @@ void port::gfx::vgl::Open(int width, int height)
     {
         LoadProgramKeys("app0:shader_cache/keys.txt");
         LoadProgramKeys(LearnedKeysPath);
+        GPrebuildAll = sceIoGetstat("ux0:data/deltasquad/prebuildall", &TraceStat) >= 0;
     }
     VitaLog("VitaGfx: %u program keys to build ahead", static_cast<unsigned>(GPrebuild.size()));
     // the display is the screen's own size; a game size that differs only moves the viewport
@@ -1678,12 +1708,27 @@ void port::gfx::vgl::StartTimedFrame()
     GSceneDraws = 0;
     GTraceCpu = GTraceGpu = 0;
     GSceneStart = sceKernelGetProcessTimeWide();
+    GDrawMark = GSceneStart;
     GTraceLine = "gpu frame (scene: draws, record ms/gpu ms):";
     GTraceLine += GCurrentTarget ? " target" : " screen";
 }
 
+FTimedScreenDraw::~FTimedScreenDraw()
+{
+    if (!GTracing || GCurrentTarget)
+        return;
+    glFinish();
+    const unsigned long long Now = sceKernelGetProcessTimeWide();
+    char Part[48];
+    snprintf(Part, sizeof(Part), " [%s %d %.1f]", Kind, Count, (Now - GDrawMark) / 1000.0);
+    GTraceLine += Part;
+    GDrawMark = Now;
+}
+
 void port::gfx::vgl::BeginFrame()
 {
+    // a new back buffer: no clear from the last frame counts
+    GDrawSerial++;
     if (GTracing && GCurrentTarget)
     {
         EndTimedScene();
@@ -1761,6 +1806,19 @@ void port::gfx::vgl::Clear(bool color, float r, float g, float b, float a, bool 
     C.Y = GViewportY;
     C.W = GViewportW;
     C.H = GViewportH;
+    // the same target and rect, nothing drawn anywhere since, and every buffer this clears was cleared to the same value
+    static FPendingClear Last;
+    static const void* LastTarget = nullptr;
+    static unsigned LastSerial = ~0u;
+    const bool bRepeat = LastSerial == GDrawSerial && LastTarget == GCurrentTarget && Last.X == C.X && Last.Y == C.Y && Last.W == C.W
+        && Last.H == C.H && (C.Bits & ~Last.Bits) == 0
+        && (!color || (Last.R == r && Last.G == g && Last.B == b && Last.A == a)) && (!depth || Last.Z == z)
+        && (!stencil || Last.Stencil == C.Stencil);
+    if (bRepeat)
+        return;
+    Last = C;
+    LastTarget = GCurrentTarget;
+    LastSerial = GDrawSerial;
     if (stencil && !GCurrentTarget)
         GWindowStencil = stencilValue & 0xff;
     if (!GCurrentTarget && !GScreenDrawn)
@@ -1812,12 +1870,13 @@ void port::gfx::vgl::DestroyTexture(void* texture)
     delete T;
 }
 
-void* port::gfx::vgl::CreateHwProgram(const char* vertexText, const char* pixelText, const char* macros, unsigned cubeStages, unsigned colorInputs)
+namespace {
+FHwProgram* BuildHwProgram(const char* vertexText, const char* pixelText, const char* macros, unsigned cubeStages, unsigned colorInputs, bool bAlphaTest)
 {
     std::string VertexSource, FragmentSource;
     unsigned Inputs = 0;
     const unsigned long long Start = sceKernelGetProcessTimeWide();
-    if (!TranslateHardwareShaderGlsl(vertexText, pixelText, macros, cubeStages, colorInputs, VertexSource, FragmentSource, Inputs))
+    if (!TranslateHardwareShaderGlsl(vertexText, pixelText, macros, cubeStages, colorInputs, bAlphaTest, VertexSource, FragmentSource, Inputs))
     {
         VitaLog("VitaGfx: hardware shader not translated, drawn with the stand-in");
         return nullptr;
@@ -1863,9 +1922,25 @@ void* port::gfx::vgl::CreateHwProgram(const char* vertexText, const char* pixelT
     P->Half = glGetUniformLocation(P->Id, "u_half");
     P->PixelC = glGetUniformLocation(P->Id, "u_c");
     P->TexScale = glGetUniformLocation(P->Id, "u_ts");
+    P->VertexTexScale = glGetUniformLocation(P->Id, "u_vts");
     P->Signed = glGetUniformLocation(P->Id, "u_sg");
     P->Bump = glGetUniformLocation(P->Id, "u_bump");
     P->AlphaRef = glGetUniformLocation(P->Id, "u_aref");
+    return P;
+}
+}
+
+void* port::gfx::vgl::CreateHwProgram(const char* vertexText, const char* pixelText, const char* macros, unsigned cubeStages, unsigned colorInputs)
+{
+    FHwProgram* P = BuildHwProgram(vertexText, pixelText, macros, cubeStages, colorInputs, false);
+    if (P)
+    {
+        P->VertexText = vertexText;
+        P->PixelText = pixelText;
+        P->Macros = macros ? macros : "";
+        P->CubeStages = cubeStages;
+        P->ColorInputs = colorInputs;
+    }
     return P;
 }
 
@@ -1897,7 +1972,15 @@ namespace {
 // a hardware shader draw's program, blending, depth, constants and textures
 const FHwProgram* ApplyHwState(const HwDrawState& state)
 {
-    const FHwProgram* P = static_cast<const FHwProgram*>(state.Program);
+    FHwProgram* Base = static_cast<FHwProgram*>(state.Program);
+    const FHwProgram* P = Base;
+    if (state.Base.AlphaRef >= 0.f)
+    {
+        if (!Base->AlphaTested)
+            Base->AlphaTested = BuildHwProgram(Base->VertexText.c_str(), Base->PixelText.c_str(), Base->Macros.c_str(), Base->CubeStages, Base->ColorInputs, true);
+        if (Base->AlphaTested)
+            P = Base->AlphaTested;
+    }
     glUseProgram(P->Id);
     if (state.BlendEnable)
     {
@@ -1940,6 +2023,8 @@ const FHwProgram* ApplyHwState(const HwDrawState& state)
     }
     if (P->TexScale >= 0)
         glUniform4fv(P->TexScale, 4, TexScale);
+    if (P->VertexTexScale >= 0)
+        glUniform4fv(P->VertexTexScale, 4, TexScale);
     if (P->Signed >= 0)
         glUniform4fv(P->Signed, 4, Signed);
 
@@ -2002,6 +2087,8 @@ void port::gfx::vgl::DrawHw(const HwDrawState& state, Prim prim, const float* in
     if (!GOpen || vertexCount <= 0 || !state.Program)
         return;
     GSceneDraws++;
+    GDrawSerial++;
+    FTimedScreenDraw Timed{"hw", vertexCount};
     if (!GCurrentTarget && !GScreenDrawn)
         FlushScreenClears();
     const FHwProgram* P = ApplyHwState(state);
@@ -2055,6 +2142,8 @@ void port::gfx::vgl::DrawHwStreams(const HwDrawState& state, Prim prim, const St
     if (!GOpen || vertexCount <= 0 || !state.Program)
         return;
     GSceneDraws++;
+    GDrawSerial++;
+    FTimedScreenDraw Timed{"hw", vertexCount};
     if (!GCurrentTarget && !GScreenDrawn)
         FlushScreenClears();
     const FHwProgram* P = ApplyHwState(state);
@@ -2214,6 +2303,8 @@ void port::gfx::vgl::DestroyRenderTarget(void* target)
 void port::gfx::vgl::SetRenderTarget(void* target)
 {
     FTarget* T = static_cast<FTarget*>(target);
+    if (T != GCurrentTarget)
+        GDrawSerial++;
     if (T == GCurrentTarget)
         return;
     GCurrentTarget = T;
@@ -2255,6 +2346,8 @@ void port::gfx::vgl::Draw(const DrawState& state, const Geometry& geometry)
     if (!GOpen || Count <= 0)
         return;
     GSceneDraws++;
+    GDrawSerial++;
+    FTimedScreenDraw Timed{"fixed", Count};
     if (!GCurrentTarget && !GScreenDrawn)
         FlushScreenClears();
     const FVertexFeatures F = VertexFeatures(state, geometry);

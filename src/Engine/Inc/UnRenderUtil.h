@@ -215,6 +215,23 @@ public:
         PortEndDraw();
         PortInGroup = 0;
     }
+    // the gap left of the 4:3 layout on a wide screen, in screen pixels
+    FLOAT PortLayoutPad() const { return PortLayoutW > 0.f ? (PortScreenW - PortLayoutW) * 0.5f : 0.f; }
+    // runs Draw at its own screen positions without re-anchoring, for 2D that marks a spot in the 3D view
+    template <typename F> void PortOnScreen(F&& Draw)
+    {
+        const FLOAT LayoutW = PortLayoutW;
+        if (LayoutW <= 0.f)
+        {
+            Draw();
+            return;
+        }
+        if (PortCollecting || PortMeasuring)
+            return;
+        PortSetLayout(PortScreenW, PortScreenW);
+        Draw();
+        PortSetLayout(LayoutW, PortScreenW);
+    }
 
     // FVertexStream interface
     INT GetStride() override;

@@ -22,7 +22,10 @@ const char* const GZoneNames[PZ_Count] = {
     "gl vertices", "gl draw", "movie", "actor tick", "physics", "move actor", "line checks", "script events", "animation",
     "controller tick", "emitter tick", "level hash", "level time", "level actors", "level net", "level cleanup",
     "render wait", "record", "replay", "job", "job wait",
-    "state code", "tick special", "attachments", "timers", "fill matrix", "fill cubes"};
+    "state code", "tick special", "attachments", "timers", "fill matrix", "fill cubes",
+    "encroach", "move hash", "move touch", "point region",
+    "bot decide", "bot state", "bot combat", "bot gestures",
+    "player input", "reflex goals", "focus rotation"};
 
 constexpr int MaxDepth = 32;
 const char* const GThreadNames[PT_Count] = {"Profile", "Render profile", "Worker profile"};

@@ -289,7 +289,7 @@ void UShadowBitmapMaterial::UpdateShadow(UViewport* Viewport)
         FRotator CameraRotation = Player->Rotation;
         TanHalfFOV = (FLOAT)tan(Player->FovAngle * 0.008726646192371845);
         struct { AActor* ViewActor; FVector Location; FRotator Rotation; } Parms = { ViewActor, CameraLocation, CameraRotation };
-        Player->ProcessEvent(Player->FindFunctionChecked(FName(TEXT("PlayerCalcView"), FNAME_Intrinsic)), &Parms);
+        Player->ProcessEvent(Player->FindFunctionChecked([]() { static const FName Name(TEXT("PlayerCalcView"), FNAME_Intrinsic); return Name; }()), &Parms);
         ViewActor = Parms.ViewActor;
         CameraLocation = Parms.Location;
     }

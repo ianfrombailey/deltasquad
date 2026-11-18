@@ -2603,7 +2603,7 @@ namespace
     void CallPlayerCalcView(APlayerController* Player, AActor*& ViewActor, FVector& Location, FRotator& Rotation)
     {
         struct { AActor* ViewActor; FVector Location; FRotator Rotation; } Parms = { ViewActor, Location, Rotation };
-        Player->ProcessEvent(Player->FindFunctionChecked(FName(TEXT("PlayerCalcView"), FNAME_Intrinsic)), &Parms);
+        Player->ProcessEvent(Player->FindFunctionChecked([]() { static const FName Name(TEXT("PlayerCalcView"), FNAME_Intrinsic); return Name; }()), &Parms);
         ViewActor = Parms.ViewActor;
         Location = Parms.Location;
         Rotation = Parms.Rotation;
@@ -3167,7 +3167,7 @@ namespace
     FColor GetTeamColor(UObject* Team)
     {
         FColor Result(0, 0, 0, 0);
-        Team->ProcessEvent(Team->FindFunctionChecked(FName(TEXT("GetTeamColor"), FNAME_Intrinsic)), &Result);
+        Team->ProcessEvent(Team->FindFunctionChecked([]() { static const FName Name(TEXT("GetTeamColor"), FNAME_Intrinsic); return Name; }()), &Result);
         return Result;
     }
 
@@ -3175,7 +3175,7 @@ namespace
     FString GetHudDescription(UObject* Object)
     {
         FString Result;
-        Object->ProcessEvent(Object->FindFunctionChecked(FName(TEXT("GetHudDescription"), FNAME_Intrinsic)), &Result);
+        Object->ProcessEvent(Object->FindFunctionChecked([]() { static const FName Name(TEXT("GetHudDescription"), FNAME_Intrinsic); return Name; }()), &Result);
         return Result;
     }
 
@@ -5201,9 +5201,14 @@ static void DrawHelmetHUD(UHelmet* Helmet, UViewport* Viewport, FRenderInterface
     CallPlayerCalcView(Player, CalcActor, CalcLocation, CalcRotation);
     FCameraSceneNode Camera(Viewport, &Viewport->RenderTarget, CalcActor, CalcLocation, CalcRotation, Player->FovAngle, 0);
 
+    // port: projected spots come back in the 4:3 layout's pixels, so the aim test against the centre holds on a wide
+    // screen; PortOnScreen draws them back at the spot
+    const FLOAT LayoutPad = Util->PortLayoutPad();
     const auto ProjectToCanvas = [&](const FVector& World)
     {
-        return Util->ScreenToCanvas.TransformFVector(Camera.Project(World));
+        FVector Spot = Util->ScreenToCanvas.TransformFVector(Camera.Project(World));
+        Spot.X -= LayoutPad;
+        return Spot;
     };
 
     for (INT i = 0; i < 20; i++)
@@ -5374,11 +5379,16 @@ static void DrawHelmetHUD(UHelmet* Helmet, UViewport* Viewport, FRenderInterface
                         Util->SetIconColor(Color);
                         const FLOAT OldZ = Util->IconZ;
                         Util->IconZ = 1.f;
-                        Util->DrawRotatedIcon(0.f, Helmet->LargeVisorIcons, ScreenX, ScreenY, 40.f, 40.f, U1, V1, U2, V2, Size, Size);
-                        Color.A = 0x20;
-                        Util->SetIconColor(Color);
-                        Util->DrawRotatedIcon(0.f, Helmet->LargeVisorIcons, ScreenX, ScreenY, 40.f, 40.f, U1, V1, U2, V2, Size * 1.25f, Size * 1.25f);
-                        Util->DrawRotatedIcon(0.f, Helmet->LargeVisorIcons, ScreenX, ScreenY, 40.f, 40.f, U1, V1, U2, V2, Size * 0.75f, Size * 0.75f);
+                        // port: drawn where the marker is on screen, not re-anchored as layout 2D
+                        Util->PortOnScreen([&]()
+                        {
+                            const FLOAT DrawX = ScreenX + LayoutPad * CanvasW;
+                            Util->DrawRotatedIcon(0.f, Helmet->LargeVisorIcons, DrawX, ScreenY, 40.f, 40.f, U1, V1, U2, V2, Size, Size);
+                            Color.A = 0x20;
+                            Util->SetIconColor(Color);
+                            Util->DrawRotatedIcon(0.f, Helmet->LargeVisorIcons, DrawX, ScreenY, 40.f, 40.f, U1, V1, U2, V2, Size * 1.25f, Size * 1.25f);
+                            Util->DrawRotatedIcon(0.f, Helmet->LargeVisorIcons, DrawX, ScreenY, 40.f, 40.f, U1, V1, U2, V2, Size * 0.75f, Size * 0.75f);
+                        });
                         Util->IconZ = OldZ;
                     }
                 }
@@ -5552,7 +5562,7 @@ static void DrawHelmetHUD(UHelmet* Helmet, UViewport* Viewport, FRenderInterface
             for (INT i = 0; i < 4; i++)
             {
                 const FVector World = Rotation.TransformFVector(Corners[i]) + Helmet->ObjectivePosition;
-                Corners[i] = Util->ScreenToCanvas.TransformFVector(Camera.Project(World));
+                Corners[i] = ProjectToCanvas(World);
             }
             if (Abs(Corners[0].X - Corners[2].X) < 78.f)
             {
@@ -5575,17 +5585,20 @@ static void DrawHelmetHUD(UHelmet* Helmet, UViewport* Viewport, FRenderInterface
             const FLOAT InvH = 1.f / Sheet->MaterialVSize();
             const INT Alpha = static_cast<INT>(sin(Time * 2.5f) * 200.0 + 55.0);
             FLOAT Angle = 24575.f;
-            for (INT i = 0; i < 4; i++)
+            Util->PortOnScreen([&]()
             {
-                const FLOAT X = Corners[i].X * CanvasW;
-                const FLOAT Y = Corners[i].Y * CanvasH;
-                Util->SetIconColor(FColor(0xff, 0xf0, 0xc8, static_cast<BYTE>(Alpha)));
-                Util->DrawRotatedIcon(Angle, Sheet, X, Y, 39.f, 39.f, InvW * 0.f, InvH * 360.f, InvW * 39.f, InvH * 399.f, 1.f, 1.f);
-                Util->SetIconColor(FColor(0xff, 0xf0, 0xc8, static_cast<BYTE>(static_cast<INT>(Alpha * 0.25f))));
-                Util->DrawRotatedIcon(Angle, Sheet, X, Y, 39.f, 39.f, InvW * 0.f, InvH * 360.f, InvW * 39.f, InvH * 399.f, 1.25f, 1.25f);
-                Util->DrawRotatedIcon(Angle, Sheet, X, Y, 39.f, 39.f, InvW * 0.f, InvH * 360.f, InvW * 39.f, InvH * 399.f, 0.75f, 0.75f);
-                Angle -= 16384.f;
-            }
+                for (INT i = 0; i < 4; i++)
+                {
+                    const FLOAT X = (Corners[i].X + LayoutPad) * CanvasW;
+                    const FLOAT Y = Corners[i].Y * CanvasH;
+                    Util->SetIconColor(FColor(0xff, 0xf0, 0xc8, static_cast<BYTE>(Alpha)));
+                    Util->DrawRotatedIcon(Angle, Sheet, X, Y, 39.f, 39.f, InvW * 0.f, InvH * 360.f, InvW * 39.f, InvH * 399.f, 1.f, 1.f);
+                    Util->SetIconColor(FColor(0xff, 0xf0, 0xc8, static_cast<BYTE>(static_cast<INT>(Alpha * 0.25f))));
+                    Util->DrawRotatedIcon(Angle, Sheet, X, Y, 39.f, 39.f, InvW * 0.f, InvH * 360.f, InvW * 39.f, InvH * 399.f, 1.25f, 1.25f);
+                    Util->DrawRotatedIcon(Angle, Sheet, X, Y, 39.f, 39.f, InvW * 0.f, InvH * 360.f, InvW * 39.f, InvH * 399.f, 0.75f, 0.75f);
+                    Angle -= 16384.f;
+                }
+            });
         }
     }
 
@@ -7379,4 +7392,16 @@ void UFrameFX::Destroy()
 {
     Super::Destroy();
     ReleaseFrameTargets();
+}
+
+UBOOL PortInTacticalVisionMode(APlayerController* Player)
+{
+    static FName NAME_InTacticalVisionMode(TEXT("InTacticalVisionMode"), FNAME_Intrinsic);
+    static FName NAME_CTPlayer(TEXT("CTPlayer"), FNAME_Add);
+    UFunction* const Function = Player->FindFunctionChecked(NAME_InTacticalVisionMode);
+    if (Function && Function->GetOuter() && Function->GetOuter()->GetFName() == NAME_CTPlayer)
+        return Player->Helmet && Player->Helmet->bInTacticalVisionMode;
+    struct { UBOOL ReturnValue; } Parms{0};
+    Player->ProcessEvent(Function, &Parms);
+    return Parms.ReturnValue;
 }

@@ -1037,12 +1037,71 @@ namespace
     }
 }
 
+namespace
+{
+    // port: every 30 s, the classes that called MoveActor most and their physics, to find what piles up over a level
+    void PortCountMove(AActor* Actor)
+    {
+        // keyed by the class's name, which outlives the class across level changes (a class pointer can be freed)
+        static TMap<INT, INT> Calls;
+        static TMap<INT, INT> Physics;
+        static DOUBLE Next = 0.0;
+        const INT Key = Actor->GetClass()->GetFName().GetIndex();
+        INT* Count = Calls.Find(Key);
+        if (Count)
+            (*Count)++;
+        else
+            Calls.Set(Key, 1);
+        Physics.Set(Key, Actor->Physics);
+        // the clock is a system call on the vita, so it is read every 256 moves
+        static INT Moves = 0;
+        if ((++Moves & 255) != 0)
+            return;
+        const DOUBLE Now = appSeconds();
+        if (Now < Next)
+            return;
+        const UBOOL bFirst = Next == 0.0;
+        Next = Now + 30.0;
+        if (bFirst)
+        {
+            Calls.Empty();
+            return;
+        }
+        // the eight largest, picked from the map's pairs
+        INT Total = 0;
+        for (INT i = 0; i < Calls.Num(); i++)
+            Total += Calls.ValueAt(i);
+        FString Line;
+        TArray<INT> Used;
+        for (INT n = 0; n < 8; n++)
+        {
+            INT Best = INDEX_NONE;
+            for (INT i = 0; i < Calls.Num(); i++)
+            {
+                INT Seen;
+                if (!Used.FindItem(i, Seen) && (Best == INDEX_NONE || Calls.ValueAt(i) > Calls.ValueAt(Best)))
+                    Best = i;
+            }
+            if (Best == INDEX_NONE)
+                break;
+            Used.AddItem(Best);
+            const INT Name = Calls.KeyAt(Best);
+            const INT* Phys = Physics.Find(Name);
+            Line += FString::Printf(TEXT("%s %d (phys %d), "), FName::GetEntry(Name) ? FName::GetEntry(Name)->Name : TEXT("?"), Calls.ValueAt(Best), Phys ? *Phys : -1);
+        }
+        GLog->Logf(TEXT("moves in 30 s: %d; %s"), Total, *Line);
+        Calls.Empty();
+        Physics.Empty();
+    }
+}
+
 // moves an actor, stopping at the first thing that blocks it, and drags its attached actors along.
 // returns whether it moved at all.
 UBOOL ULevel::MoveActor(AActor* Actor, const FVector& Delta, const FRotator& NewRotation, FCheckResult& Hit, UBOOL Test,
     UBOOL IgnorePawns, UBOOL bIgnoreBases, UBOOL bNoFail, DWORD ExtraNodeFlags)
 {
     FPortZone PortZone(PZ_MoveActor);
+    PortCountMove(Actor);
     if (Actor->bStatic || !Actor->bMovable)
         return 0;
 
@@ -1151,7 +1210,10 @@ UBOOL ULevel::MoveActor(AActor* Actor, const FVector& Delta, const FRotator& New
         return 0;
     }
     if (Actor->bCollideActors && Hash)
+    {
+        FPortZone HashZone(PZ_MoveHash);
         Hash->RemoveActor(Actor);
+    }
 
     Actor->Location = Actor->Location + FinalDelta;
     const FRotator OldRotation = Actor->Rotation;
@@ -1242,7 +1304,10 @@ UBOOL ULevel::MoveActor(AActor* Actor, const FVector& Delta, const FRotator& New
     }
 
     if (Actor->bCollideActors && Hash)
+    {
+        FPortZone HashZone(PZ_MoveHash);
         Hash->AddActor(Actor);
+    }
 
     // a karma model that isn't driven by a body follows the actor
     if (McdModel* Model = Actor->getKModel())
@@ -1265,6 +1330,7 @@ UBOOL ULevel::MoveActor(AActor* Actor, const FVector& Delta, const FRotator& New
             Actor->NotifyBumpEx(Hit.Actor);
         }
 
+        FPortZone TouchZone(PZ_MoveTouch);
         // touch what was passed through on the way
         if (bHitSomething || !Actor->bBlockActors || !Actor->bBlockPlayers)
         {
@@ -1944,6 +2010,7 @@ UBOOL ULevel::CheckSlice(FVector& Location, const FVector& Extent, INT& bKeepTry
 
 UBOOL ULevel::CheckEncroachment(AActor* Actor, const FVector& TestLocation, const FRotator& TestRotation, UBOOL bTouchNotify)
 {
+    FPortZone PortZone(PZ_Encroach);
     if (!Actor->bCollideActors && !Actor->bBlockActors && !Actor->bBlockPlayers)
         return 0;
 

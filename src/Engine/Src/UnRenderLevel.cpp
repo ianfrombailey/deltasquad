@@ -3883,7 +3883,7 @@ namespace
             {
                 UBOOL bTactical = 0;
                 if (PC)
-                    PC->ProcessEvent(PC->FindFunctionChecked(FName(TEXT("InTacticalVisionMode"), FNAME_Intrinsic)), &bTactical);
+                    bTactical = PortInTacticalVisionMode(PC);
                 if (bTactical)
                 {
                     FLOAT Fade = FrameFX->VisionModeFade;

@@ -139,6 +139,19 @@ void WatchShadows(ALevelInfo* Info, ULevel* Level)
             Info->TimeSeconds, S->ShadowActor->GetName(), S->Location.X, S->Location.Y, S->Location.Z, Off.Size(), S->bShadowActive,
             S->ShadowActor->bHidden, S->bDynamicAttach, S->RenderInfo != nullptr, S->ShadowTexture != nullptr,
             S->ShadowTexture ? S->ShadowTexture->Invalid : -1);
+        // the squad mate's ai at the same moment, to see what a stuck one is trying to do
+        APawn* P = Cast<APawn>(S->ShadowActor);
+        AController* C = P ? P->Controller : nullptr;
+        if (C)
+        {
+            UObject** State = TraceField<UObject*>(C, TEXT("CurrentState"));
+            // the stored anchor: GetAnchor searches paths and changes the pawn's anchor
+            ANavigationPoint* Anchor = P->Anchor;
+            GLog->Logf(TEXT("squad: t %.1f %s state %s main [%s] squad [%s] speed %.0f phys %d anchor %s (%.0f away) movetarget %s"), Info->TimeSeconds,
+                P->GetName(), State && *State ? (*State)->GetClass()->GetName() : TEXT("none"), *Goals(C, TEXT("MainGoals")), *Goals(C, TEXT("SquadGoals")),
+                P->Velocity.Size(), P->Physics, Anchor ? Anchor->GetName() : TEXT("none"), Anchor ? (Anchor->Location - P->Location).Size() : -1.f,
+                C->MoveTarget ? C->MoveTarget->GetName() : TEXT("none"));
+        }
     }
 }
 
@@ -151,11 +164,13 @@ void RunAiTrace(UViewport* Viewport)
     ALevelInfo* Info = Viewport->Actor->Level;
     if (!Info)
         return;
-    WatchAdvisors(Info);
-    WatchShadows(Info, Viewport->Actor->XLevel);
     static const char* Text = getenv("DELTASQUAD_AI_TRACE");
     if (!Text)
         return;
+    // walks every actor and writes lines to the card, so only with the trace on
+    WatchShadows(Info, Viewport->Actor->XLevel);
+    // walks every controller by name each frame, so only with the trace on
+    WatchAdvisors(Info);
     static FLOAT Next = 0.f;
     const FLOAT Now = Info->TimeSeconds;
     if (Now < Next && Now + 1.f > Next)
@@ -359,5 +374,15 @@ void RunAiTrace(UViewport* Viewport)
         }
         GLog->Logf(TEXT("AI2: %s turn %d aim %d exact %d phys %d rate %d anims %s"), NameOf(P), P->bEnableTurn, P->bEnableAim,
             P->bRotateToDesired, P->Physics, P->RotationRate.Yaw, *Channels);
+        // the anchors a follow goal paths between: this pawn's and the player's, and whether one reaches the other
+        if (APlayerController* PC = Viewport->Actor)
+            if (APawn* Lead = PC->Pawn)
+            {
+                ANavigationPoint* Mine = P->GetAnchor();
+                ANavigationPoint* His = Lead->CurrentLink ? Lead->CurrentLink->End : Lead->GetAnchor();
+                GLog->Logf(TEXT("AI3: %s anchor %s (%.0f away) lead anchor %s (%.0f away) reachable %d"), NameOf(P), NameOf(Mine),
+                    Mine ? (Mine->Location - P->Location).Size() : -1.f, NameOf(His), His ? (His->Location - Lead->Location).Size() : -1.f,
+                    Mine && His ? Info->Reachable(Mine, His, P, 0) : -1);
+            }
     }
 }

@@ -1,6 +1,7 @@
 #include <cmath>
 
 #include "EngineClasses.h"
+#include "PortProfile.h"
 
 // ---------------------------------------------------------------------------------------------- bsp
 
@@ -589,6 +590,7 @@ void UModel::BuildRenderData()
 
 FPointRegion UModel::PointRegion(AZoneInfo* Zone, const FVector& Location) const
 {
+    FPortZone PortZone(PZ_PointRegion);
     FPointRegion Result{ Zone, INDEX_NONE, 0 };
     if (Nodes.Num())
     {

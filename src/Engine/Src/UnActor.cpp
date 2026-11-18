@@ -7712,9 +7712,7 @@ void APawn::DrawTeamBeacon(FSceneNode* Node)
     INT LocalTeam = -1;
     if (PC->Pawn && PC->Pawn->Squad && PC->Pawn->Squad->GetMemberIndex(this) >= 0)
     {
-        struct { UBOOL ReturnValue; } TacticalParms = { 0 };
-        PC->ProcessEvent(PC->FindFunctionChecked(FName(TEXT("InTacticalVisionMode"), FNAME_Add)), &TacticalParms);
-        if (TacticalParms.ReturnValue)
+        if (PortInTacticalVisionMode(PC))
             bTactical = 1;
         else if (PC->Target == this)
             bTargeted = 1;
@@ -7790,11 +7788,11 @@ void APawn::DrawTeamBeacon(FSceneNode* Node)
 
     struct { FString ReturnValue; } TextParms;
     if (bTargeted)
-        ProcessEvent(FindFunctionChecked(FName(TEXT("GetHudDescription"), FNAME_Add)), &TextParms);
+        ProcessEvent(FindFunctionChecked([]() { static const FName Name(TEXT("GetHudDescription"), FNAME_Add); return Name; }()), &TextParms);
     else if (bTactical)
-        ProcessEvent(FindFunctionChecked(FName(TEXT("GetHudNickname"), FNAME_Add)), &TextParms);
+        ProcessEvent(FindFunctionChecked([]() { static const FName Name(TEXT("GetHudNickname"), FNAME_Add); return Name; }()), &TextParms);
     else if (PlayerReplicationInfo)
-        PlayerReplicationInfo->ProcessEvent(PlayerReplicationInfo->FindFunctionChecked(FName(TEXT("GetPlayerName"), FNAME_Add)), &TextParms);
+        PlayerReplicationInfo->ProcessEvent(PlayerReplicationInfo->FindFunctionChecked([]() { static const FName Name(TEXT("GetPlayerName"), FNAME_Add); return Name; }()), &TextParms);
     FString Text = TextParms.ReturnValue;
     if (!bTargeted && !bTactical && PawnTeam == LocalTeam)
         Text += FString::Printf(TEXT(" (%d)"), static_cast<INT>(Health));

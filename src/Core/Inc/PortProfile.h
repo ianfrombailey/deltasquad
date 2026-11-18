@@ -76,6 +76,17 @@ enum EPortZone
     PZ_Timers,          // UpdateTimers
     PZ_FillMatrix,      // the draw's matrix and blank state
     PZ_FillCubes,       // cubemaps and env maps of a draw state
+    PZ_Encroach,        // ULevel::CheckEncroachment
+    PZ_MoveHash,        // a move taking the actor out of and back into the collision octree
+    PZ_MoveTouch,       // a move's touch and untouch tests
+    PZ_PointRegion,     // UModel::PointRegion
+    PZ_BotDecide,       // ACTBot::DecideNextState
+    PZ_BotState,        // the bot's current state update and its goals
+    PZ_BotCombat,       // ACTBot::UpdateCombat
+    PZ_BotGestures,     // ACTBot::UpdateGestures
+    PZ_PlayerInput,     // UViewport::ReadInput in the player controller's tick
+    PZ_ReflexGoals,     // ACTBot reflex goals
+    PZ_FocusRotation,   // AController::Tick turning the pawn to its focus
     PZ_Count
 };
 

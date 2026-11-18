@@ -683,6 +683,64 @@ INT UParticleEmitter::UpdateParticles(FLOAT DeltaTime)
     return ActiveParticles - NumDead;
 }
 
+namespace
+{
+    // port: every 30 s, the emitter classes that updated the most particles, to see where the emitter tick goes
+    void PortCountParticles(AEmitter* Owner, INT Particles)
+    {
+        // keyed by the class's name, which outlives the class across level changes
+        static TMap<INT, INT> Counts;
+        static TMap<INT, INT> Ticks;
+        static DOUBLE Next = 0.0;
+        const INT Key = Owner->GetClass()->GetFName().GetIndex();
+        if (INT* Count = Counts.Find(Key))
+            *Count += Particles;
+        else
+            Counts.Set(Key, Particles);
+        if (INT* Tick = Ticks.Find(Key))
+            (*Tick)++;
+        else
+            Ticks.Set(Key, 1);
+        // the clock is a system call on the vita, so it is read every 256 calls
+        static INT Calls = 0;
+        if ((++Calls & 255) != 0)
+            return;
+        const DOUBLE Now = appSeconds();
+        if (Now < Next)
+            return;
+        const UBOOL bFirst = Next == 0.0;
+        Next = Now + 30.0;
+        if (!bFirst)
+        {
+            INT Total = 0;
+            for (INT i = 0; i < Counts.Num(); i++)
+                Total += Counts.ValueAt(i);
+            FString Line;
+            TArray<INT> Used;
+            for (INT n = 0; n < 10; n++)
+            {
+                INT Best = INDEX_NONE;
+                for (INT i = 0; i < Counts.Num(); i++)
+                {
+                    INT Seen;
+                    if (!Used.FindItem(i, Seen) && (Best == INDEX_NONE || Counts.ValueAt(i) > Counts.ValueAt(Best)))
+                        Best = i;
+                }
+                if (Best == INDEX_NONE)
+                    break;
+                Used.AddItem(Best);
+                const INT Name = Counts.KeyAt(Best);
+                const INT* Tick = Ticks.Find(Name);
+                Line += FString::Printf(TEXT("%s %d (%d emitter ticks), "), FName::GetEntry(Name) ? FName::GetEntry(Name)->Name : TEXT("?"),
+                    Counts.ValueAt(Best), Tick ? *Tick : 0);
+            }
+            GLog->Logf(TEXT("particles updated in 30 s: %d; %s"), Total, *Line);
+        }
+        Counts.Empty();
+        Ticks.Empty();
+    }
+}
+
 // 0x000fcfbc
 UBOOL AEmitter::Tick(FLOAT DeltaTime, ELevelTick TickType)
 {
@@ -748,7 +806,10 @@ UBOOL AEmitter::Tick(FLOAT DeltaTime, ELevelTick TickType)
                 Emitter->InactiveTime = 0.f;
             }
             if (Emitter->SecondsBeforeInactive == 0.f || Emitter->InactiveTime <= Emitter->SecondsBeforeInactive)
+            {
                 Emitter->UpdateParticles(DeltaTime);
+                PortCountParticles(this, Min(Emitter->ActiveParticles, Emitter->MaxActiveParticles));
+            }
             Emitter->Inactive = 1;
             bAllFinished = 0;
         }
