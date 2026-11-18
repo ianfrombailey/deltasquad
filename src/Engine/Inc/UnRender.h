@@ -261,3 +261,9 @@ public:
 // memory from GPortSkinAlloc and hands its vertex loop to GPortSkinRun, which finishes it before the frame is drawn.
 extern void* (*GPortSkinAlloc)(INT Bytes);
 extern void (*GPortSkinRun)(void (*Fn)(void*), void* Arg);
+// port: the backend's worker for particle updates and the wait for it; null runs them at once (UnEmitter.cpp)
+extern void (*GPortParticleRun)(void (*Fn)(void*), void* Arg);
+extern void (*GPortParticleWait)();
+// finishes the particle updates handed to the worker this tick; anything that reads, changes or deletes an
+// emitter's particles first calls it
+void PortJoinParticles();

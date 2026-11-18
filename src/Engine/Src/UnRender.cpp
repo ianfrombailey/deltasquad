@@ -5919,9 +5919,13 @@ static void DrawHelmetHUD(UHelmet* Helmet, UViewport* Viewport, FRenderInterface
     Util->Flush();
 }
 
+// port: frames rendered, for the level render counts in UnRenderLevel.cpp
+INT GPortPlayerFrames = 0;
+
 void FPlayerSceneNode::Render(FRenderInterface* RI)
 {
     FPortZone PAll(PZ_PlayerNode);
+    GPortPlayerFrames++;
     Viewport->BeginRenderEvent(TEXT("===PlayerSceneNode::Render==="), 0x7f, 0, 0xff, 0xff);
     if (GIsLoadingLevel)
         return;

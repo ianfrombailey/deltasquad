@@ -87,6 +87,25 @@ enum EPortZone
     PZ_PlayerInput,     // UViewport::ReadInput in the player controller's tick
     PZ_ReflexGoals,     // ACTBot reflex goals
     PZ_FocusRotation,   // AController::Tick turning the pawn to its focus
+    PZ_AudioUpdate,     // UAudioSubsystem::Update in the frame's draw
+    PZ_AudioAmbients,   // its ambient sound search
+    PZ_AudioSources,    // its per source updates
+    PZ_AudioPlatform,   // the port's own per frame audio work
+    PZ_LineBsp,         // a line check against the level's bsp
+    PZ_LineTerrain,     // against terrain
+    PZ_LineOctree,      // the walk of the collision octree
+    PZ_LineStaticMesh,  // a static mesh's collision tree
+    PZ_LineMesh,        // a vertex or skeletal mesh
+    PZ_LineModel,       // a mover's or collision model's bsp
+    PZ_LineCylinder,    // a collision cylinder
+    PZ_PointCheck,      // ULevel::SinglePointCheck and EncroachingWorldGeometry
+    PZ_NameLookup,      // an FName made from text, which hashes and searches the name table
+    PZ_FindObject,      // UObject::StaticFindObject by text
+    PZ_LoadObject,      // UObject::StaticLoadObject and StaticLoadClass
+    PZ_Pose,            // USkeletalMeshInstance::ApplyAnimation, posing a skeleton (tagged by mesh)
+    PZ_LightUpdate,     // FDynamicLight::Update in the frame's gather (tagged by the light's actor class)
+    PZ_SpawnActor,      // ULevel::SpawnActor, its script events included (tagged by class)
+    PZ_DestroyActor,    // ULevel::DestroyActor (tagged by class)
     PZ_Count
 };
 
@@ -97,12 +116,28 @@ void PortProfileThread(EPortProfileThread Thread);
 
 // enter and leave a zone; zones nest
 void PortZoneEnter(EPortZone Zone);
+// a zone with two name indices saying whose it is (a class and a function, say); the game thread's samples are
+// also counted by the innermost tagged zone of each kind
+void PortZoneEnterTagged(EPortZone Zone, int TagA, int TagB);
 void PortZoneLeave();
 // the last few seconds as log lines, when there is a new report; the caller logs them from the game thread
 bool PortProfileReport(char* Out, int OutSize);
+// every 30 s, the game thread's time by tag for each tagged zone kind, names looked up with Namer; false between reports
+bool PortProfileTagReport(char* Out, int OutSize, const char* (*Namer)(int));
+// run by the sampler thread when it starts, so the port can pin it and name it
+extern void (*GPortProfileThreadHook)();
+
+// a zone only while the game runs: for code that also runs in static initializers, before the sampler may start
+struct FPortZoneIf
+{
+    bool On;
+    FPortZoneIf(bool Condition, EPortZone Zone) : On(Condition) { if (On) PortZoneEnter(Zone); }
+    ~FPortZoneIf() { if (On) PortZoneLeave(); }
+};
 
 struct FPortZone
 {
     explicit FPortZone(EPortZone Zone) { PortZoneEnter(Zone); }
+    FPortZone(EPortZone Zone, int TagA, int TagB) { PortZoneEnterTagged(Zone, TagA, TagB); }
     ~FPortZone() { PortZoneLeave(); }
 };

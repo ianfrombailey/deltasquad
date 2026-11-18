@@ -1541,6 +1541,9 @@ public:
     {
         // the device takes texbem, so distort vision modes use their full shaders as on the xbox
         Unknown60 = 1;
+        // particle updates may run on the backend's worker during the tick
+        GPortParticleRun = port::gfx::RunJob;
+        GPortParticleWait = port::gfx::WaitJobs;
         return 1;
     }
     UBOOL SetRes(UViewport* Viewport, INT NewX, INT NewY, UBOOL Fullscreen, INT ColorBytes, UBOOL bSaveSize) override
@@ -1618,6 +1621,16 @@ void FPortRenderInterface::Reset()
     {
         // one log line per thread
         for (char* Line = strtok(Report, "\n"); Line; Line = strtok(nullptr, "\n"))
+            GLog->Logf(TEXT("%s"), Line);
+    }
+    // every 30 s, who the game thread's time in the tagged zones went to
+    static char TagReport[16384];
+    if (PortProfileTagReport(TagReport, sizeof(TagReport), [](int Index) -> const char* {
+            FNameEntry* Entry = Index > 0 && Index < FName::GetMaxNames() ? FName::GetEntry(Index) : nullptr;
+            return Entry ? Entry->Name : "?";
+        }))
+    {
+        for (char* Line = strtok(TagReport, "\n"); Line; Line = strtok(nullptr, "\n"))
             GLog->Logf(TEXT("%s"), Line);
     }
     bPrecaching = false;

@@ -192,7 +192,7 @@ UBOOL AActor::ProcessRemoteFunction(UFunction* Function, void* Parms, FFrame* St
 // 0x00132b0d
 UBOOL APlayerController::Tick(FLOAT DeltaSeconds, ELevelTick TickType)
 {
-    FPortZone PortZone(PZ_ControllerTick);
+    FPortZone PortZone(PZ_ControllerTick, GetClass()->GetFName().GetIndex(), 0);
     bTicked = XLevel->Ticked;
     TimeSinceLastFogChange += DeltaSeconds;
     GetViewTarget();
@@ -326,7 +326,7 @@ void AController::eventMonitoredPawnAlert()
 // 0x001307fa. a controller whose pawn is parked and unseen for over five seconds skips its tick, offline only.
 UBOOL AController::Tick(FLOAT DeltaTime, ELevelTick TickType)
 {
-    FPortZone PortZone(PZ_ControllerTick);
+    FPortZone PortZone(PZ_ControllerTick, GetClass()->GetFName().GetIndex(), 0);
     if (bStasis || TickType == 1)
     {
         bTicked = XLevel->Ticked;

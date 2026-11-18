@@ -569,6 +569,8 @@ void UGameEngine::Init()
     if (GSys->bLinearSave && GFileManager->FileSize(*EntryPath) <= 0)
     {
         GFileManager->MakeDirectory(TEXT("../LinearMaps"));
+        // port: no particle update may be running while the level is written
+        PortJoinParticles();
         UObject::SavePackage(GEntry->GetOuter(), nullptr, 0, *EntryPath, GWarn, GLevel->GetLinker(), 0x20, 0);
         UObject::LoadPackage(GEntry->GetOuter(), nullptr, 0);
         for (INT i = 0; i < GObjObjects.Num(); i++)
@@ -1165,6 +1167,8 @@ void UGameEngine::SaveGame(const TCHAR* Name)
     Info->LevelAction = 2;
     GPeriodicCallbacks.Tick();
     GLevel->CleanupDestroyed(1);
+    // port: no particle update may be running while the level is written
+    PortJoinParticles();
     UObject::SavePackage(GLevel->GetOuter(), GLevel, 0, *Path, GWarn, nullptr, 0x40, Client->GetSaveGamePadSize());
     for (INT i = 0; i < GLevel->Actors.Num(); i++)
     {
@@ -1735,6 +1739,8 @@ ULevel* UGameEngine::LoadMap(const FURL& URL, UPendingLevel* Pending, const TMap
         if (GFileManager->FileSize(*LinearPath) < 1)
         {
             GWarn->SetProgressRange(-1.f, 0.5f);
+            // port: no particle update may be running while the level is written
+            PortJoinParticles();
             UObject::SavePackage(GLevel->GetOuter(), GLevel, 0, *LinearPath, GWarn, GLevel->GetLinker(), 0x20, 0);
             UObject::LoadPackage(GLevel->GetOuter(), nullptr, 0);
             if (Pending)
@@ -2358,6 +2364,8 @@ namespace
 void UGameEngine::Draw(UViewport* Viewport, UBOOL Blit, BYTE* HitData, INT* HitSize)
 {
     FPortZone PortZone(PZ_Draw);
+    // port: hud and canvas draws of actors read particles too
+    PortJoinParticles();
     static INT FramesDrawn = 0;
     if (!GIsRunning || Viewport->Unknown18C || !Viewport->Actor)
         return;

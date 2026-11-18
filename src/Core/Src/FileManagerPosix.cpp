@@ -1,6 +1,9 @@
 // port code: replaces the xbox file manager. not part of the decompilation.
 
 #include <algorithm>
+#ifdef __vita__
+extern "C" void VitaPinWorker(const char* Name);
+#endif
 #include <cctype>
 #include <condition_variable>
 #include <mutex>
@@ -615,6 +618,10 @@ namespace
                 GWritingPaths.push_back(Path);
             }
             std::thread([File = File, Path = Path, Spans = std::move(Kept)]() {
+#ifdef __vita__
+                // off the game thread's core
+                VitaPinWorker(nullptr);
+#endif
                 for (const auto& Span : Spans)
                     if (fseek(File, Span.first, SEEK_SET) == 0)
                         fwrite(Span.second.data(), Span.second.size(), 1, File);

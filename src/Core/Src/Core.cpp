@@ -12,6 +12,8 @@
 #include <psp2/rtc.h>
 // the port's log file (src/Port/Vita/VitaLog.cpp)
 extern "C" void VitaLogLine(const char* Prefix, const char* Text);
+extern "C" void VitaCountAlloc(int Pooled);
+extern "C" void VitaCountMallocSize(unsigned Size);
 #endif
 #if defined(__APPLE__)
 #include <malloc/malloc.h>
@@ -44,7 +46,7 @@ static void* CheckAlloc(void* Ptr, size_t) { return Ptr; }
 namespace
 {
     constexpr size_t PoolGranule = 16;
-    constexpr size_t PoolClasses = 16;                 // blocks of 16 to 256 bytes
+    constexpr size_t PoolClasses = 64;                 // blocks of 16 to 1024 bytes
     constexpr size_t PoolPage = 64 * 1024;             // carved for one class at a time
     constexpr size_t PoolBytes = 32 * 1024 * 1024;
     constexpr size_t PoolPages = PoolBytes / PoolPage;
@@ -63,7 +65,15 @@ namespace
 
     struct FPoolGuard
     {
-        FPoolGuard() { while (GPoolLock.test_and_set(std::memory_order_acquire)) {} }
+        // a holder preempted by a higher priority spinner on its own core would never get to let go, so a long spin sleeps
+        FPoolGuard()
+        {
+            for (int Spins = 0; GPoolLock.test_and_set(std::memory_order_acquire); Spins++)
+            {
+                if (Spins > 200)
+                    std::this_thread::sleep_for(std::chrono::microseconds(100));
+            }
+        }
         ~FPoolGuard() { GPoolLock.clear(std::memory_order_release); }
     };
 
@@ -123,8 +133,13 @@ void* appMalloc(size_t Size)
     if (Size && Size <= PoolGranule * PoolClasses)
     {
         if (void* Block = PoolAlloc(Size))
+        {
+            VitaCountAlloc(1);
             return Block;
+        }
     }
+    VitaCountAlloc(0);
+    VitaCountMallocSize(static_cast<unsigned>(Size));
     return CheckAlloc(malloc(Size), Size);
 }
 
@@ -135,8 +150,15 @@ void* appRealloc(void* Ptr, size_t Size)
         appFree(Ptr);
         return nullptr;
     }
+    // a first allocation (an array's or string's first element) goes to the pool too, not to newlib's realloc
+    if (!Ptr)
+        return appMalloc(Size);
     if (!InPool(Ptr))
+    {
+        VitaCountAlloc(0);
+        VitaCountMallocSize(static_cast<unsigned>(Size));
         return CheckAlloc(realloc(Ptr, Size), Size);
+    }
     // a block that still fits stays where it is, as a shrinking realloc does
     const size_t Old = PoolBlockSize(Ptr);
     if (Size <= Old)

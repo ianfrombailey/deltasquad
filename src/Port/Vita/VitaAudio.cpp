@@ -22,6 +22,7 @@ int AudioThread(SceSize, void*)
     static float Mixed[Grain * 2];
     static short Out[2][Grain * 2];
     int Buffer = 0;
+    VitaRegisterThread("audio out");
     while (GRunning.load())
     {
         GRender(Mixed, Grain, GUser);

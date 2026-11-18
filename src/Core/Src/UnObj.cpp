@@ -3,6 +3,7 @@
 #include <cstdio>
 
 #include "Core.h"
+#include "PortProfile.h"
 #include "FMallocXbox.h"
 
 TArray<UObject*>     GObjObjects;
@@ -1070,6 +1071,7 @@ void UObject::ProcessRegistrants()
 // 0x0002b5af
 UClass* UObject::StaticLoadClass(UClass* BaseClass, UObject* InOuter, const TCHAR* InName, const TCHAR* Filename, DWORD LoadFlags, UPackageMap* Sandbox)
 {
+    FPortZoneIf PortZone(GIsRunning != 0, PZ_LoadObject);
     try
     {
         UClass* Class = static_cast<UClass*>(StaticLoadObject(UClass::StaticClass(), InOuter, InName, Filename, LoadFlags | LOAD_Throw, Sandbox));
@@ -1105,6 +1107,7 @@ void SafeLoadError(DWORD LoadFlags, const TCHAR* Error, const TCHAR* Fmt, ...)
 // 0x0002b11b
 UObject* UObject::StaticLoadObject(UClass* ObjectClass, UObject* InOuter, const TCHAR* InName, const TCHAR* Filename, DWORD LoadFlags, UPackageMap* Sandbox)
 {
+    FPortZoneIf PortZone(GIsRunning != 0, PZ_LoadObject);
     if (!InOuter && Filename)
         InOuter = StaticFindObject(UPackage::StaticClass(), nullptr, Filename);
 
@@ -1298,6 +1301,7 @@ UObject* UObject::StaticFindObjectChecked(UClass* ObjectClass, UObject* InOuter,
 // 0x000245c9
 UObject* UObject::StaticFindObject(UClass* ObjectClass, UObject* InObjectPackage, const TCHAR* OrigInName, UBOOL ExactClass)
 {
+    FPortZoneIf PortZone(GIsRunning != 0, PZ_FindObject);
     const UBOOL AnyPackage = InObjectPackage == ANY_PACKAGE;
     UObject* Package = AnyPackage ? nullptr : InObjectPackage;
     const TCHAR* InName = OrigInName;

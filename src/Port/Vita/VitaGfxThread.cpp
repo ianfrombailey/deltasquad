@@ -2,6 +2,7 @@
 // at, and a render thread on core 1 replays the calls through vitaGL (VitaGfx.cpp) while the game builds the next
 // frame. handles are made on the game thread at once and get their gl objects when the render thread reaches them.
 #include <condition_variable>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -174,6 +175,8 @@ void* WorkerThread(void*)
 {
     sceKernelChangeThreadCpuAffinityMask(sceKernelGetThreadId(), SCE_KERNEL_CPU_MASK_USER_0);
     PortProfileThread(PT_Worker);
+    VitaRegisterThread("gfx worker");
+    VitaFlushDenormals();
     for (;;)
     {
         FJob Job;
@@ -419,6 +422,7 @@ void* RenderThread(void*)
 {
     sceKernelChangeThreadCpuAffinityMask(sceKernelGetThreadId(), SCE_KERNEL_CPU_MASK_USER_1);
     PortProfileThread(PT_Render);
+    VitaRegisterThread("render");
     for (;;)
     {
         int Index = -1;
@@ -522,6 +526,16 @@ void FlushIfLarge()
 {
     if (Rec().Arena.Total > FlushBytes)
         Submit();
+}
+
+// a hardware draw's state without the vertex constants its program never reads: most read a handful of the 96
+void CopyHwState(HwDrawState& Out, const HwDrawState& In)
+{
+    const int Count = vgl::HwConstCount(In.Program);
+    const size_t Head = offsetof(HwDrawState, VertexConstants) + static_cast<size_t>(Count) * 4 * sizeof(float);
+    const size_t Tail = offsetof(HwDrawState, PixelConstants);
+    memcpy(&Out, &In, Head);
+    memcpy(reinterpret_cast<char*>(&Out) + Tail, reinterpret_cast<const char*>(&In) + Tail, sizeof(HwDrawState) - Tail);
 }
 
 void CountDraw()
@@ -674,7 +688,7 @@ void port::gfx::DrawHw(const HwDrawState& state, Prim prim, const float* inputs,
     CountDraw();
     FBatch& B = Rec();
     FHwArgs* A = B.New<FHwArgs>();
-    memcpy(&A->State, &state, sizeof(state));
+    CopyHwState(A->State, state);
     A->Primitive = prim;
     A->VertexCount = vertexCount;
     A->InputsPerVertex = inputsPerVertex;
@@ -703,7 +717,7 @@ void port::gfx::DrawHwStreams(const HwDrawState& state, Prim prim, const Stream*
     CountDraw();
     FBatch& B = Rec();
     FHwStreamArgs* A = B.New<FHwStreamArgs>();
-    memcpy(&A->State, &state, sizeof(state));
+    CopyHwState(A->State, state);
     A->Primitive = prim;
     A->NumStreams = numStreams < MaxStreams ? numStreams : MaxStreams;
     for (int i = 0; i < A->NumStreams; i++)
@@ -848,6 +862,7 @@ void port::gfx::EndFrame(bool show)
     Rec().Add(ECmd::EndFrame).Flag = show;
     const unsigned long long End = sceKernelGetProcessTimeWide();
     Submit();
+    const unsigned long long Submitted = sceKernelGetProcessTimeWide();
     if (show)
     {
         // input lag: the next frame starts only once every shown frame but this one is on screen, so one frame is in
@@ -863,6 +878,12 @@ void port::gfx::EndFrame(bool show)
         }
     }
     const unsigned long long Waited = sceKernelGetProcessTimeWide() - End;
+    if (show)
+    {
+        vgl::UpdateDynamicScale(Waited);
+        // the part spent waiting for the render thread to free a batch, and the part waiting for the display
+        VitaLogWaitSplit(Submitted - End, Waited - (Submitted - End));
+    }
     // the frame before this one is drawn now (Submit waited for its batch), so its frame memory is free
     GFrameArena = 1 - GFrameArena;
     GFrameArenas[GFrameArena].Reset();

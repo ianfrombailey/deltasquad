@@ -392,7 +392,7 @@ namespace
 // 0x000c15f0. calls a function from c++ with its parameters laid out in Parms; Result is unused.
 void UObject::ProcessEvent(UFunction* Function, void* Parms, void* Result)
 {
-    FPortZone PortZone(PZ_Script);
+    FPortZone PortZone(PZ_Script, Function->GetOuter() ? Function->GetOuter()->GetFName().GetIndex() : 0, Function->GetFName().GetIndex());
     if (!GIsScriptable)
         return;
 
@@ -517,7 +517,11 @@ void UObject::CallFunction(FFrame& Stack, RESULT_DECL, UFunction* Function)
         }
 
         if (!SkipCall)
+        {
+            // port: script called from script is its own tagged zone, so the profile names the function the time is in
+            FPortZone PortZone(PZ_Script, Function->GetOuter() ? Function->GetOuter()->GetFName().GetIndex() : 0, Function->GetFName().GetIndex());
             ProcessInternal(NewStack, Result);
+        }
 
         while (--LastOut >= OutParms)
             LastOut->Property->CopyCompleteValue(LastOut->PropAddr, NewStack.Locals + LastOut->Property->Offset, nullptr);

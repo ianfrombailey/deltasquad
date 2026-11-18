@@ -1087,6 +1087,8 @@ UBOOL UModel::PointCheck(FCheckResult& Result, AActor* Owner, const FVector& Loc
 // returns 0 when the line or swept box hits the model's solid space
 UBOOL UModel::LineCheck(FCheckResult& Result, AActor* Owner, const FVector& End, const FVector& Start, const FVector& Extent, DWORD ExtraNodeFlags, DWORD TraceFlags)
 {
+    // the level's own bsp has no owner
+    FPortZone PortZone(Owner ? PZ_LineModel : PZ_LineBsp);
     if (!Nodes.Num())
         return RootOutside;
 

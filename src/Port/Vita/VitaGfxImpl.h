@@ -33,6 +33,10 @@ void DestroyBuffer(void* buffer);
 
 // builds the next listed program ahead of its first draw, while the render thread has nothing to replay
 bool PrebuildPending();
+// game thread: the dynamic render scale from how long a shown frame's end waited (VitaGfx.cpp)
+void UpdateDynamicScale(unsigned long long WaitedUs);
+// the scale the screen sized targets are stored at now
+float CurrentScale();
 void PrebuildOne();
 void* NewRenderTarget();
 void InitRenderTarget(void* target, int width, int height);
@@ -46,6 +50,8 @@ void StartTimedFrame();
 // compiles and links; the render thread must be idle while another thread calls it
 void* CreateHwProgram(const char* vertexText, const char* pixelText, const char* macros, unsigned cubeStages, unsigned colorInputs);
 int HwProgramInputCount(void* program);
+// the vertex constants a hardware program reads (the highest plus one)
+int HwConstCount(void* program);
 // the row width DrawHw draws a program's inputs at, given rows this wide
 int HwRowWidth(void* program, int given);
 void DrawHw(const HwDrawState& state, Prim prim, const float* inputs, int vertexCount, int inputsPerVertex, const uint32_t* indices, int indexCount,

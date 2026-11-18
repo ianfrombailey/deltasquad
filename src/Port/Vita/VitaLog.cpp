@@ -39,10 +39,27 @@ std::condition_variable GQueued, GWritten;
 std::string GPending; // lines waiting for the writer, under GLock
 bool GWriting = false;
 
+// threads that named themselves, for the per thread cpu time line
+struct FThread
+{
+    const char* Name;
+    SceUID Id;
+    unsigned long long LastClocks;
+    unsigned LastPreempts, LastIntr;
+};
+constexpr int MaxThreads = 24;
+FThread GThreads[MaxThreads];
+std::atomic<int> GThreadCount{0};
+// allocations since the last heartbeat; plain counters, read roughly
+unsigned GAllocPooled = 0, GAllocMalloc = 0;
+unsigned long long GSubmitWaitUs = 0, GDisplayWaitUs = 0;
+std::atomic<unsigned> GLines{0}; // log lines written since the last heartbeat
+
 void* WriterThread(void*)
 {
     // cores 0 and 1; the game thread is on core 2
     sceKernelChangeThreadCpuAffinityMask(sceKernelGetThreadId(), SCE_KERNEL_CPU_MASK_USER_0 | SCE_KERNEL_CPU_MASK_USER_1);
+    VitaRegisterThread("log writer");
     std::string Lines;
     for (;;)
     {
@@ -78,7 +95,10 @@ void Write(const char* Text, bool Heartbeat = false)
     }
     const unsigned long long Micro = sceKernelGetProcessTimeWide();
     if (!Heartbeat)
+    {
         GLastLine = Micro;
+        GLines++;
+    }
     char Line[2048];
     int Length = snprintf(Line, sizeof(Line), "[%5llu.%03llu] %s", Micro / 1000000, Micro / 1000 % 1000, Text);
     if (Length < 0)
@@ -213,6 +233,61 @@ void VitaLogFrameCounts(unsigned& Presented, unsigned& Displayed)
     Displayed = GDisplayed.load();
 }
 
+extern "C" void VitaRegisterThread(const char* Name)
+{
+    const int Slot = GThreadCount.fetch_add(1);
+    if (Slot >= MaxThreads)
+        return;
+    GThreads[Slot] = {Name, sceKernelGetThreadId(), 0, 0, 0};
+}
+
+void VitaLogWaitSplit(unsigned long long SubmitUs, unsigned long long DisplayUs)
+{
+    GSubmitWaitUs += SubmitUs;
+    GDisplayWaitUs += DisplayUs;
+}
+
+// sizes of the allocations malloc still takes: up to 2 KB, 4 KB, 16 KB, 64 KB, more
+unsigned GMallocSizes[5] = {};
+extern "C" void VitaCountMallocSize(unsigned Size)
+{
+    GMallocSizes[Size <= 2048 ? 0 : Size <= 4096 ? 1 : Size <= 16384 ? 2 : Size <= 65536 ? 3 : 4]++;
+}
+
+extern "C" void VitaCountAlloc(int Pooled)
+{
+    (Pooled ? GAllocPooled : GAllocMalloc)++;
+}
+
+// each named thread's cpu time since the last heartbeat, the core it last ran on and how often it was preempted;
+// a game thread that runs less than the wall time while not waiting is losing its core to another thread
+static void LogThreads(double Seconds)
+{
+    if (Seconds <= 0.0)
+        return;
+    char Text[1800];
+    int Length = snprintf(Text, sizeof(Text), "threads: cpu %% of the last %.1f s (core, preempted by threads / interrupts):", Seconds);
+    const int Count = GThreadCount.load() < MaxThreads ? GThreadCount.load() : MaxThreads;
+    for (int i = 0; i < Count && Length < static_cast<int>(sizeof(Text)) - 96; i++)
+    {
+        FThread& T = GThreads[i];
+        SceKernelThreadInfo Info;
+        memset(&Info, 0, sizeof(Info));
+        Info.size = sizeof(Info);
+        if (sceKernelGetThreadInfo(T.Id, &Info) < 0)
+            continue;
+        const unsigned long long Clocks = Info.runClocks;
+        const bool First = !T.LastClocks;
+        const double Percent = First ? 0.0 : (Clocks - T.LastClocks) / 10000.0 / Seconds;
+        Length += snprintf(Text + Length, sizeof(Text) - Length, " %s %.1f (core %d, %u / %u),", T.Name, Percent, Info.lastExecutedCpuId,
+            Info.threadPreemptCount - T.LastPreempts, Info.intrPreemptCount - T.LastIntr);
+        T.LastClocks = Clocks;
+        T.LastPreempts = Info.threadPreemptCount;
+        T.LastIntr = Info.intrPreemptCount;
+    }
+    Write(Text, true);
+}
+
 void VitaLogHeartbeat()
 {
     static unsigned LastFrames = 0;
@@ -234,6 +309,7 @@ void VitaLogHeartbeat()
     LastFrames = Frames;
     LastTime = Now;
     Write(Text, true);
+    LogThreads(Seconds);
     // where the frames' time went on the game thread: before the first draw (game logic), from the first draw to
     // present (the engine building the scene), and waiting on the gpu at present; the profile lines split it further
     const unsigned Count = Frames - FramesAtTiming;
@@ -251,6 +327,16 @@ void VitaLogHeartbeat()
             RenderUs / 1000.0 / Count, SwapUs / 1000.0 / Count,
             Draws / Count, GWideDraws.exchange(0) / Count, GTargetSwitches.exchange(0) / static_cast<double>(Count),
             GWindowSwitches.exchange(0) / static_cast<double>(Count), GMovedScenes.exchange(0) / static_cast<double>(Count), Slow, Compiles, CompileUs / 1000000.0);
+        Write(Text, true);
+        const unsigned Pooled = GAllocPooled, Mallocs = GAllocMalloc;
+        GAllocPooled = GAllocMalloc = 0;
+        snprintf(Text, sizeof(Text), "allocations per frame: %.1f from the small block pool, %.1f from malloc; frame end waits per frame: %.2f ms for "
+                 "the render thread, %.2f ms for the display; %.1f log lines a second; malloc sizes per frame: to 2 KB %.1f, 4 KB %.1f, 16 KB %.1f, 64 KB %.1f, more %.1f",
+            Pooled / static_cast<double>(Count), Mallocs / static_cast<double>(Count), GSubmitWaitUs / 1000.0 / Count, GDisplayWaitUs / 1000.0 / Count,
+            Seconds > 0 ? GLines.exchange(0) / Seconds : 0.0, GMallocSizes[0] / static_cast<double>(Count), GMallocSizes[1] / static_cast<double>(Count),
+            GMallocSizes[2] / static_cast<double>(Count), GMallocSizes[3] / static_cast<double>(Count), GMallocSizes[4] / static_cast<double>(Count));
+        GSubmitWaitUs = GDisplayWaitUs = 0;
+        memset(GMallocSizes, 0, sizeof(GMallocSizes));
         Write(Text, true);
     }
 }

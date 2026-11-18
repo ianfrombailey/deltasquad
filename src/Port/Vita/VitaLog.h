@@ -28,3 +28,15 @@ void VitaLogFrameCounts(unsigned& Presented, unsigned& Displayed);
 void VitaLogHeartbeat();
 // waits until the writer has put every queued line on the card
 void VitaLogFlush();
+// a shown frame's end: time waiting for the render thread to take the batch, then for the display to show the last
+void VitaLogWaitSplit(unsigned long long SubmitUs, unsigned long long DisplayUs);
+// names the calling thread for the heartbeat's per thread cpu time line
+extern "C" void VitaRegisterThread(const char* Name);
+// counts an allocation for the heartbeat; Pooled says the small block pool took it
+extern "C" void VitaCountAlloc(int Pooled);
+// counts the size of an allocation malloc takes
+extern "C" void VitaCountMallocSize(unsigned Size);
+// (VitaApp.cpp) flush denormal floats to zero on the calling thread
+extern "C" void VitaFlushDenormals();
+// (VitaApp.cpp) pins the calling helper thread to cores 0 and 1 and names it
+extern "C" void VitaPinWorker(const char* Name);

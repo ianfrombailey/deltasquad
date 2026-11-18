@@ -361,6 +361,8 @@ void ULevel::Tick(ELevelTick TickType, FLOAT DeltaSeconds)
         PortZoneLeave();
     }
 
+    // port: the particle updates handed to the worker during the tick are finished before anything draws
+    PortJoinParticles();
     // send what is due
     PortZoneEnter(PZ_LevelNet);
     if (NetDriver)
@@ -1514,6 +1516,7 @@ UBOOL ULevel::DestroyActor(AActor* Actor, UBOOL bNetForce)
 {
     if (Actor->bStatic || Actor->bNoDelete)
         return 0;
+    FPortZone PortZone(PZ_DestroyActor, Actor->GetClass()->GetFName().GetIndex(), 0);
     if (Actor->bDeleteMe)
         return 1;
     // only the authority destroys actors, unless forced or the actor is temporary
@@ -1641,6 +1644,7 @@ void ULevel::CleanupDestroyed(UBOOL bForce)
 AActor* ULevel::SpawnActor(UClass* Class, FName InName, const FVector& Location, FRotator Rotation, AActor* Template,
     UBOOL bNoCollisionFail, UBOOL bRemoteOwned, AActor* Owner, APawn* Instigator)
 {
+    FPortZone PortZone(PZ_SpawnActor, Class ? Class->GetFName().GetIndex() : 0, 0);
     FVector NewLocation = Location;
     if (!Class)
     {
@@ -2202,7 +2206,7 @@ UBOOL ULevel::EncroachingWorldGeometry(FCheckResult& Hit, const FVector& Locatio
 UBOOL ULevel::SingleLineCheck(FCheckResult& Hit, AActor* SourceActor, const FVector& End, const FVector& Start,
     DWORD TraceFlags, const FVector& Extent)
 {
-    FPortZone PortZone(PZ_LineCheck);
+    FPortZone PortZone(PZ_LineCheck, SourceActor ? SourceActor->GetClass()->GetFName().GetIndex() : 0, 0);
     FMemMark Mark(GMem);
     // 0x400 asks for one result
     FCheckResult* First = MultiLineCheck(GMem, End, Start, Extent, (TraceFlags & 4) ? GetLevelInfo() : nullptr, TraceFlags | 0x400, SourceActor);
@@ -2226,6 +2230,7 @@ UBOOL ULevel::SingleLineCheck(FCheckResult& Hit, AActor* SourceActor, const FVec
 FCheckResult* ULevel::MultiPointCheck(FMemStack& Mem, const FVector& Location, const FVector& Extent,
     DWORD ExtraNodeFlags, ALevelInfo* Level, UBOOL bActors, UBOOL bOnlyWorldGeometry, UBOOL bSingleResult)
 {
+    FPortZone PortZone(PZ_PointCheck);
     FCheckResult* Result = nullptr;
     // debug boxes
     if (Unknown1124 && GTempLineBatcher)
@@ -2296,7 +2301,7 @@ AActor* ULevel::GetZoneActor(INT iZone)
 FCheckResult* ULevel::MultiLineCheck(FMemStack& Mem, const FVector& End, const FVector& Start, const FVector& Size,
     ALevelInfo* LevelInfo, DWORD TraceFlags, AActor* SourceActor)
 {
-    FPortZone PortZone(PZ_LineCheck);
+    FPortZone PortZone(PZ_LineCheck, SourceActor ? SourceActor->GetClass()->GetFName().GetIndex() : 0, 0);
     PortCountLineCheck(SourceActor, !Size.IsZero());
     FCheckResult Hits[64];
     INT NumHits = 0;
@@ -2357,7 +2362,12 @@ FCheckResult* ULevel::MultiLineCheck(FMemStack& Mem, const FVector& End, const F
         // the actor traces: 0x1 pawns, 0x2 movers, 0x8 volumes, 0x10 world geometry, 0x80 others
         if ((!NumHits || !(TraceFlags & 0x200)) && (TraceFlags & 0x9b) && Hash)
         {
-            for (FCheckResult* Hit = Hash->ActorLineCheck(Mem, TraceEnd, Start, Size, TraceFlags, 0, SourceActor); Hit && NumHits < 64; Hit = Hit->GetNext())
+            FCheckResult* ActorHits;
+            {
+                FPortZone PortOctree(PZ_LineOctree);
+                ActorHits = Hash->ActorLineCheck(Mem, TraceEnd, Start, Size, TraceFlags, 0, SourceActor);
+            }
+            for (FCheckResult* Hit = ActorHits; Hit && NumHits < 64; Hit = Hit->GetNext())
             {
                 Hit->Time *= Dilation;
                 Hits[NumHits++] = *Hit;

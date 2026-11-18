@@ -1,5 +1,8 @@
 // the vita graphics backend, on vitaGL. a draw's state picks one of many small shader programs, each built the first
 // time it is needed with only the features that draw uses, since the gpu pays for every branch and sampler.
+#include <atomic>
+#include <cctype>
+#include <algorithm>
 #include <cstdint>
 #include <malloc.h>
 #include <cstdio>
@@ -782,24 +785,37 @@ int TargetHeight() { return GCurrentTarget ? GCurrentTarget->Height : ScreenHeig
 int GlY(int Y, int H) { return GCurrentTarget ? Y : TargetHeight() - (Y + H); }
 
 // the 3d world draws to screen sized targets; on the vita they are stored smaller and stretched at present, which saves
-// gpu time. ux0:data/deltasquad/renderscale holds another scale (1 is the full 960x544).
+// gpu time. the scale follows the gpu: UpdateDynamicScale (game thread) picks one from how long frames wait on the gpu
+// and display, and the render thread restores the targets at it between frames. ux0:data/deltasquad/renderscale holds
+// a fixed scale instead (1 is the full 960x544).
+constexpr float MinScale = 0.75f, MaxScale = 1.f, ScaleStep = 0.0625f;
+std::atomic<float> GWantedScale{0.875f};
+float GAppliedScale = 0.875f;
+bool GFixedScale = false;
+// the screen sized targets, restored when the scale changes (render thread)
+std::vector<FTarget*> GScreenTargets;
+
 float RenderScale()
 {
-    static float Scale = -1.f;
-    if (Scale < 0.f)
+    static bool Read = false;
+    if (!Read)
     {
-        Scale = 0.875f;
+        Read = true;
         if (FILE* F = fopen("ux0:data/deltasquad/renderscale", "rb"))
         {
             float Value;
             if (fscanf(F, "%f", &Value) == 1 && Value >= 0.5f && Value <= 1.f)
-                Scale = Value;
+            {
+                GAppliedScale = Value;
+                GWantedScale = Value;
+                GFixedScale = true;
+            }
             fclose(F);
         }
-        VitaLog("VitaGfx: screen sized targets stored at %.2f scale (%dx%d)", Scale, static_cast<int>(ScreenWidth * Scale + 0.5f),
-            static_cast<int>(ScreenHeight * Scale + 0.5f));
+        VitaLog("VitaGfx: screen sized targets stored at %.2f scale (%dx%d), %s", GAppliedScale, static_cast<int>(ScreenWidth * GAppliedScale + 0.5f),
+            static_cast<int>(ScreenHeight * GAppliedScale + 0.5f), GFixedScale ? "fixed by the renderscale file" : "following the gpu");
     }
-    return Scale;
+    return GAppliedScale;
 }
 
 // a span of the game's pixels in the current target's stored pixels
@@ -1491,6 +1507,14 @@ void MakeTargetStorage(FTarget* T, int Width, int Height)
             Width, Height, StoreW, StoreH, T->Width, T->Height, GTargetCount, Bytes / 1024, Free.size_user / 1024,
             static_cast<unsigned>(vglMemFree(VGL_MEM_RAM) / 1024));
     }
+    const bool Listed = std::find(GScreenTargets.begin(), GScreenTargets.end(), T) != GScreenTargets.end();
+    if (Scale != 1.f || (Width == ScreenWidth && Height == ScreenHeight))
+    {
+        if (!Listed)
+            GScreenTargets.push_back(T);
+    }
+    else if (Listed)
+        GScreenTargets.erase(std::find(GScreenTargets.begin(), GScreenTargets.end(), T));
     // the colour texture keeps the game's size, which texel coordinates into it are divided by
     T->Width = T->Color.Width = Width;
     T->Height = T->Color.Height = Height;
@@ -1520,6 +1544,8 @@ struct FHwProgram
     std::string VertexText, PixelText, Macros;
     unsigned CubeStages = 0, ColorInputs = 0;
     FHwProgram* AlphaTested = nullptr;
+    // the vertex constants the program reads, the highest plus one; only these are copied and uploaded per draw
+    int ConstCount = 96;
 };
 
 // the engine's blend numbering is d3d's
@@ -1733,8 +1759,85 @@ FTimedScreenDraw::~FTimedScreenDraw()
     GDrawMark = Now;
 }
 
+// game thread, once a shown frame: Waited is how long the frame's end waited for the render thread, gpu and display.
+// a frame that keeps waiting is held back by the gpu, so the scale steps down; one that never waits for a few seconds
+// steps it up again while memory allows. each change costs the targets' contents for a frame, so changes are spaced.
+void port::gfx::vgl::UpdateDynamicScale(unsigned long long WaitedUs)
+{
+    if (GFixedScale)
+        return;
+    static double AverageMs = 0.0;
+    static unsigned long long LastChange = 0, CalmSince = 0;
+    static unsigned Frames = 0;
+    const unsigned long long Now = sceKernelGetProcessTimeWide();
+    AverageMs = AverageMs * 0.9 + WaitedUs / 1000.0 * 0.1;
+    Frames++;
+    if (AverageMs > 0.75)
+        CalmSince = Now;
+    // frames counted since the last change, so the average reflects the current scale
+    if (Frames < 20 || Now - LastChange < 1500000)
+        return;
+    const float Current = GWantedScale.load();
+    float Next = Current;
+    if (AverageMs > 3.0 && Current > MinScale)
+        Next = std::max(MinScale, Current - ScaleStep);
+    else if (Now - CalmSince > 3000000 && Current < MaxScale && Now - LastChange > 4000000)
+        Next = std::min(MaxScale, Current + ScaleStep);
+    if (Next == Current)
+        return;
+    VitaLog("VitaGfx: dynamic scale wanted %.4f (frame end waits %.1f ms on average)", Next, AverageMs);
+    GWantedScale = Next;
+    LastChange = Now;
+    CalmSince = Now;
+    Frames = 0;
+}
+
+float port::gfx::vgl::CurrentScale()
+{
+    return GAppliedScale;
+}
+
 void port::gfx::vgl::BeginFrame()
 {
+    // a new scale for the screen sized targets takes effect between frames, so no frame mixes two
+    float Wanted = GWantedScale.load();
+    SceKernelFreeMemorySizeInfo FreeInfo;
+    FreeInfo.size = sizeof(FreeInfo);
+    // every 10 s, where vitaGL's memory stands: textures and targets go to cdram first and spill to main ram, where
+    // the gpu's reads compete with the cpu's
+    static unsigned long long NextMemoryLine = 0;
+    const unsigned long long FrameStart = sceKernelGetProcessTimeWide();
+    if (FrameStart > NextMemoryLine)
+    {
+        NextMemoryLine = FrameStart + 10000000ull;
+        sceKernelGetFreeMemorySize(&FreeInfo);
+        VitaLog("VitaGfx: memory free: vitaGL cdram %u KB, ram %u KB, phycont %u KB, budget %u KB; user ram outside vitaGL %u KB; scale %.4f",
+            static_cast<unsigned>(vglMemFree(VGL_MEM_VRAM) / 1024), static_cast<unsigned>(vglMemFree(VGL_MEM_RAM) / 1024),
+            static_cast<unsigned>(vglMemFree(VGL_MEM_PHYCONT) / 1024), static_cast<unsigned>(vglMemFree(VGL_MEM_BUDGET) / 1024),
+            static_cast<unsigned>(FreeInfo.size_user / 1024), GAppliedScale);
+    }
+    // a larger scale needs larger target textures (cdram first) and gxm render target memory (user ram); with
+    // little of either left the scale stays (checked here, on vitaGL's thread)
+    if (Wanted > GAppliedScale)
+    {
+        sceKernelGetFreeMemorySize(&FreeInfo);
+        if (vglMemFree(VGL_MEM_VRAM) < 12u * 1024 * 1024 || FreeInfo.size_user < 4u * 1024 * 1024)
+        {
+            VitaLog("VitaGfx: dynamic scale stays %.4f, cdram free %u KB, user ram free %u KB", GAppliedScale,
+                static_cast<unsigned>(vglMemFree(VGL_MEM_VRAM) / 1024), static_cast<unsigned>(FreeInfo.size_user / 1024));
+            GWantedScale = Wanted = GAppliedScale;
+        }
+    }
+    if (Wanted != GAppliedScale && !GFixedScale)
+    {
+        const float Old = GAppliedScale;
+        GAppliedScale = Wanted;
+        for (FTarget* T : GScreenTargets)
+            MakeTargetStorage(T, T->Width, T->Height);
+        VitaLog("VitaGfx: dynamic scale %.4f -> %.4f (%dx%d), %d screen targets restored, vitaGL ram free %u KB", Old, Wanted,
+            static_cast<int>(ScreenWidth * Wanted + 0.5f), static_cast<int>(ScreenHeight * Wanted + 0.5f), static_cast<int>(GScreenTargets.size()),
+            static_cast<unsigned>(vglMemFree(VGL_MEM_RAM) / 1024));
+    }
     // a new back buffer: no clear from the last frame counts
     GDrawSerial++;
     if (GTracing && GCurrentTarget)
@@ -1899,6 +2002,16 @@ FHwProgram* BuildHwProgram(const char* vertexText, const char* pixelText, const 
     }
     FHwProgram* P = new FHwProgram;
     P->Inputs = Inputs;
+    // the translator writes every vertex constant as c[N] with a literal N (no relative addressing)
+    P->ConstCount = 0;
+    for (size_t At = VertexSource.find("c["); At != std::string::npos; At = VertexSource.find("c[", At + 2))
+    {
+        if (At > 0 && (isalnum(static_cast<unsigned char>(VertexSource[At - 1])) || VertexSource[At - 1] == '_'))
+            continue;
+        const int Index = atoi(VertexSource.c_str() + At + 2);
+        if (Index >= 0 && Index < 96 && VertexSource.compare(At, 6, "c[96];") != 0)
+            P->ConstCount = std::max(P->ConstCount, Index + 1);
+    }
     P->Id = glCreateProgram();
     glAttachShader(P->Id, Vertex);
     glAttachShader(P->Id, Fragment);
@@ -1971,6 +2084,11 @@ int port::gfx::vgl::HwRowWidth(void* program, int given)
     return HwStride(static_cast<const FHwProgram*>(program), given);
 }
 
+int port::gfx::vgl::HwConstCount(void* program)
+{
+    return program ? static_cast<const FHwProgram*>(program)->ConstCount : 96;
+}
+
 int port::gfx::vgl::HwProgramInputCount(void* program)
 {
     return program ? HwStride(static_cast<const FHwProgram*>(program), 0) : 0;
@@ -2000,8 +2118,8 @@ const FHwProgram* ApplyHwState(const HwDrawState& state)
     ApplyDepthStencil(state.Base);
     ApplyRaster(state.Base.Cull);
 
-    if (P->C >= 0)
-        glUniform4fv(P->C, 96, state.VertexConstants);
+    if (P->C >= 0 && P->ConstCount > 0)
+        glUniform4fv(P->C, P->ConstCount, state.VertexConstants);
     const float ViewScale = GCurrentTarget ? GCurrentTarget->Scale : 1.f;
     const float Half[4] = {1.f / (GViewportW * ViewScale), 1.f / (GViewportH * ViewScale), GCurrentTarget ? -1.f : 1.f, 0.f};
     glUniform4fv(P->Half, 1, Half);
@@ -2303,6 +2421,9 @@ void port::gfx::vgl::DestroyRenderTarget(void* target)
         GCurrentTarget = nullptr;
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
     }
+    const auto Listed = std::find(GScreenTargets.begin(), GScreenTargets.end(), T);
+    if (Listed != GScreenTargets.end())
+        GScreenTargets.erase(Listed);
     // vitaGL frees the gxm render target once the gpu is done with it
     glDeleteFramebuffers(1, &T->Framebuffer);
     glDeleteRenderbuffers(1, &T->Depth);

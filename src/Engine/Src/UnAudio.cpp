@@ -1,4 +1,5 @@
 #include "EngineClasses.h"
+#include "PortProfile.h"
 #include "UnEngineGlobals.h"
 #include "UnAudio.h"
 #include "UnRender.h"
@@ -1892,6 +1893,7 @@ static void SortSourcesByPriority(FAbstractSource** Sources, INT Num)
 // rest start or carry on.
 void UAudioSubsystem::Update(FSceneNode* SceneNode)
 {
+    FPortZone PortZone(PZ_AudioUpdate);
     if (!Viewport)
         return;
     DOUBLE StartUpdate = 0.0;
@@ -1937,7 +1939,10 @@ void UAudioSubsystem::Update(FSceneNode* SceneNode)
             DOUBLE StartAmbients = 0.0;
             if (DebugFlags & 0x100)
                 StartAmbients = appSeconds();
-            UpdateAmbients(bRealtime);
+            {
+                FPortZone PortAmbients(PZ_AudioAmbients);
+                UpdateAmbients(bRealtime);
+            }
             if (DebugFlags & 0x100)
                 AmbientTime = appSeconds() - StartAmbients;
         }
@@ -2019,6 +2024,7 @@ void UAudioSubsystem::Update(FSceneNode* SceneNode)
         StartSources = appSeconds();
     NumDuckingVoicesPlaying = 0;
     bVoiceCuesDisabled = bVoiceCuesDisabledManually;
+    FPortZone PortSources(PZ_AudioSources);
     for (INT i = 0; i < GetSourceCount(); i++)
     {
         FAbstractSource* Source = GetSourceByIndex(i);
@@ -2032,6 +2038,7 @@ void UAudioSubsystem::Update(FSceneNode* SceneNode)
     if (DebugFlags & 0x100)
         SourceUpdateTime = appSeconds() - StartSources;
     EmptyQueuedSources();
+    FPortZone PortPlatform(PZ_AudioPlatform);
     PlatformUpdate(SceneNode, DeltaTime);
     if (DebugFlags & 0x100)
         UpdateTime = appSeconds() - StartUpdate;

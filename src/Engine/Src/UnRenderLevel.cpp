@@ -91,6 +91,15 @@ UBOOL FZoneVisibility::BoxVisible(const FBox& Box)
 
 namespace
 {
+    // port: every 30 s, how many times a frame the level is drawn and gathered, and the dynamic actors each gather walks
+    INT GPortLevelRenders = 0, GPortGathers = 0, GPortGatherActors = 0, GPortGatherLights = 0, GPortChildRenders = 0;
+    // visible actors filed for drawing, and those the xbox's occlusion queries could have hidden (the vita answers
+    // every query with visible)
+    INT GPortFiledActors = 0, GPortQueryableActors = 0;
+}
+
+namespace
+{
     // 0x004ab42c and 0x004ab428: the free queries and the blocks they came from
     FOcclusionQuery* GFreeQueries = nullptr;
     TMemLink<FOcclusionQuery*>* GQueryBlocks = nullptr;
@@ -576,6 +585,9 @@ namespace
         if (!bStaticList && Data->Actor->DrawType == 11 && (Viewport->Actor->ShowFlags & 0x800))
             return;
         const UBOOL bTested = OcclusionMode != 0 && OcclusionMode != 3;
+        GPortFiledActors++;
+        if (OcclusionMode && (Data->Flags & 1) && State->SceneNode->CanUseHardwareOcclusion())
+            GPortQueryableActors++;
         if (!bTested || MaskVisible(Data->VisibleMask, FindSlot(Data->Viewports, Viewport)))
             FileLeafActor(State, Data, iLeaf, Zone, bStaticList);
         Data->RenderTag = GRenderTag;
@@ -958,6 +970,8 @@ namespace
                 PushLink(State->Actors, Data);
         };
 
+        GPortGathers++;
+        GPortGatherActors += Level->Actors.Num() - Level->iFirstDynamicActor;
         for (INT i = Level->iFirstDynamicActor; i < Level->Actors.Num(); i++)
         {
             AActor* Actor = Level->Actors[i];
@@ -969,7 +983,11 @@ namespace
             {
                 FDynamicLight* Light = GetLightData(Actor);
                 if (!SceneNode->Parent && (Actor->bDynamicLight || Light->Dynamic || Actor->bDeleteMe || Actor->bLightChanged || Light->Changed))
+                {
+                    GPortGatherLights++;
+                    FPortZone PortLight(PZ_LightUpdate, Actor->GetClass()->GetFName().GetIndex(), 0);
                     Light->Update();
+                }
                 if ((Light->Dynamic || Light->Changed) && NumLights < 256 && bTrackLights)
                     Lights[NumLights++] = Light;
             }
@@ -5069,6 +5087,9 @@ namespace
     void FileVisibleActor(FLevelRenderState* State, FActorRenderData* Data, INT OcclusionMode)
     {
         UViewport* Viewport = State->SceneNode->Viewport;
+        GPortFiledActors++;
+        if (OcclusionMode && (Data->Flags & 1) && State->SceneNode->CanUseHardwareOcclusion())
+            GPortQueryableActors++;
         if (OcclusionMode == 0 || OcclusionMode == 3 || MaskVisible(Data->VisibleMask, FindSlot(Data->Viewports, Viewport)))
             PushLink(State->VisibleActors, Data);
         UpdateActorOcclusion(State, Data, OcclusionMode);
@@ -6136,10 +6157,44 @@ namespace
     }
 }
 
+extern INT GPortPlayerFrames;
+extern INT GPortPoses;
+
+namespace
+{
+    void PortCountLevelRender(FLevelSceneNode* SceneNode)
+    {
+        GPortLevelRenders++;
+        if (SceneNode->Parent)
+            GPortChildRenders++;
+        static DOUBLE Next = 0.0;
+        static INT FramesAtStart = 0;
+        if ((GPortLevelRenders & 63) != 0)
+            return;
+        const DOUBLE Now = appSeconds();
+        if (Now < Next)
+            return;
+        const INT Frames = GPortPlayerFrames - FramesAtStart;
+        if (Next != 0.0 && Frames > 0)
+            GLog->Logf(TEXT("level renders in 30 s: %.2f a frame (%.2f child scenes), %.2f gathers a frame walking %.0f dynamic actors each, %.1f lights updated a frame; ")
+                       TEXT("%.1f visible actors filed a frame, %.1f of them occlusion query candidates; %.1f skeletons posed a frame"),
+                GPortLevelRenders / static_cast<FLOAT>(Frames), GPortChildRenders / static_cast<FLOAT>(Frames), GPortGathers / static_cast<FLOAT>(Frames),
+                GPortGathers ? GPortGatherActors / static_cast<FLOAT>(GPortGathers) : 0.f, GPortGatherLights / static_cast<FLOAT>(Frames),
+                GPortFiledActors / static_cast<FLOAT>(Frames), GPortQueryableActors / static_cast<FLOAT>(Frames), GPortPoses / static_cast<FLOAT>(Frames));
+            GPortFiledActors = GPortQueryableActors = GPortPoses = 0;
+        Next = Now + 30.0;
+        FramesAtStart = GPortPlayerFrames;
+        GPortLevelRenders = GPortGathers = GPortGatherActors = GPortGatherLights = GPortChildRenders = 0;
+    }
+}
+
 // 0x0017578d. gathers what the view can see and draws it.
 void RenderLevel(FLevelSceneNode* SceneNode, FRenderInterface* RI)
 {
     FPortZone PAll(PZ_Level);
+    PortCountLevelRender(SceneNode);
+    // a scene drawn during the tick (a shadow or target view) must not read particles the worker is updating
+    PortJoinParticles();
     ULevel* Level = SceneNode->Level;
     UModel* Model = SceneNode->Model;
     UViewport* Viewport = SceneNode->Viewport;

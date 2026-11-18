@@ -19,6 +19,7 @@
 #include <psp2/kernel/sysmem.h>
 #include <psp2/touch.h>
 #include "PortApp.h"
+#include "PortProfile.h"
 #include "VitaLog.h"
 
 // the newlib heap holds every game allocation, and the game thread's stack is made below
@@ -28,6 +29,26 @@ unsigned int _pthread_stack_default_user = 1024 * 1024;
 // the main thread runs the static initializers; at -O3 one of them (the native layout tables) has a 541 KB frame,
 // past the default 256 KB
 __attribute__((used, externally_visible)) int sceUserMainThreadStackSize = 2 * 1024 * 1024;
+}
+
+// port: denormal floats are flushed to zero on the threads doing the game's maths. decaying velocities in particles
+// and karma head into the denormal range, where the vfp can be slower; the xbox's results there were zero for all
+// practical purposes too
+extern "C" void VitaFlushDenormals()
+{
+    unsigned Fpscr;
+    asm volatile("vmrs %0, fpscr" : "=r"(Fpscr));
+    Fpscr |= 1u << 24;
+    asm volatile("vmsr fpscr, %0" : : "r"(Fpscr));
+}
+
+// a helper thread: cores 0 and 1, never the game thread's core 2, named for the thread cpu line
+extern "C" void VitaPinWorker(const char* Name)
+{
+    sceKernelChangeThreadCpuAffinityMask(sceKernelGetThreadId(), SCE_KERNEL_CPU_MASK_USER_0 | SCE_KERNEL_CPU_MASK_USER_1);
+    // short lived threads stay out of the fixed size list
+    if (Name)
+        VitaRegisterThread(Name);
 }
 
 namespace {
@@ -43,6 +64,11 @@ void* GameThread(void*)
 {
     // the game thread has core 2 to itself; a thread can only change its own affinity once running
     sceKernelChangeThreadCpuAffinityMask(sceKernelGetThreadId(), SCE_KERNEL_CPU_MASK_USER_2);
+    VitaRegisterThread("game");
+    VitaFlushDenormals();
+    unsigned Fpscr;
+    asm volatile("vmrs %0, fpscr" : "=r"(Fpscr));
+    VitaLog("game thread fpscr 0x%08x (flush to zero %s)", Fpscr, (Fpscr & (1u << 24)) ? "on" : "off");
     // newlib gives each thread its own stdout, so the log is made line buffered here too
     setvbuf(stdout, nullptr, _IOLBF, 0);
     std::vector<char*> Argv;
@@ -243,6 +269,9 @@ int port::RunApp(int (*game)(int, char**), int argc, char** argv)
     VitaLog("clocks: cpu %d, bus %d, gpu %d, xbar %d MHz", scePowerGetArmClockFrequency(), scePowerGetBusClockFrequency(),
         scePowerGetGpuClockFrequency(), scePowerGetGpuXbarClockFrequency());
 
+    // the profiler's sampler wakes every millisecond; it must not share the game thread's core
+    GPortProfileThreadHook = [] { VitaPinWorker("profiler"); };
+    VitaRegisterThread("main");
     pthread_attr_t Attr;
     pthread_attr_init(&Attr);
     pthread_attr_setstacksize(&Attr, 16 * 1024 * 1024);
@@ -396,7 +425,7 @@ float port::FixedStep()
 
 void port::PinWorkerThread()
 {
-    sceKernelChangeThreadCpuAffinityMask(sceKernelGetThreadId(), SCE_KERNEL_CPU_MASK_USER_0 | SCE_KERNEL_CPU_MASK_USER_1);
+    VitaPinWorker("pinned worker");
 }
 
 const char* port::ConsoleName()

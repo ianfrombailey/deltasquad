@@ -2,6 +2,7 @@
 
 #include "UnPath.h"
 #include "UnEngineGlobals.h"
+#include "UnRender.h"
 
 void FSortedPathList::addPath(ANavigationPoint* Node, INT NewDist)
 {
@@ -2414,6 +2415,8 @@ void UParticleEmitter::execSpawnParticle(FFrame& Stack, RESULT_DECL)
 {
     P_GET_INT(Amount);
     P_FINISH;
+    // port: the worker's update reads and clears the count
+    PortJoinParticles();
     DeferredParticles += Amount;
 }
 

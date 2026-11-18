@@ -1,5 +1,6 @@
 #include <cmath>
 #include "EngineClasses.h"
+#include "PortProfile.h"
 #include "UnPushBuffer.h"
 #include "UnEngineGlobals.h"
 #include "Karma.h"
@@ -64,6 +65,7 @@ UBOOL UPrimitive::PointCheck(FCheckResult& Result, AActor* Owner, const FVector&
 // the line is clipped against the cylinder's top and bottom, then its side
 UBOOL UPrimitive::LineCheck(FCheckResult& Result, AActor* Owner, const FVector& End, const FVector& Start, const FVector& Extent, DWORD ExtraNodeFlags, DWORD TraceFlags)
 {
+    FPortZone PortZone(PZ_LineCylinder);
     Result.Time = 1.f;
     if (!Owner)
         return 1;
@@ -1952,6 +1954,7 @@ UBOOL UStaticMesh::LineCheck(FCheckResult& Result, AActor* Owner, const FVector&
         if (!CollisionNodes.Num() || (bSimple && !(TraceFlags & 0x100)))
             return 1;
         Result.Time = 1.f;
+        FPortZone PortZone(PZ_LineStaticMesh, GetFName().GetIndex(), 0);
         if (bZeroExtent)
             bHit = LineCheckCollisionTree(Result, Owner, this, Start, End);
         else

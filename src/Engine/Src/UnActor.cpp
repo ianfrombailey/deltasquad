@@ -1621,7 +1621,7 @@ void AActor::execTouchingActors(FFrame& Stack, RESULT_DECL)
 
 UBOOL AActor::Tick(FLOAT DeltaSeconds, ELevelTick TickType)
 {
-    FPortZone PortZone(PZ_ActorTick);
+    FPortZone PortZone(PZ_ActorTick, GetClass()->GetFName().GetIndex(), 0);
     // an actor in stasis rests while nobody has seen it for five seconds in a standalone game (physics 0 none,
     // 5 rotating)
     if (bStasis && (Physics == 0 || Physics == 5) && Level->TimeSeconds - LastRenderTime > 5.f && Level->NetMode == 0)
@@ -1687,11 +1687,11 @@ UBOOL AActor::Tick(FLOAT DeltaSeconds, ELevelTick TickType)
 
 void AActor::ProcessState(FLOAT DeltaSeconds)
 {
-    FPortZone PortZone(PZ_StateCode);
     // state code runs on the authority, and on simulated proxies when the state allows it (role 4 is authority)
     FStateFrame* Frame = GetStateFrame();
     if (!Frame || !Frame->Code || (Role < 4 && !(Frame->StateNode->StateFlags & STATE_Simulated)) || IsPendingKill())
         return;
+    FPortZone PortZone(PZ_StateCode, GetClass()->GetFName().GetIndex(), Frame->StateNode->GetFName().GetIndex());
 
     UState* OldStateNode = Frame->StateNode;
     if (Frame->LatentAction)
@@ -5157,6 +5157,7 @@ void UParticleEmitter::Reset()
 void UParticleEmitter::execTrigger(FFrame& Stack, RESULT_DECL)
 {
     P_FINISH;
+    PortJoinParticles();
     if (TriggerDisabled)
         Disabled = !Disabled;
     if (ResetOnTrigger)
@@ -6230,6 +6231,8 @@ void AProjector::FillParticleProjector(UParticleMaterial* Material, INT Index)
 
 void AEmitter::Kill()
 {
+    // port: not while the worker updates this tick's particles
+    PortJoinParticles();
     for (INT i = 0; i < Emitters.Num(); i++)
     {
         UParticleEmitter* Emitter = Emitters[i];
@@ -6366,6 +6369,7 @@ void UParticleEmitter::execSetStartLocationRange(FFrame& Stack, RESULT_DECL)
     P_GET_FLOAT(ZMax);
     P_GET_FLOAT(ZMin);
     P_FINISH;
+    PortJoinParticles();
     SetStartLocationRange(XMax, XMin, YMax, YMin, ZMax, ZMin);
 }
 
@@ -8375,6 +8379,8 @@ void ABrush::CopyPosRotScaleFrom(ABrush* Other)
 // 0x000fcb78
 void AEmitter::PostScriptDestroyed()
 {
+    // port: the worker may still be updating these emitters
+    PortJoinParticles();
     for (INT i = 0; i < Emitters.Num(); i++)
     {
         delete Emitters[i];
