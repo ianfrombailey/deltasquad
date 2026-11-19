@@ -5927,7 +5927,7 @@ static void DrawHelmetHUD(UHelmet* Helmet, UViewport* Viewport, FRenderInterface
 INT GPortPlayerFrames = 0;
 
 void (*GPortSceneDone)(const FMatrix& WorldToCamera, const FMatrix& CameraToScreen) = nullptr;
-void (*GPortOverlayBegin)() = nullptr;
+void (*GPortOverlayBegin)(UBOOL bDepthCleared) = nullptr;
 
 void FPlayerSceneNode::Render(FRenderInterface* RI)
 {
@@ -6006,7 +6006,7 @@ void FPlayerSceneNode::Render(FRenderInterface* RI)
             RI->Clear(0, FColor(0, 0, 0, 255), 1, 1.f, 0, ~static_cast<DWORD>(Actor->RendMap == 8 ? 15 : 0));
         // port: the first person arms and hud follow the world
         if (GPortOverlayBegin)
-            GPortOverlayBegin();
+            GPortOverlayBegin(!LevelHasDistortion());
         Actor->myHUD->eventPostRender(Viewport->Canvas);
     }
     if (Actor->myHUD)

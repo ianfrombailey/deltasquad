@@ -46,6 +46,13 @@ int GTargetCount = 0;               // render targets alive
 bool GTracing = false;
 unsigned long long GNextTrace = 0, GSceneStart = 0, GTraceCpu = 0, GTraceGpu = 0;
 int GSceneDraws = 0;
+// in a timed frame, what a scene of few draws (the frame effect passes) draws, so their gpu time can be told apart
+std::string GSceneWhat;
+// ux0:data/deltasquad/tracedraws: the timed frame also waits on every draw to a target and logs each scene's slowest
+// draws (each wait splits the scene, so the times carry a scene's store and load; the order is what counts)
+bool GTraceDraws = false;
+std::string GLastDrawWhat;
+std::vector<std::pair<float, std::string>> GDrawTimes;
 std::string GTraceLine;
 // in the timed frame each screen draw is waited on too, to show which of them the screen's time goes to
 unsigned long long GDrawMark = 0;
@@ -55,6 +62,35 @@ struct FTimedScreenDraw
     int Count;
     ~FTimedScreenDraw();
 };
+// a hardware program's pixel work for the trace: instructions and texture reads
+void TraceHwDraw(const std::string& PixelText, int Vertices, int Blend)
+{
+    if (GSceneDraws > 3 && !GTraceDraws)
+        return;
+    int Instructions = 0, Reads = 0;
+    size_t At = 0;
+    while (At < PixelText.size())
+    {
+        size_t End = PixelText.find('\n', At);
+        if (End == std::string::npos)
+            End = PixelText.size();
+        size_t First = PixelText.find_first_not_of(" \t\r", At);
+        if (First != std::string::npos && First < End && PixelText[First] != ';' && PixelText.compare(First, 2, "//") != 0 &&
+            PixelText.compare(First, 3, "ps.") != 0 && PixelText.compare(First, 3, "def") != 0)
+        {
+            Instructions++;
+            if (PixelText.compare(First, 3, "tex") == 0)
+                Reads++;
+        }
+        At = End + 1;
+    }
+    char Part[64];
+    snprintf(Part, sizeof(Part), "hw %d tex %d ops %dv b%d", Reads, Instructions, Vertices, Blend);
+    GLastDrawWhat = Part;
+    if (GSceneDraws <= 3)
+        GSceneWhat += (GSceneWhat.empty() ? "" : "; ") + GLastDrawWhat;
+}
+
 // ends the timed scene: waits for the gpu and adds the scene's numbers to the line
 void EndTimedScene()
 {
@@ -66,6 +102,21 @@ void EndTimedScene()
     char Part[64];
     snprintf(Part, sizeof(Part), " %dd %.1f/%.1f", GSceneDraws, (Recorded - GSceneStart) / 1000.0, (Done - Recorded) / 1000.0);
     GTraceLine += Part;
+    if (!GSceneWhat.empty() && GSceneDraws <= 3)
+        GTraceLine += " {" + GSceneWhat + "}";
+    GSceneWhat.clear();
+    if (!GDrawTimes.empty())
+    {
+        std::sort(GDrawTimes.begin(), GDrawTimes.end(), [](const auto& A, const auto& B) { return A.first > B.first; });
+        GTraceLine += " slowest";
+        for (size_t i = 0; i < GDrawTimes.size() && i < 8; i++)
+        {
+            char Time[32];
+            snprintf(Time, sizeof(Time), " <%.2f ", GDrawTimes[i].first);
+            GTraceLine += Time + GDrawTimes[i].second + ">";
+        }
+        GDrawTimes.clear();
+    }
     GSceneDraws = 0;
     GSceneStart = sceKernelGetProcessTimeWide();
     GDrawMark = GSceneStart;
@@ -657,6 +708,9 @@ unsigned GUniformEpoch = 1;
 struct FCapture
 {
     GLuint Framebuffer = 0, Color = 0, Depth = 0;
+    // the world alone, copied at the scene mark with the arms and hud mask in its alpha: what generated frames warp.
+    // the overlay itself goes on in the capture, over the world's own depth and stencil
+    GLuint SnapFramebuffer = 0, SnapColor = 0;
     float WorldToCamera[16];
     float CameraToScreen[16];
     unsigned long long Recorded = 0; // when the game thread recorded its scene
@@ -668,9 +722,11 @@ FCapture GCaptures[2];
 int GCaptureCur = 0;    // the capture the frame being replayed draws to
 int GCaptureShown = -1; // the capture on the screen now, warped by generated frames
 bool GCapturing = false;
+int GCaptureDraw = -1;   // a generated frame draws to this capture instead of GCaptureCur
+bool GSceneMarked = false; // the frame being captured reached its scene mark
 std::atomic<bool> GGenWanted{false};
-// the stencil bit every draw after the world sets in the target the world was drawn to
-constexpr GLuint MarkBit = 0x80;
+// the overlay began in the world's target after its depth was cleared: there the depth is under 1 only where the arms
+// and hud drew, which makes the mask (no stencil bit is touched: the engine's child scenes test all of them)
 bool GMarking = false;
 bool GMarkOnScreen = false; // the world went to the screen (the capture), not a target
 struct FTarget* GMarkingTarget = nullptr;
@@ -681,7 +737,7 @@ void OnDisplayed();
 void BindFramebuffer(GLuint Framebuffer)
 {
     if (Framebuffer == 0 && GCapturing)
-        Framebuffer = GCaptures[GCaptureCur].Framebuffer;
+        Framebuffer = GCaptures[GCaptureDraw >= 0 ? GCaptureDraw : GCaptureCur].Framebuffer;
     glBindFramebuffer(GL_FRAMEBUFFER, Framebuffer);
     GUniformEpoch++;
 }
@@ -1409,15 +1465,6 @@ void ApplyDepthStencil(const DrawState& S)
     const bool Stencil = (S.StencilTest != 0 && S.StencilTest != 8) || S.StencilFail > 1 || S.StencilZFail > 1 || S.StencilPass > 1;
     if (!Stencil)
     {
-        // drawn after the world into the world's target: marked so generated frames keep it in place
-        if (GMarking && (GMarkOnScreen ? GCurrentTarget == nullptr : GCurrentTarget == GMarkingTarget))
-        {
-            glEnable(GL_STENCIL_TEST);
-            glStencilFunc(GL_ALWAYS, MarkBit, 0xff);
-            glStencilOp(GL_KEEP, GL_REPLACE, GL_REPLACE);
-            glStencilMask(MarkBit);
-            return;
-        }
         glDisable(GL_STENCIL_TEST);
         return;
     }
@@ -1824,6 +1871,9 @@ void port::gfx::vgl::StartTimedFrame()
     // the gpu starts the frame idle, so each wait below is this frame's own work
     glFinish();
     GTracing = true;
+    static const bool bDraws = [] { FILE* F = fopen("ux0:data/deltasquad/tracedraws", "rb"); if (F) fclose(F); return F != nullptr; }();
+    GTraceDraws = bDraws;
+    GDrawTimes.clear();
     GSceneDraws = 0;
     GTraceCpu = GTraceGpu = 0;
     GSceneStart = sceKernelGetProcessTimeWide();
@@ -1834,6 +1884,14 @@ void port::gfx::vgl::StartTimedFrame()
 
 FTimedScreenDraw::~FTimedScreenDraw()
 {
+    if (GTracing && GTraceDraws && GCurrentTarget)
+    {
+        glFinish();
+        const unsigned long long Now = sceKernelGetProcessTimeWide();
+        GDrawTimes.emplace_back((Now - GDrawMark) / 1000.f, GLastDrawWhat);
+        GDrawMark = Now;
+        return;
+    }
     if (!GTracing || GCurrentTarget)
         return;
     glFinish();
@@ -1909,12 +1967,16 @@ int GenRefreshes()
     return Count;
 }
 unsigned long long GLastPresent = 0;
+// the last real frame's present: past a stall (a load, a slow cut) nothing is generated, and the screen keeps the last real
+// frame, as it does without generation (test 4 showed the old first person view and hud through a cutscene's stall)
+unsigned long long GLastRealPresent = 0;
+constexpr unsigned long long StallUs = 100000;
 bool GGenSinceReal = false; // a frame was generated since the last real one
 // how long a real frame's camera is old when it is shown (record to present), smoothed; a generated frame shows the
 // camera of that long before its own present, so real and generated frames keep the same latency and the motion is even
 float GShownLatencyUs = 0.f;
 GLuint GGenProgram = 0, GMaskProgram = 0, GQuad = 0;
-GLint GGenRows = -1, GGenMask = -1, GMaskXf = -1, GMaskK = -1;
+GLint GGenRows = -1, GGenMask = -1, GMaskXf = -1, GMaskK = -1, GMaskZ = -1;
 // for the 10 s line
 unsigned GGenFrames = 0, GGenWarped = 0, GGenExtrapolated = 0;
 unsigned long long GGenUs = 0;
@@ -1978,16 +2040,28 @@ bool MakeCapture(FCapture& C)
     glBindFramebuffer(GL_FRAMEBUFFER, C.Framebuffer);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, C.Color, 0);
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, C.Depth);
-    const bool Ok = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+    bool Ok = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+    glGenTextures(1, &C.SnapColor);
+    glBindTexture(GL_TEXTURE_2D, C.SnapColor);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, ScreenWidth, ScreenHeight, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    glGenFramebuffers(1, &C.SnapFramebuffer);
+    glBindFramebuffer(GL_FRAMEBUFFER, C.SnapFramebuffer);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, C.SnapColor, 0);
+    Ok = Ok && glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     return Ok;
 }
 
 const char* const QuadVertexSource = R"(attribute vec2 a_pos;
+uniform float u_z;
 varying vec2 v_uv;
 void main()
 {
-    gl_Position = vec4(a_pos, 0.0, 1.0);
+    gl_Position = vec4(a_pos, u_z, 1.0);
     v_uv = a_pos * 0.5 + 0.5;
 }
 )";
@@ -2059,6 +2133,10 @@ bool MakeGenPrograms()
     glUniform1i(glGetUniformLocation(GMaskProgram, "u_src"), 0);
     GMaskXf = glGetUniformLocation(GMaskProgram, "u_xf");
     GMaskK = glGetUniformLocation(GMaskProgram, "u_k");
+    GMaskZ = glGetUniformLocation(GMaskProgram, "u_z");
+    glUniform1f(GMaskZ, 0.f);
+    glUseProgram(GGenProgram);
+    glUniform1f(glGetUniformLocation(GGenProgram, "u_z"), 0.f);
     static const float Quad[8] = {-1.f, -1.f, 1.f, -1.f, -1.f, 1.f, 1.f, 1.f};
     glGenBuffers(1, &GQuad);
     glBindBuffer(GL_ARRAY_BUFFER, GQuad);
@@ -2091,11 +2169,19 @@ bool GenActive()
 
 // a full screen quad with the bound framebuffer's whole area as viewport; blending, depth, culling and scissor off.
 // draws set all of these again themselves
-void DrawQuad(GLuint Program, int Width, int Height)
+void DrawQuad(GLuint Program, int Width, int Height, GLenum DepthFunc = 0)
 {
     glViewport(0, 0, Width, Height);
     glDisable(GL_BLEND);
-    glDisable(GL_DEPTH_TEST);
+    if (DepthFunc)
+    {
+        // tested against the target's depth, never written
+        glEnable(GL_DEPTH_TEST);
+        glDepthFunc(DepthFunc);
+        glDepthMask(GL_FALSE);
+    }
+    else
+        glDisable(GL_DEPTH_TEST);
     glDisable(GL_CULL_FACE);
     glDisable(GL_SCISSOR_TEST);
     glUseProgram(Program);
@@ -2105,21 +2191,22 @@ void DrawQuad(GLuint Program, int Width, int Height)
     glBindBuffer(GL_ARRAY_BUFFER, 0);
 }
 
-// the capture on the real screen: warped through Rows (nullptr: as it is), its mask kept in place when it has one
-void DrawCapture(const FCapture& C, const float* Rows)
+// a capture texture into Framebuffer (0: the real screen): warped through Rows (nullptr: as it is), the mask in its
+// alpha kept in place when Masked
+void DrawCapture(GLuint Framebuffer, GLuint Texture, bool Masked, const float* Rows)
 {
     static const float Identity[12] = {1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f};
-    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glBindFramebuffer(GL_FRAMEBUFFER, Framebuffer);
     GUniformEpoch++;
     glDisable(GL_STENCIL_TEST);
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
     glUseProgram(GGenProgram);
     glUniform4fv(GGenRows, 3, Rows ? Rows : Identity);
     static const bool bDebug = [] { FILE* F = fopen("ux0:data/deltasquad/gendebug", "rb"); if (F) fclose(F); return F != nullptr; }();
-    const float Mask[4] = {C.Masked && Rows ? 1.f : 0.f, bDebug && Rows ? 1.f : 0.f, 0.f, 0.f};
+    const float Mask[4] = {Masked && Rows ? 1.f : 0.f, bDebug && Rows ? 1.f : 0.f, 0.f, 0.f};
     glUniform4fv(GGenMask, 1, Mask);
     glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, C.Color);
+    glBindTexture(GL_TEXTURE_2D, Texture);
     DrawQuad(GGenProgram, ScreenWidth, ScreenHeight);
 }
 
@@ -2136,44 +2223,43 @@ void RestoreMarkState(const FCapture& C)
     GViewportH = C.MarkViewport[3];
 }
 
-// the capture's alpha becomes the mask of what was drawn after the world: the marked stencil of the world's target
-// (the capture itself, or a target the frame effects present from) is turned into alpha there, then copied over
+// the snapshot's alpha becomes the mask of what was drawn after the world: in the world's target (the capture itself,
+// or a target the frame effects present from) a quad just short of the far plane passes only over the arms and hud's
+// depth and writes alpha there, which is then copied into the snapshot
 void BuildMask(FCapture& C)
 {
     FTarget* T = GMarkOnScreen ? nullptr : GMarkingTarget;
     const int Width = T ? T->StoreW : ScreenWidth, Height = T ? T->StoreH : ScreenHeight;
     glBindFramebuffer(GL_FRAMEBUFFER, T ? T->Framebuffer : C.Framebuffer);
     glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_TRUE);
+    glDisable(GL_STENCIL_TEST);
     glUseProgram(GMaskProgram);
     const float Plain[4] = {1.f, 1.f, 0.f, 0.f};
     glUniform4fv(GMaskXf, 1, Plain);
     const float Clear[4] = {0.f, 0.f, 0.f, 0.f};
     glUniform4fv(GMaskK, 1, Clear);
-    glDisable(GL_STENCIL_TEST);
     DrawQuad(GMaskProgram, Width, Height);
     const float Set[4] = {0.f, 1.f, 0.f, 0.f};
     glUniform4fv(GMaskK, 1, Set);
-    glEnable(GL_STENCIL_TEST);
-    glStencilFunc(GL_EQUAL, MarkBit, MarkBit);
-    glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
-    glStencilMask(0);
-    DrawQuad(GMaskProgram, Width, Height);
-    glDisable(GL_STENCIL_TEST);
-    glStencilMask(0xff);
+    glUniform1f(GMaskZ, 0.9999f);
+    DrawQuad(GMaskProgram, Width, Height, GL_GREATER);
+    glUniform1f(GMaskZ, 0.f);
+    glBindFramebuffer(GL_FRAMEBUFFER, C.SnapFramebuffer);
+    const float Copy[4] = {1.f, 0.f, 0.f, 0.f};
+    glUniform4fv(GMaskK, 1, Copy);
+    glActiveTexture(GL_TEXTURE0);
     if (T)
     {
         // screen uv (v up) to the target's texels (game rows from the top) through the viewport the overlay began with
-        glBindFramebuffer(GL_FRAMEBUFFER, C.Framebuffer);
         const float S = T->Scale;
         const float Xf[4] = {GMarkingView[2] * S / T->StoreW, -GMarkingView[3] * S / T->StoreH, GMarkingView[0] * S / T->StoreW,
             (GMarkingView[1] + GMarkingView[3]) * S / T->StoreH};
         glUniform4fv(GMaskXf, 1, Xf);
-        const float Copy[4] = {1.f, 0.f, 0.f, 0.f};
-        glUniform4fv(GMaskK, 1, Copy);
-        glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, T->Color.Id);
-        DrawQuad(GMaskProgram, ScreenWidth, ScreenHeight);
     }
+    else
+        glBindTexture(GL_TEXTURE_2D, C.Color);
+    DrawQuad(GMaskProgram, ScreenWidth, ScreenHeight);
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
     GUniformEpoch++;
 }
@@ -2371,32 +2457,18 @@ void port::gfx::vgl::PublishCamera(const float* WorldToCamera, const float* Came
     GCameras[GCameraCount++] = S;
 }
 
-void port::gfx::vgl::OverlayBegin()
+void port::gfx::vgl::OverlayBegin(bool depthCleared)
 {
     if (!GCapturing)
         return;
-    // the depth clear before the overlay is held for the screen until something draws
-    if (!GCurrentTarget)
-        FlushScreenClears();
-    GMarking = true;
+    // without the depth clear (a level with distortion) there is no mask, and the frame is not warped
+    GMarking = depthCleared;
     GMarkOnScreen = GCurrentTarget == nullptr;
     GMarkingTarget = GCurrentTarget;
     GMarkingView[0] = GViewportX;
     GMarkingView[1] = GViewportY;
     GMarkingView[2] = GViewportW;
     GMarkingView[3] = GViewportH;
-    // the mark bit cleared over the whole target
-    glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
-    glEnable(GL_STENCIL_TEST);
-    glStencilFunc(GL_ALWAYS, 0, 0xff);
-    glStencilOp(GL_REPLACE, GL_REPLACE, GL_REPLACE);
-    glStencilMask(MarkBit);
-    glUseProgram(GMaskProgram);
-    DrawQuad(GMaskProgram, GCurrentTarget ? GCurrentTarget->StoreW : ScreenWidth, GCurrentTarget ? GCurrentTarget->StoreH : ScreenHeight);
-    glDisable(GL_STENCIL_TEST);
-    glStencilMask(0xff);
-    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-    GUniformEpoch++;
 }
 
 bool port::gfx::vgl::SceneDone(const float* Matrices, unsigned long long Recorded)
@@ -2419,23 +2491,24 @@ bool port::gfx::vgl::SceneDone(const float* Matrices, unsigned long long Recorde
     FTarget* Bound = GCurrentTarget;
     Cur.Valid = Bound == nullptr;
     Cur.Masked = GMarking;
+    // the world as it is now goes to the snapshot; the overlay keeps drawing into the capture over the world's depth
+    // and stencil (on the real screen its depth and stencil tests met other values: hud pieces the game hides showed,
+    // others flickered, test 4 and 5), and the capture goes to the screen at the frame's end
+    DrawCapture(Cur.SnapFramebuffer, Cur.Color, false, nullptr);
     if (GMarking)
         BuildMask(Cur);
     GMarking = false;
-    GCapturing = false;
-    DrawCapture(Cur, nullptr);
-    RestoreMarkState(Cur);
-    if (Bound)
-    {
-        GCurrentTarget = Bound;
-        BindFramebuffer(Bound->Framebuffer);
-    }
+    GSceneMarked = true;
+    BindFramebuffer(Bound ? Bound->Framebuffer : 0);
     return Cur.Valid;
 }
 
 bool port::gfx::vgl::GenDue(unsigned long long Now)
 {
-    if (!GOpen || GCaptureShown < 0 || !GCaptures[GCaptureShown].Valid || GTracing || !GLastPresent)
+    // a frame without a mask would warp its arms with the world
+    if (!GOpen || GCaptureShown < 0 || !GCaptures[GCaptureShown].Valid || !GCaptures[GCaptureShown].Masked || GTracing || !GLastPresent)
+        return false;
+    if (Now - GLastRealPresent > StallUs)
         return false;
     if (GenRefreshes() == 0)
         return !GGenSinceReal;
@@ -2444,11 +2517,12 @@ bool port::gfx::vgl::GenDue(unsigned long long Now)
 
 unsigned long long port::gfx::vgl::GenDueAt()
 {
-    if (GCaptureShown < 0 || !GLastPresent)
+    if (GCaptureShown < 0 || !GCaptures[GCaptureShown].Masked || !GLastPresent)
         return 0;
     if (GenRefreshes() == 0)
         return GGenSinceReal ? 0 : GLastPresent;
-    return GLastPresent + GenRefreshes() * RefreshUs - 2000ull;
+    const unsigned long long At = GLastPresent + GenRefreshes() * RefreshUs - 2000ull;
+    return At > GLastRealPresent + StallUs ? 0 : At;
 }
 
 bool port::gfx::vgl::BeginGenFrame()
@@ -2485,9 +2559,12 @@ bool port::gfx::vgl::BeginGenFrame()
     GGenSave.Viewport[3] = GViewportH;
     GGenSave.Clears.swap(GScreenClears);
     GScreenClears.clear();
-    GCapturing = false;
+    // drawn into the shown frame's capture, whose depth and stencil the overlay was first drawn over; the next real
+    // frame draws to the other capture
+    GCapturing = true;
+    GCaptureDraw = GCaptureShown;
     GMarking = false;
-    DrawCapture(C, Warped ? Rows : nullptr);
+    DrawCapture(C.Framebuffer, C.SnapColor, C.Masked, Warped ? Rows : nullptr);
     RestoreMarkState(C);
     GGenWarped += Warped;
     GGenExtrapolated += Extrapolated;
@@ -2497,6 +2574,8 @@ bool port::gfx::vgl::BeginGenFrame()
 void port::gfx::vgl::EndGenFrame(unsigned long long StartUs)
 {
     FlushScreenClears();
+    DrawCapture(0, GCaptures[GCaptureShown].Color, false, nullptr);
+    GCaptureDraw = -1;
     PushFlip(true);
     {
         FPortZone Zone(PZ_Present);
@@ -2616,8 +2695,10 @@ void port::gfx::vgl::BeginFrame()
     }
     GCurrentTarget = nullptr;
     GScreenDrawn = false;
-    // a captured frame draws its screen to a capture target until its scene is done (SceneDone)
+    // a captured frame draws its screen to a capture target, shown at its end
     GCapturing = GenActive();
+    GMarking = false;
+    GSceneMarked = false;
     BindFramebuffer(0);
     SetViewport(0, 0, ScreenWidth, ScreenHeight);
 }
@@ -2994,6 +3075,8 @@ void port::gfx::vgl::DrawHw(const HwDrawState& state, Prim prim, const float* in
     if (!GCurrentTarget && !GScreenDrawn)
         FlushScreenClears();
     const FHwProgram* P = ApplyHwState(state);
+    if (GTracing && P)
+        TraceHwDraw(P->PixelText, vertexCount, state.BlendEnable ? state.SrcBlend * 10 + state.DestBlend : 0);
 
     // inputs the vertex program reads past the ones given read zero, as the metal backend's do. vitaGL takes every
     // attribute as an offset into one interleaved stream, so those registers are padded into the vertices; rows built
@@ -3050,6 +3133,8 @@ void port::gfx::vgl::DrawHwStreams(const HwDrawState& state, Prim prim, const St
     if (!GCurrentTarget && !GScreenDrawn)
         FlushScreenClears();
     const FHwProgram* P = ApplyHwState(state);
+    if (GTracing && P)
+        TraceHwDraw(P->PixelText, vertexCount, state.BlendEnable ? state.SrcBlend * 10 + state.DestBlend : 0);
     // colours come straight from the stream in d3d's byte order
     const float ViewScale = GCurrentTarget ? GCurrentTarget->Scale : 1.f;
     const float Half[4] = {1.f / (GViewportW * ViewScale), 1.f / (GViewportH * ViewScale), GCurrentTarget ? -1.f : 1.f, 1.f};
@@ -3198,6 +3283,12 @@ void port::gfx::vgl::DestroyRenderTarget(void* target)
     const auto Listed = std::find(GScreenTargets.begin(), GScreenTargets.end(), T);
     if (Listed != GScreenTargets.end())
         GScreenTargets.erase(Listed);
+    // a mask is never built from a freed target
+    if (T == GMarkingTarget)
+    {
+        GMarking = false;
+        GMarkingTarget = nullptr;
+    }
     // vitaGL frees the gxm render target once the gpu is done with it
     glDeleteFramebuffers(1, &T->Framebuffer);
     glDeleteRenderbuffers(1, &T->Depth);
@@ -3255,6 +3346,19 @@ void port::gfx::vgl::Draw(const DrawState& state, const Geometry& geometry)
     GSceneDraws++;
     GDrawSerial++;
     FTimedScreenDraw Timed{"fixed", Count};
+    if (GTracing && (GSceneDraws <= 3 || GTraceDraws))
+    {
+        int Textures = 0;
+        for (void* T : {state.Texture, state.Lightmap, state.Texture2, state.MaskTexture, state.Emissive, state.EmissiveMask, state.Cube,
+                 state.CubeMask, state.EnvTexture, state.Gradient, state.Detail, state.Opacity, state.DiffuseEnv, state.Bump, state.SpecEnv, state.SpecMask})
+            Textures += T != nullptr;
+        char Part[48];
+        snprintf(Part, sizeof(Part), "fixed %d tex %dv b%d%s%s", Textures, Count, static_cast<int>(state.BlendMode),
+            state.Work.NumLights ? " lit" : "", state.Fog ? " fog" : "");
+        GLastDrawWhat = Part;
+        if (GSceneDraws <= 3)
+            GSceneWhat += (GSceneWhat.empty() ? "" : "; ") + GLastDrawWhat;
+    }
     if (!GCurrentTarget && !GScreenDrawn)
         FlushScreenClears();
     const FVertexFeatures F = VertexFeatures(state, geometry);
@@ -3589,17 +3693,18 @@ void port::gfx::vgl::EndFrame(bool show)
         GTracing = false;
         GNextTrace = sceKernelGetProcessTimeWide() + 10000000ull;
     }
-    // a frame that never marked its scene done (a menu) drew it all to the capture: it is shown as it is and no frame
-    // is generated from it
+    // the captured frame goes to the screen; one that never marked its scene done (a menu) is not generated from
     if (GCapturing)
     {
         GCapturing = false;
         GMarking = false;
-        GCaptures[GCaptureCur].Valid = false;
-        DrawCapture(GCaptures[GCaptureCur], nullptr);
+        if (!GSceneMarked)
+            GCaptures[GCaptureCur].Valid = false;
+        DrawCapture(0, GCaptures[GCaptureCur].Color, false, nullptr);
         GCurrentTarget = nullptr;
         GScreenDrawn = true;
     }
+    GSceneMarked = false;
     if (GOpen && show)
     {
         const unsigned long long SwapStart = sceKernelGetProcessTimeWide();
@@ -3610,6 +3715,7 @@ void port::gfx::vgl::EndFrame(bool show)
         }
         VitaLogSwap(sceKernelGetProcessTimeWide() - SwapStart);
         GLastPresent = sceKernelGetProcessTimeWide();
+        GLastRealPresent = GLastPresent;
         GGenSinceReal = false;
         // generated frames now warp this frame's capture, and the next frame captures into the other
         const FCapture& Shown = GCaptures[GCaptureCur];

@@ -992,6 +992,8 @@ struct FCachedTexture
 {
     INT Revision = -1;
     void* Handle = nullptr;
+    // a movie frame's size: the next frame of the same size is uploaded into the same texture
+    INT MovieW = 0, MovieH = 0;
 };
 
 // a translated hardware shader, keyed by its vertex resource's cache id like the xbox driver's shader cache
@@ -1556,7 +1558,7 @@ public:
         // where the world ends and where the scene ends, for the backend's frame generation
         if (port::gfx::FrameInterpolationAvailable())
         {
-            GPortOverlayBegin = [] { port::gfx::MarkOverlayBegin(); };
+            GPortOverlayBegin = [](UBOOL bDepthCleared) { port::gfx::MarkOverlayBegin(bDepthCleared != 0); };
             GPortSceneDone = [](const FMatrix& WorldToCamera, const FMatrix& CameraToScreen)
             { port::gfx::MarkSceneDone(&WorldToCamera.M[0][0], &CameraToScreen.M[0][0]); };
         }
@@ -2677,24 +2679,36 @@ void* FPortRenderInterface::ResolveTexture(FBaseTexture* Base, bool& ClampU, boo
         Fast.ClampV = ClampV;
         return Cached.Handle;
     }
-    if (Cached.Handle)
-    {
-        DestroyTexture(Cached.Handle);
-        Cached.Handle = nullptr;
-    }
-    Cached.Revision = Base->GetRevision();
-
     const BYTE SourceFormat = Base->GetFormat();
-    // a movie's frame: the engine fills the first mip directly, and it has no static texture data to read
+    // a movie's frame: the engine fills the first mip directly, and it has no static texture data to read. each frame
+    // goes into the texture the last one used when the size holds, instead of a new texture a frame
     if (SourceFormat == 13)
     {
         UTexture* Movie = Source->GetUTexture();
         if (!Movie || !Movie->Mips.Num() || !Movie->Mips[0].DataArray.Num())
             return nullptr;
-        Cached.Handle = CreateTexture(Format::BGRA8, Movie->USize, Movie->VSize, 1);
+        if (Cached.Handle && (Cached.MovieW != Movie->USize || Cached.MovieH != Movie->VSize))
+        {
+            DestroyTexture(Cached.Handle);
+            Cached.Handle = nullptr;
+        }
+        Cached.Revision = Revision;
+        if (!Cached.Handle)
+        {
+            Cached.Handle = CreateTexture(Format::BGRA8, Movie->USize, Movie->VSize, 1);
+            Cached.MovieW = Movie->USize;
+            Cached.MovieH = Movie->VSize;
+        }
         UploadTexture(Cached.Handle, 0, Movie->USize, Movie->VSize, &Movie->Mips[0].DataArray[0], Movie->USize * 4);
         return Cached.Handle;
     }
+    if (Cached.Handle)
+    {
+        DestroyTexture(Cached.Handle);
+        Cached.Handle = nullptr;
+    }
+    Cached.MovieW = Cached.MovieH = 0;
+    Cached.Revision = Base->GetRevision();
     Format Target = Format::BGRA8;
     INT BlockBytes = 0;
     if (SourceFormat == 3) { Target = Format::DXT1; BlockBytes = 8; }

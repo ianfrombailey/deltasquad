@@ -185,7 +185,13 @@ bool GWorker = false;
 
 void* WorkerThread(void*)
 {
-    sceKernelChangeThreadCpuAffinityMask(sceKernelGetThreadId(), SCE_KERNEL_CPU_MASK_USER_0);
+    // core 0 or 1, whichever is free: on core 0 the audio thread took 40 to 50% (test 2) while the render thread on
+    // core 1 used under 25%, mostly blocked on the gpu, and the game thread waited on jobs 6% of its time. one step
+    // below the render thread's priority, so it never delays the render thread on core 1
+    sceKernelChangeThreadCpuAffinityMask(sceKernelGetThreadId(), SCE_KERNEL_CPU_MASK_USER_0 | SCE_KERNEL_CPU_MASK_USER_1);
+    const int Priority = sceKernelGetThreadCurrentPriority();
+    const int Changed = sceKernelChangeThreadPriority(sceKernelGetThreadId(), Priority + 1);
+    VitaLog("VitaGfx: gfx worker on cores 0 and 1 at priority %d (was %d, result 0x%08x)", sceKernelGetThreadCurrentPriority(), Priority, Changed);
     PortProfileThread(PT_Worker);
     VitaRegisterThread("gfx worker");
     for (;;)
@@ -455,7 +461,7 @@ void RunCmd(const FCmd& C)
         break;
     }
     case ECmd::EndFrame: vgl::EndFrame(C.Flag); break;
-    case ECmd::OverlayBegin: vgl::OverlayBegin(); break;
+    case ECmd::OverlayBegin: vgl::OverlayBegin(C.Flag); break;
     case ECmd::SceneDone: break;
     }
 }
@@ -924,9 +930,9 @@ void port::gfx::MarkSceneDone(const float worldToCamera[16], const float cameraT
     GHoldFlush = true;
 }
 
-void port::gfx::MarkOverlayBegin()
+void port::gfx::MarkOverlayBegin(bool depthCleared)
 {
-    Rec().Add(ECmd::OverlayBegin);
+    Rec().Add(ECmd::OverlayBegin).Flag = depthCleared;
 }
 
 void port::gfx::ReleaseFreed()

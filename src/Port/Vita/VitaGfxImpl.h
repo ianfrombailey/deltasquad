@@ -67,7 +67,7 @@ void EndFrame(bool show);
 // a generated frame is due when the screen has shown one frame long enough: BeginGenFrame draws the warped capture,
 // the overlay's draws replay, EndGenFrame shows it and puts back the replay it interrupted.
 void PublishCamera(const float* WorldToCamera, const float* CameraToScreen, unsigned long long Time);
-void OverlayBegin();
+void OverlayBegin(bool depthCleared);
 bool SceneDone(const float* Matrices, unsigned long long Recorded);
 bool GenDue(unsigned long long Now);
 // when the next generated frame is due (0: none)

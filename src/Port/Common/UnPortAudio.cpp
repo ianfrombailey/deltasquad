@@ -414,7 +414,12 @@ struct FMixVoice
     std::shared_ptr<FWaveStream> Stream;
     uint32_t Block = 0;
     uint64_t Played = 0; // blocks decoded since play started, the stream's count
-    double Position = 0.0;
+    // the play position in the decoded block, 32.32 fixed point: double arithmetic per sample per voice was most of
+    // the audio thread on the vita
+    uint64_t Position = 0;
+    // the next block's first sample per channel, read once a block
+    int NextFirst[2] = {};
+    bool bNextFirst = false;
     int16_t Samples[2 * SamplesPerBlock];
     float CurrentLeft = 0.f;
     float CurrentRight = 0.f;
@@ -449,6 +454,7 @@ struct FMixVoice
         if (!Data)
             return false;
         xboxadpcm::DecodeBlock(Data, Wave->Channels, Samples);
+        bNextFirst = false;
         if (Stream)
             Stream->Consumed.store(Played, std::memory_order_release);
         return true;
@@ -488,8 +494,9 @@ struct FMixVoice
         const float RampRight = (TargetRight - CurrentRight) / Frames;
         const float TargetFilter = Filter.load(std::memory_order_relaxed);
         const float RampFilter = (TargetFilter - CurrentFilter) / Frames;
-        const double Rate = Step.load(std::memory_order_relaxed);
-        bool bStarved = false;
+        const uint64_t Rate = static_cast<uint64_t>(static_cast<double>(Step.load(std::memory_order_relaxed)) * 4294967296.0);
+        constexpr uint64_t BlockEnd = static_cast<uint64_t>(SamplesPerBlock) << 32;
+        const int Channels = Wave->Channels;
         for (int i = 0; i < Frames; i++)
         {
             CurrentLeft += RampLeft;
@@ -497,37 +504,62 @@ struct FMixVoice
             CurrentSend += RampSend;
             CurrentFilter += RampFilter;
             // a stream the loader has not caught up with holds its place in silence until the next buffer
-            while (!bStarved && Position >= SamplesPerBlock)
+            if (Position >= BlockEnd)
             {
-                if (Block + 1 >= Wave->Blocks && !bLoop)
+                bool bStarved = false;
+                while (Position >= BlockEnd)
                 {
-                    Wave = nullptr;
-                    bFinished.store(true);
+                    if (Block + 1 >= Wave->Blocks && !bLoop)
+                    {
+                        Wave = nullptr;
+                        bFinished.store(true);
+                        return;
+                    }
+                    const uint32_t NextBlock = Block + 1 >= Wave->Blocks ? 0 : Block + 1;
+                    if (!BlockData(NextBlock, Played + 1))
+                    {
+                        bStarved = true;
+                        break;
+                    }
+                    Position -= BlockEnd;
+                    Block = NextBlock;
+                    Played++;
+                    DecodeCurrent();
+                }
+                if (bStarved)
+                {
+                    // the ramps still run to their targets over the rest of the buffer
+                    const int Rest = Frames - i - 1;
+                    CurrentLeft += RampLeft * Rest;
+                    CurrentRight += RampRight * Rest;
+                    CurrentSend += RampSend * Rest;
+                    CurrentFilter += RampFilter * Rest;
                     return;
                 }
-                const uint32_t NextBlock = Block + 1 >= Wave->Blocks ? 0 : Block + 1;
-                if (!BlockData(NextBlock, Played + 1))
-                {
-                    bStarved = true;
-                    break;
-                }
-                Position -= SamplesPerBlock;
-                Block = NextBlock;
-                Played++;
-                DecodeCurrent();
             }
-            if (bStarved)
-                continue;
-            const int Index = static_cast<int>(Position);
-            const float Fraction = static_cast<float>(Position - Index);
+            const int Index = static_cast<int>(Position >> 32);
+            const float Fraction = static_cast<float>(static_cast<uint32_t>(Position) >> 8) * (1.f / 16777216.f);
             float Channel[2];
-            for (int C = 0; C < Wave->Channels && C < 2; C++)
+            for (int C = 0; C < Channels && C < 2; C++)
             {
-                const int A = Samples[C * SamplesPerBlock + Index];
-                const int B = Index + 1 < SamplesPerBlock ? Samples[C * SamplesPerBlock + Index + 1] : NextBlockSample(C);
-                Channel[C] = (A + (B - A) * Fraction) / 32768.f;
+                const int16_t* Row = Samples + C * SamplesPerBlock;
+                const int A = Row[Index];
+                int B;
+                if (Index + 1 < SamplesPerBlock)
+                    B = Row[Index + 1];
+                else
+                {
+                    if (!bNextFirst)
+                    {
+                        NextFirst[0] = NextBlockSample(0);
+                        NextFirst[1] = Channels > 1 ? NextBlockSample(1) : NextFirst[0];
+                        bNextFirst = true;
+                    }
+                    B = NextFirst[C];
+                }
+                Channel[C] = (static_cast<float>(A) + static_cast<float>(B - A) * Fraction) * (1.f / 32768.f);
             }
-            if (Wave->Channels == 1)
+            if (Channels == 1)
                 Channel[1] = Channel[0];
             LowLeft += (Channel[0] - LowLeft) * CurrentFilter;
             LowRight += (Channel[1] - LowRight) * CurrentFilter;
@@ -893,7 +925,7 @@ UBOOL FPortSource::Play()
         Voice.bLoop = bLoop;
         Voice.Block = 0;
         Voice.Played = 0;
-        Voice.Position = 0.0;
+        Voice.Position = 0;
         Voice.CurrentLeft = 0.f;
         Voice.CurrentRight = 0.f;
         Voice.CurrentFilter = Voice.Filter.load(std::memory_order_relaxed);

@@ -190,8 +190,9 @@ void SetVSync(bool vsync);
 // of the moment and shown again with its overlay (the setting keeps its first name, FrameInterpolation)
 bool FrameInterpolationAvailable();
 void SetFrameInterpolation(bool on);
-// what the frame draws from here on (first person arms, hud) is kept in place by generated frames
-void MarkOverlayBegin();
+// what the frame draws from here on (first person arms, hud) is kept in place by generated frames; depthCleared says
+// the depth was just cleared, so the backend can tell those draws apart by their depth
+void MarkOverlayBegin(bool depthCleared);
 // the frame's 3d scene is complete on the screen and what follows is overlay (helmet, hud, menus); the view's matrices
 // (row vectors) let the backend warp the scene to another camera
 void MarkSceneDone(const float worldToCamera[16], const float cameraToScreen[16]);
