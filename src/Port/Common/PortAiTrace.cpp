@@ -209,6 +209,62 @@ void WatchShadows(ALevelInfo* Info, ULevel* Level)
 
 // port: a squad mate with a living non-squad pawn within 15 m that has not fired for 5 s, every 5 s while it lasts.
 // walks the controller list four times a second; one sight check per line.
+// where a squadmate is, for a mate seen going into a wall or the floor: a jump in place, a cylinder inside world
+// geometry, a long fall, or a mate hidden or not drawn while near the player. one line per mate per 2 s at most.
+void WatchMatePlace(ALevelInfo* Info, INT Slot, AController* C, APawn* P, FLOAT Now)
+{
+    struct FPlace { AController* C; FVector Location; FLOAT FallStart; FLOAT NextLine; };
+    static FPlace Places[4] = {};
+    FPlace& M = Places[Slot];
+    if (M.C != C)
+    {
+        M = {C, P->Location, -1.f, 0.f};
+        return;
+    }
+    const FLOAT Moved = (P->Location - M.Location).Size();
+    const FVector Last = M.Location;
+    M.Location = P->Location;
+    if (P->Physics == 2 /* falling */)
+    {
+        if (M.FallStart < 0.f)
+            M.FallStart = Now;
+    }
+    else
+        M.FallStart = -1.f;
+    if (Now < M.NextLine)
+        return;
+    FString Why;
+    // checks run a quarter second apart; a run is about 450 a second
+    if (Moved > 250.f)
+        Why += FString::Printf(TEXT("moved %.0f in a check; "), Moved);
+    FCheckResult Hit(1.f);
+    const FVector Extent(P->CollisionRadius * 0.8f, P->CollisionRadius * 0.8f, P->CollisionHeight * 0.8f);
+    if (P->bCollideWorld && P->XLevel->EncroachingWorldGeometry(Hit, P->Location, Extent, 0, Info))
+        Why += FString::Printf(TEXT("inside %s; "), Hit.Actor ? Hit.Actor->GetName() : TEXT("world"));
+    if (M.FallStart >= 0.f && Now - M.FallStart > 2.f)
+        Why += FString::Printf(TEXT("falling %.1f s; "), Now - M.FallStart);
+    APawn* Player = nullptr;
+    for (AController* O = Info->ControllerList; O; O = O->nextController)
+        if (O->IsA(APlayerController::StaticClass()))
+            Player = O->Pawn;
+    const FLOAT ToPlayer = Player ? (Player->Location - P->Location).Size() : -1.f;
+    if (P->bHidden)
+        Why += TEXT("hidden; ");
+    else if (Player && ToPlayer < 1500.f && Now - P->LastRenderTime > 3.f && P->LastRenderTime > 0.f
+             && Player->Controller && Player->Controller->LineOfSightTo(P, 0))
+        Why += FString::Printf(TEXT("in sight but not drawn for %.1f s; "), Now - P->LastRenderTime);
+    if (!Why.Len())
+        return;
+    M.NextLine = Now + 2.f;
+    UObject** State = TraceField<UObject*>(C, TEXT("CurrentState"));
+    GLog->Logf(TEXT("mate place: t %.1f %s %sat (%.0f %.0f %.0f) from (%.0f %.0f %.0f), %.0f from the player; phys %d base %s; state %s main [%s] squad [%s]; ")
+               TEXT("movetarget %s; collide world %d actors %d; draw type %d; channels %s"),
+        Now, P->GetName(), *Why, P->Location.X, P->Location.Y, P->Location.Z, Last.X, Last.Y, Last.Z, ToPlayer, P->Physics,
+        P->Base ? P->Base->GetName() : TEXT("none"), State && *State ? (*State)->GetClass()->GetName() : TEXT("none"),
+        *Goals(C, TEXT("MainGoals")), *Goals(C, TEXT("SquadGoals")), C->MoveTarget ? C->MoveTarget->GetName() : TEXT("none"),
+        P->bCollideWorld, P->bCollideActors, P->DrawType, *Channels(P));
+}
+
 void WatchIdleMates(ALevelInfo* Info)
 {
     static FLOAT NextCheck = 0.f;
@@ -235,6 +291,7 @@ void WatchIdleMates(ALevelInfo* Info)
         FMate& M = Mates[Slot];
         if (M.C != C || M.LastFire > Now)
             M = {C, Now, 0.f};
+        WatchMatePlace(Info, Slot, C, P, Now);
         const TCHAR* WeaponState = TEXT("none");
         if (P->Weapon && P->Weapon->GetStateFrame() && P->Weapon->GetStateFrame()->StateNode)
             WeaponState = P->Weapon->GetStateFrame()->StateNode->GetName();

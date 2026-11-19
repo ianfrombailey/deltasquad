@@ -71,6 +71,9 @@ private:
     FDelay Diffuser[Diffusers];
     float DiffuserCoefficient = 0.f;
     FDelay Line[Lines];
+    // an allpass inside each line's loop, so the echoes multiply on every pass instead of repeating
+    FDelay LoopDiffuser[Lines];
+    float LoopCoefficient = 0.f;
     float LineFeedback[Lines] = {};
     float LineDamping[Lines] = {};
     float LineState[Lines] = {};

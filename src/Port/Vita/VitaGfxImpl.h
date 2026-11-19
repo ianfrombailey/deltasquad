@@ -10,7 +10,8 @@ namespace port::gfx::vgl {
 void Open(int width, int height);
 // whether the display waits for vblank before showing a frame; only sets a flag the display callback reads
 void SetVSync(bool vsync);
-void BeginFrame();
+// depthMode: -1 leaves the frame's first screen scene to load and store depth and stencil, otherwise bit 0 load, bit 1 store
+void BeginFrame(int depthMode = -1);
 void SetViewport(int x, int y, int width, int height);
 void Clear(bool color, float r, float g, float b, float a, bool depth, float z, bool stencil, unsigned stencilValue);
 
@@ -42,7 +43,13 @@ void* NewRenderTarget();
 void InitRenderTarget(void* target, int width, int height);
 void ResizeRenderTarget(void* target, int width, int height);
 void DestroyRenderTarget(void* target);
-void SetRenderTarget(void* target);
+// depthMode as BeginFrame's, for the scene this bind begins
+void SetRenderTarget(void* target, int depthMode = -1);
+// a target's size as made so far (false when it has none yet); null is the screen
+bool TargetSize(void* target, int& width, int& height);
+// whether scenes may skip loading and storing depth and stencil (not with frame generation, a timed frame or the
+// ux0:data/deltasquad/depthkeep file)
+bool DepthModesAllowed();
 void* RenderTargetColor(void* target);
 // times the frame about to replay when one is due (every 10 s); called before its first command
 void StartTimedFrame();

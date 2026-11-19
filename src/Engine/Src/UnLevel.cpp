@@ -1505,7 +1505,9 @@ UBOOL ULevel::FarMoveActor(AActor* Actor, const FVector& DestLocation, UBOOL Tes
 
 INT ULevel::GetActorIndex(AActor* Actor)
 {
-    for (INT i = 0; i < Actors.Num(); i++)
+    // port: from the end, where actors spawned in play are (an actor is listed once, so the index is the same); from
+    // the start it walked the level's thousands of placed actors for every bolt destroyed
+    for (INT i = Actors.Num() - 1; i >= 0; i--)
         if (Actors[i] == Actor)
             return i;
     GError->Logf(TEXT("Actor not found: %s"), Actor->GetFullName());

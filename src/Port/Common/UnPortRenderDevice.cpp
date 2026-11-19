@@ -1166,6 +1166,22 @@ public:
         UViewport* Viewport = LockedViewportOf(Device);
         if (Material && Viewport && Viewport->Actor)
             Material->CheckFallback()->PreSetMaterial(Viewport->Actor->Level->TimeSeconds);
+        // dev aid: DELTASQUAD_MAT_LOG=<level seconds> logs every material set in the first frame past that time
+        {
+            static const char* MatLog = getenv("DELTASQUAD_MAT_LOG");
+            static INT MatFrame = -1;
+            if (MatLog && Material && (MatFrame == FrameIndex || (MatFrame < 0 && GFlattenTime >= atof(MatLog))))
+            {
+                MatFrame = FrameIndex;
+                fprintf(stderr, "material %s (%s)", Material->GetPathName(), Material->GetClass()->GetName());
+                for (UMaterial* Inner = Material; Inner && Inner->IsA(UModifier::StaticClass());)
+                {
+                    Inner = static_cast<UModifier*>(Inner)->Material;
+                    fprintf(stderr, " > %s (%s)", Inner ? Inner->GetPathName() : "none", Inner ? Inner->GetClass()->GetName() : "");
+                }
+                fprintf(stderr, "\n");
+            }
+        }
         State.Material = FFlatMaterial();
         GFlattenTime = CurrentLevelTime();
         GFlattenDiffuseFade = DiffuseFade;

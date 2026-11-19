@@ -976,7 +976,9 @@ void UPortAudioSubsystem::SetEnvironmentEffect(UI3DL2Listener* Effect, UI3DL2Lis
     }
     RoomRolloff = P.RoomRolloffFactor;
     CurrentEffect = Listener;
-    GLog->Logf(TEXT("PortAudio: reverb %s"), Listener ? Listener->GetPathName() : TEXT("off"));
+    GLog->Logf(TEXT("PortAudio: reverb %s room hf %d rolloff %.2f decay %.2f hf ratio %.2f reflections %d at %.3f reverb %d at %.3f diffusion %.0f density %.0f hf ref %.0f"),
+        Listener ? Listener->GetPathName() : TEXT("off"), P.RoomHF, P.RoomRolloffFactor, P.DecayTime, P.DecayHFRatio,
+        P.Reflections, P.ReflectionsDelay, P.Reverb, P.ReverbDelay, P.Diffusion, P.Density, P.HFReference);
 }
 
 // volume by category, then a distance falloff, a pan and filtering for sounds with a place. the falloff, pan and

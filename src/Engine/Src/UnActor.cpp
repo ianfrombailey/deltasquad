@@ -8200,9 +8200,12 @@ void AMover::SetBrushRaytraceKey()
     MoveToKey(this, BrushRaytraceKey);
 }
 
+void ForgetShadowDrawnLight(UShadowBitmapMaterial* Texture);
+
 // 0x0011b5a1
 void UShadowBitmapMaterial::Destroy()
 {
+    ForgetShadowDrawnLight(this); // port: UnShadowBitmap.cpp
     if (TextureInterfaces)
     {
         delete TextureInterfaces;

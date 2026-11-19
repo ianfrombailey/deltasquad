@@ -10,6 +10,7 @@
 #include <malloc.h>
 #include <chrono>
 #include <mutex>
+#include <unordered_map>
 #include <unordered_set>
 #include <pthread.h>
 #include <vector>
@@ -381,6 +382,249 @@ unsigned PlanOrder(const FBatch& B)
     return Moved;
 }
 
+// whether each gpu scene loads and stores depth and stencil. vitaGL is built to load and store both in every scene
+// (STORE_DEPTH_STENCIL; without it depth was lost when a target was bound again in a frame), about 2.6 MB each way at
+// 960x544 even for a glow pass that never tests depth. walking the batch in replay order, the way vitaGL begins scenes
+// (a scene starts at the first draw or clear on another framebuffer than the open one): a scene loads when it uses
+// depth or stencil before clearing all of it, and stores when it writes them and a later scene on the same target uses
+// them before clearing (for the last one, the frame's first scene on that target stands for the next frame's).
+// GDepthMode holds, by command index, the mode for the bind that begins a scene: -1 none, bit 0 load, bit 1 store.
+std::vector<int8_t> GDepthMode;
+
+namespace depthplan {
+
+struct FUse
+{
+    bool Used = false;     // tested, written or cleared
+    bool ClearFirst = false; // first used by a clear of all of it
+    bool Written = false;
+    void Touch(bool bFullClear, bool bWrite)
+    {
+        if (!Used)
+            ClearFirst = bFullClear;
+        Used = true;
+        Written = Written || bWrite;
+    }
+};
+
+struct FScene
+{
+    void* Target;
+    unsigned BindCmd;  // the command that bound it, where the mode goes
+    FUse Depth, Stencil;
+    int Mode = 3;
+};
+
+struct FClearRect
+{
+    bool Depth, Stencil;
+    bool Full;
+};
+
+void UseDraw(FScene& S, const DrawState& D)
+{
+    if (D.DepthTest || D.DepthWrite)
+        S.Depth.Touch(false, D.DepthWrite);
+    // as ApplyDepthStencil decides
+    const bool Stencil = (D.StencilTest != 0 && D.StencilTest != 8) || D.StencilFail > 1 || D.StencilZFail > 1 || D.StencilPass > 1;
+    if (Stencil)
+        S.Stencil.Touch(false, (D.StencilFail > 1 || D.StencilZFail > 1 || D.StencilPass > 1) && (D.StencilWriteMask & 0xff));
+}
+
+void UseClear(FScene& S, const FClearRect& C)
+{
+    if (C.Depth)
+        S.Depth.Touch(C.Full, true);
+    if (C.Stencil)
+        S.Stencil.Touch(C.Full, true);
+}
+
+}
+
+void PlanDepthModes(const FBatch& B)
+{
+    using namespace depthplan;
+    const std::vector<FCmd>& Cmds = B.Cmds;
+    GDepthMode.assign(Cmds.size(), -1);
+    if (!vgl::DepthModesAllowed())
+        return;
+    bool bBegin = false, bEnd = false;
+    for (const FCmd& C : Cmds)
+    {
+        if (C.Type == ECmd::Run)
+            return;
+        bBegin = bBegin || C.Type == ECmd::BeginFrame;
+        bEnd = bEnd || C.Type == ECmd::EndFrame;
+    }
+    const bool bWholeFrame = bBegin && bEnd;
+
+    static std::vector<FScene> Scenes;
+    Scenes.clear();
+    static std::unordered_map<void*, std::pair<int, int>> Sizes;
+    Sizes.clear();
+    const auto SizeOf = [&](void* T, int& W, int& H)
+    {
+        auto It = Sizes.find(T);
+        if (It != Sizes.end())
+        {
+            W = It->second.first;
+            H = It->second.second;
+            return W > 0 && H > 0;
+        }
+        return vgl::TargetSize(T, W, H);
+    };
+    // the bound target, whether a bind happened since its last scene began, and the open gpu scene
+    void* Bound = nullptr;
+    unsigned BindCmd = 0;
+    bool bBoundKnown = false;
+    int Open = -1;
+    int VX = 0, VY = 0, VW = 0, VH = 0;
+    // the screen holds its clears until its first draw (VitaGfx.cpp FlushScreenClears)
+    bool bScreenDrawn = false;
+    static std::vector<FClearRect> Held;
+    Held.clear();
+    const auto Activity = [&]() -> FScene&
+    {
+        if (Open < 0 || Scenes[Open].Target != Bound)
+        {
+            // a scene whose bind was in an earlier batch gets no mode
+            Scenes.push_back(FScene{Bound, bBoundKnown ? BindCmd : ~0u, {}, {}, 3});
+            Open = static_cast<int>(Scenes.size()) - 1;
+        }
+        return Scenes[Open];
+    };
+    const auto FullRect = [&]()
+    {
+        int W, H;
+        return SizeOf(Bound, W, H) && VX == 0 && VY == 0 && VW == W && VH == H;
+    };
+    const auto Bind = [&](void* T, unsigned k, bool bImplicitStencil)
+    {
+        Bound = T;
+        BindCmd = k;
+        bBoundKnown = true;
+        int W = 0, H = 0;
+        SizeOf(T, W, H);
+        VX = VY = 0;
+        VW = W;
+        VH = H;
+        if (!T)
+            bScreenDrawn = false;
+        // a screen sized target clears its stencil when bound (SetRenderTarget)
+        int SW, SH;
+        vgl::TargetSize(nullptr, SW, SH);
+        if (bImplicitStencil && T && W == SW && H == SH)
+            UseClear(Activity(), FClearRect{false, true, true});
+    };
+    for (unsigned Index : GOrder)
+    {
+        const FCmd& C = Cmds[Index];
+        switch (C.Type)
+        {
+        case ECmd::BeginFrame:
+            Held.clear();
+            Bind(nullptr, Index, false);
+            break;
+        case ECmd::InitTarget:
+        case ECmd::ResizeTarget:
+            Sizes[C.Handle] = {C.I[0], C.I[1]};
+            break;
+        case ECmd::SetTarget:
+            if (!bBoundKnown || C.Handle != Bound)
+                Bind(C.Handle, Index, true);
+            break;
+        case ECmd::SetViewport:
+            VX = C.I[0];
+            VY = C.I[1];
+            VW = C.I[2];
+            VH = C.I[3];
+            break;
+        case ECmd::Clear:
+        {
+            const FClearRect R{C.I[1] != 0, C.I[2] != 0, FullRect()};
+            if (!Bound && !bScreenDrawn)
+                Held.push_back(R);
+            else if (R.Depth || R.Stencil || C.I[0])
+                UseClear(Activity(), R);
+            break;
+        }
+        case ECmd::Draw:
+        case ECmd::DrawHw:
+        case ECmd::DrawHwStreams:
+        {
+            const DrawState& D = C.Type == ECmd::Draw ? *static_cast<const DrawState*>(C.Extra)
+                : C.Type == ECmd::DrawHw ? static_cast<const FHwArgs*>(C.Extra)->State.Base
+                                         : static_cast<const FHwStreamArgs*>(C.Extra)->State.Base;
+            FScene& S = Activity();
+            if (!Bound && !bScreenDrawn)
+            {
+                for (const FClearRect& R : Held)
+                    UseClear(S, R);
+                Held.clear();
+                bScreenDrawn = true;
+            }
+            UseDraw(S, D);
+            break;
+        }
+        case ECmd::DestroyTarget:
+            // a destroyed bound target sends drawing to the screen without a recorded bind
+            if (C.Handle == Bound)
+                return;
+            break;
+        case ECmd::EndFrame:
+            // the screen's held clears are made here, in a scene of their own after a bind: vitaGL keeps both there
+            Held.clear();
+            Open = -1;
+            bBoundKnown = false;
+            break;
+        default: break;
+        }
+    }
+
+    // stores: a later scene on the target that uses the buffer without clearing all of it first
+    const auto NeedsKept = [&](size_t i, bool bDepth)
+    {
+        const FScene& S = Scenes[i];
+        const FUse& U = bDepth ? S.Depth : S.Stencil;
+        if (!U.Written)
+            return false;
+        for (size_t j = i + 1; j < Scenes.size(); j++)
+        {
+            const FUse& V = bDepth ? Scenes[j].Depth : Scenes[j].Stencil;
+            if (Scenes[j].Target == S.Target && V.Used)
+                return !V.ClearFirst;
+        }
+        if (!bWholeFrame)
+            return true;
+        for (size_t j = 0; j <= i; j++)
+        {
+            const FUse& V = bDepth ? Scenes[j].Depth : Scenes[j].Stencil;
+            if (Scenes[j].Target == S.Target && V.Used)
+                return !V.ClearFirst;
+        }
+        return true;
+    };
+    for (size_t i = 0; i < Scenes.size(); i++)
+    {
+        FScene& S = Scenes[i];
+        const bool bStore = NeedsKept(i, true) || NeedsKept(i, false);
+        const bool bDepthMade = S.Depth.Used && S.Depth.ClearFirst;
+        const bool bStencilMade = S.Stencil.Used && S.Stencil.ClearFirst;
+        // what is stored is the scene's whole depth and stencil: a part it neither loads nor clears would be stored blank
+        const bool bLoad = (S.Depth.Used && !S.Depth.ClearFirst) || (S.Stencil.Used && !S.Stencil.ClearFirst)
+            || (bStore && !(bDepthMade && bStencilMade));
+        S.Mode = (bLoad ? 1 : 0) | (bStore ? 2 : 0);
+        // one bind can begin only one scene; a bind that begins a second (the first ended by a later bind of its own
+        // target without a draw) keeps the default
+        if (S.BindCmd == ~0u)
+            continue;
+        if (GDepthMode[S.BindCmd] == -1)
+            GDepthMode[S.BindCmd] = static_cast<int8_t>(S.Mode);
+        else
+            GDepthMode[S.BindCmd] = 3;
+    }
+}
+
 // the handles whose gl objects exist (render thread). a destroy of one not in it (never made, or destroyed already)
 // is logged and skipped: a second glDelete of a reused name frees another object's memory twice inside vitaGL
 std::unordered_set<void*> GLive;
@@ -414,12 +658,15 @@ void DropHeldUse(const void* Handle)
     }
 }
 
+// the depth mode of the command RunCmd runs (Replay sets it from GDepthMode; -1 elsewhere)
+int GCmdDepthMode = -1;
+
 void RunCmd(const FCmd& C)
 {
     switch (C.Type)
     {
     case ECmd::Run: C.Fn(C.Extra); break;
-    case ECmd::BeginFrame: vgl::BeginFrame(); break;
+    case ECmd::BeginFrame: vgl::BeginFrame(GCmdDepthMode); break;
     case ECmd::SetViewport: vgl::SetViewport(C.I[0], C.I[1], C.I[2], C.I[3]); break;
     case ECmd::Clear: vgl::Clear(C.I[0], C.F[0], C.F[1], C.F[2], C.F[3], C.I[1], C.F[4], C.I[2], static_cast<unsigned>(C.I[3])); break;
     case ECmd::InitTexture: GLive.insert(C.Handle); vgl::InitTexture(C.Handle); break;
@@ -445,7 +692,7 @@ void RunCmd(const FCmd& C)
         if (TakeLive(C.Handle, "render target"))
             vgl::DestroyRenderTarget(C.Handle);
         break;
-    case ECmd::SetTarget: vgl::SetRenderTarget(C.Handle); break;
+    case ECmd::SetTarget: vgl::SetRenderTarget(C.Handle, GCmdDepthMode); break;
     case ECmd::Draw: vgl::Draw(*static_cast<const DrawState*>(C.Extra), *static_cast<const Geometry*>(C.Data)); break;
     case ECmd::DrawHw:
     {
@@ -608,6 +855,7 @@ void Replay(FBatch& B)
             vgl::StartTimedFrame();
             break;
         }
+    PlanDepthModes(B);
     GNewOverlay = false;
     // between a SceneDone and its frame's end the real frame's overlay is on the screen: nothing is generated there
     bool InOverlay = false;
@@ -627,7 +875,9 @@ void Replay(FBatch& B)
         }
         if (C.Type == ECmd::EndFrame)
             InOverlay = false;
+        GCmdDepthMode = GDepthMode[GOrder[Pos]];
         RunCmd(C);
+        GCmdDepthMode = -1;
     }
 }
 

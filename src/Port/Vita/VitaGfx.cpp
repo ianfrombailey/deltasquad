@@ -261,8 +261,14 @@ void main()
     vec4 normal = vec4(0.0, 0.0, 1.0, 0.0);
 #endif
     vec4 p = u_m * local;
+    // a z bias (u_flip.y steps) takes the depth of the point pulled toward the camera along its view ray by
+    // 0.5 + 0.001 w world units a step; x, y and w stay. d3d depth is about w - near, so the nearer point's depth is
+    // w - (w - z) w / (w - pull)
+    float pull = min(u_flip.y * (0.5 + 0.001 * p.w), 0.5 * p.w);
+    float pulled = p.w - (p.w - p.z) * p.w / (p.w - pull);
+    float depth = u_flip.y > 0.0 && p.w > 1.0 ? pulled : p.z;
     // d3d depth runs from 0 to w, gl's from -w to w. a render target is drawn upside down so its rows read top first.
-    gl_Position = vec4(p.x, p.y * u_flip.x, 2.0 * p.z - p.w, p.w);
+    gl_Position = vec4(p.x, p.y * u_flip.x, 2.0 * depth - p.w, p.w);
 
 #if COLOR_SOURCE == 1
     vec4 c = a_diffuse.bgra;
@@ -1474,24 +1480,29 @@ void ApplyDepthStencil(const DrawState& S)
     glStencilMask(S.StencilWriteMask & 0xff);
 }
 
-// the depth (0 to 1) a z bias step moves a draw toward the camera; ux0:data/deltasquad/zbias holds another step
-float DepthBiasStep()
+// a z bias in a perspective view pulls the draw toward the camera by a distance growing with its depth (the vertex
+// program, u_flip.y). a fixed step in depth, as before, was 0.02 world units 100 away and 128 at 8000: shadows flickered
+// against the floor up close and drew over feet and ledges far off. ux0:data/deltasquad/zbias holds a scale for it.
+float DepthBiasScale()
 {
-    static float Step = -1.f;
-    if (Step < 0.f)
+    static float Scale = -1.f;
+    if (Scale < 0.f)
     {
-        Step = 2e-5f;
+        Scale = 1.f;
         if (FILE* F = fopen("ux0:data/deltasquad/zbias", "rb"))
         {
             float Value;
             if (fscanf(F, "%f", &Value) == 1 && Value >= 0.f)
-                Step = Value;
+                Scale = Value;
             fclose(F);
         }
-        VitaLog("VitaGfx: z bias step %g of the depth range", Step);
+        VitaLog("VitaGfx: z bias scale %g", Scale);
     }
-    return Step;
+    return Scale;
 }
+
+// the depth (0 to 1) a z bias step moves a draw in a view without perspective
+constexpr float FlatDepthBiasStep = 2e-5f;
 
 void ApplyRaster(int Cull)
 {
@@ -2619,7 +2630,9 @@ void port::gfx::vgl::ReleaseFreed()
         static_cast<unsigned>(vglMemFree(VGL_MEM_VRAM) / 1024), frame_elem_purge_idx);
 }
 
-void port::gfx::vgl::BeginFrame()
+void ApplyDepthModeAfterBind(int depthMode);
+
+void port::gfx::vgl::BeginFrame(int depthMode)
 {
     // a new scale for the screen sized targets takes effect between frames, so no frame mixes two
     GPortDrawsCounted++; // frames begun
@@ -2644,25 +2657,42 @@ void port::gfx::vgl::BeginFrame()
             GPortVertexBytes / 1024.0 / (FrameCount - FramesAtLine > 0 ? FrameCount - FramesAtLine : 1), GPortProgramBinds / static_cast<double>(FrameCount - FramesAtLine > 0 ? FrameCount - FramesAtLine : 1));
         GPortVertexBytes = 0;
         GPortProgramBinds = 0;
+        const unsigned LineFrames = FrameCount - FramesAtLine > 0 ? FrameCount - FramesAtLine : 1;
         FramesAtLine = FrameCount;
         VitaLog("VitaGfx: frame generation in the last 10 s: %u generated (%u warped, %u past the newest camera), %.2f ms of the render "
                 "thread each, %u shown; shown camera age %.1f ms; vitaGL frees per present peak %d (since boot %d)",
             GGenFrames, GGenWarped, GGenExtrapolated, GGenFrames ? GGenUs / 1000.0 / GGenFrames : 0.0, GGenDisplayed.exchange(0),
             GShownLatencyUs / 1000.f, GPurgePeak, GPurgePeakAll);
+        {
+            static unsigned LastModes[4] = {};
+            unsigned Now[4];
+            for (int m = 0; m < 4; m++)
+            {
+                Now[m] = vgl_depth_mode_scenes[m] - LastModes[m];
+                LastModes[m] = vgl_depth_mode_scenes[m];
+            }
+            const unsigned Frames = LineFrames;
+            VitaLog("VitaGfx: scenes per frame by depth and stencil kept: %.1f neither, %.1f loaded only, %.1f stored only, %.1f both",
+                Now[0] / static_cast<double>(Frames), Now[1] / static_cast<double>(Frames), Now[2] / static_cast<double>(Frames),
+                Now[3] / static_cast<double>(Frames));
+        }
         GGenFrames = GGenWarped = GGenExtrapolated = 0;
         GGenUs = 0;
         GPurgePeak = 0;
     }
     // a larger scale needs larger target textures (cdram first) and gxm render target memory (user ram); with
     // little of either left the scale stays (checked here, on vitaGL's thread)
-    // any change makes new target storage before the old is freed, and vitaGL's ram pool running dry crashed test 8
-    if (Wanted != GAppliedScale && vglMemFree(VGL_MEM_RAM) < 4u * 1024 * 1024)
+    // any change makes new target storage before the old is freed, and vitaGL's ram pool running dry crashed test 8.
+    // vitaGL's allocations fall back from its ram pool to its phycont pool (gpu_utils.c), which kept 24-26 MB free
+    // while the ram pool sat at 0-3 MB all of test 6 and held the scale at 0.875, so both count
+    const size_t MappedFree = vglMemFree(VGL_MEM_RAM) + vglMemFree(VGL_MEM_PHYCONT);
+    if (Wanted != GAppliedScale && MappedFree < 4u * 1024 * 1024)
     {
         static unsigned long long NextNote = 0;
         if (FrameStart > NextNote)
         {
             NextNote = FrameStart + 30000000ull;
-            VitaLog("VitaGfx: dynamic scale stays %.4f, vitaGL ram free %u KB", GAppliedScale, static_cast<unsigned>(vglMemFree(VGL_MEM_RAM) / 1024));
+            VitaLog("VitaGfx: dynamic scale stays %.4f, vitaGL ram and phycont free %u KB", GAppliedScale, static_cast<unsigned>(MappedFree / 1024));
         }
         GWantedScale = Wanted = GAppliedScale;
     }
@@ -2700,6 +2730,7 @@ void port::gfx::vgl::BeginFrame()
     GMarking = false;
     GSceneMarked = false;
     BindFramebuffer(0);
+    ApplyDepthModeAfterBind(depthMode);
     SetViewport(0, 0, ScreenWidth, ScreenHeight);
 }
 
@@ -3298,7 +3329,33 @@ void port::gfx::vgl::DestroyRenderTarget(void* target)
     delete T;
 }
 
-void port::gfx::vgl::SetRenderTarget(void* target)
+void ApplyDepthModeAfterBind(int depthMode)
+{
+    if (depthMode >= 0)
+        vglSetNextSceneDepthMode((depthMode & 1) ? GL_TRUE : GL_FALSE, (depthMode & 2) ? GL_TRUE : GL_FALSE);
+}
+
+namespace {
+
+void ApplyDepthMode(int depthMode) { ApplyDepthModeAfterBind(depthMode); }
+
+}
+
+bool port::gfx::vgl::TargetSize(void* target, int& width, int& height)
+{
+    const FTarget* T = static_cast<const FTarget*>(target);
+    width = T ? T->Width : ScreenWidth;
+    height = T ? T->Height : ScreenHeight;
+    return width > 0 && height > 0;
+}
+
+bool port::gfx::vgl::DepthModesAllowed()
+{
+    static const bool bKeep = [] { FILE* F = fopen("ux0:data/deltasquad/depthkeep", "rb"); if (F) fclose(F); return F != nullptr; }();
+    return !bKeep && !GTracing && !GCapturing && !GGenWanted.load();
+}
+
+void port::gfx::vgl::SetRenderTarget(void* target, int depthMode)
 {
     FTarget* T = static_cast<FTarget*>(target);
     if (T != GCurrentTarget)
@@ -3318,6 +3375,7 @@ void port::gfx::vgl::SetRenderTarget(void* target)
         GTraceLine += T ? Part : ", screen";
     }
     BindFramebuffer(T ? T->Framebuffer : 0);
+    ApplyDepthMode(depthMode);
     SetViewport(0, 0, TargetWidth(), TargetHeight());
     if (T && T->Width == ScreenWidth && T->Height == ScreenHeight)
         Clear(false, 0.f, 0.f, 0.f, 0.f, false, 1.f, true, GWindowStencil);
@@ -3434,12 +3492,24 @@ void port::gfx::vgl::Draw(const DrawState& state, const Geometry& geometry)
         Matrix[Col * 4 + 1] -= Matrix[Col * 4 + 3] / (GViewportH * ViewScale);
     }
     // the xbox z bias pulls decals and projectors toward the camera. gxm's depth bias did not stop shadows fighting
-    // the floor on hardware, so the depth moves here instead: z - step * w, a fixed step in depth.
-    if (state.ZBias)
+    // the floor on hardware, so the depth moves in the vertex program (DepthBiasScale), or without perspective here:
+    // z - step * w, a fixed step in depth.
+    // projectors on static meshes and terrain draw the mesh again with no bias, counting on the same depth as its
+    // first pass; here that pass often went through a translated hardware shader, whose depth rounds differently
+    // from this path's, so the shadow fought the surface. those get one step.
+    const int ZBias = state.ZBias ? state.ZBias : (state.ProjectorFB >= 0 ? 1 : 0);
+    float ZPull = 0.f;
+    if (ZBias)
     {
-        const float Step = DepthBiasStep() * static_cast<float>(state.ZBias);
-        for (int Col = 0; Col < 4; Col++)
-            Matrix[Col * 4 + 2] -= Step * Matrix[Col * 4 + 3];
+        const bool bPerspective = state.Matrix[3] != 0.f || state.Matrix[7] != 0.f || state.Matrix[11] != 0.f;
+        if (bPerspective)
+            ZPull = DepthBiasScale() * static_cast<float>(ZBias);
+        else
+        {
+            const float Step = FlatDepthBiasStep * static_cast<float>(ZBias);
+            for (int Col = 0; Col < 4; Col++)
+                Matrix[Col * 4 + 2] -= Step * Matrix[Col * 4 + 3];
+        }
     }
     UploadUniform(P, 0, P.Matrix, Matrix, 16, true);
     UploadUniform(P, 1, P.Tint, state.Tint, 4);
@@ -3455,7 +3525,7 @@ void port::gfx::vgl::Draw(const DrawState& state, const Geometry& geometry)
     SplitUV(state.BumpUV, Rows + 64);
     SplitUV(state.SpecMaskUV, Rows + 72);
     UploadUniform(P, 2, P.Rows, Rows, 80);
-    const float Flip[4] = {GCurrentTarget ? -1.f : 1.f, 0.f, state.FogStart, state.FogEnd};
+    const float Flip[4] = {GCurrentTarget ? -1.f : 1.f, ZPull, state.FogStart, state.FogEnd};
     UploadUniform(P, 3, P.Flip, Flip, 4);
     const float Params[20] = {
         state.AlphaRef, state.CombineScale, state.FogStart, state.FogEnd,
