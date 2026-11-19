@@ -916,8 +916,16 @@ void ULevel::ShrinkLevel()
 {
     Model->ShrinkModel();
 }
+// port: levels with an emptied actor slot since their last packing (DestroyActor). packing walked every dynamic actor
+// each tick, about 600 in the prologue, for frames that destroyed nothing.
+static TArray<ULevel*> GLevelsToCompact;
+
 void ULevel::CompactActors()
 {
+    INT Pending = 0;
+    if (!GLevelsToCompact.FindItem(this, Pending))
+        return;
+    GLevelsToCompact.Remove(Pending);
     // packs the live dynamic actors down over the empty slots; one marked deleted but still listed is dropped
     INT c = iFirstDynamicActor;
     for (INT i = iFirstDynamicActor; i < Actors.Num(); i++)
@@ -1593,6 +1601,7 @@ UBOOL ULevel::DestroyActor(AActor* Actor, UBOOL bNetForce)
     Actor->ClearRenderData();
     if (ActorIndex >= 0)
         Actors[ActorIndex] = nullptr;
+    GLevelsToCompact.AddUniqueItem(this);
     Actor->bDeleteMe = 1;
     // stops the actor's sounds
     if (Engine->Audio)

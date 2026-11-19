@@ -1,48 +1,51 @@
-// adds the port's frame interpolation to the game options menu, under the game's own options. it applies as soon as it
-// changes and is hidden where the backend has none.
+// adds the port's frames ahead setting to the game options menu, under the game's own options. it applies as soon as
+// it changes and is hidden where the backend has none.
 extend class CTGameOptionsXboxMenu;
 
-var() MenuText InterpLabel;
-var() MenuButtonEnum InterpOption;
-var() MenuButtonSprite InterpLeftArrow;
-var() MenuButtonSprite InterpRightArrow;
+var() MenuText FramesAheadLabel;
+var() MenuButtonEnum FramesAheadOption;
+var() MenuButtonSprite FramesAheadLeftArrow;
+var() MenuButtonSprite FramesAheadRightArrow;
 
 // called from Init (the class has none of its own, and an extended class can only add functions): the row shows the
 // saved value, or goes away
 simulated function UpdateGamePadIndex()
 {
     super.UpdateGamePadIndex();
-    if (ConsoleCommand("PORTVIDEO INTERPOLATION") != "1")
+    if (ConsoleCommand("PORTVIDEO FRAMESAHEAD") != "1")
     {
-        InterpLabel.bHidden = 1;
-        InterpOption.bHidden = 1;
-        InterpOption.bDisabled = 1;
-        InterpOption.Blurred.bHidden = 1;
-        InterpOption.BackgroundBlurred.bHidden = 1;
-        InterpLeftArrow.bHidden = 1;
-        InterpLeftArrow.bDisabled = 1;
-        InterpLeftArrow.Blurred.bHidden = 1;
-        InterpRightArrow.bHidden = 1;
-        InterpRightArrow.bDisabled = 1;
-        InterpRightArrow.Blurred.bHidden = 1;
+        FramesAheadLabel.bHidden = 1;
+        FramesAheadOption.bHidden = 1;
+        FramesAheadOption.bDisabled = 1;
+        FramesAheadOption.Blurred.bHidden = 1;
+        FramesAheadOption.BackgroundBlurred.bHidden = 1;
+        FramesAheadLeftArrow.bHidden = 1;
+        FramesAheadLeftArrow.bDisabled = 1;
+        FramesAheadLeftArrow.Blurred.bHidden = 1;
+        FramesAheadRightArrow.bHidden = 1;
+        FramesAheadRightArrow.bDisabled = 1;
+        FramesAheadRightArrow.Blurred.bHidden = 1;
         return;
     }
-    if (ConsoleCommand("PORTVIDEO GET FrameInterpolation") == "OFF")
-        InterpOption.Current = 0;
+    if (ConsoleCommand("PORTVIDEO GET FramesAhead") == "1")
+        FramesAheadOption.Current = 0;
     else
-        InterpOption.Current = 1;
+        FramesAheadOption.Current = 1;
 }
 
-simulated function InterpChange()
+simulated function FramesAheadChange()
 {
-    InterpOption.Current = 1 - InterpOption.Current;
-    ConsoleCommand("PORTVIDEO SET FrameInterpolation" @ InterpOption.Items[InterpOption.Current]);
+    FramesAheadOption.Current = 1 - FramesAheadOption.Current;
+    if (FramesAheadOption.Current == 0)
+        ConsoleCommand("PORTVIDEO SET FramesAhead 1");
+    else
+        ConsoleCommand("PORTVIDEO SET FramesAhead 2");
 }
 
 defaultproperties
 {
-    InterpLabel=(MenuFont=Font'OrbitFonts.OrbitBold15',Text="FRAME INTERPOLATION",DrawPivot=DP_MiddleMiddle,PosX=0.2875,PosY=0.608333,ScaleX=1,ScaleY=1,Pass=2,Style="LabelText")
-    InterpOption=(Items=("OFF","ON"),Current=1,Blurred=(PosX=0.7125,PosY=0.608333),BackgroundBlurred=(PosX=0.7125,PosY=0.608333,ScaleX=0.32,ScaleY=0.04333),OnLeft="InterpChange",OnRight="InterpChange",Pass=2,Style="ButtonEnumStyle1")
-    InterpLeftArrow=(Blurred=(WidgetTexture=Texture'GUIContent.Menu.CT_ArrowLeft',DrawColor=(B=255,G=255,R=255,A=255),DrawPivot=DP_MiddleMiddle,PosX=0.52875,PosY=0.608333,ScaleX=0.75,ScaleY=0.75),Focused=(DrawColor=(B=255,G=255,R=255,A=255),ScaleX=0.9,ScaleY=0.9),bIgnoreController=1,OnSelect="InterpChange",Pass=2)
-    InterpRightArrow=(Blurred=(WidgetTexture=Texture'GUIContent.Menu.CT_ArrowRight',DrawColor=(B=255,G=255,R=255,A=255),DrawPivot=DP_MiddleMiddle,PosX=0.8975,PosY=0.608333,ScaleX=0.75,ScaleY=0.75),Focused=(DrawColor=(B=255,G=255,R=255,A=255),ScaleX=0.9,ScaleY=0.9),bIgnoreController=1,OnSelect="InterpChange",Pass=2)
+    FramesAheadLabel=(MenuFont=Font'OrbitFonts.OrbitBold15',Text="FRAMES AHEAD",DrawPivot=DP_MiddleMiddle,PosX=0.2875,PosY=0.608333,ScaleX=1,ScaleY=1,Pass=2,Style="LabelText")
+    FramesAheadOption=(Items=("1 (LOW LAG)","2 (FASTER)"),Current=1,Blurred=(PosX=0.7125,PosY=0.608333),BackgroundBlurred=(PosX=0.7125,PosY=0.608333,ScaleX=0.32,ScaleY=0.04333),OnLeft="FramesAheadChange",OnRight="FramesAheadChange",Pass=2,Style="ButtonEnumStyle1")
+    FramesAheadLeftArrow=(Blurred=(WidgetTexture=Texture'GUIContent.Menu.CT_ArrowLeft',DrawColor=(B=255,G=255,R=255,A=255),DrawPivot=DP_MiddleMiddle,PosX=0.52875,PosY=0.608333,ScaleX=0.75,ScaleY=0.75),Focused=(DrawColor=(B=255,G=255,R=255,A=255),ScaleX=0.9,ScaleY=0.9),bIgnoreController=1,OnSelect="FramesAheadChange",Pass=2)
+    FramesAheadRightArrow=(Blurred=(WidgetTexture=Texture'GUIContent.Menu.CT_ArrowRight',DrawColor=(B=255,G=255,R=255,A=255),DrawPivot=DP_MiddleMiddle,PosX=0.8975,PosY=0.608333,ScaleX=0.75,ScaleY=0.75),Focused=(DrawColor=(B=255,G=255,R=255,A=255),ScaleX=0.9,ScaleY=0.9),bIgnoreController=1,OnSelect="FramesAheadChange",Pass=2)
 }

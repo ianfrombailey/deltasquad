@@ -14,7 +14,6 @@
 #include <unordered_set>
 #include <vector>
 #include <vitaGL.h>
-#include <psp2/ctrl.h>
 #include <psp2/io/dirent.h>
 #include <psp2/io/fcntl.h>
 #include <psp2/io/stat.h>
@@ -706,44 +705,8 @@ struct FProgram
 // bumped by every framebuffer bind: a new scene gets every uniform again, as vitagl sets no buffers for one
 unsigned GUniformEpoch = 1;
 
-// frame generation (reprojection): while a frame is captured, what it draws to the screen before its scene is done goes
-// to one of two screen sized targets. at the mark the capture goes on the screen for the overlay and the frame is shown
-// at once; until the next real frame is shown, generated frames warp the shown capture to the camera of their own time
-// and replay its overlay. what the frame drew after its world (first person arms, hud) is marked in stencil, kept in
-// the capture's alpha and not warped.
-struct FCapture
-{
-    GLuint Framebuffer = 0, Color = 0, Depth = 0;
-    // the world alone, copied at the scene mark with the arms and hud mask in its alpha: what generated frames warp.
-    // the overlay itself goes on in the capture, over the world's own depth and stencil
-    GLuint SnapFramebuffer = 0, SnapColor = 0;
-    float WorldToCamera[16];
-    float CameraToScreen[16];
-    unsigned long long Recorded = 0; // when the game thread recorded its scene
-    bool Valid = false;
-    bool Masked = false; // its alpha holds the arms and hud mask
-    int MarkViewport[4] = {}; // the screen's viewport when its scene was done
-};
-FCapture GCaptures[2];
-int GCaptureCur = 0;    // the capture the frame being replayed draws to
-int GCaptureShown = -1; // the capture on the screen now, warped by generated frames
-bool GCapturing = false;
-int GCaptureDraw = -1;   // a generated frame draws to this capture instead of GCaptureCur
-bool GSceneMarked = false; // the frame being captured reached its scene mark
-std::atomic<bool> GGenWanted{false};
-// the overlay began in the world's target after its depth was cleared: there the depth is under 1 only where the arms
-// and hud drew, which makes the mask (no stencil bit is touched: the engine's child scenes test all of them)
-bool GMarking = false;
-bool GMarkOnScreen = false; // the world went to the screen (the capture), not a target
-struct FTarget* GMarkingTarget = nullptr;
-int GMarkingView[4] = {};
-void PushFlip(bool Generated);
-void OnDisplayed();
-
 void BindFramebuffer(GLuint Framebuffer)
 {
-    if (Framebuffer == 0 && GCapturing)
-        Framebuffer = GCaptures[GCaptureDraw >= 0 ? GCaptureDraw : GCaptureCur].Framebuffer;
     glBindFramebuffer(GL_FRAMEBUFFER, Framebuffer);
     GUniformEpoch++;
 }
@@ -1862,7 +1825,7 @@ void port::gfx::vgl::Open(int width, int height)
     // vitaGL waits for vblank by default; the vita runs without it
     vglWaitVblankStart(GL_FALSE);
     // counts the frames the display really flips to, for the log
-    vglSetDisplayCallback([](void*) { OnDisplayed(); });
+    vglSetDisplayCallback([](void*) { VitaLogDisplayed(); });
     for (GLuint i = 0; i < AttribCount; i++)
         glEnableVertexAttribArray(i);
     GOpen = true;
@@ -1956,663 +1919,10 @@ namespace {
 
 void FlushScreenClears();
 
-// frame generation (see FCapture). a generated frame is due when the screen has shown the same frame for GenRefreshes
-// display refreshes; ux0:data/deltasquad/genrefreshes holds another count (1 makes one each refresh, 0 one right after
-// each real frame aimed 40 ms ahead, a large warp to look at on fast hardware or vita3k)
-constexpr unsigned long long RefreshUs = 16683;
-int GenRefreshes()
-{
-    static int Count = -1;
-    if (Count < 0)
-    {
-        Count = 2;
-        if (FILE* F = fopen("ux0:data/deltasquad/genrefreshes", "rb"))
-        {
-            int Value;
-            if (fscanf(F, "%d", &Value) == 1 && Value >= 0 && Value <= 4)
-                Count = Value;
-            fclose(F);
-        }
-        VitaLog("VitaGfx: frame generation every %d refreshes without a new frame", Count);
-    }
-    return Count;
-}
-unsigned long long GLastPresent = 0;
-// the last real frame's present: past a stall (a load, a slow cut) nothing is generated, and the screen keeps the last real
-// frame, as it does without generation (test 4 showed the old first person view and hud through a cutscene's stall)
-unsigned long long GLastRealPresent = 0;
-constexpr unsigned long long StallUs = 100000;
-bool GGenSinceReal = false; // a frame was generated since the last real one
-// how long a real frame's camera is old when it is shown (record to present), smoothed; a generated frame shows the
-// camera of that long before its own present, so real and generated frames keep the same latency and the motion is even
-float GShownLatencyUs = 0.f;
-GLuint GGenProgram = 0, GMaskProgram = 0, GQuad = 0;
-GLint GGenRows = -1, GGenMask = -1, GMaskXf = -1, GMaskK = -1, GMaskZ = -1;
-// for the 10 s line
-unsigned GGenFrames = 0, GGenWarped = 0, GGenExtrapolated = 0;
-unsigned long long GGenUs = 0;
-// what a generated frame saves of the replay it interrupts
-struct FGenSave
-{
-    bool Capturing, ScreenDrawn, Marking;
-    FTarget* Target;
-    int Viewport[4];
-    std::vector<FPendingClear> Clears;
-};
-FGenSave GGenSave;
-
-// the vita's display flips in the order frames are presented; the display callback counts only real frames as shown,
-// which paces the game thread (EndFrame), and generated ones apart
-constexpr unsigned FlipRing = 64;
-std::atomic<unsigned> GFlipHead{0}, GFlipTail{0};
-std::atomic<bool> GFlipGenerated[FlipRing];
-std::atomic<unsigned> GGenDisplayed{0};
 // vitaGL frees what was deleted four presents later from a list of 16384 per present; past that it writes over the
 // next present's list and the matrices after the last. the peak per present goes to the 10 s line.
 int GPurgePeak = 0, GPurgePeakAll = 0;
-void PushFlip(bool Generated)
-{
-    GPurgePeak = std::max(GPurgePeak, frame_elem_purge_idx);
-    GPurgePeakAll = std::max(GPurgePeakAll, frame_elem_purge_idx);
-    if (frame_elem_purge_idx > 12000)
-        VitaLog("WARNING: VitaGfx: %d objects freed in one present (vitaGL's list holds 16384)", frame_elem_purge_idx);
-    const unsigned Head = GFlipHead.load();
-    GFlipGenerated[Head % FlipRing] = Generated;
-    GFlipHead = Head + 1;
-}
-void OnDisplayed()
-{
-    const unsigned Tail = GFlipTail.load();
-    bool Generated = false;
-    if (Tail != GFlipHead.load())
-    {
-        Generated = GFlipGenerated[Tail % FlipRing];
-        GFlipTail = Tail + 1;
-    }
-    if (Generated)
-        GGenDisplayed++;
-    else
-        VitaLogDisplayed();
-}
 
-bool MakeCapture(FCapture& C)
-{
-    glGenTextures(1, &C.Color);
-    glBindTexture(GL_TEXTURE_2D, C.Color);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, ScreenWidth, ScreenHeight, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
-    glGenRenderbuffers(1, &C.Depth);
-    glBindRenderbuffer(GL_RENDERBUFFER, C.Depth);
-    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, ScreenWidth, ScreenHeight);
-    glGenFramebuffers(1, &C.Framebuffer);
-    glBindFramebuffer(GL_FRAMEBUFFER, C.Framebuffer);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, C.Color, 0);
-    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, C.Depth);
-    bool Ok = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
-    glGenTextures(1, &C.SnapColor);
-    glBindTexture(GL_TEXTURE_2D, C.SnapColor);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, ScreenWidth, ScreenHeight, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
-    glGenFramebuffers(1, &C.SnapFramebuffer);
-    glBindFramebuffer(GL_FRAMEBUFFER, C.SnapFramebuffer);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, C.SnapColor, 0);
-    Ok = Ok && glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
-    glBindFramebuffer(GL_FRAMEBUFFER, 0);
-    return Ok;
-}
-
-const char* const QuadVertexSource = R"(attribute vec2 a_pos;
-uniform float u_z;
-varying vec2 v_uv;
-void main()
-{
-    gl_Position = vec4(a_pos, u_z, 1.0);
-    v_uv = a_pos * 0.5 + 0.5;
-}
-)";
-// each pixel's view ray in the generated camera is turned into the captured camera (rows of K R K^-1) and read there;
-// the edge a turn uncovers repeats the capture's border. pixels the mask holds (arms, hud) stay where they are, and a
-// warped read landing on them takes this pixel's own world instead.
-const char* const GenFragmentSource = R"(uniform sampler2D u_cap;
-uniform vec4 u_rows[3];
-uniform vec4 u_mask;
-varying vec2 v_uv;
-void main()
-{
-    // read at a computed coordinate: a read straight at the varying went wrong (vita3k showed other pixels)
-    vec2 at = clamp(v_uv, 0.0, 1.0);
-    vec4 here = texture2D(u_cap, at);
-    vec3 n = vec3(at * 2.0 - 1.0, 1.0);
-    vec3 h = vec3(dot(u_rows[0].xyz, n), dot(u_rows[1].xyz, n), dot(u_rows[2].xyz, n));
-    vec2 uv = clamp(h.xy / max(h.z, 1e-4) * 0.5 + 0.5, 0.0, 1.0);
-    vec4 there = texture2D(u_cap, uv);
-    vec3 world = there.a * u_mask.x > 0.5 ? here.rgb : there.rgb;
-    vec3 c = here.a * u_mask.x > 0.5 ? here.rgb : world;
-    // u_mask.y (ux0:data/deltasquad/gendebug): the kept pixels tinted green
-    c = mix(c, vec3(0.0, 1.0, 0.0), 0.5 * u_mask.y * step(0.5, here.a));
-    gl_FragColor = vec4(c, 1.0);
-}
-)";
-// writes alpha only: u_k.y as it is, or (u_k.x 1) the source's alpha read at v_uv * u_xf.xy + u_xf.zw
-const char* const MaskFragmentSource = R"(uniform sampler2D u_src;
-uniform vec4 u_xf;
-uniform vec4 u_k;
-varying vec2 v_uv;
-void main()
-{
-    float a = texture2D(u_src, v_uv * u_xf.xy + u_xf.zw).a;
-    gl_FragColor = vec4(0.0, 0.0, 0.0, mix(u_k.y, a, u_k.x));
-}
-)";
-
-GLuint LinkQuadProgram(const char* FragmentSource, const char* Name)
-{
-    const GLuint Vertex = Compile(GL_VERTEX_SHADER, QuadVertexSource);
-    const GLuint Fragment = Compile(GL_FRAGMENT_SHADER, FragmentSource);
-    const GLuint Program = glCreateProgram();
-    glAttachShader(Program, Vertex);
-    glAttachShader(Program, Fragment);
-    glBindAttribLocation(Program, 0, "a_pos");
-    glLinkProgram(Program);
-    GLint Linked = 0;
-    glGetProgramiv(Program, GL_LINK_STATUS, &Linked);
-    if (!Linked)
-    {
-        VitaLog("ERROR: VitaGfx: frame generation %s program failed to link", Name);
-        return 0;
-    }
-    return Program;
-}
-
-bool MakeGenPrograms()
-{
-    GGenProgram = LinkQuadProgram(GenFragmentSource, "warp");
-    GMaskProgram = LinkQuadProgram(MaskFragmentSource, "mask");
-    if (!GGenProgram || !GMaskProgram)
-        return false;
-    glUseProgram(GGenProgram);
-    glUniform1i(glGetUniformLocation(GGenProgram, "u_cap"), 0);
-    GGenRows = glGetUniformLocation(GGenProgram, "u_rows");
-    GGenMask = glGetUniformLocation(GGenProgram, "u_mask");
-    glUseProgram(GMaskProgram);
-    glUniform1i(glGetUniformLocation(GMaskProgram, "u_src"), 0);
-    GMaskXf = glGetUniformLocation(GMaskProgram, "u_xf");
-    GMaskK = glGetUniformLocation(GMaskProgram, "u_k");
-    GMaskZ = glGetUniformLocation(GMaskProgram, "u_z");
-    glUniform1f(GMaskZ, 0.f);
-    glUseProgram(GGenProgram);
-    glUniform1f(glGetUniformLocation(GGenProgram, "u_z"), 0.f);
-    static const float Quad[8] = {-1.f, -1.f, 1.f, -1.f, -1.f, 1.f, 1.f, 1.f};
-    glGenBuffers(1, &GQuad);
-    glBindBuffer(GL_ARRAY_BUFFER, GQuad);
-    glBufferData(GL_ARRAY_BUFFER, sizeof(Quad), Quad, GL_STATIC_DRAW);
-    glBindBuffer(GL_ARRAY_BUFFER, 0);
-    return true;
-}
-
-// whether this frame is captured; the targets and programs are made on first use, and a failure turns generation off
-bool GenActive()
-{
-    if (!GGenWanted.load())
-    {
-        GCaptures[0].Valid = GCaptures[1].Valid = false;
-        GCaptureShown = -1;
-        return false;
-    }
-    if (!GCaptures[0].Framebuffer)
-    {
-        if (!MakeCapture(GCaptures[0]) || !MakeCapture(GCaptures[1]) || !MakeGenPrograms())
-        {
-            VitaLog("ERROR: VitaGfx: frame generation could not start, it stays off");
-            GGenWanted = false;
-            return false;
-        }
-        VitaLog("VitaGfx: frame generation ready");
-    }
-    return true;
-}
-
-// a full screen quad with the bound framebuffer's whole area as viewport; blending, depth, culling and scissor off.
-// draws set all of these again themselves
-void DrawQuad(GLuint Program, int Width, int Height, GLenum DepthFunc = 0)
-{
-    glViewport(0, 0, Width, Height);
-    glDisable(GL_BLEND);
-    if (DepthFunc)
-    {
-        // tested against the target's depth, never written
-        glEnable(GL_DEPTH_TEST);
-        glDepthFunc(DepthFunc);
-        glDepthMask(GL_FALSE);
-    }
-    else
-        glDisable(GL_DEPTH_TEST);
-    glDisable(GL_CULL_FACE);
-    glDisable(GL_SCISSOR_TEST);
-    glUseProgram(Program);
-    glBindBuffer(GL_ARRAY_BUFFER, GQuad);
-    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 8, nullptr);
-    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-    glBindBuffer(GL_ARRAY_BUFFER, 0);
-}
-
-// a capture texture into Framebuffer (0: the real screen): warped through Rows (nullptr: as it is), the mask in its
-// alpha kept in place when Masked
-void DrawCapture(GLuint Framebuffer, GLuint Texture, bool Masked, const float* Rows)
-{
-    static const float Identity[12] = {1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f};
-    glBindFramebuffer(GL_FRAMEBUFFER, Framebuffer);
-    GUniformEpoch++;
-    glDisable(GL_STENCIL_TEST);
-    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-    glUseProgram(GGenProgram);
-    glUniform4fv(GGenRows, 3, Rows ? Rows : Identity);
-    static const bool bDebug = [] { FILE* F = fopen("ux0:data/deltasquad/gendebug", "rb"); if (F) fclose(F); return F != nullptr; }();
-    const float Mask[4] = {Masked && Rows ? 1.f : 0.f, bDebug && Rows ? 1.f : 0.f, 0.f, 0.f};
-    glUniform4fv(GGenMask, 1, Mask);
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, Texture);
-    DrawQuad(GGenProgram, ScreenWidth, ScreenHeight);
-}
-
-// the screen as the frame left it when its scene was done
-void RestoreMarkState(const FCapture& C)
-{
-    GCurrentTarget = nullptr;
-    GScreenDrawn = true;
-    GDrawSerial++;
-    BindFramebuffer(0);
-    GViewportX = C.MarkViewport[0];
-    GViewportY = C.MarkViewport[1];
-    GViewportW = C.MarkViewport[2];
-    GViewportH = C.MarkViewport[3];
-}
-
-// the snapshot's alpha becomes the mask of what was drawn after the world: in the world's target (the capture itself,
-// or a target the frame effects present from) a quad just short of the far plane passes only over the arms and hud's
-// depth and writes alpha there, which is then copied into the snapshot
-void BuildMask(FCapture& C)
-{
-    FTarget* T = GMarkOnScreen ? nullptr : GMarkingTarget;
-    const int Width = T ? T->StoreW : ScreenWidth, Height = T ? T->StoreH : ScreenHeight;
-    glBindFramebuffer(GL_FRAMEBUFFER, T ? T->Framebuffer : C.Framebuffer);
-    glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_TRUE);
-    glDisable(GL_STENCIL_TEST);
-    glUseProgram(GMaskProgram);
-    const float Plain[4] = {1.f, 1.f, 0.f, 0.f};
-    glUniform4fv(GMaskXf, 1, Plain);
-    const float Clear[4] = {0.f, 0.f, 0.f, 0.f};
-    glUniform4fv(GMaskK, 1, Clear);
-    DrawQuad(GMaskProgram, Width, Height);
-    const float Set[4] = {0.f, 1.f, 0.f, 0.f};
-    glUniform4fv(GMaskK, 1, Set);
-    glUniform1f(GMaskZ, 0.9999f);
-    DrawQuad(GMaskProgram, Width, Height, GL_GREATER);
-    glUniform1f(GMaskZ, 0.f);
-    glBindFramebuffer(GL_FRAMEBUFFER, C.SnapFramebuffer);
-    const float Copy[4] = {1.f, 0.f, 0.f, 0.f};
-    glUniform4fv(GMaskK, 1, Copy);
-    glActiveTexture(GL_TEXTURE0);
-    if (T)
-    {
-        // screen uv (v up) to the target's texels (game rows from the top) through the viewport the overlay began with
-        const float S = T->Scale;
-        const float Xf[4] = {GMarkingView[2] * S / T->StoreW, -GMarkingView[3] * S / T->StoreH, GMarkingView[0] * S / T->StoreW,
-            (GMarkingView[1] + GMarkingView[3]) * S / T->StoreH};
-        glUniform4fv(GMaskXf, 1, Xf);
-        glBindTexture(GL_TEXTURE_2D, T->Color.Id);
-    }
-    else
-        glBindTexture(GL_TEXTURE_2D, C.Color);
-    DrawQuad(GMaskProgram, ScreenWidth, ScreenHeight);
-    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-    GUniformEpoch++;
-}
-
-// camera rotations: the top left 3x3 of a row vector world to camera matrix, as R[row][col]
-using FRot = float[3][3];
-
-void RotOf(const float* M, FRot R)
-{
-    for (int r = 0; r < 3; r++)
-        for (int c = 0; c < 3; c++)
-            R[r][c] = M[r * 4 + c];
-}
-
-// A^T B
-void MulTransposed(const FRot A, const FRot B, FRot Out)
-{
-    for (int r = 0; r < 3; r++)
-        for (int c = 0; c < 3; c++)
-            Out[r][c] = A[0][r] * B[0][c] + A[1][r] * B[1][c] + A[2][r] * B[2][c];
-}
-
-void Mul(const FRot A, const FRot B, FRot Out)
-{
-    for (int r = 0; r < 3; r++)
-        for (int c = 0; c < 3; c++)
-            Out[r][c] = A[r][0] * B[0][c] + A[r][1] * B[1][c] + A[r][2] * B[2][c];
-}
-
-// the rotation's angle (radians); Fraction of it about the same axis goes to Out
-float ScaleRot(const FRot R, float Fraction, FRot Out)
-{
-    const float Cos = std::min(1.f, std::max(-1.f, (R[0][0] + R[1][1] + R[2][2] - 1.f) * 0.5f));
-    const float Angle = acosf(Cos);
-    float X = R[2][1] - R[1][2], Y = R[0][2] - R[2][0], Z = R[1][0] - R[0][1];
-    const float Len = sqrtf(X * X + Y * Y + Z * Z);
-    if (Len < 1e-6f || Angle < 1e-6f)
-    {
-        for (int r = 0; r < 3; r++)
-            for (int c = 0; c < 3; c++)
-                Out[r][c] = r == c ? 1.f : 0.f;
-        return 0.f;
-    }
-    X /= Len;
-    Y /= Len;
-    Z /= Len;
-    const float A = Angle * Fraction, C = cosf(A), S = sinf(A), T = 1.f - C;
-    Out[0][0] = T * X * X + C;     Out[0][1] = T * X * Y - S * Z; Out[0][2] = T * X * Z + S * Y;
-    Out[1][0] = T * X * Y + S * Z; Out[1][1] = T * Y * Y + C;     Out[1][2] = T * Y * Z - S * X;
-    Out[2][0] = T * X * Z - S * Y; Out[2][1] = T * Y * Z + S * X; Out[2][2] = T * Z * Z + C;
-    return Angle;
-}
-
-// the cameras the game thread recorded, newest last; generated frames take theirs from these
-struct FCameraSample
-{
-    float WorldToCamera[16];
-    float CameraToScreen[16];
-    unsigned long long Time;
-    float Stick; // how far the look stick was pushed, along StickX/StickY
-    float StickX, StickY;
-};
-constexpr int CameraSamples = 4;
-std::mutex GCameraLock;
-FCameraSample GCameras[CameraSamples];
-int GCameraCount = 0;
-
-void ReadStick(float& X, float& Y)
-{
-    SceCtrlData Pad;
-    memset(&Pad, 0, sizeof(Pad));
-    sceCtrlPeekBufferPositive(0, &Pad, 1);
-    X = (Pad.rx - 128) / 127.f;
-    Y = (Pad.ry - 128) / 127.f;
-    // the stick rests a little off centre
-    if (X * X + Y * Y < 0.2f * 0.2f)
-        X = Y = 0.f;
-}
-
-// a camera turn too large between two samples is a cut
-constexpr float CutAngle = 0.61f; // 35 degrees
-constexpr unsigned long long SampleGapUs = 150000;
-
-// the camera of time Time: between two recorded cameras it is turned part way; past the newest it keeps turning as the
-// last two did for up to 50 ms, scaled by how far the look stick is pushed now against then (let go: it stops)
-bool PredictCamera(unsigned long long Time, FRot Out, float* CameraToScreen, bool& Extrapolated)
-{
-    FCameraSample S[CameraSamples];
-    int Count;
-    {
-        std::lock_guard<std::mutex> Guard(GCameraLock);
-        Count = GCameraCount;
-        memcpy(S, GCameras, sizeof(FCameraSample) * Count);
-    }
-    Extrapolated = false;
-    if (Count == 0)
-        return false;
-    const FCameraSample& Last = S[Count - 1];
-    memcpy(CameraToScreen, Last.CameraToScreen, sizeof(float) * 16);
-    FRot A, B, Rel, Part;
-    if (Time <= Last.Time)
-    {
-        int i = Count - 1;
-        while (i > 0 && S[i - 1].Time > Time)
-            i--;
-        // before the oldest sample, or the only one
-        if (i == 0)
-        {
-            RotOf(S[0].WorldToCamera, Out);
-            return true;
-        }
-        const FCameraSample& From = S[i - 1];
-        const FCameraSample& To = S[i];
-        RotOf(From.WorldToCamera, A);
-        RotOf(To.WorldToCamera, B);
-        MulTransposed(A, B, Rel);
-        const float Span = static_cast<float>(To.Time - From.Time);
-        const float Fraction = Span > 0.f ? static_cast<float>(Time - From.Time) / Span : 1.f;
-        if (To.Time - From.Time > SampleGapUs || ScaleRot(Rel, Fraction, Part) > CutAngle)
-        {
-            RotOf(Fraction < 0.5f ? From.WorldToCamera : To.WorldToCamera, Out);
-            return true;
-        }
-        Mul(A, Part, Out);
-        return true;
-    }
-    RotOf(Last.WorldToCamera, B);
-    if (Count < 2)
-    {
-        memcpy(Out, B, sizeof(FRot));
-        return true;
-    }
-    const FCameraSample& Prev = S[Count - 2];
-    RotOf(Prev.WorldToCamera, A);
-    MulTransposed(A, B, Rel);
-    const unsigned long long Span = Last.Time - Prev.Time;
-    float Ratio = 1.f;
-    if (Last.Stick > 0.f)
-    {
-        float X, Y;
-        ReadStick(X, Y);
-        const float Along = (X * Last.StickX + Y * Last.StickY) / Last.Stick;
-        Ratio = std::min(1.25f, std::max(0.f, Along / Last.Stick));
-    }
-    const float Ahead = static_cast<float>(std::min<unsigned long long>(Time - Last.Time, 50000ull));
-    FRot Unused;
-    if (Span == 0 || Span > SampleGapUs || ScaleRot(Rel, 1.f, Unused) > CutAngle)
-    {
-        memcpy(Out, B, sizeof(FRot));
-        return true;
-    }
-    ScaleRot(Rel, Ahead / static_cast<float>(Span) * Ratio, Part);
-    Mul(B, Part, Out);
-    Extrapolated = true;
-    return true;
-}
-
-// rows of K R K^-1 for a camera to screen matrix's scale and offset, R taking the generated camera's rays to the
-// captured camera's (column form)
-void WarpRows(const float* Projection, const FRot R, float* Rows)
-{
-    const float SX = Projection[0], SY = Projection[5], OX = Projection[8], OY = Projection[9];
-    float KR[3][3];
-    for (int c = 0; c < 3; c++)
-    {
-        KR[0][c] = SX * R[0][c] + OX * R[2][c];
-        KR[1][c] = SY * R[1][c] + OY * R[2][c];
-        KR[2][c] = R[2][c];
-    }
-    for (int r = 0; r < 3; r++)
-    {
-        Rows[r * 4 + 0] = KR[r][0] / SX;
-        Rows[r * 4 + 1] = KR[r][1] / SY;
-        Rows[r * 4 + 2] = KR[r][2] - KR[r][0] * OX / SX - KR[r][1] * OY / SY;
-        Rows[r * 4 + 3] = 0.f;
-    }
-}
-
-}
-
-void port::gfx::vgl::PublishCamera(const float* WorldToCamera, const float* CameraToScreen, unsigned long long Time)
-{
-    FCameraSample S;
-    memcpy(S.WorldToCamera, WorldToCamera, sizeof(S.WorldToCamera));
-    memcpy(S.CameraToScreen, CameraToScreen, sizeof(S.CameraToScreen));
-    S.Time = Time;
-    ReadStick(S.StickX, S.StickY);
-    S.Stick = sqrtf(S.StickX * S.StickX + S.StickY * S.StickY);
-    std::lock_guard<std::mutex> Guard(GCameraLock);
-    if (GCameraCount == CameraSamples)
-    {
-        memmove(GCameras, GCameras + 1, sizeof(FCameraSample) * (CameraSamples - 1));
-        GCameraCount--;
-    }
-    GCameras[GCameraCount++] = S;
-}
-
-void port::gfx::vgl::OverlayBegin(bool depthCleared)
-{
-    if (!GCapturing)
-        return;
-    // without the depth clear (a level with distortion) there is no mask, and the frame is not warped
-    GMarking = depthCleared;
-    GMarkOnScreen = GCurrentTarget == nullptr;
-    GMarkingTarget = GCurrentTarget;
-    GMarkingView[0] = GViewportX;
-    GMarkingView[1] = GViewportY;
-    GMarkingView[2] = GViewportW;
-    GMarkingView[3] = GViewportH;
-}
-
-bool port::gfx::vgl::SceneDone(const float* Matrices, unsigned long long Recorded)
-{
-    if (!GCapturing)
-        return false;
-    // held screen clears belong to the capture
-    if (!GCurrentTarget)
-        FlushScreenClears();
-    FCapture& Cur = GCaptures[GCaptureCur];
-    memcpy(Cur.WorldToCamera, Matrices, sizeof(Cur.WorldToCamera));
-    memcpy(Cur.CameraToScreen, Matrices + 16, sizeof(Cur.CameraToScreen));
-    Cur.Recorded = Recorded;
-    Cur.Valid = true;
-    Cur.MarkViewport[0] = GViewportX;
-    Cur.MarkViewport[1] = GViewportY;
-    Cur.MarkViewport[2] = GViewportW;
-    Cur.MarkViewport[3] = GViewportH;
-    // a scene done while a target is bound is not one the overlay can be replayed over
-    FTarget* Bound = GCurrentTarget;
-    Cur.Valid = Bound == nullptr;
-    Cur.Masked = GMarking;
-    // the world as it is now goes to the snapshot; the overlay keeps drawing into the capture over the world's depth
-    // and stencil (on the real screen its depth and stencil tests met other values: hud pieces the game hides showed,
-    // others flickered, test 4 and 5), and the capture goes to the screen at the frame's end
-    DrawCapture(Cur.SnapFramebuffer, Cur.Color, false, nullptr);
-    if (GMarking)
-        BuildMask(Cur);
-    GMarking = false;
-    GSceneMarked = true;
-    BindFramebuffer(Bound ? Bound->Framebuffer : 0);
-    return Cur.Valid;
-}
-
-bool port::gfx::vgl::GenDue(unsigned long long Now)
-{
-    // a frame without a mask would warp its arms with the world
-    if (!GOpen || GCaptureShown < 0 || !GCaptures[GCaptureShown].Valid || !GCaptures[GCaptureShown].Masked || GTracing || !GLastPresent)
-        return false;
-    if (Now - GLastRealPresent > StallUs)
-        return false;
-    if (GenRefreshes() == 0)
-        return !GGenSinceReal;
-    return Now - GLastPresent >= GenRefreshes() * RefreshUs - 2000ull;
-}
-
-unsigned long long port::gfx::vgl::GenDueAt()
-{
-    if (GCaptureShown < 0 || !GCaptures[GCaptureShown].Masked || !GLastPresent)
-        return 0;
-    if (GenRefreshes() == 0)
-        return GGenSinceReal ? 0 : GLastPresent;
-    const unsigned long long At = GLastPresent + GenRefreshes() * RefreshUs - 2000ull;
-    return At > GLastRealPresent + StallUs ? 0 : At;
-}
-
-bool port::gfx::vgl::BeginGenFrame()
-{
-    const FCapture& C = GCaptures[GCaptureShown];
-    const unsigned long long Now = sceKernelGetProcessTimeWide();
-    const unsigned long long Latency = static_cast<unsigned long long>(GShownLatencyUs);
-    FRot Want, Captured, R;
-    float Projection[16];
-    bool Extrapolated = false;
-    bool Warped = false;
-    float Rows[12];
-    const unsigned long long Aim = GenRefreshes() == 0 ? Now + 40000ull : Now - std::min(Now, Latency);
-    if (PredictCamera(Aim, Want, Projection, Extrapolated))
-    {
-        // a changed field of view (a scope) or a cut is shown as it is
-        RotOf(C.WorldToCamera, Captured);
-        MulTransposed(Captured, Want, R);
-        FRot Unused;
-        if (fabsf(Projection[0] / C.CameraToScreen[0] - 1.f) < 0.02f && ScaleRot(R, 1.f, Unused) < CutAngle)
-        {
-            // A_c^T A_g takes the generated camera's rays (columns) into the captured camera's
-            WarpRows(C.CameraToScreen, R, Rows);
-            Warped = true;
-        }
-    }
-    GGenSave.Capturing = GCapturing;
-    GGenSave.ScreenDrawn = GScreenDrawn;
-    GGenSave.Marking = GMarking;
-    GGenSave.Target = GCurrentTarget;
-    GGenSave.Viewport[0] = GViewportX;
-    GGenSave.Viewport[1] = GViewportY;
-    GGenSave.Viewport[2] = GViewportW;
-    GGenSave.Viewport[3] = GViewportH;
-    GGenSave.Clears.swap(GScreenClears);
-    GScreenClears.clear();
-    // drawn into the shown frame's capture, whose depth and stencil the overlay was first drawn over; the next real
-    // frame draws to the other capture
-    GCapturing = true;
-    GCaptureDraw = GCaptureShown;
-    GMarking = false;
-    DrawCapture(C.Framebuffer, C.SnapColor, C.Masked, Warped ? Rows : nullptr);
-    RestoreMarkState(C);
-    GGenWarped += Warped;
-    GGenExtrapolated += Extrapolated;
-    return true;
-}
-
-void port::gfx::vgl::EndGenFrame(unsigned long long StartUs)
-{
-    FlushScreenClears();
-    DrawCapture(0, GCaptures[GCaptureShown].Color, false, nullptr);
-    GCaptureDraw = -1;
-    PushFlip(true);
-    {
-        FPortZone Zone(PZ_Present);
-        vglSwapBuffers(GL_FALSE);
-    }
-    GLastPresent = sceKernelGetProcessTimeWide();
-    GGenFrames++;
-    GGenSinceReal = true;
-    GGenUs += GLastPresent - StartUs;
-    GScreenClears.swap(GGenSave.Clears);
-    GGenSave.Clears.clear();
-    GCapturing = GGenSave.Capturing;
-    GMarking = GGenSave.Marking;
-    GScreenDrawn = GGenSave.ScreenDrawn;
-    GCurrentTarget = GGenSave.Target;
-    GDrawSerial++;
-    BindFramebuffer(GCurrentTarget ? GCurrentTarget->Framebuffer : 0);
-    GViewportX = GGenSave.Viewport[0];
-    GViewportY = GGenSave.Viewport[1];
-    GViewportW = GGenSave.Viewport[2];
-    GViewportH = GGenSave.Viewport[3];
-}
-
-void port::gfx::vgl::SetFrameInterpolation(bool on)
-{
-    GGenWanted = on;
 }
 
 // vitaGL's own way out of a failed allocation (gpu_utils.c): with the gpu idle, four collection cycles free everything
@@ -2632,9 +1942,11 @@ void port::gfx::vgl::ReleaseFreed()
 
 void ApplyDepthModeAfterBind(int depthMode);
 
-void port::gfx::vgl::BeginFrame(int depthMode)
+void port::gfx::vgl::PrepareFrame()
 {
-    // a new scale for the screen sized targets takes effect between frames, so no frame mixes two
+    // a new scale for the screen sized targets takes effect between frames, so no frame mixes two. this runs before
+    // the frame's first command: its target scenes can replay ahead of its BeginFrame (PlanOrder), and new storage
+    // made after they drew lost what they drew (models gone for a frame when the scale changed, tests 7 and 8)
     GPortDrawsCounted++; // frames begun
     float Wanted = GWantedScale.load();
     SceKernelFreeMemorySizeInfo FreeInfo;
@@ -2659,10 +1971,7 @@ void port::gfx::vgl::BeginFrame(int depthMode)
         GPortProgramBinds = 0;
         const unsigned LineFrames = FrameCount - FramesAtLine > 0 ? FrameCount - FramesAtLine : 1;
         FramesAtLine = FrameCount;
-        VitaLog("VitaGfx: frame generation in the last 10 s: %u generated (%u warped, %u past the newest camera), %.2f ms of the render "
-                "thread each, %u shown; shown camera age %.1f ms; vitaGL frees per present peak %d (since boot %d)",
-            GGenFrames, GGenWarped, GGenExtrapolated, GGenFrames ? GGenUs / 1000.0 / GGenFrames : 0.0, GGenDisplayed.exchange(0),
-            GShownLatencyUs / 1000.f, GPurgePeak, GPurgePeakAll);
+        VitaLog("VitaGfx: vitaGL frees per present peak %d (since boot %d)", GPurgePeak, GPurgePeakAll);
         {
             static unsigned LastModes[4] = {};
             unsigned Now[4];
@@ -2676,23 +1985,19 @@ void port::gfx::vgl::BeginFrame(int depthMode)
                 Now[0] / static_cast<double>(Frames), Now[1] / static_cast<double>(Frames), Now[2] / static_cast<double>(Frames),
                 Now[3] / static_cast<double>(Frames));
         }
-        GGenFrames = GGenWarped = GGenExtrapolated = 0;
-        GGenUs = 0;
         GPurgePeak = 0;
     }
     // a larger scale needs larger target textures (cdram first) and gxm render target memory (user ram); with
     // little of either left the scale stays (checked here, on vitaGL's thread)
-    // any change makes new target storage before the old is freed, and vitaGL's ram pool running dry crashed test 8.
-    // vitaGL's allocations fall back from its ram pool to its phycont pool (gpu_utils.c), which kept 24-26 MB free
-    // while the ram pool sat at 0-3 MB all of test 6 and held the scale at 0.875, so both count
-    const size_t MappedFree = vglMemFree(VGL_MEM_RAM) + vglMemFree(VGL_MEM_PHYCONT);
+    // any change makes new target storage before the old is freed, and vitaGL's ram pool running dry crashed test 8
+    const size_t MappedFree = vglMemFree(VGL_MEM_RAM);
     if (Wanted != GAppliedScale && MappedFree < 4u * 1024 * 1024)
     {
         static unsigned long long NextNote = 0;
         if (FrameStart > NextNote)
         {
             NextNote = FrameStart + 30000000ull;
-            VitaLog("VitaGfx: dynamic scale stays %.4f, vitaGL ram and phycont free %u KB", GAppliedScale, static_cast<unsigned>(MappedFree / 1024));
+            VitaLog("VitaGfx: dynamic scale stays %.4f, vitaGL ram free %u KB", GAppliedScale, static_cast<unsigned>(MappedFree / 1024));
         }
         GWantedScale = Wanted = GAppliedScale;
     }
@@ -2716,6 +2021,10 @@ void port::gfx::vgl::BeginFrame(int depthMode)
             static_cast<int>(ScreenWidth * Wanted + 0.5f), static_cast<int>(ScreenHeight * Wanted + 0.5f), static_cast<int>(GScreenTargets.size()),
             static_cast<unsigned>(vglMemFree(VGL_MEM_RAM) / 1024));
     }
+}
+
+void port::gfx::vgl::BeginFrame(int depthMode)
+{
     // a new back buffer: no clear from the last frame counts
     GDrawSerial++;
     if (GTracing && GCurrentTarget)
@@ -2725,10 +2034,6 @@ void port::gfx::vgl::BeginFrame(int depthMode)
     }
     GCurrentTarget = nullptr;
     GScreenDrawn = false;
-    // a captured frame draws its screen to a capture target, shown at its end
-    GCapturing = GenActive();
-    GMarking = false;
-    GSceneMarked = false;
     BindFramebuffer(0);
     ApplyDepthModeAfterBind(depthMode);
     SetViewport(0, 0, ScreenWidth, ScreenHeight);
@@ -3314,12 +2619,6 @@ void port::gfx::vgl::DestroyRenderTarget(void* target)
     const auto Listed = std::find(GScreenTargets.begin(), GScreenTargets.end(), T);
     if (Listed != GScreenTargets.end())
         GScreenTargets.erase(Listed);
-    // a mask is never built from a freed target
-    if (T == GMarkingTarget)
-    {
-        GMarking = false;
-        GMarkingTarget = nullptr;
-    }
     // vitaGL frees the gxm render target once the gpu is done with it
     glDeleteFramebuffers(1, &T->Framebuffer);
     glDeleteRenderbuffers(1, &T->Depth);
@@ -3352,7 +2651,7 @@ bool port::gfx::vgl::TargetSize(void* target, int& width, int& height)
 bool port::gfx::vgl::DepthModesAllowed()
 {
     static const bool bKeep = [] { FILE* F = fopen("ux0:data/deltasquad/depthkeep", "rb"); if (F) fclose(F); return F != nullptr; }();
-    return !bKeep && !GTracing && !GCapturing && !GGenWanted.load();
+    return !bKeep && !GTracing;
 }
 
 void port::gfx::vgl::SetRenderTarget(void* target, int depthMode)
@@ -3763,41 +3062,18 @@ void port::gfx::vgl::EndFrame(bool show)
         GTracing = false;
         GNextTrace = sceKernelGetProcessTimeWide() + 10000000ull;
     }
-    // the captured frame goes to the screen; one that never marked its scene done (a menu) is not generated from
-    if (GCapturing)
-    {
-        GCapturing = false;
-        GMarking = false;
-        if (!GSceneMarked)
-            GCaptures[GCaptureCur].Valid = false;
-        DrawCapture(0, GCaptures[GCaptureCur].Color, false, nullptr);
-        GCurrentTarget = nullptr;
-        GScreenDrawn = true;
-    }
-    GSceneMarked = false;
     if (GOpen && show)
     {
         const unsigned long long SwapStart = sceKernelGetProcessTimeWide();
-        PushFlip(false);
+        GPurgePeak = std::max(GPurgePeak, frame_elem_purge_idx);
+        GPurgePeakAll = std::max(GPurgePeakAll, frame_elem_purge_idx);
+        if (frame_elem_purge_idx > 12000)
+            VitaLog("WARNING: VitaGfx: %d objects freed in one present (vitaGL's list holds 16384)", frame_elem_purge_idx);
         {
             FPortZone Zone(PZ_Present);
             vglSwapBuffers(GL_FALSE);
         }
         VitaLogSwap(sceKernelGetProcessTimeWide() - SwapStart);
-        GLastPresent = sceKernelGetProcessTimeWide();
-        GLastRealPresent = GLastPresent;
-        GGenSinceReal = false;
-        // generated frames now warp this frame's capture, and the next frame captures into the other
-        const FCapture& Shown = GCaptures[GCaptureCur];
-        if (GGenWanted.load() && Shown.Valid)
-        {
-            const float Us = static_cast<float>(std::min<unsigned long long>(GLastPresent - Shown.Recorded, 200000ull));
-            GShownLatencyUs = GShownLatencyUs > 0.f ? GShownLatencyUs * 0.9f + Us * 0.1f : Us;
-            GCaptureShown = GCaptureCur;
-            GCaptureCur = 1 - GCaptureCur;
-        }
-        else
-            GCaptureShown = -1;
     }
 }
 

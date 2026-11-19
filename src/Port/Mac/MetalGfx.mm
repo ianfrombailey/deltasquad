@@ -689,10 +689,8 @@ bool port::gfx::IsFullscreen()
     return GWindowFullscreen;
 }
 
-bool port::gfx::FrameInterpolationAvailable() { return false; }
-void port::gfx::SetFrameInterpolation(bool on) {}
-void port::gfx::MarkSceneDone(const float worldToCamera[16], const float cameraToScreen[16]) {}
-void port::gfx::MarkOverlayBegin(bool depthCleared) {}
+bool port::gfx::FramesAheadAvailable() { return false; }
+void port::gfx::SetFramesAhead(int frames) {}
 void port::gfx::ReleaseFreed() {}
 
 void port::gfx::SetVSync(bool vsync)

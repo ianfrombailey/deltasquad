@@ -5926,9 +5926,6 @@ static void DrawHelmetHUD(UHelmet* Helmet, UViewport* Viewport, FRenderInterface
 // port: frames rendered, for the level render counts in UnRenderLevel.cpp
 INT GPortPlayerFrames = 0;
 
-void (*GPortSceneDone)(const FMatrix& WorldToCamera, const FMatrix& CameraToScreen) = nullptr;
-void (*GPortOverlayBegin)(UBOOL bDepthCleared) = nullptr;
-
 void FPlayerSceneNode::Render(FRenderInterface* RI)
 {
     FPortZone PAll(PZ_PlayerNode);
@@ -6004,9 +6001,6 @@ void FPlayerSceneNode::Render(FRenderInterface* RI)
         // the distortion pass at the end of the level still needs the scene's depth
         if (!LevelHasDistortion())
             RI->Clear(0, FColor(0, 0, 0, 255), 1, 1.f, 0, ~static_cast<DWORD>(Actor->RendMap == 8 ? 15 : 0));
-        // port: the first person arms and hud follow the world
-        if (GPortOverlayBegin)
-            GPortOverlayBegin(!LevelHasDistortion());
         Actor->myHUD->eventPostRender(Viewport->Canvas);
     }
     if (Actor->myHUD)
@@ -6043,9 +6037,6 @@ void FPlayerSceneNode::Render(FRenderInterface* RI)
     }
     PortZoneLeave();
     Viewport->EndRenderEvent();
-    // port: the scene is on the screen; the helmet, hud and menus that follow are overlay
-    if (GPortSceneDone)
-        GPortSceneDone(WorldToCamera, CameraToScreen);
     if (Viewport->InteractionMaster)
         Viewport->InteractionMaster->MasterProcessPreRender(Viewport->Canvas);
     // port: the helmet's three parts are told apart in the profile's "time by helmet" line. the names are native, or

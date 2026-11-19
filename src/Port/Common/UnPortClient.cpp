@@ -526,7 +526,7 @@ static void WriteVideoSetting(const TCHAR* Key, const FString& Value)
     GConfig->SetString(GVideoSection, Key, *Value, *Path);
     FString Text = FString::Printf(TEXT("[%s]\r\n"), GVideoSection);
     for (const TCHAR* Name : {TEXT("DisplayMode"), TEXT("AspectRatio"), TEXT("ResX"), TEXT("ResY"), TEXT("FrameLimit"), TEXT("VSync"),
-             TEXT("FrameInterpolation")})
+             TEXT("FramesAhead")})
     {
         FString Saved;
         if (GConfig->GetString(GVideoSection, Name, Saved, *Path))
@@ -547,7 +547,7 @@ void UPortClient::SetResolution(INT X, INT Y)
 void UPortClient::LoadVideoSettings()
 {
     FrameLimit = appAtoi(*ReadVideoSetting(TEXT("FrameLimit"), TEXT("0")));
-    port::gfx::SetFrameInterpolation(ReadVideoSetting(TEXT("FrameInterpolation"), TEXT("OFF")) == TEXT("ON"));
+    port::gfx::SetFramesAhead(appAtoi(*ReadVideoSetting(TEXT("FramesAhead"), TEXT("2"))));
 #ifdef __vita__
     // the vita has no video options menu and always runs without vsync
     port::gfx::SetVSync(false);
@@ -570,8 +570,8 @@ FString UPortClient::GetVideoSetting(const FString& Key)
         return FrameLimit ? FString::Printf(TEXT("%d"), FrameLimit) : FString(TEXT("UNLIMITED"));
     if (Key == TEXT("VSync"))
         return ReadVideoSetting(TEXT("VSync"), TEXT("ON"));
-    if (Key == TEXT("FrameInterpolation"))
-        return ReadVideoSetting(TEXT("FrameInterpolation"), TEXT("OFF"));
+    if (Key == TEXT("FramesAhead"))
+        return ReadVideoSetting(TEXT("FramesAhead"), TEXT("2"));
     return TEXT("");
 }
 
@@ -605,10 +605,10 @@ void UPortClient::SetVideoSetting(const FString& Key, const FString& Value)
         port::gfx::SetVSync(Value == TEXT("ON"));
         WriteVideoSetting(TEXT("VSync"), Value);
     }
-    else if (Key == TEXT("FrameInterpolation"))
+    else if (Key == TEXT("FramesAhead"))
     {
-        port::gfx::SetFrameInterpolation(Value == TEXT("ON"));
-        WriteVideoSetting(TEXT("FrameInterpolation"), Value);
+        port::gfx::SetFramesAhead(appAtoi(*Value));
+        WriteVideoSetting(TEXT("FramesAhead"), Value);
     }
 }
 
@@ -698,10 +698,10 @@ UBOOL UPortClient::Exec(const TCHAR* Cmd, FOutputDevice& Ar)
 #endif
             return 1;
         }
-        // whether the game options menu offers frame interpolation
-        if (ParseCommand(&Str, TEXT("INTERPOLATION")))
+        // whether the game options menu offers the frames ahead setting
+        if (ParseCommand(&Str, TEXT("FRAMESAHEAD")))
         {
-            Ar.Log(port::gfx::FrameInterpolationAvailable() ? TEXT("1") : TEXT("0"));
+            Ar.Log(port::gfx::FramesAheadAvailable() ? TEXT("1") : TEXT("0"));
             return 1;
         }
         if (ParseCommand(&Str, TEXT("RESOLUTIONS")))
@@ -721,8 +721,10 @@ UBOOL UPortClient::Exec(const TCHAR* Cmd, FOutputDevice& Ar)
                 Ar.Log(*DefaultResolutionText());
             else if (Key == TEXT("FrameLimit"))
                 Ar.Log(TEXT("UNLIMITED"));
-            else if (Key == TEXT("VSync") || Key == TEXT("FrameInterpolation"))
+            else if (Key == TEXT("VSync"))
                 Ar.Log(TEXT("ON"));
+            else if (Key == TEXT("FramesAhead"))
+                Ar.Log(TEXT("2"));
             return 1;
         }
         return 0;

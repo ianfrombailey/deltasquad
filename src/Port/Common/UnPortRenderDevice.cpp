@@ -1428,7 +1428,14 @@ private:
         void* Handle = nullptr;
         bool ClampU = false, ClampV = false;
     };
-    FFastTexture FastTextures[256];
+    FFastTexture FastTextures[1024];
+    // engine objects come from a pool of 1 KB blocks, so their low address bits repeat: higher bits are mixed in, or
+    // most textures shared a few slots and pushed each other out to the slow path
+    static UPTRINT FastSlot(const void* Base)
+    {
+        const UPTRINT P = reinterpret_cast<UPTRINT>(Base);
+        return ((P >> 4) ^ (P >> 10) ^ (P >> 16)) & 1023;
+    }
     std::unordered_map<QWORD, FCachedHwProgram> HwPrograms;
     std::vector<float> HwInputs;
     INT HwInputsPerVertex = 0;
@@ -1571,13 +1578,6 @@ public:
         Unknown60 = 1;
         // particle updates may run on the backend's worker during the tick
         GPortParticleRun = port::gfx::RunJob;
-        // where the world ends and where the scene ends, for the backend's frame generation
-        if (port::gfx::FrameInterpolationAvailable())
-        {
-            GPortOverlayBegin = [](UBOOL bDepthCleared) { port::gfx::MarkOverlayBegin(bDepthCleared != 0); };
-            GPortSceneDone = [](const FMatrix& WorldToCamera, const FMatrix& CameraToScreen)
-            { port::gfx::MarkSceneDone(&WorldToCamera.M[0][0], &CameraToScreen.M[0][0]); };
-        }
         GPortParticleWait = port::gfx::WaitJobs;
         return 1;
     }
@@ -2658,7 +2658,7 @@ void* FPortRenderInterface::ResolveTexture(FBaseTexture* Base, bool& ClampU, boo
         return nullptr;
     // port: a texture seen before is found by its pointer first, with two virtual calls instead of the eight below;
     // only plain textures are put here, so a match is one
-    FFastTexture& Fast = FastTextures[(reinterpret_cast<UPTRINT>(Base) >> 4) & 255];
+    FFastTexture& Fast = FastTextures[FastSlot(Base)];
     if (Fast.Base == Base)
     {
         const INT FastRevision = Base->GetRevision();

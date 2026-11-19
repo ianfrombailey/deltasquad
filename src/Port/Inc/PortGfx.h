@@ -186,16 +186,10 @@ void SetFullscreen(bool fullscreen);
 bool IsFullscreen();
 // waits for the display's refresh before showing each frame
 void SetVSync(bool vsync);
-// frame generation, where the backend has it: while the next frame is not ready, the last one is warped to the camera
-// of the moment and shown again with its overlay (the setting keeps its first name, FrameInterpolation)
-bool FrameInterpolationAvailable();
-void SetFrameInterpolation(bool on);
-// what the frame draws from here on (first person arms, hud) is kept in place by generated frames; depthCleared says
-// the depth was just cleared, so the backend can tell those draws apart by their depth
-void MarkOverlayBegin(bool depthCleared);
-// the frame's 3d scene is complete on the screen and what follows is overlay (helmet, hud, menus); the view's matrices
-// (row vectors) let the backend warp the scene to another camera
-void MarkSceneDone(const float worldToCamera[16], const float cameraToScreen[16]);
+// how many frames the game may be ahead of the screen, where the backend lets it choose: 1 for the least input lag,
+// 2 so the game builds the next frame while the gpu draws the last (more frames a second, one frame more lag)
+bool FramesAheadAvailable();
+void SetFramesAhead(int frames);
 // at a level change: memory the backend keeps for deferred deletion is freed now
 void ReleaseFreed();
 void BeginFrame();
