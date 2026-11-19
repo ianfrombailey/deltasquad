@@ -50,10 +50,7 @@ struct FThread
 constexpr int MaxThreads = 24;
 FThread GThreads[MaxThreads];
 std::atomic<int> GThreadCount{0};
-// allocations since the last heartbeat; plain counters, read roughly
-unsigned GAllocPooled = 0, GAllocMalloc = 0;
 unsigned long long GSubmitWaitUs = 0, GDisplayWaitUs = 0;
-std::atomic<unsigned> GLines{0}; // log lines written since the last heartbeat
 
 void* WriterThread(void*)
 {
@@ -97,7 +94,6 @@ void Write(const char* Text, bool Heartbeat = false)
     if (!Heartbeat)
     {
         GLastLine = Micro;
-        GLines++;
     }
     char Line[2048];
     int Length = snprintf(Line, sizeof(Line), "[%5llu.%03llu] %s", Micro / 1000000, Micro / 1000 % 1000, Text);
@@ -247,18 +243,6 @@ void VitaLogWaitSplit(unsigned long long SubmitUs, unsigned long long DisplayUs)
     GDisplayWaitUs += DisplayUs;
 }
 
-// sizes of the allocations malloc still takes: up to 2 KB, 4 KB, 16 KB, 64 KB, more
-unsigned GMallocSizes[5] = {};
-extern "C" void VitaCountMallocSize(unsigned Size)
-{
-    GMallocSizes[Size <= 2048 ? 0 : Size <= 4096 ? 1 : Size <= 16384 ? 2 : Size <= 65536 ? 3 : 4]++;
-}
-
-extern "C" void VitaCountAlloc(int Pooled)
-{
-    (Pooled ? GAllocPooled : GAllocMalloc)++;
-}
-
 // each named thread's cpu time since the last heartbeat, the core it last ran on and how often it was preempted;
 // a game thread that runs less than the wall time while not waiting is losing its core to another thread
 static void LogThreads(double Seconds)
@@ -328,15 +312,9 @@ void VitaLogHeartbeat()
             Draws / Count, GWideDraws.exchange(0) / Count, GTargetSwitches.exchange(0) / static_cast<double>(Count),
             GWindowSwitches.exchange(0) / static_cast<double>(Count), GMovedScenes.exchange(0) / static_cast<double>(Count), Slow, Compiles, CompileUs / 1000000.0);
         Write(Text, true);
-        const unsigned Pooled = GAllocPooled, Mallocs = GAllocMalloc;
-        GAllocPooled = GAllocMalloc = 0;
-        snprintf(Text, sizeof(Text), "allocations per frame: %.1f from the small block pool, %.1f from malloc; frame end waits per frame: %.2f ms for "
-                 "the render thread, %.2f ms for the display; %.1f log lines a second; malloc sizes per frame: to 2 KB %.1f, 4 KB %.1f, 16 KB %.1f, 64 KB %.1f, more %.1f",
-            Pooled / static_cast<double>(Count), Mallocs / static_cast<double>(Count), GSubmitWaitUs / 1000.0 / Count, GDisplayWaitUs / 1000.0 / Count,
-            Seconds > 0 ? GLines.exchange(0) / Seconds : 0.0, GMallocSizes[0] / static_cast<double>(Count), GMallocSizes[1] / static_cast<double>(Count),
-            GMallocSizes[2] / static_cast<double>(Count), GMallocSizes[3] / static_cast<double>(Count), GMallocSizes[4] / static_cast<double>(Count));
+        snprintf(Text, sizeof(Text), "frame end waits per frame: %.2f ms for the render thread, %.2f ms for the display",
+            GSubmitWaitUs / 1000.0 / Count, GDisplayWaitUs / 1000.0 / Count);
         GSubmitWaitUs = GDisplayWaitUs = 0;
-        memset(GMallocSizes, 0, sizeof(GMallocSizes));
         Write(Text, true);
     }
 }

@@ -267,5 +267,11 @@ extern void (*GPortParticleWait)();
 // finishes the particle updates handed to the worker this tick; anything that reads, changes or deletes an
 // emitter's particles first calls it
 void PortJoinParticles();
+// port: the backend learns where a frame's 3d scene ends and its overlay begins, with the view's matrices, for frame
+// interpolation; null when the backend does not want it (UnRender.cpp)
+extern void (*GPortSceneDone)(const FMatrix& WorldToCamera, const FMatrix& CameraToScreen);
+extern void (*GPortOverlayBegin)();
+// forgets the static owners' model collision caches (UnModel.cpp)
+void PortFlushOwnedModels();
 // the same, only when this emitter actor has an update on the worker; for script changing one emitter mid tick
 void PortJoinParticlesFor(class AEmitter* Owner);

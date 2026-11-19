@@ -1309,6 +1309,7 @@ public:
     void SetupPushPasses(INT* Passes, UBOOL bSorted) override;
     // drops what the caches hold for a resource the engine is done with
     void FlushResource(QWORD CacheId);
+    void FlushCaches();
     INT CullOverride = -1;
 
     void Reset();
@@ -1552,6 +1553,13 @@ public:
         Unknown60 = 1;
         // particle updates may run on the backend's worker during the tick
         GPortParticleRun = port::gfx::RunJob;
+        // where the world ends and where the scene ends, for the backend's frame generation
+        if (port::gfx::FrameInterpolationAvailable())
+        {
+            GPortOverlayBegin = [] { port::gfx::MarkOverlayBegin(); };
+            GPortSceneDone = [](const FMatrix& WorldToCamera, const FMatrix& CameraToScreen)
+            { port::gfx::MarkSceneDone(&WorldToCamera.M[0][0], &CameraToScreen.M[0][0]); };
+        }
         GPortParticleWait = port::gfx::WaitJobs;
         return 1;
     }
@@ -1568,7 +1576,13 @@ public:
         return 1;
     }
     void Exit(UViewport* Viewport) override {}
-    void Flush(UViewport* Viewport) override {}
+    // the engine flushes when it leaves a level; static meshes never flush their own streams, so their buffers go here
+    void Flush(UViewport* Viewport) override
+    {
+        if (RenderInterface)
+            RenderInterface->FlushCaches();
+        port::gfx::ReleaseFreed();
+    }
     void FlushResource(QWORD CacheId) override
     {
         // the exit purge destroys the device before the textures, and nothing clears GRenDev
@@ -1836,6 +1850,26 @@ void FPortRenderInterface::FlushResource(QWORD CacheId)
         }
     }
     HwPrograms.erase(CacheId);
+}
+
+// what can be rebuilt from data the engine keeps in memory; textures stay, as their mips cannot be read again once
+// the loaders are reset
+void FPortRenderInterface::FlushCaches()
+{
+    for (std::unordered_map<QWORD, FKeptBuffer>* Kept : {&GpuStreams, &GpuIndices})
+    {
+        for (auto& Entry : *Kept)
+            if (Entry.second.Buffer)
+                port::gfx::DestroyBuffer(Entry.second.Buffer);
+        Kept->clear();
+    }
+    StreamCache.clear();
+    IndexCache.clear();
+    for (auto& Entry : HwInputsCache)
+        if (Entry.second.Buffer)
+            port::gfx::DestroyBuffer(Entry.second.Buffer);
+    HwInputsCache.clear();
+    HwInputsCacheBytes = 0;
 }
 
 INT FPortRenderInterface::SetDynamicStream(EVertexShader Shader, FVertexStream* Stream)

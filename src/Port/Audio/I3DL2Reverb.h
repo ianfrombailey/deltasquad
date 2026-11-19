@@ -22,7 +22,6 @@ public:
     void SetParams(const FI3DL2Params& InParams);
     // reads the stereo send and adds the wet signal to Out
     void Process(const float* Send, float* Out, int Frames);
-    bool IsActive() const { return bActive; }
 
 private:
     // a ring of samples. the vita's cpu has no integer divide, so the ring wraps by comparison: a modulo per read and

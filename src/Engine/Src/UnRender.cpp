@@ -3237,7 +3237,8 @@ namespace
             return 0;
         UCanvas* Canvas = Viewport->Canvas;
         UBOOL bEngaging = 0;
-        if (Squad->GetHUDStanceParams()->ActivateCue == 4 && Squad->CommandedEnemy && Squad->CommandedEnemy->IsA(APawn::StaticClass()))
+        // the stance's type (+0x7b), 4 engaging a target
+        if (Squad->GetHUDStanceParams()->StanceType == 4 && Squad->CommandedEnemy && Squad->CommandedEnemy->IsA(APawn::StaticClass()))
         {
             APawn* Enemy = static_cast<APawn*>(Squad->CommandedEnemy);
             bEngaging = Enemy->Shields + Enemy->Health > 0.f;
@@ -4411,7 +4412,8 @@ static void DrawHelmetStatus(UHelmet* Helmet, UViewport* Viewport)
             }
         }
 
-        const BYTE Cue = Pawn->Squad->GetHUDStanceParams()->ActivateCue;
+        // the stance's type (+0x7b): 1 form up, 2 hold, 5 search and destroy, 4 engage target
+        const BYTE Cue = Pawn->Squad->GetHUDStanceParams()->StanceType;
         if (GEngine->Audio && Helmet->LastStance != Cue)
         {
             Helmet->LastStance = Cue;
@@ -5281,7 +5283,9 @@ static void DrawHelmetHUD(UHelmet* Helmet, UViewport* Viewport, FRenderInterface
         if (DistSquared <= MarkerRangeSquared)
         {
             const FVector Dir = ToMarker.SafeNormal();
-            if ((Pawn->Rotation.Vector() | Dir) >= MarkerCone)
+            // the view's rotation (the viewport's controller, +0x144), not the pawn's: a pawn that lags the view let
+            // markers behind through, which project to the middle of the screen
+            if ((Viewport->Actor->Rotation.Vector() | Dir) >= MarkerCone)
             {
                 bShow = 1;
                 if (!bFound)
@@ -5922,6 +5926,9 @@ static void DrawHelmetHUD(UHelmet* Helmet, UViewport* Viewport, FRenderInterface
 // port: frames rendered, for the level render counts in UnRenderLevel.cpp
 INT GPortPlayerFrames = 0;
 
+void (*GPortSceneDone)(const FMatrix& WorldToCamera, const FMatrix& CameraToScreen) = nullptr;
+void (*GPortOverlayBegin)() = nullptr;
+
 void FPlayerSceneNode::Render(FRenderInterface* RI)
 {
     FPortZone PAll(PZ_PlayerNode);
@@ -5997,6 +6004,9 @@ void FPlayerSceneNode::Render(FRenderInterface* RI)
         // the distortion pass at the end of the level still needs the scene's depth
         if (!LevelHasDistortion())
             RI->Clear(0, FColor(0, 0, 0, 255), 1, 1.f, 0, ~static_cast<DWORD>(Actor->RendMap == 8 ? 15 : 0));
+        // port: the first person arms and hud follow the world
+        if (GPortOverlayBegin)
+            GPortOverlayBegin();
         Actor->myHUD->eventPostRender(Viewport->Canvas);
     }
     if (Actor->myHUD)
@@ -6033,11 +6043,21 @@ void FPlayerSceneNode::Render(FRenderInterface* RI)
     }
     PortZoneLeave();
     Viewport->EndRenderEvent();
+    // port: the scene is on the screen; the helmet, hud and menus that follow are overlay
+    if (GPortSceneDone)
+        GPortSceneDone(WorldToCamera, CameraToScreen);
     if (Viewport->InteractionMaster)
         Viewport->InteractionMaster->MasterProcessPreRender(Viewport->Canvas);
-    // port: the helmet's three parts are told apart in the profile's "time by helmet" line
-    static const FName NAME_PortHelmetVision(TEXT("HelmetVision"), FNAME_Add), NAME_PortHelmetStatus(TEXT("HelmetStatus"), FNAME_Add),
-        NAME_PortHelmetHUD(TEXT("HelmetHUD"), FNAME_Add);
+    // port: the helmet's three parts are told apart in the profile's "time by helmet" line. the names are native, or
+    // the level change's name purge would delete them, as nothing else refers to them
+    const auto PortNativeName = [](const TCHAR* Text)
+    {
+        const FName Name(Text, FNAME_Add);
+        FName::GetEntry(Name.GetIndex())->Flags |= RF_Native;
+        return Name;
+    };
+    static const FName NAME_PortHelmetVision = PortNativeName(TEXT("HelmetVision")), NAME_PortHelmetStatus = PortNativeName(TEXT("HelmetStatus")),
+        NAME_PortHelmetHUD = PortNativeName(TEXT("HelmetHUD"));
     if (Helmet)
     {
         FPortZone PortVision(PZ_Helmet, NAME_PortHelmetVision.GetIndex(), 0);

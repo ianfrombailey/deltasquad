@@ -1856,6 +1856,11 @@ namespace
     // preKarmaStep, the solve, then either Karma's integration or, with safe time on, one cut short so no karma
     // aggregate with a safe time mode passes through the level; postKarmaStep and the sim error destroys come at
     // the end.
+    // port: partitions, bodies, constraints and rows solved since the last karma line, and its biggest partition
+    INT GPortKarmaSolved[4] = {};
+    INT GPortKarmaBiggestRows = 0, GPortKarmaBiggestBodies = 0;
+    FName GPortKarmaBiggestActor = NAME_None;
+
     void KWorldStep(MdtWorld* World, FLOAT TimeStep, ULevel* Level)
     {
         TArray<AActor*> Destroy;
@@ -1904,6 +1909,17 @@ namespace
             MdtKeaConstraints* Kea = MdtKeaConstraintsCreateInChunk(&World->Unknown134, 1, Info.ContactCount + Info.JointCount, Info.RowCount);
             MdtKeaParameters& Parameters = World->KeaParameters;
             const INT Rows = MdtPackPartition(Partitions, p, Step, World, &Parameters, Transforms, Kea);
+            // port: what each step solves, and the biggest partition's first actor, for the karma line
+            GPortKarmaSolved[0]++;
+            GPortKarmaSolved[1] += NumBodies;
+            GPortKarmaSolved[2] += NumConstraints;
+            GPortKarmaSolved[3] += Rows;
+            if (Rows > GPortKarmaBiggestRows)
+            {
+                GPortKarmaBiggestRows = Rows;
+                GPortKarmaBiggestBodies = NumBodies;
+                GPortKarmaBiggestActor = KBodyGetActor(Bodies[0])->GetClass()->GetFName();
+            }
             Parameters.Gamma = World->Gamma;
             Parameters.StepSize = Step;
             const INT PoolSize = MdtKeaMemoryRequired(Kea->NumRowsExcPaddingPartition, Kea->NumPartitions, Rows, NumBodies);
@@ -2041,9 +2057,18 @@ void KTickLevelKarma(ULevel* Level, FLOAT DeltaSeconds)
             if (Now >= Next)
             {
                 if (Next != 0.0)
-                    GLog->Logf(TEXT("karma in 30 s: %.2f steps a frame, %.1f ragdolls, %.1f enabled bodies, %.1f enabled constraints"),
+                {
+                    const INT Steps30 = Max(StepCount, 1);
+                    GLog->Logf(TEXT("karma in 30 s: %.2f steps a frame, %.1f ragdolls, %.1f enabled bodies, %.1f enabled constraints; ")
+                               TEXT("solved a step: %.2f partitions, %.1f bodies, %.1f constraints, %.1f rows; biggest %d rows, %d bodies, first actor class %s"),
                         StepCount / static_cast<FLOAT>(Frames), Ragdolls / static_cast<FLOAT>(Frames), Bodies / static_cast<FLOAT>(Frames),
-                        Constraints / static_cast<FLOAT>(Frames));
+                        Constraints / static_cast<FLOAT>(Frames), GPortKarmaSolved[0] / static_cast<FLOAT>(Steps30), GPortKarmaSolved[1] / static_cast<FLOAT>(Steps30),
+                        GPortKarmaSolved[2] / static_cast<FLOAT>(Steps30), GPortKarmaSolved[3] / static_cast<FLOAT>(Steps30), GPortKarmaBiggestRows,
+                        GPortKarmaBiggestBodies, *GPortKarmaBiggestActor);
+                }
+                GPortKarmaSolved[0] = GPortKarmaSolved[1] = GPortKarmaSolved[2] = GPortKarmaSolved[3] = 0;
+                GPortKarmaBiggestRows = GPortKarmaBiggestBodies = 0;
+                GPortKarmaBiggestActor = NAME_None;
                 Next = Now + 30.0;
                 Frames = StepCount = Ragdolls = Bodies = Constraints = 0;
             }

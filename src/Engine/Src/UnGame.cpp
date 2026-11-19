@@ -1611,6 +1611,11 @@ void UGameEngine::UnloadCurrentMap()
         GEngineMem.Exit();
         GLevel = nullptr;
         // skeletal meshes drop their render data here on the xbox (0x00050b88), which the port does not have
+        // port: the backend's jobs (skinning reads meshes) finish before anything is freed, and the model collision
+        // caches let go of the models
+        if (GPortParticleWait)
+            GPortParticleWait();
+        PortFlushOwnedModels();
         UObject::CollectGarbage(0xc000000);
         GLog->Logf(TEXT("FName Current Count: %d"), FName::GetNumNames());
         // the xbox also compacts both allocators twice here when leaving a real level

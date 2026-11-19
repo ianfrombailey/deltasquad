@@ -54,9 +54,6 @@ void* GameThread(void*)
     // the game thread has core 2 to itself; a thread can only change its own affinity once running
     sceKernelChangeThreadCpuAffinityMask(sceKernelGetThreadId(), SCE_KERNEL_CPU_MASK_USER_2);
     VitaRegisterThread("game");
-    unsigned Fpscr;
-    asm volatile("vmrs %0, fpscr" : "=r"(Fpscr));
-    VitaLog("game thread fpscr 0x%08x (flush to zero %s)", Fpscr, (Fpscr & (1u << 24)) ? "on" : "off");
     // newlib gives each thread its own stdout, so the log is made line buffered here too
     setvbuf(stdout, nullptr, _IOLBF, 0);
     std::vector<char*> Argv;
@@ -137,28 +134,22 @@ SceTouchPanelInfo GRearPanel;
 // the rear pad's edges where hands hold the vita count for nothing: this share of the width at the left and right,
 // and of the height at the top and bottom
 constexpr float RearEdgeX = 0.15f, RearEdgeY = 0.12f;
-// the last rear touch's raw place, for the pad log line
-int GLastTouchX = -1, GLastTouchY = -1;
 
 // the xbox buttons the vita lacks, one per quarter of a square in the middle of the rear touch pad
-int ReadRearTouch(port::PadState* State)
+void ReadRearTouch(port::PadState* State)
 {
     SceTouchData Touch;
     if (sceTouchPeek(SCE_TOUCH_PORT_BACK, &Touch, 1) < 0)
-        return 0;
+        return;
     const int MidX = (GRearPanel.minAaX + GRearPanel.maxAaX) / 2;
     const int MidY = (GRearPanel.minAaY + GRearPanel.maxAaY) / 2;
     const int EdgeX = static_cast<int>((GRearPanel.maxAaX - GRearPanel.minAaX) * RearEdgeX);
     const int EdgeY = static_cast<int>((GRearPanel.maxAaY - GRearPanel.minAaY) * RearEdgeY);
-    int Counted = 0;
     for (SceUInt32 i = 0; i < Touch.reportNum; i++)
     {
         const int X = Touch.report[i].x, Y = Touch.report[i].y;
-        GLastTouchX = X;
-        GLastTouchY = Y;
         if (X < GRearPanel.minAaX + EdgeX || X > GRearPanel.maxAaX - EdgeX || Y < GRearPanel.minAaY + EdgeY || Y > GRearPanel.maxAaY - EdgeY)
             continue;
-        Counted++;
         const bool Left = X < MidX;
         const bool Top = Y < MidY;
         if (Top && Left)
@@ -170,7 +161,6 @@ int ReadRearTouch(port::PadState* State)
         else
             State->Digital |= port::PAD_RightThumb;
     }
-    return Counted;
 }
 
 bool FileExists(const char* Path)
@@ -269,7 +259,6 @@ int port::RunApp(int (*game)(int, char**), int argc, char** argv)
     scePowerSetGpuClockFrequency(222);
     scePowerSetGpuXbarClockFrequency(166);
     LogSetup();
-    VitaLog("rear touch pad: active area x %d to %d, y %d to %d", GRearPanel.minAaX, GRearPanel.maxAaX, GRearPanel.minAaY, GRearPanel.maxAaY);
     VitaLog("clocks: cpu %d, bus %d, gpu %d, xbar %d MHz", scePowerGetArmClockFrequency(), scePowerGetBusClockFrequency(),
         scePowerGetGpuClockFrequency(), scePowerGetGpuXbarClockFrequency());
 
@@ -333,36 +322,13 @@ void port::ReadPad(int index, PadState* state)
     state->RightX = StickValue(Data.rx, false);
     state->RightY = StickValue(Data.ry, true);
     // headlamp top left, switch grenade top right, crouch bottom left, zoom bottom right
-    const int Touches = GMenuOpen ? 0 : ReadRearTouch(state);
+    if (!GMenuOpen)
+        ReadRearTouch(state);
     const double Now = sceKernelGetProcessTimeWide() / 1000000.0;
     for (const FSeqItem& Item : PadSequence())
     {
         if (Now >= Item.Start && Now < Item.End)
             Press(state, Item.Name);
-    }
-    // what the pad reads, logged when it changes: the vita's buttons, rear touch contacts, and the xbox buttons made
-    unsigned AnalogMask = 0;
-    for (int i = 0; i < 8; i++)
-        AnalogMask |= state->Analog[i] ? 1u << i : 0u;
-    const auto Far = [](int16_t V) { return V > 16000 || V < -16000; };
-    const unsigned Sticks = (Far(state->LeftX) ? 1 : 0) | (Far(state->LeftY) ? 2 : 0) | (Far(state->RightX) ? 4 : 0) | (Far(state->RightY) ? 8 : 0);
-    static unsigned LastButtons = ~0u, LastAnalog = 0, LastDigital = 0, LastSticks = 0;
-    static int LastTouches = 0;
-    static bool LastMenu = false;
-    if (GMenuOpen != LastMenu || Data.buttons != LastButtons || AnalogMask != LastAnalog || state->Digital != LastDigital || Sticks != LastSticks || Touches != LastTouches)
-    {
-        // presented against flipped shows whether the display still takes new frames
-        unsigned Presented = 0, Displayed = 0;
-        VitaLogFrameCounts(Presented, Displayed);
-        VitaLog("pad: vita buttons 0x%08x, rear touches %d (last at %d %d), xbox analog 0x%02x digital 0x%04x, sticks past half 0x%x; frames presented %u, flipped %u; menu open %d (rear pad off)",
-            static_cast<unsigned>(Data.buttons), Touches, GLastTouchX, GLastTouchY, AnalogMask, static_cast<unsigned>(state->Digital), Sticks, Presented, Displayed,
-            GMenuOpen ? 1 : 0);
-        LastButtons = Data.buttons;
-        LastAnalog = AnalogMask;
-        LastDigital = state->Digital;
-        LastSticks = Sticks;
-        LastTouches = Touches;
-        LastMenu = GMenuOpen;
     }
 }
 

@@ -24,10 +24,6 @@ void ACTSquadNative::GoalDeletionCallback(UGoalObject* Goal)
         if (Goal->Status == UGoalQueue::GS_PlanFailure)
             GLog->Logf(TEXT("Error! Marker goal %s failed"), Goal->GetName());
         ASquadMarker* Marker = static_cast<ASquadMarker*>(Assignment.Owner);
-        // port: the goals and stages of a squad deploy, for the vita's skipped deploy animations
-        GLog->Logf(TEXT("marker goal: t %.2f %s stage %d %s by %s ends with status %d%s"), Level->TimeSeconds, Marker->GetName(), Marker->MarkerStage,
-            Goal->GetClass()->GetName(), Assignment.Member ? Assignment.Member->GetName() : TEXT("none"), Goal->Status,
-            Assignment.bParallelGoal ? TEXT(" (parallel)") : TEXT(""));
         if (!Assignment.bParallelGoal)
         {
             Marker->MarkerGoals--;

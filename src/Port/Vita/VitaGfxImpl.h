@@ -61,5 +61,21 @@ void DrawHwStreams(const HwDrawState& state, Prim prim, const Stream* streams, i
 
 void Draw(const DrawState& state, const Geometry& geometry);
 void EndFrame(bool show);
+// frame generation (VitaGfx.cpp). game thread: a recorded scene's camera (row vector matrices) and when it was
+// recorded. render thread: what is drawn from OverlayBegin on is kept in place by generated frames; SceneDone puts the
+// captured scene on the screen for the overlay (true when generated frames can warp it and replay that overlay).
+// a generated frame is due when the screen has shown one frame long enough: BeginGenFrame draws the warped capture,
+// the overlay's draws replay, EndGenFrame shows it and puts back the replay it interrupted.
+void PublishCamera(const float* WorldToCamera, const float* CameraToScreen, unsigned long long Time);
+void OverlayBegin();
+bool SceneDone(const float* Matrices, unsigned long long Recorded);
+bool GenDue(unsigned long long Now);
+// when the next generated frame is due (0: none)
+unsigned long long GenDueAt();
+bool BeginGenFrame();
+void EndGenFrame(unsigned long long StartUs);
+void SetFrameInterpolation(bool on);
+// frees now what vitaGL holds for later deletion (waits for the gpu)
+void ReleaseFreed();
 
 }

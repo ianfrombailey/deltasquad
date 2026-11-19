@@ -186,6 +186,17 @@ void SetFullscreen(bool fullscreen);
 bool IsFullscreen();
 // waits for the display's refresh before showing each frame
 void SetVSync(bool vsync);
+// frame generation, where the backend has it: while the next frame is not ready, the last one is warped to the camera
+// of the moment and shown again with its overlay (the setting keeps its first name, FrameInterpolation)
+bool FrameInterpolationAvailable();
+void SetFrameInterpolation(bool on);
+// what the frame draws from here on (first person arms, hud) is kept in place by generated frames
+void MarkOverlayBegin();
+// the frame's 3d scene is complete on the screen and what follows is overlay (helmet, hud, menus); the view's matrices
+// (row vectors) let the backend warp the scene to another camera
+void MarkSceneDone(const float worldToCamera[16], const float cameraToScreen[16]);
+// at a level change: memory the backend keeps for deferred deletion is freed now
+void ReleaseFreed();
 void BeginFrame();
 void SetViewport(int x, int y, int width, int height);
 void Clear(bool color, float r, float g, float b, float a, bool depth, float z, bool stencil, unsigned stencilValue);

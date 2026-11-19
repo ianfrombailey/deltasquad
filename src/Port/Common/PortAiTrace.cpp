@@ -57,6 +57,13 @@ FString QueueGoals(UObject* Queue, int Depth)
     for (int i = 0; Goal && i < 4; i++)
     {
         Out += FString(Goal->GetClass()->GetName());
+        // an animation goal waits on its sequence: which, on what channel, looping, and for how long yet
+        if (!appStrcmp(Goal->GetClass()->GetName(), TEXT("GOAL_PlayAnim")))
+        {
+            FName* Sequence = TraceField<FName>(Goal, TEXT("Sequence"));
+            FLOAT* Time = TraceField<FLOAT>(Goal, TEXT("Time"));
+            Out += FString::Printf(TEXT("(%s loop %d time %.1f)"), Sequence ? **Sequence : TEXT("?"), TraceBool(Goal, TEXT("bLoop")), Time ? *Time : -1.f);
+        }
         if (Depth < 3)
         {
             const FString Sub = QueueGoals(Goal, Depth + 1);

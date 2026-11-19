@@ -668,29 +668,10 @@ public:
         if (!Self->MixerLock.try_lock())
             return;
         Self->SendBuffer.assign(Frames * 2, 0.f);
-        // port: every 860 buffers (about 10 s), the mixer's time in voices (decoding included) and in the reverb
-        static double VoiceSeconds = 0.0, ReverbSeconds = 0.0;
-        static unsigned Buffers = 0, VoicesMixed = 0;
-        const auto T0 = std::chrono::steady_clock::now();
         for (FPortSource* Source : Self->Voices)
-        {
-            VoicesMixed += Source->Voice.Wave && !Source->Voice.bPaused.load() ? 1 : 0;
             Self->MixVoice(Source, Out, Frames);
-        }
         Self->MixVoice(Self->Transient, Out, Frames);
-        const auto T1 = std::chrono::steady_clock::now();
         Self->Reverb.Process(Self->SendBuffer.data(), Out, Frames);
-        const auto T2 = std::chrono::steady_clock::now();
-        VoiceSeconds += std::chrono::duration<double>(T1 - T0).count();
-        ReverbSeconds += std::chrono::duration<double>(T2 - T1).count();
-        if (++Buffers == 860)
-        {
-            GLog->Logf(TEXT("audio mix parts: %.2f ms a buffer in voices (%.1f voices on average, %.3f ms each), %.2f ms in the reverb (%s)"),
-                VoiceSeconds * 1000.0 / Buffers, VoicesMixed / static_cast<double>(Buffers),
-                VoicesMixed ? VoiceSeconds * 1000.0 / VoicesMixed : 0.0, ReverbSeconds * 1000.0 / Buffers, Self->Reverb.IsActive() ? "on" : "off");
-            VoiceSeconds = ReverbSeconds = 0.0;
-            Buffers = VoicesMixed = 0;
-        }
         Self->MixMovie(Out, Frames);
         Self->MixerLock.unlock();
         for (int i = 0; i < Frames * 2; i++)
@@ -868,33 +849,6 @@ void FPortSource::Clear()
     FAbstractSource::Clear();
 }
 
-// port: every 30 s, what starting voices cost the game thread: cache hits and misses, card reads, stream starts and
-// waits for a voice's lock
-namespace
-{
-    struct FPlayStats
-    {
-        INT Starts = 0, Hits = 0, Misses = 0, Streams = 0;
-        DOUBLE ReadSeconds = 0.0, StreamSeconds = 0.0, LockSeconds = 0.0, Next = 0.0;
-        SQWORD ReadBytes = 0;
-    };
-    FPlayStats GPlayStats;
-
-    void ReportPlayStats()
-    {
-        FPlayStats& S = GPlayStats;
-        const DOUBLE Now = appSeconds();
-        if (Now < S.Next)
-            return;
-        if (S.Next != 0.0)
-            GLog->Logf(TEXT("audio starts in 30 s: %d; %d cache hits, %d misses (%d KB read by the loader, %.0f ms on the game thread); %d streams started in %.0f ms; voice lock waits %.1f ms"),
-                S.Starts, S.Hits, S.Misses, static_cast<INT>(S.ReadBytes / 1024), S.ReadSeconds * 1000.0, S.Streams, S.StreamSeconds * 1000.0,
-                S.LockSeconds * 1000.0);
-        S = FPlayStats();
-        S.Next = Now + 30.0;
-    }
-}
-
 UBOOL FPortSource::Play()
 {
     FPortZone PortZone(PZ_AudioPlay, Sound ? Sound->GetFName().GetIndex() : 0, 0);
@@ -909,26 +863,17 @@ UBOOL FPortSource::Play()
     // a short wave from the cache; a long one starts with its first read done here so it plays at once
     FWaveBytes Resident;
     std::shared_ptr<FWaveStream> Stream;
-    ReportPlayStats();
-    GPlayStats.Starts++;
-    const DOUBLE ReadStart = appSeconds();
     if (Wave->Bytes <= ResidentWaveBytes)
         Resident = Subsystem->WaveCache.Find(*Wave);
-    if (Resident)
-        GPlayStats.Hits++;
-    else
+    if (!Resident)
     {
         // port: nothing is read here. a short wave not cached yet plays as a stream the loader thread fills, and is
         // read whole into the cache for next time; the voice is silent until its first block is in, a few ms
         if (Wave->Bytes <= ResidentWaveBytes)
         {
-            GPlayStats.Misses++;
-            GPlayStats.ReadBytes += Wave->Bytes;
             Subsystem->Loader.AddFill(Wave);
         }
         Stream = std::make_shared<FWaveStream>(*Wave, bLoop);
-        GPlayStats.Streams++;
-        GPlayStats.StreamSeconds += appSeconds() - ReadStart;
     }
     if (!Resident && !Stream)
     {
@@ -939,9 +884,7 @@ UBOOL FPortSource::Play()
     std::shared_ptr<FWaveStream> OldStream;
     FWaveBytes OldResident;
     {
-        const DOUBLE LockStart = appSeconds();
         std::lock_guard<std::mutex> Guard(Voice.Lock);
-        GPlayStats.LockSeconds += appSeconds() - LockStart;
         OldStream.swap(Voice.Stream);
         OldResident.swap(Voice.Resident);
         Voice.Resident = Resident;

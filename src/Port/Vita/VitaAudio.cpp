@@ -24,28 +24,9 @@ int AudioThread(SceSize, void*)
     static short Out[2][Grain * 2];
     int Buffer = 0;
     VitaRegisterThread("audio out");
-    // every 10 s, how long mixing a grain takes against the grain's own length: a grain mixed late leaves a gap in
-    // the output, which stretches every playing sound in real time while the game's timers run on
-    unsigned long long MixTotal = 0, MixMax = 0, WindowStart = sceKernelGetProcessTimeWide();
-    unsigned Grains = 0, Late = 0;
-    const unsigned long long GrainUs = 1000000ull * Grain / 44100;
     while (GRunning.load())
     {
-        const unsigned long long MixStart = sceKernelGetProcessTimeWide();
         GRender(Mixed, Grain, GUser);
-        const unsigned long long MixUs = sceKernelGetProcessTimeWide() - MixStart;
-        MixTotal += MixUs;
-        MixMax = MixUs > MixMax ? MixUs : MixMax;
-        Late += MixUs > GrainUs;
-        if (++Grains >= 860)
-        {
-            const unsigned long long Now = sceKernelGetProcessTimeWide();
-            VitaLog("audio mixer: %u grains in %.1f s (%.1f s of sound), mix %.2f ms average, %.2f ms longest, %u over the %.1f ms grain",
-                Grains, (Now - WindowStart) / 1000000.0, Grains * GrainUs / 1000000.0, MixTotal / 1000.0 / Grains, MixMax / 1000.0, Late, GrainUs / 1000.0);
-            MixTotal = MixMax = 0;
-            Grains = Late = 0;
-            WindowStart = Now;
-        }
         for (int i = 0; i < Grain * 2; i++)
             Out[Buffer][i] = static_cast<short>(Mixed[i] * 32767.f);
         // blocks until the port can take more, which paces the thread

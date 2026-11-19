@@ -32,9 +32,5 @@ void VitaLogFlush();
 void VitaLogWaitSplit(unsigned long long SubmitUs, unsigned long long DisplayUs);
 // names the calling thread for the heartbeat's per thread cpu time line
 extern "C" void VitaRegisterThread(const char* Name);
-// counts an allocation for the heartbeat; Pooled says the small block pool took it
-extern "C" void VitaCountAlloc(int Pooled);
-// counts the size of an allocation malloc takes
-extern "C" void VitaCountMallocSize(unsigned Size);
 // (VitaApp.cpp) pins the calling helper thread to cores 0 and 1 and names it
 extern "C" void VitaPinWorker(const char* Name);

@@ -118,6 +118,10 @@ enum EPortZone
     PZ_ChildScenes,     // a level's child views (sky, mirrors, warp zones)
     PZ_PoseChannels,    // a pose's animation channels sampled and blended
     PZ_PoseBones,       // a pose's bones chained to mesh space, with directors and bounds
+    PZ_KeaSetup,        // kea's per step setup: inverse inertias, jacobian times mass, right hand side
+    PZ_KeaFactor,       // kea's matrix built from the jacobian and factorised
+    PZ_KeaLcp,          // kea's lcp solve
+    PZ_KeaForces,       // kea's constraint forces and accelerations, and the integration
     PZ_Count
 };
 

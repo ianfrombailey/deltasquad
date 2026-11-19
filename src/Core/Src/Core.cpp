@@ -12,8 +12,6 @@
 #include <psp2/rtc.h>
 // the port's log file (src/Port/Vita/VitaLog.cpp)
 extern "C" void VitaLogLine(const char* Prefix, const char* Text);
-extern "C" void VitaCountAlloc(int Pooled);
-extern "C" void VitaCountMallocSize(unsigned Size);
 #endif
 #if defined(__APPLE__)
 #include <malloc/malloc.h>
@@ -133,13 +131,8 @@ void* appMalloc(size_t Size)
     if (Size && Size <= PoolGranule * PoolClasses)
     {
         if (void* Block = PoolAlloc(Size))
-        {
-            VitaCountAlloc(1);
             return Block;
-        }
     }
-    VitaCountAlloc(0);
-    VitaCountMallocSize(static_cast<unsigned>(Size));
     return CheckAlloc(malloc(Size), Size);
 }
 
@@ -154,11 +147,7 @@ void* appRealloc(void* Ptr, size_t Size)
     if (!Ptr)
         return appMalloc(Size);
     if (!InPool(Ptr))
-    {
-        VitaCountAlloc(0);
-        VitaCountMallocSize(static_cast<unsigned>(Size));
         return CheckAlloc(realloc(Ptr, Size), Size);
-    }
     // a block that still fits stays where it is, as a shrinking realloc does
     const size_t Old = PoolBlockSize(Ptr);
     if (Size <= Old)

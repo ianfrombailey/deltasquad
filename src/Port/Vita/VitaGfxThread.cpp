@@ -8,7 +8,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <malloc.h>
+#include <chrono>
 #include <mutex>
+#include <unordered_set>
 #include <pthread.h>
 #include <vector>
 #include <psp2/kernel/processmgr.h>
@@ -25,7 +27,12 @@ namespace {
 enum class ECmd : uint8_t
 {
     Run, BeginFrame, SetViewport, Clear, InitTexture, Upload, UploadCube, DestroyTexture, InitBuffer, InitNarrow,
-    DestroyBuffer, InitTarget, ResizeTarget, DestroyTarget, SetTarget, Draw, DrawHw, DrawHwStreams, EndFrame
+    DestroyBuffer, InitTarget, ResizeTarget, DestroyTarget, SetTarget, Draw, DrawHw, DrawHwStreams, EndFrame,
+    // what follows the world (first person arms, hud) stays in place in generated frames
+    OverlayBegin,
+    // the frame's scene is done, the rest is overlay; Data holds the view's world to camera and camera to screen, I[0]
+    // and I[1] the time it was recorded
+    SceneDone
 };
 
 struct FCmd
@@ -114,13 +121,16 @@ struct FArena
     }
 };
 
-enum EState { Free, Queued, Replaying };
+// Held: the render thread keeps a replayed batch for the overlay of generated frames
+enum EState { Free, Queued, Replaying, Held };
 
 struct FBatch
 {
     FArena Arena;
     std::vector<FCmd> Cmds;
     EState State = Free;
+    // the jobs queued when it was submitted: its draws may read what they write, so the render thread waits for them
+    unsigned JobsNeeded = 0;
 
     FCmd& Add(ECmd Type)
     {
@@ -141,10 +151,12 @@ struct FBatch
     template <class T> T* New() { return static_cast<T*>(Arena.Alloc(sizeof(T))); }
 };
 
-FBatch GBatches[2];
+// three, so the render thread can hold one for generated frames while the game records one and it replays another
+constexpr int BatchCount = 3;
+FBatch GBatches[BatchCount];
 int GRecording = 0; // the batch the game thread fills
-// the batch the render thread replays next. the game queues them in turn, so both can be queued at once and the
-// older one must go first.
+// the batch the render thread replays next. the game queues them in turn, so several can be queued at once and the
+// oldest must go first.
 int GReplayNext = 0;
 std::mutex GLock;
 std::condition_variable GToRender, GToGame;
@@ -166,7 +178,7 @@ constexpr unsigned MaxJobs = 1024;
 FJob GJobs[MaxJobs];
 unsigned GJobsQueued = 0, GJobsDone = 0; // under GJobLock
 // also under GJobLock: who is asleep, so a wake or finish is only signalled when someone waits for it
-bool GWorkerAsleep = false, GGameWaiting = false;
+bool GWorkerAsleep = false, GGameWaiting = false, GRenderWaiting = false;
 std::mutex GJobLock;
 std::condition_variable GJobWake, GJobFinished;
 bool GWorker = false;
@@ -194,7 +206,7 @@ void* WorkerThread(void*)
         {
             std::lock_guard<std::mutex> Lock(GJobLock);
             GJobsDone++;
-            Signal = GGameWaiting && GJobsDone == GJobsQueued;
+            Signal = (GGameWaiting && GJobsDone == GJobsQueued) || GRenderWaiting;
         }
         if (Signal)
             GJobFinished.notify_all();
@@ -363,6 +375,223 @@ unsigned PlanOrder(const FBatch& B)
     return Moved;
 }
 
+// the handles whose gl objects exist (render thread). a destroy of one not in it (never made, or destroyed already)
+// is logged and skipped: a second glDelete of a reused name frees another object's memory twice inside vitaGL
+std::unordered_set<void*> GLive;
+unsigned GBadDestroys = 0;
+
+bool TakeLive(void* Handle, const char* What)
+{
+    if (GLive.erase(Handle))
+        return true;
+    if (GBadDestroys++ < 20)
+        VitaLog("ERROR: VitaGfx: destroy of a %s %p that does not exist (never made or destroyed before), skipped", What, Handle);
+    return false;
+}
+
+// the overlay generated frames replay (render thread): the commands after the shown frame's SceneDone, in the batch the
+// render thread holds for them, and the textures, buffers and targets they use. destroying any of those ends it.
+int GHeld = -1;
+std::vector<unsigned> GHeldCmds;
+std::unordered_set<const void*> GHeldRefs;
+bool GHeldOk = false;
+// set by the game thread when it needs the held batch to record into
+bool GReleaseHeld = false; // under GLock
+unsigned GHeldDropped = 0;
+
+void DropHeldUse(const void* Handle)
+{
+    if (GHeldOk && GHeldRefs.count(Handle))
+    {
+        GHeldOk = false;
+        GHeldDropped++;
+    }
+}
+
+void RunCmd(const FCmd& C)
+{
+    switch (C.Type)
+    {
+    case ECmd::Run: C.Fn(C.Extra); break;
+    case ECmd::BeginFrame: vgl::BeginFrame(); break;
+    case ECmd::SetViewport: vgl::SetViewport(C.I[0], C.I[1], C.I[2], C.I[3]); break;
+    case ECmd::Clear: vgl::Clear(C.I[0], C.F[0], C.F[1], C.F[2], C.F[3], C.I[1], C.F[4], C.I[2], static_cast<unsigned>(C.I[3])); break;
+    case ECmd::InitTexture: GLive.insert(C.Handle); vgl::InitTexture(C.Handle); break;
+    case ECmd::Upload: vgl::UploadTexture(C.Handle, C.I[0], C.I[1], C.I[2], C.Data, C.I[3]); break;
+    case ECmd::UploadCube: vgl::UploadCubeFace(C.Handle, C.I[0], C.I[1], C.Data, C.I[3]); break;
+    case ECmd::DestroyTexture:
+        DropHeldUse(C.Handle);
+        if (TakeLive(C.Handle, "texture"))
+            vgl::DestroyTexture(C.Handle);
+        break;
+    case ECmd::InitBuffer: GLive.insert(C.Handle); vgl::InitBuffer(C.Handle, C.Data); break;
+    case ECmd::InitNarrow: vgl::InitNarrow(C.Handle, static_cast<const uint16_t*>(C.Data), C.I[0]); break;
+    case ECmd::DestroyBuffer:
+        DropHeldUse(C.Handle);
+        if (TakeLive(C.Handle, "buffer"))
+            vgl::DestroyBuffer(C.Handle);
+        break;
+    case ECmd::InitTarget: GLive.insert(C.Handle); vgl::InitRenderTarget(C.Handle, C.I[0], C.I[1]); break;
+    case ECmd::ResizeTarget: DropHeldUse(C.Handle); vgl::ResizeRenderTarget(C.Handle, C.I[0], C.I[1]); break;
+    case ECmd::DestroyTarget:
+        DropHeldUse(C.Handle);
+        DropHeldUse(vgl::RenderTargetColor(C.Handle));
+        if (TakeLive(C.Handle, "render target"))
+            vgl::DestroyRenderTarget(C.Handle);
+        break;
+    case ECmd::SetTarget: vgl::SetRenderTarget(C.Handle); break;
+    case ECmd::Draw: vgl::Draw(*static_cast<const DrawState*>(C.Extra), *static_cast<const Geometry*>(C.Data)); break;
+    case ECmd::DrawHw:
+    {
+        const FHwArgs& A = *static_cast<const FHwArgs*>(C.Extra);
+        vgl::DrawHw(A.State, A.Primitive, A.Inputs, A.VertexCount, A.InputsPerVertex, A.Indices, A.IndexCount, A.KeptInputs, A.KeptIndices16);
+        break;
+    }
+    case ECmd::DrawHwStreams:
+    {
+        const FHwStreamArgs& A = *static_cast<const FHwStreamArgs*>(C.Extra);
+        vgl::DrawHwStreams(A.State, A.Primitive, A.Streams, A.NumStreams, A.Inputs, A.NumInputs, A.FirstVertex, A.VertexCount, A.Indices,
+            A.IndexCount, A.KeptIndices16);
+        break;
+    }
+    case ECmd::EndFrame: vgl::EndFrame(C.Flag); break;
+    case ECmd::OverlayBegin: vgl::OverlayBegin(); break;
+    case ECmd::SceneDone: break;
+    }
+}
+
+// the overlay from GOrder[Pos + 1] to the frame's end, when every command in it can run again in a generated frame:
+// no function calls or new frames, no per frame memory (it is reused before the next frame ends). the objects its draws
+// use are collected, so their destruction can end the replays.
+bool CollectOverlay(const FBatch& B, size_t Pos, std::vector<unsigned>& Cmds, std::unordered_set<const void*>& Refs)
+{
+    Cmds.clear();
+    Refs.clear();
+    for (size_t q = Pos + 1; q < GOrder.size(); q++)
+    {
+        const unsigned Index = GOrder[q];
+        const FCmd& C = B.Cmds[Index];
+        switch (C.Type)
+        {
+        case ECmd::EndFrame: return true;
+        case ECmd::Run:
+        case ECmd::BeginFrame:
+        case ECmd::SceneDone:
+        case ECmd::OverlayBegin:
+            return false;
+        case ECmd::SetTarget:
+            if (C.Handle)
+            {
+                Refs.insert(C.Handle);
+                Refs.insert(vgl::RenderTargetColor(C.Handle));
+            }
+            break;
+        case ECmd::Draw:
+        {
+            const Geometry& G = *static_cast<const Geometry*>(C.Data);
+            for (int i = 0; i < G.NumStreams; i++)
+            {
+                if (G.Streams[i].FrameData)
+                    return false;
+                if (G.Streams[i].Buffer)
+                    Refs.insert(G.Streams[i].Buffer);
+            }
+            if (G.IndexBuffer)
+                Refs.insert(G.IndexBuffer);
+            break;
+        }
+        case ECmd::DrawHw:
+        {
+            const FHwArgs& A = *static_cast<const FHwArgs*>(C.Extra);
+            if (A.KeptInputs)
+                Refs.insert(A.KeptInputs);
+            if (A.KeptIndices16)
+                Refs.insert(A.KeptIndices16);
+            break;
+        }
+        case ECmd::DrawHwStreams:
+        {
+            const FHwStreamArgs& A = *static_cast<const FHwStreamArgs*>(C.Extra);
+            for (int i = 0; i < A.NumStreams; i++)
+            {
+                if (A.Streams[i].FrameData)
+                    return false;
+                if (A.Streams[i].Buffer)
+                    Refs.insert(A.Streams[i].Buffer);
+            }
+            if (A.KeptIndices16)
+                Refs.insert(A.KeptIndices16);
+            break;
+        }
+        default: break;
+        }
+        ForCmdTextures(C, [&](void* T) { Refs.insert(T); });
+        Cmds.push_back(Index);
+    }
+    // the frame's end is in a later batch
+    return false;
+}
+
+// a generated frame: the shown capture warped to the camera of now, with the held overlay replayed over it. objects
+// were made and filled when the overlay first ran, so only its drawing runs again.
+void GenerateFrame()
+{
+    if (GHeld < 0 || !GHeldOk)
+        return;
+    {
+        std::lock_guard<std::mutex> Lock(GLock);
+        if (GReleaseHeld)
+            return;
+    }
+    const unsigned long long Start = sceKernelGetProcessTimeWide();
+    if (!vgl::BeginGenFrame())
+        return;
+    const FBatch& B = GBatches[GHeld];
+    for (unsigned Index : GHeldCmds)
+    {
+        const FCmd& C = B.Cmds[Index];
+        switch (C.Type)
+        {
+        case ECmd::InitTexture:
+        case ECmd::Upload:
+        case ECmd::UploadCube:
+        case ECmd::DestroyTexture:
+        case ECmd::InitBuffer:
+        case ECmd::InitNarrow:
+        case ECmd::DestroyBuffer:
+        case ECmd::InitTarget:
+        case ECmd::ResizeTarget:
+        case ECmd::DestroyTarget:
+            break;
+        default: RunCmd(C); break;
+        }
+    }
+    vgl::EndGenFrame(Start);
+}
+
+// the held batch goes back to the game thread
+void ReleaseHeld()
+{
+    if (GHeld < 0)
+        return;
+    FBatch& B = GBatches[GHeld];
+    B.Cmds.clear();
+    B.Arena.Reset();
+    GHeld = -1;
+    GHeldOk = false;
+    {
+        std::lock_guard<std::mutex> Lock(GLock);
+        B.State = Free;
+        GReleaseHeld = false;
+    }
+    GToGame.notify_all();
+}
+
+// the batch being replayed holds a shown frame's overlay
+bool GNewOverlay = false;
+std::vector<unsigned> GNewCmds;
+std::unordered_set<const void*> GNewRefs;
+
 void Replay(FBatch& B)
 {
     VitaLogMovedScenes(PlanOrder(B));
@@ -373,42 +602,26 @@ void Replay(FBatch& B)
             vgl::StartTimedFrame();
             break;
         }
-    for (unsigned Index : GOrder)
+    GNewOverlay = false;
+    // between a SceneDone and its frame's end the real frame's overlay is on the screen: nothing is generated there
+    bool InOverlay = false;
+    for (size_t Pos = 0; Pos < GOrder.size(); Pos++)
     {
-        const FCmd& C = B.Cmds[Index];
-        switch (C.Type)
+        const FCmd& C = B.Cmds[GOrder[Pos]];
+        if (!InOverlay && (Pos & 15) == 0 && vgl::GenDue(sceKernelGetProcessTimeWide()))
+            GenerateFrame();
+        if (C.Type == ECmd::SceneDone)
         {
-        case ECmd::Run: C.Fn(C.Extra); break;
-        case ECmd::BeginFrame: vgl::BeginFrame(); break;
-        case ECmd::SetViewport: vgl::SetViewport(C.I[0], C.I[1], C.I[2], C.I[3]); break;
-        case ECmd::Clear: vgl::Clear(C.I[0], C.F[0], C.F[1], C.F[2], C.F[3], C.I[1], C.F[4], C.I[2], static_cast<unsigned>(C.I[3])); break;
-        case ECmd::InitTexture: vgl::InitTexture(C.Handle); break;
-        case ECmd::Upload: vgl::UploadTexture(C.Handle, C.I[0], C.I[1], C.I[2], C.Data, C.I[3]); break;
-        case ECmd::UploadCube: vgl::UploadCubeFace(C.Handle, C.I[0], C.I[1], C.Data, C.I[3]); break;
-        case ECmd::DestroyTexture: vgl::DestroyTexture(C.Handle); break;
-        case ECmd::InitBuffer: vgl::InitBuffer(C.Handle, C.Data); break;
-        case ECmd::InitNarrow: vgl::InitNarrow(C.Handle, static_cast<const uint16_t*>(C.Data), C.I[0]); break;
-        case ECmd::DestroyBuffer: vgl::DestroyBuffer(C.Handle); break;
-        case ECmd::InitTarget: vgl::InitRenderTarget(C.Handle, C.I[0], C.I[1]); break;
-        case ECmd::ResizeTarget: vgl::ResizeRenderTarget(C.Handle, C.I[0], C.I[1]); break;
-        case ECmd::DestroyTarget: vgl::DestroyRenderTarget(C.Handle); break;
-        case ECmd::SetTarget: vgl::SetRenderTarget(C.Handle); break;
-        case ECmd::Draw: vgl::Draw(*static_cast<const DrawState*>(C.Extra), *static_cast<const Geometry*>(C.Data)); break;
-        case ECmd::DrawHw:
-        {
-            const FHwArgs& A = *static_cast<const FHwArgs*>(C.Extra);
-            vgl::DrawHw(A.State, A.Primitive, A.Inputs, A.VertexCount, A.InputsPerVertex, A.Indices, A.IndexCount, A.KeptInputs, A.KeptIndices16);
-            break;
+            const float* Matrices = static_cast<const float*>(C.Data);
+            const unsigned long long Recorded = static_cast<unsigned>(C.I[0]) | static_cast<unsigned long long>(static_cast<unsigned>(C.I[1])) << 32;
+            if (vgl::SceneDone(Matrices, Recorded))
+                GNewOverlay = CollectOverlay(B, Pos, GNewCmds, GNewRefs);
+            InOverlay = true;
+            continue;
         }
-        case ECmd::DrawHwStreams:
-        {
-            const FHwStreamArgs& A = *static_cast<const FHwStreamArgs*>(C.Extra);
-            vgl::DrawHwStreams(A.State, A.Primitive, A.Streams, A.NumStreams, A.Inputs, A.NumInputs, A.FirstVertex, A.VertexCount, A.Indices,
-                A.IndexCount, A.KeptIndices16);
-            break;
-        }
-        case ECmd::EndFrame: vgl::EndFrame(C.Flag); break;
-        }
+        if (C.Type == ECmd::EndFrame)
+            InOverlay = false;
+        RunCmd(C);
     }
 }
 
@@ -416,6 +629,8 @@ void Replay(FBatch& B)
 std::mutex GPrebuildLock;
 // the last batch replayed ended a frame, so no gpu scene is open
 bool GAtFrameEnd = false;
+// for the 10 s line
+unsigned long long GNextGenLine = 0;
 
 void* RenderThread(void*)
 {
@@ -425,19 +640,49 @@ void* RenderThread(void*)
     for (;;)
     {
         int Index = -1;
+        bool Release = false, Generate = false;
         {
             std::unique_lock<std::mutex> Lock(GLock);
             const auto Ready = [] { return GBatches[GReplayNext].State == Queued; };
-            // with nothing to replay between frames (no gpu scene open), a program is built ahead instead of waiting
-            if (!Ready() && GAtFrameEnd && vgl::PrebuildPending())
+            const auto Wake = [&] { return Ready() || GReleaseHeld; };
+            if (!Wake() && GAtFrameEnd && vgl::PrebuildPending())
+            {
                 Index = -1;
+                Generate = GHeld >= 0 && GHeldOk && vgl::GenDue(sceKernelGetProcessTimeWide());
+            }
             else
             {
-                GToRender.wait(Lock, Ready);
-                Index = GReplayNext;
-                GReplayNext = 1 - GReplayNext;
-                GBatches[Index].State = Replaying;
+                // with nothing to replay a generated frame is drawn when one is due
+                const unsigned long long DueAt = GHeld >= 0 && GHeldOk ? vgl::GenDueAt() : 0;
+                if (DueAt && !Wake())
+                {
+                    const unsigned long long Now = sceKernelGetProcessTimeWide();
+                    if (DueAt > Now)
+                        GToRender.wait_for(Lock, std::chrono::microseconds(DueAt - Now), Wake);
+                    Generate = !Wake();
+                }
+                else
+                    GToRender.wait(Lock, Wake);
+                if (GReleaseHeld)
+                    Release = true;
+                else if (Ready())
+                {
+                    Index = GReplayNext;
+                    GReplayNext = (GReplayNext + 1) % BatchCount;
+                    GBatches[Index].State = Replaying;
+                }
             }
+        }
+        if (Release)
+        {
+            ReleaseHeld();
+            continue;
+        }
+        if (Generate)
+        {
+            if (vgl::GenDue(sceKernelGetProcessTimeWide()))
+                GenerateFrame();
+            continue;
         }
         if (Index < 0)
         {
@@ -446,6 +691,18 @@ void* RenderThread(void*)
             continue;
         }
         FBatch& B = GBatches[Index];
+        // the jobs this batch's draws read, which the game thread no longer waits for
+        if (GWorker)
+        {
+            std::unique_lock<std::mutex> Lock(GJobLock);
+            if (static_cast<int>(B.JobsNeeded - GJobsDone) > 0)
+            {
+                FPortZone Zone(PZ_JobWait);
+                GRenderWaiting = true;
+                GJobFinished.wait(Lock, [&] { return static_cast<int>(B.JobsNeeded - GJobsDone) <= 0; });
+                GRenderWaiting = false;
+            }
+        }
         const unsigned long long Start = sceKernelGetProcessTimeWide();
         {
             FPortZone Zone(PZ_Replay);
@@ -453,13 +710,37 @@ void* RenderThread(void*)
         }
         GAtFrameEnd = !B.Cmds.empty() && B.Cmds.back().Type == ECmd::EndFrame;
         VitaLogRender(sceKernelGetProcessTimeWide() - Start);
-        B.Cmds.clear();
-        B.Arena.Reset();
+        // a batch with a shown frame's whole overlay is held for generated frames in place of the last
+        if (GNewOverlay)
         {
+            ReleaseHeld();
+            GHeld = Index;
+            GHeldCmds.swap(GNewCmds);
+            GHeldRefs.swap(GNewRefs);
+            GHeldOk = true;
+            GNewOverlay = false;
+            std::lock_guard<std::mutex> Lock(GLock);
+            B.State = Held;
+        }
+        else
+        {
+            // a shown frame without an overlay to replay ends the generated frames of the last
+            if (GAtFrameEnd)
+                ReleaseHeld();
+            B.Cmds.clear();
+            B.Arena.Reset();
             std::lock_guard<std::mutex> Lock(GLock);
             B.State = Free;
         }
         GToGame.notify_all();
+        const unsigned long long Now = sceKernelGetProcessTimeWide();
+        if (Now > GNextGenLine)
+        {
+            if (GNextGenLine && (GHeldDropped || GBadDestroys))
+                VitaLog("VitaGfx: in the last 10 s, %u held overlays ended by a destroyed object; %u bad destroys since boot", GHeldDropped, GBadDestroys);
+            GHeldDropped = 0;
+            GNextGenLine = Now + 10000000ull;
+        }
     }
     return nullptr;
 }
@@ -488,15 +769,20 @@ void Submit()
     FBatch& B = Rec();
     if (B.Cmds.empty())
         return;
-    // the batch's draws may read what the jobs write
-    WaitAllJobs();
+    // the batch's draws may read what the jobs write: the render thread waits for them, so the game thread goes on
     if (!GThreaded)
     {
+        WaitAllJobs();
         FPortZone Zone(PZ_Replay);
         Replay(B);
         B.Cmds.clear();
         B.Arena.Reset();
         return;
+    }
+    if (GWorker)
+    {
+        std::lock_guard<std::mutex> Lock(GJobLock);
+        B.JobsNeeded = GJobsQueued;
     }
     {
         std::lock_guard<std::mutex> Lock(GLock);
@@ -504,12 +790,24 @@ void Submit()
     }
     GToRender.notify_one();
     FPortZone Zone(PZ_RenderWait);
-    FBatch& Next = GBatches[1 - GRecording];
+    const int NextIndex = (GRecording + 1) % BatchCount;
+    FBatch& Next = GBatches[NextIndex];
+    // as with two batches, the game records ahead only while the batch before this one is drawn, not queued behind it
+    FBatch& Before = GBatches[(GRecording + BatchCount - 1) % BatchCount];
     {
         std::unique_lock<std::mutex> Lock(GLock);
-        GToGame.wait(Lock, [&] { return Next.State == Free; });
+        // the batch held for generated frames is asked back
+        while (Next.State != Free || Before.State == Queued || Before.State == Replaying)
+        {
+            if (Next.State == Held && !GReleaseHeld)
+            {
+                GReleaseHeld = true;
+                GToRender.notify_one();
+            }
+            GToGame.wait(Lock);
+        }
     }
-    GRecording = 1 - GRecording;
+    GRecording = NextIndex;
 }
 
 // everything recorded so far is drawn and the render thread is idle
@@ -518,12 +816,30 @@ void Drain()
     Submit();
     FPortZone Zone(PZ_RenderWait);
     std::unique_lock<std::mutex> Lock(GLock);
-    GToGame.wait(Lock, [] { return GBatches[0].State == Free && GBatches[1].State == Free; });
+    for (;;)
+    {
+        bool AllFree = true;
+        for (const FBatch& B : GBatches)
+        {
+            if (B.State == Held && !GReleaseHeld)
+            {
+                GReleaseHeld = true;
+                GToRender.notify_one();
+            }
+            AllFree = AllFree && B.State == Free;
+        }
+        if (AllFree)
+            break;
+        GToGame.wait(Lock);
+    }
 }
+
+// held from a frame's SceneDone to its EndFrame, so generated frames find the whole overlay in one batch
+bool GHoldFlush = false;
 
 void FlushIfLarge()
 {
-    if (Rec().Arena.Total > FlushBytes)
+    if (!GHoldFlush && Rec().Arena.Total > FlushBytes)
         Submit();
 }
 
@@ -590,6 +906,34 @@ void port::gfx::Resize(int width, int height) {}
 void port::gfx::SetFullscreen(bool fullscreen) {}
 bool port::gfx::IsFullscreen() { return true; }
 void port::gfx::SetVSync(bool vsync) { vgl::SetVSync(vsync); }
+bool port::gfx::FrameInterpolationAvailable() { return true; }
+void port::gfx::SetFrameInterpolation(bool on) { vgl::SetFrameInterpolation(on); }
+
+void port::gfx::MarkSceneDone(const float worldToCamera[16], const float cameraToScreen[16])
+{
+    FBatch& B = Rec();
+    float* Matrices = static_cast<float*>(B.Arena.Alloc(32 * sizeof(float)));
+    memcpy(Matrices, worldToCamera, 16 * sizeof(float));
+    memcpy(Matrices + 16, cameraToScreen, 16 * sizeof(float));
+    const unsigned long long Now = sceKernelGetProcessTimeWide();
+    FCmd& C = B.Add(ECmd::SceneDone);
+    C.Data = Matrices;
+    C.I[0] = static_cast<int>(static_cast<unsigned>(Now));
+    C.I[1] = static_cast<int>(static_cast<unsigned>(Now >> 32));
+    vgl::PublishCamera(worldToCamera, cameraToScreen, Now);
+    GHoldFlush = true;
+}
+
+void port::gfx::MarkOverlayBegin()
+{
+    Rec().Add(ECmd::OverlayBegin);
+}
+
+void port::gfx::ReleaseFreed()
+{
+    FCmd& C = Rec().Add(ECmd::Run);
+    C.Fn = [](void*) { vgl::ReleaseFreed(); };
+}
 
 void port::gfx::BeginFrame()
 {
@@ -861,6 +1205,7 @@ bool port::gfx::QueryResult(int slot, unsigned& samples)
 void port::gfx::EndFrame(bool show)
 {
     Rec().Add(ECmd::EndFrame).Flag = show;
+    GHoldFlush = false;
     // port: every 300 frames, what a frame records for the render thread
     {
         static unsigned long long Bytes = 0, Cmds = 0;
