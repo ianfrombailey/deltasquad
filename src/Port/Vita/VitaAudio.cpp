@@ -24,9 +24,6 @@ int AudioThread(SceSize, void*)
     static short Out[2][Grain * 2];
     int Buffer = 0;
     VitaRegisterThread("audio out");
-    // the voices' low passes and the reverb's feedback lines decay towards zero through the denormal range, where the
-    // vfp is slow; flushed to zero they cost nothing
-    VitaFlushDenormals();
     // every 10 s, how long mixing a grain takes against the grain's own length: a grain mixed late leaves a gap in
     // the output, which stretches every playing sound in real time while the game's timers run on
     unsigned long long MixTotal = 0, MixMax = 0, WindowStart = sceKernelGetProcessTimeWide();

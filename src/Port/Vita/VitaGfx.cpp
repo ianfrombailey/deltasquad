@@ -634,7 +634,40 @@ struct FProgram
     GLint Matrix, Tint, Rows, Flip, Params;
     GLint LocalToWorld, LocalToCamera, CameraToWorld, Eye, GlobalColor, Ambient, Lights, Terrain, Proj, Gen, EnvUV;
     GLint Location[AttribCount]; // -1 for an input the program does not declare
+    // what each uniform last got: vitagl keeps values per program, and any upload makes the draw copy a whole buffer
+    std::vector<float> Last[16];
+    unsigned Epoch = 0;
 };
+
+// bumped by every framebuffer bind: a new scene gets every uniform again, as vitagl sets no buffers for one
+unsigned GUniformEpoch = 1;
+
+void BindFramebuffer(GLuint Framebuffer)
+{
+    glBindFramebuffer(GL_FRAMEBUFFER, Framebuffer);
+    GUniformEpoch++;
+}
+
+// sets a program's uniform only when its values changed since the program last had them
+void UploadUniform(FProgram& P, int Slot, GLint Location, const float* Values, int Floats, bool bMatrix = false)
+{
+    if (Location < 0)
+        return;
+    if (P.Epoch != GUniformEpoch)
+    {
+        P.Epoch = GUniformEpoch;
+        for (std::vector<float>& Last : P.Last)
+            Last.clear();
+    }
+    std::vector<float>& Last = P.Last[Slot];
+    if (static_cast<int>(Last.size()) == Floats && memcmp(Last.data(), Values, static_cast<size_t>(Floats) * sizeof(float)) == 0)
+        return;
+    Last.assign(Values, Values + Floats);
+    if (bMatrix)
+        glUniformMatrix4fv(Location, 1, GL_FALSE, Values);
+    else
+        glUniform4fv(Location, Floats / 4, Values);
+}
 
 // a program is told apart by its fragment work and its vertex work
 struct FProgramKey
@@ -1111,7 +1144,7 @@ void DecodeProgramKey(const FProgramKey& Key, DrawState& S, FVertexFeatures& F)
     F.Camera = F.CubeGen || F.DiffuseGen || F.SpecGen || F.CoordsGen;
 }
 
-const FProgram& ProgramFor(const DrawState& S, const FVertexFeatures& F);
+FProgram& ProgramFor(const DrawState& S, const FVertexFeatures& F);
 
 }
 
@@ -1173,7 +1206,7 @@ void port::gfx::vgl::PrebuildOne()
 
 namespace {
 
-const FProgram& ProgramFor(const DrawState& S, const FVertexFeatures& F)
+FProgram& ProgramFor(const DrawState& S, const FVertexFeatures& F)
 {
     const FProgramKey Key = {FragmentKey(S), VertexKey(F)};
     auto Found = GPrograms.find(Key);
@@ -1529,13 +1562,13 @@ void MakeTargetStorage(FTarget* T, int Width, int Height)
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, StoreW, StoreH, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
     glBindRenderbuffer(GL_RENDERBUFFER, T->Depth);
     glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, StoreW, StoreH);
-    glBindFramebuffer(GL_FRAMEBUFFER, T->Framebuffer);
+    BindFramebuffer(T->Framebuffer);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, T->Color.Id, 0);
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, T->Depth);
     const GLenum Status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
     if (Status != GL_FRAMEBUFFER_COMPLETE)
         VitaLog("ERROR: VitaGfx: render target %dx%d incomplete (0x%04x)", Width, Height, Status);
-    glBindFramebuffer(GL_FRAMEBUFFER, GCurrentTarget ? GCurrentTarget->Framebuffer : 0);
+    BindFramebuffer(GCurrentTarget ? GCurrentTarget->Framebuffer : 0);
 }
 
 struct FHwProgram
@@ -1872,7 +1905,7 @@ void port::gfx::vgl::BeginFrame()
     }
     GCurrentTarget = nullptr;
     GScreenDrawn = false;
-    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    BindFramebuffer(0);
     SetViewport(0, 0, ScreenWidth, ScreenHeight);
 }
 
@@ -2447,7 +2480,7 @@ void port::gfx::vgl::DestroyRenderTarget(void* target)
     if (T == GCurrentTarget)
     {
         GCurrentTarget = nullptr;
-        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        BindFramebuffer(0);
     }
     const auto Listed = std::find(GScreenTargets.begin(), GScreenTargets.end(), T);
     if (Listed != GScreenTargets.end())
@@ -2480,7 +2513,7 @@ void port::gfx::vgl::SetRenderTarget(void* target)
             snprintf(Part, sizeof(Part), ", %dx%d", T->Width, T->Height);
         GTraceLine += T ? Part : ", screen";
     }
-    glBindFramebuffer(GL_FRAMEBUFFER, T ? T->Framebuffer : 0);
+    BindFramebuffer(T ? T->Framebuffer : 0);
     SetViewport(0, 0, TargetWidth(), TargetHeight());
     if (T && T->Width == ScreenWidth && T->Height == ScreenHeight)
         Clear(false, 0.f, 0.f, 0.f, 0.f, false, 1.f, true, GWindowStencil);
@@ -2512,7 +2545,7 @@ void port::gfx::vgl::Draw(const DrawState& state, const Geometry& geometry)
     if (!GCurrentTarget && !GScreenDrawn)
         FlushScreenClears();
     const FVertexFeatures F = VertexFeatures(state, geometry);
-    const FProgram& P = ProgramFor(state, F);
+    FProgram& P = ProgramFor(state, F);
     // the first draws of each program with each kind of texture, so a log from hardware shows which draws go missing
     {
         static std::unordered_map<uint64_t, bool> Seen;
@@ -2591,8 +2624,8 @@ void port::gfx::vgl::Draw(const DrawState& state, const Geometry& geometry)
         for (int Col = 0; Col < 4; Col++)
             Matrix[Col * 4 + 2] -= Step * Matrix[Col * 4 + 3];
     }
-    glUniformMatrix4fv(P.Matrix, 1, GL_FALSE, Matrix);
-    glUniform4fv(P.Tint, 1, state.Tint);
+    UploadUniform(P, 0, P.Matrix, Matrix, 16, true);
+    UploadUniform(P, 1, P.Tint, state.Tint, 4);
     float Rows[80];
     SplitUV(state.UV, Rows + 0);
     SplitUV(state.UV2, Rows + 8);
@@ -2604,32 +2637,30 @@ void port::gfx::vgl::Draw(const DrawState& state, const Geometry& geometry)
     SplitUV(state.OpacityUV, Rows + 56);
     SplitUV(state.BumpUV, Rows + 64);
     SplitUV(state.SpecMaskUV, Rows + 72);
-    glUniform4fv(P.Rows, 20, Rows);
+    UploadUniform(P, 2, P.Rows, Rows, 80);
     const float Flip[4] = {GCurrentTarget ? -1.f : 1.f, 0.f, state.FogStart, state.FogEnd};
-    glUniform4fv(P.Flip, 1, Flip);
+    UploadUniform(P, 3, P.Flip, Flip, 4);
     const float Params[20] = {
         state.AlphaRef, state.CombineScale, state.FogStart, state.FogEnd,
         state.FogColor[0], state.FogColor[1], state.FogColor[2], state.MaskConstant,
         state.BumpScale, state.LumaScale, state.LumaOffset, state.SpecBumpScale,
         state.SpecLumaScale, state.SpecLumaOffset, 0.f, 0.f,
         state.EmissiveColor[0], state.EmissiveColor[1], state.EmissiveColor[2], 0.f};
-    glUniform4fv(P.Params, 5, Params);
+    UploadUniform(P, 4, P.Params, Params, 20);
 
 
     // the fixed function vertex work
     const VertexWork& W = state.Work;
-    if (P.LocalToWorld >= 0)
-        glUniformMatrix4fv(P.LocalToWorld, 1, GL_FALSE, W.LocalToWorld);
-    if (P.LocalToCamera >= 0)
-        glUniformMatrix4fv(P.LocalToCamera, 1, GL_FALSE, W.LocalToCamera);
-    if (P.CameraToWorld >= 0)
-        glUniformMatrix4fv(P.CameraToWorld, 1, GL_FALSE, W.CameraToWorld);
-    if (P.Eye >= 0)
-        glUniform4f(P.Eye, W.Eye[0], W.Eye[1], W.Eye[2], 0.f);
-    if (P.GlobalColor >= 0)
-        glUniform4fv(P.GlobalColor, 1, W.GlobalColor);
-    if (P.Ambient >= 0)
-        glUniform4f(P.Ambient, W.Ambient[0], W.Ambient[1], W.Ambient[2], 0.f);
+    UploadUniform(P, 5, P.LocalToWorld, W.LocalToWorld, 16, true);
+    UploadUniform(P, 6, P.LocalToCamera, W.LocalToCamera, 16, true);
+    UploadUniform(P, 7, P.CameraToWorld, W.CameraToWorld, 16, true);
+    {
+        const float Eye[4] = {W.Eye[0], W.Eye[1], W.Eye[2], 0.f};
+        UploadUniform(P, 8, P.Eye, Eye, 4);
+        const float Ambient[4] = {W.Ambient[0], W.Ambient[1], W.Ambient[2], 0.f};
+        UploadUniform(P, 9, P.Ambient, Ambient, 4);
+    }
+    UploadUniform(P, 10, P.GlobalColor, W.GlobalColor, 4);
     if (P.Lights >= 0 && F.Lights > 0)
     {
         // per light: position and type, direction and range, spot direction and cos theta, colour and cos phi, falloff
@@ -2645,14 +2676,14 @@ void port::gfx::vgl::Draw(const DrawState& state, const Geometry& geometry)
                 L.A0, L.A1, L.A2, 0.f};
             memcpy(Out, Rows, sizeof(Rows));
         }
-        glUniform4fv(P.Lights, F.Lights * 5, Lights);
+        UploadUniform(P, 11, P.Lights, Lights, F.Lights * 20);
     }
     if (P.Terrain >= 0)
     {
         float Terrain[8];
         memcpy(Terrain, W.TerrainU, 16);
         memcpy(Terrain + 4, W.TerrainV, 16);
-        glUniform4fv(P.Terrain, 2, Terrain);
+        UploadUniform(P, 12, P.Terrain, Terrain, 8);
     }
     if (P.Proj >= 0)
     {
@@ -2663,7 +2694,7 @@ void port::gfx::vgl::Draw(const DrawState& state, const Geometry& geometry)
         memcpy(Proj + 12, W.GradS, 16);
         memcpy(Proj + 16, W.GradT, 16);
         memcpy(Proj + 20, W.ProjectorAxis, 12);
-        glUniform4fv(P.Proj, 6, Proj);
+        UploadUniform(P, 13, P.Proj, Proj, 24);
     }
     if (P.Gen >= 0)
     {
@@ -2680,12 +2711,12 @@ void port::gfx::vgl::Draw(const DrawState& state, const Geometry& geometry)
                 for (int Row = 0; Row < 3; Row++)
                     Out[4 + Col * 4 + Row] = Gens[g]->HasMatrix ? Gens[g]->Matrix[Row * 3 + Col] : (Row == Col ? 1.f : 0.f);
         }
-        glUniform4fv(P.Gen, 16, Gen);
+        UploadUniform(P, 14, P.Gen, Gen, 64);
     }
     if (P.EnvUV >= 0)
     {
         const float EnvUV[8] = {W.EnvUV[0], W.EnvUV[1], W.EnvUV[2], W.EnvUV[3], W.EnvUV[4], W.EnvUV[5], 0.f, 0.f};
-        glUniform4fv(P.EnvUV, 2, EnvUV);
+        UploadUniform(P, 15, P.EnvUV, EnvUV, 8);
     }
 
     Stage(PZ_GlTextures);
@@ -2834,7 +2865,7 @@ void port::gfx::vgl::EndFrame(bool show)
         if (GCurrentTarget)
         {
             GCurrentTarget = nullptr;
-            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            BindFramebuffer(0);
         }
         FlushScreenClears();
     }

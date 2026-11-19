@@ -113,6 +113,11 @@ enum EPortZone
     PZ_ScriptNative,    // an engine or game native with a fixed index called from script (tagged by its name)
     PZ_ActorLights,     // an actor's light pick across its leaves in RenderActorData
     PZ_ActorProjectors, // its projector pick across its leaves
+    PZ_DecoLayers,      // terrain decoration layers
+    PZ_ProjectedShadows,// FlushProjectedShadows
+    PZ_ChildScenes,     // a level's child views (sky, mirrors, warp zones)
+    PZ_PoseChannels,    // a pose's animation channels sampled and blended
+    PZ_PoseBones,       // a pose's bones chained to mesh space, with directors and bounds
     PZ_Count
 };
 

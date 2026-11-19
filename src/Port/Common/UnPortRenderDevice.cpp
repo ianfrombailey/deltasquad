@@ -1060,6 +1060,12 @@ public:
     {
         if (LightIndex < 0 || LightIndex >= MaxLights)
             return;
+        // as 0x0025f022 the light is read when it is set: callers free theirs before drawing (the deco layers' sun lights)
+        if (Light)
+        {
+            State.LightCopies[LightIndex] = *Light;
+            Light = &State.LightCopies[LightIndex];
+        }
         State.Lights[LightIndex] = Light;
         // as 0x0025f022: under modulate 2x the light's diffuse is halved, since the pixel stage doubles it
         State.LightScales[LightIndex] = State.bModulate2X ? Scale * 0.5f : Scale;
@@ -1337,6 +1343,8 @@ private:
         bool bDynamicLight = false;
         INT NumLights = 0;
         FDynamicLight* Lights[MaxLightsInState] = {};
+        // fixed function lights point here: the state is only ever this one object, so a pop restores them too
+        FDynamicLight LightCopies[MaxLightsInState];
         FLOAT LightScales[MaxLightsInState] = {};
         FLightFit LightFits[MaxLightsInState];
         FSphere LitSphere = FSphere(FVector(0.f, 0.f, 0.f), 0.f);
@@ -1399,6 +1407,7 @@ private:
         QWORD CacheId = 0;
         INT Revision = -1;
         void* Handle = nullptr;
+        bool ClampU = false, ClampV = false;
     };
     FFastTexture FastTextures[256];
     std::unordered_map<QWORD, FCachedHwProgram> HwPrograms;
@@ -1730,7 +1739,9 @@ void FPortRenderInterface::SetStreams(FVertexStream** Streams, INT NumStreams, b
             if (DynamicUsed == DynamicCopies.size())
                 DynamicCopies.emplace_back();
             std::vector<BYTE>& Copy = DynamicCopies[DynamicUsed++];
-            Copy.resize(Streams[i]->GetSize());
+            // grown only: a resize up zero fills bytes the copy overwrites at once
+            if (Copy.size() < static_cast<size_t>(Streams[i]->GetSize()))
+                Copy.resize(Streams[i]->GetSize());
             { FPortZone Zone(PZ_DynamicCopy); Streams[i]->GetStreamData(Copy.data()); }
             SetTransient(View, Copy.data(), Streams[i]->GetSize());
         }
@@ -1986,7 +1997,10 @@ void FPortRenderInterface::BuildHwInputs(INT First, INT Count)
         }
     }
 
-    HwInputs.resize(static_cast<size_t>(Count) * HwInputsPerVertex * 4);
+    // grown only, as every row is written below; the cache takes the used part
+    const size_t HwFloats = static_cast<size_t>(Count) * HwInputsPerVertex * 4;
+    if (HwInputs.size() < HwFloats)
+        HwInputs.resize(HwFloats);
     HwInputData = HwInputs.data();
     for (FStreamView& View : Views)
     {
@@ -2083,11 +2097,11 @@ void FPortRenderInterface::BuildHwInputs(INT First, INT Count)
     }
 
     // kept up to 24 MB; past that the inputs are built each draw as before
-    const size_t Bytes = HwInputs.size() * sizeof(float);
+    const size_t Bytes = HwFloats * sizeof(float);
     if (bCacheable && HwInputsCacheBytes + Bytes <= 24u * 1024 * 1024)
     {
         FHwInputsCache& Entry = HwInputsCache[Key];
-        Entry.Inputs = HwInputs;
+        Entry.Inputs.assign(HwInputs.begin(), HwInputs.begin() + HwFloats);
         Entry.LastFrame = FrameIndex;
         Entry.Buffer = port::gfx::CreateBuffer(Entry.Inputs.data(), static_cast<int>(Bytes));
         HwInputsCacheBytes += Bytes;
@@ -2590,6 +2604,19 @@ void* FPortRenderInterface::ResolveTexture(FBaseTexture* Base, bool& ClampU, boo
     ClampU = ClampV = false;
     if (!Base)
         return nullptr;
+    // port: a texture seen before is found by its pointer first, with two virtual calls instead of the eight below;
+    // only plain textures are put here, so a match is one
+    FFastTexture& Fast = FastTextures[(reinterpret_cast<UPTRINT>(Base) >> 4) & 255];
+    if (Fast.Base == Base)
+    {
+        const INT FastRevision = Base->GetRevision();
+        if (Fast.Revision == FastRevision && Fast.CacheId == Base->GetCacheId())
+        {
+            ClampU = Fast.ClampU;
+            ClampV = Fast.ClampV;
+            return Fast.Handle;
+        }
+    }
     if (Base->GetRenderTargetInterface())
     {
         ClampU = ClampV = true;
@@ -2605,9 +2632,6 @@ void* FPortRenderInterface::ResolveTexture(FBaseTexture* Base, bool& ClampU, boo
 
     const QWORD CacheId = Base->GetCacheId();
     const INT Revision = Base->GetRevision();
-    FFastTexture& Fast = FastTextures[(reinterpret_cast<UPTRINT>(Base) >> 4) & 255];
-    if (Fast.Base == Base && Fast.CacheId == CacheId && Fast.Revision == Revision)
-        return Fast.Handle;
     FCachedTexture& Cached = TextureCache[CacheId];
     if (Cached.Revision == Revision)
     {
@@ -2615,6 +2639,8 @@ void* FPortRenderInterface::ResolveTexture(FBaseTexture* Base, bool& ClampU, boo
         Fast.CacheId = CacheId;
         Fast.Revision = Revision;
         Fast.Handle = Cached.Handle;
+        Fast.ClampU = ClampU;
+        Fast.ClampV = ClampV;
         return Cached.Handle;
     }
     if (Cached.Handle)
@@ -2846,10 +2872,23 @@ void FPortRenderInterface::FillDrawState(port::gfx::DrawState& Draw)
 {
     // a blank state copied over, instead of building one each draw
     PortZoneEnter(PZ_FillMatrix);
+    // the lights are left out: each one in use is set below and no backend reads past them
     static const port::gfx::DrawState Blank{};
-    memcpy(&Draw, &Blank, sizeof(Draw));
-    const FMatrix Combined = State.Transforms[TT_LocalToWorld] * State.Transforms[TT_WorldToCamera] * State.Transforms[TT_CameraToScreen];
-    memcpy(Draw.Matrix, &Combined, sizeof(Draw.Matrix));
+    memcpy(&Draw, &Blank, offsetof(port::gfx::DrawState, Work) + offsetof(port::gfx::VertexWork, Lights));
+    // a mesh's sections and passes repeat the same three transforms: the last product is reused when they match exactly
+    static FMatrix LastInputs[3], LastCombined;
+    static bool bLastValid = false;
+    if (!bLastValid || memcmp(&LastInputs[0], &State.Transforms[TT_LocalToWorld], sizeof(FMatrix)) != 0
+        || memcmp(&LastInputs[1], &State.Transforms[TT_WorldToCamera], sizeof(FMatrix)) != 0
+        || memcmp(&LastInputs[2], &State.Transforms[TT_CameraToScreen], sizeof(FMatrix)) != 0)
+    {
+        LastInputs[0] = State.Transforms[TT_LocalToWorld];
+        LastInputs[1] = State.Transforms[TT_WorldToCamera];
+        LastInputs[2] = State.Transforms[TT_CameraToScreen];
+        LastCombined = LastInputs[0] * LastInputs[1] * LastInputs[2];
+        bLastValid = true;
+    }
+    memcpy(Draw.Matrix, &LastCombined, sizeof(Draw.Matrix));
     PortZoneLeave();
     memcpy(Draw.Tint, State.Material.Tint, sizeof(Draw.Tint));
     memcpy(Draw.UV, State.Material.UV, sizeof(Draw.UV));

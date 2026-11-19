@@ -1,6 +1,7 @@
 // the graphics backend as the port's render device sees it. every port implements this.
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 
 namespace port::gfx {
@@ -81,8 +82,6 @@ struct VertexWork
     bool Lit;                // dynamic lighting replaces the colour's rgb
     bool StaticAdd;          // the colour's rgb adds to the ambient first
     float Ambient[3];
-    int NumLights;
-    Light Lights[MaxLights];
     bool Terrain;            // the first coordinates move to the second and come from the position
     float TerrainU[4], TerrainV[4]; // dotted with the local (x, y, z, 1)
     int Projector;           // 0 none, 1 coordinates from AttribProjector with the base at the second, 2 generated
@@ -95,6 +94,9 @@ struct VertexWork
     EnvGen CoordsGen;        // its first two components replace the first coordinates, or with CoordsToRefl go
     bool CoordsToRefl;       // through EnvUV into the reflection
     float EnvUV[6];
+    // last, so a draw's copy can stop after the lights in use (DrawStateBytes)
+    int NumLights;
+    Light Lights[MaxLights];
 };
 
 struct DrawState
@@ -166,8 +168,15 @@ struct DrawState
     bool MaskEmission;  // lit: the combiner mask's alpha keeps that much of the texture unlit
     bool EmissiveColorEnable; // a constant self illumination with no mask replaces the colour, unlit
     float EmissiveColor[3];
-    VertexWork Work;
+    VertexWork Work;   // last: see DrawStateBytes
 };
+
+// the bytes of a state up to its last light in use; the backends read no further
+inline size_t DrawStateBytes(const DrawState& state)
+{
+    const int Used = state.Work.NumLights < 0 ? 0 : (state.Work.NumLights > MaxLights ? MaxLights : state.Work.NumLights);
+    return offsetof(DrawState, Work) + offsetof(VertexWork, Lights) + static_cast<size_t>(Used) * sizeof(Light);
+}
 
 // makes the window and its drawing surface
 void Open(int width, int height);

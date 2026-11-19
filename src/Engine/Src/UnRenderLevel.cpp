@@ -6360,7 +6360,7 @@ void RenderLevel(FLevelSceneNode* SceneNode, FRenderInterface* RI)
     }
 
     RenderStaticMeshBatches(State, SceneNode, RI);
-    FlushProjectedShadows(SceneNode, RI);
+    { FPortZone PortShadows(PZ_ProjectedShadows); FlushProjectedShadows(SceneNode, RI); }
     RI->PopState(0);
 
     if (RenDev->UseStencil)
@@ -6369,13 +6369,13 @@ void RenderLevel(FLevelSceneNode* SceneNode, FRenderInterface* RI)
             RenderBspStencilList(Link->Value, SceneNode, RI);
         if (State->StencilMasks)
             DrawStencilComposite(State, Viewport, RI);
-        RenderChildNodes(State, RI);
+        { FPortZone PortChildren(PZ_ChildScenes); RenderChildNodes(State, RI); }
     }
 
     // child views have mode 0: their queries would be drawn with the wrong camera
     if (OcclusionMode)
         GOcclusion.IssueQueries(SceneNode);
-    RenderDecoLayers(State, SceneNode, RI);
+    { FPortZone PortDeco(PZ_DecoLayers); RenderDecoLayers(State, SceneNode, RI); }
     { FPortZone P7(PZ_Translucent); RenderTranslucents(State, SceneNode, RI, SavedShadows); }
 
     if (!SceneNode->Parent && (Viewport->Actor->ShowFlags & 0x400000))

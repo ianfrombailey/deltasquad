@@ -1589,6 +1589,7 @@ void USkeletalMeshInstance::ApplyAnimation(const AActor* Owner, UBOOL bRootOnly)
         GAnimPositions.Set(NumBones);
     }
     UBOOL bAnimated = 0;
+    PortZoneEnter(PZ_PoseChannels);
     if (!Unknown11C)
     {
         for (INT i = 0; i < Channels.Num(); i++)
@@ -1611,7 +1612,9 @@ void USkeletalMeshInstance::ApplyAnimation(const AActor* Owner, UBOOL bRootOnly)
         }
     }
 
+    PortZoneLeave();
     // bones to mesh space, and the box around the bones below the root motion bone
+    FPortZone PortBones(PZ_PoseBones);
     const INT FirstBoxBone = SkelMesh->MoveBone + 1;
     for (INT i = 0; i < SkelMesh->RefSkeleton.Num(); i++)
     {

@@ -176,7 +176,6 @@ void* WorkerThread(void*)
     sceKernelChangeThreadCpuAffinityMask(sceKernelGetThreadId(), SCE_KERNEL_CPU_MASK_USER_0);
     PortProfileThread(PT_Worker);
     VitaRegisterThread("gfx worker");
-    VitaFlushDenormals();
     for (;;)
     {
         FJob Job;
@@ -827,8 +826,10 @@ void port::gfx::Draw(const DrawState& state, const Geometry& geometry)
             C.I[0] = Total;
         }
     }
-    DrawState* S = B.New<DrawState>();
-    memcpy(S, &state, sizeof(state));
+    // the unused lights at the end are left out
+    const size_t StateBytes = DrawStateBytes(state);
+    DrawState* S = static_cast<DrawState*>(B.Arena.Alloc(StateBytes));
+    memcpy(S, &state, StateBytes);
     Geometry* G = B.New<Geometry>();
     memcpy(G, &geometry, sizeof(geometry));
     for (int i = 0; i < G->NumStreams && i < MaxStreams; i++)

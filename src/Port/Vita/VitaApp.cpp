@@ -31,17 +31,6 @@ unsigned int _pthread_stack_default_user = 1024 * 1024;
 __attribute__((used, externally_visible)) int sceUserMainThreadStackSize = 2 * 1024 * 1024;
 }
 
-// port: denormal floats are flushed to zero on the threads doing the game's maths. decaying velocities in particles
-// and karma head into the denormal range, where the vfp can be slower; the xbox's results there were zero for all
-// practical purposes too
-extern "C" void VitaFlushDenormals()
-{
-    unsigned Fpscr;
-    asm volatile("vmrs %0, fpscr" : "=r"(Fpscr));
-    Fpscr |= 1u << 24;
-    asm volatile("vmsr fpscr, %0" : : "r"(Fpscr));
-}
-
 // a helper thread: cores 0 and 1, never the game thread's core 2, named for the thread cpu line
 extern "C" void VitaPinWorker(const char* Name)
 {
@@ -65,7 +54,6 @@ void* GameThread(void*)
     // the game thread has core 2 to itself; a thread can only change its own affinity once running
     sceKernelChangeThreadCpuAffinityMask(sceKernelGetThreadId(), SCE_KERNEL_CPU_MASK_USER_2);
     VitaRegisterThread("game");
-    VitaFlushDenormals();
     unsigned Fpscr;
     asm volatile("vmrs %0, fpscr" : "=r"(Fpscr));
     VitaLog("game thread fpscr 0x%08x (flush to zero %s)", Fpscr, (Fpscr & (1u << 24)) ? "on" : "off");
