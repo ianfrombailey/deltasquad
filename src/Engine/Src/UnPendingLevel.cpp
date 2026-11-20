@@ -119,6 +119,8 @@ FString UFileChannel::Describe()
     return FString::Printf(TEXT("File='%s', %s=%i/%i "), Filename, OpenedLocally ? TEXT("Received") : TEXT("Sent"), Transferred, Info.FileSize) + UChannel::Describe();
 }
 
+UBOOL GetShadowDrawnLight(UShadowBitmapMaterial* Texture, INT& FOV, FVector& Direction, FLOAT& Distance);
+
 // 0x0011b911
 static void UpdateShadowProjector(AShadowProjector* Shadow)
 {
@@ -151,18 +153,25 @@ static void UpdateShadowProjector(AShadowProjector* Shadow)
     const FSphere Bounds = ShadowActor->GetPrimitive()->GetRenderBoundingSphere(ShadowActor);
     if (!(Shadow->LightDistance >= 300.f))
         Shadow->LightDistance = 300.f;
-    Shadow->FOV = (INT)(atan2(Bounds.W + Bounds.W, Shadow->LightDistance) * 57.29577791868205 + 5.0);
+    const INT NewFOV = (INT)(atan2(Bounds.W + Bounds.W, Shadow->LightDistance) * 57.29577791868205 + 5.0);
 
+    // port: the projector takes the light its current image was drawn from (GetShadowDrawnLight); the newest goes to
+    // the texture for its next drawing. the xbox projected with the newest at once.
+    INT DrawnFOV = NewFOV;
+    FVector DrawnDirection = Shadow->LightDirection;
+    FLOAT DrawnDistance = Shadow->LightDistance;
+    GetShadowDrawnLight(Texture, DrawnFOV, DrawnDirection, DrawnDistance);
+    Shadow->FOV = DrawnFOV;
     Shadow->SetLocation(ShadowActor->Location, 0);
-    Shadow->SetRotation((-Shadow->LightDirection).Rotation());
-    Shadow->SetDrawScale((FLOAT)(tan(Shadow->FOV * 0.008726646192371845f) * Shadow->LightDistance / (Texture->USize * 0.5f)));
+    Shadow->SetRotation((-DrawnDirection).Rotation());
+    Shadow->SetDrawScale((FLOAT)(tan(DrawnFOV * 0.008726646192371845f) * DrawnDistance / (Texture->USize * 0.5f)));
 
     Texture->Dirty = 1;
     Texture->CullDistance = Shadow->CullDistance;
     Texture->ShadowActor = ShadowActor;
     Texture->LightDirection = Shadow->LightDirection.SafeNormal();
     Texture->LightDistance = Shadow->LightDistance;
-    Texture->LightFOV = (FLOAT)Shadow->FOV;
+    Texture->LightFOV = (FLOAT)NewFOV;
     Texture->ShadowDarkness = (BYTE)(INT)(Shadow->ShadowIntensity * 255.f);
 
     if (!Shadow->RenderInfo)

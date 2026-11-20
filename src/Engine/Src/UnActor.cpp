@@ -7,6 +7,7 @@ void KTermActorKarma(AActor* Actor);
 #include "FConfigCacheIni.h"
 #include "UnPath.h"
 #include "UnProfile.h"
+#include "PortProfile.h"
 
 void KSetActorListed(AActor* Actor, UBOOL bListed);
 void KCloseActorPairs(AActor* Actor);
@@ -1620,6 +1621,7 @@ void AActor::execTouchingActors(FFrame& Stack, RESULT_DECL)
 
 UBOOL AActor::Tick(FLOAT DeltaSeconds, ELevelTick TickType)
 {
+    FPortZone PortZone(PZ_ActorTick, GetClass()->GetFName().GetIndex(), 0);
     // an actor in stasis rests while nobody has seen it for five seconds in a standalone game (physics 0 none,
     // 5 rotating)
     if (bStasis && (Physics == 0 || Physics == 5) && Level->TimeSeconds - LastRenderTime > 5.f && Level->NetMode == 0)
@@ -1673,9 +1675,12 @@ UBOOL AActor::Tick(FLOAT DeltaSeconds, ELevelTick TickType)
 
     if (!bDeleteMe)
     {
-        TickSpecial(DeltaSeconds);
+        { FPortZone PortSpecial(PZ_TickSpecial); TickSpecial(DeltaSeconds); }
         if (MeshInstance)
+        {
+            FPortZone PortAttach(PZ_Attachments);
             MeshInstance->UpdateAttachments();
+        }
     }
     return 1;
 }
@@ -1686,6 +1691,7 @@ void AActor::ProcessState(FLOAT DeltaSeconds)
     FStateFrame* Frame = GetStateFrame();
     if (!Frame || !Frame->Code || (Role < 4 && !(Frame->StateNode->StateFlags & STATE_Simulated)) || IsPendingKill())
         return;
+    FPortZone PortZone(PZ_StateCode, GetClass()->GetFName().GetIndex(), Frame->StateNode->GetFName().GetIndex());
 
     UState* OldStateNode = Frame->StateNode;
     if (Frame->LatentAction)
@@ -1712,6 +1718,7 @@ void AActor::ProcessState(FLOAT DeltaSeconds)
 
 void AActor::UpdateAnimation(FLOAT DeltaSeconds)
 {
+    FPortZone PortZone(PZ_Animation);
     if (Mesh)
         Mesh->MeshGetInstance(this)->UpdateAnimation(DeltaSeconds);
 }
@@ -1739,6 +1746,7 @@ void AActor::TickAuthoritative(FLOAT DeltaSeconds)
 
 void AActor::performPhysics(FLOAT DeltaSeconds)
 {
+    FPortZone PortZone(PZ_Physics);
     // rotating actors nobody has seen for a second stop
     if (Physics == 5 && !bInterpolating && Level->TimeSeconds - LastRenderTime > 1.f)
         return;
@@ -3872,6 +3880,7 @@ APlayerController* AActor::GetTopPlayerController()
 
 void AActor::UpdateTimers(FLOAT DeltaSeconds)
 {
+    FPortZone PortZone(PZ_Timers);
     if (TimerRate <= 0.f)
         return;
     TimerCounter += DeltaSeconds;
@@ -5148,6 +5157,7 @@ void UParticleEmitter::Reset()
 void UParticleEmitter::execTrigger(FFrame& Stack, RESULT_DECL)
 {
     P_FINISH;
+    PortJoinParticlesFor(Owner);
     if (TriggerDisabled)
         Disabled = !Disabled;
     if (ResetOnTrigger)
@@ -6221,6 +6231,8 @@ void AProjector::FillParticleProjector(UParticleMaterial* Material, INT Index)
 
 void AEmitter::Kill()
 {
+    // port: not while the worker updates this tick's particles
+    PortJoinParticlesFor(this);
     for (INT i = 0; i < Emitters.Num(); i++)
     {
         UParticleEmitter* Emitter = Emitters[i];
@@ -6357,6 +6369,7 @@ void UParticleEmitter::execSetStartLocationRange(FFrame& Stack, RESULT_DECL)
     P_GET_FLOAT(ZMax);
     P_GET_FLOAT(ZMin);
     P_FINISH;
+    PortJoinParticlesFor(Owner);
     SetStartLocationRange(XMax, XMin, YMax, YMin, ZMax, ZMin);
 }
 
@@ -7493,7 +7506,8 @@ void APawn::UpdateMovementAnimation(FLOAT DeltaTime)
                 }
             }
         }
-        else if (bEnableTurn && !MeshInstance->IsAnimating(0))
+        // xbox vtable slot 0xe0: turns only while no root motion moves the pawn
+        else if (bEnableTurn && !MeshInstance->GetMoveCoords(nullptr, 0))
         {
             INT Delta = static_cast<SWORD>(DesiredRotation.Yaw - Rotation.Yaw);
             const INT Limit = static_cast<INT>(MaxAimYaw * 145.63555908203125f);
@@ -7563,7 +7577,7 @@ void APawn::UpdateMovementAnimation(FLOAT DeltaTime)
             }
         }
 
-        if (bEnableTurn && !MeshInstance->IsAnimating(0))
+        if (bEnableTurn && !MeshInstance->GetMoveCoords(nullptr, 0))
         {
             INT Pitch;
             INT Yaw;
@@ -7702,9 +7716,7 @@ void APawn::DrawTeamBeacon(FSceneNode* Node)
     INT LocalTeam = -1;
     if (PC->Pawn && PC->Pawn->Squad && PC->Pawn->Squad->GetMemberIndex(this) >= 0)
     {
-        struct { UBOOL ReturnValue; } TacticalParms = { 0 };
-        PC->ProcessEvent(PC->FindFunctionChecked(FName(TEXT("InTacticalVisionMode"), FNAME_Add)), &TacticalParms);
-        if (TacticalParms.ReturnValue)
+        if (PortInTacticalVisionMode(PC))
             bTactical = 1;
         else if (PC->Target == this)
             bTargeted = 1;
@@ -7780,11 +7792,11 @@ void APawn::DrawTeamBeacon(FSceneNode* Node)
 
     struct { FString ReturnValue; } TextParms;
     if (bTargeted)
-        ProcessEvent(FindFunctionChecked(FName(TEXT("GetHudDescription"), FNAME_Add)), &TextParms);
+        ProcessEvent(FindFunctionChecked([]() { static const FName Name(TEXT("GetHudDescription"), FNAME_Add); return Name; }()), &TextParms);
     else if (bTactical)
-        ProcessEvent(FindFunctionChecked(FName(TEXT("GetHudNickname"), FNAME_Add)), &TextParms);
+        ProcessEvent(FindFunctionChecked([]() { static const FName Name(TEXT("GetHudNickname"), FNAME_Add); return Name; }()), &TextParms);
     else if (PlayerReplicationInfo)
-        PlayerReplicationInfo->ProcessEvent(PlayerReplicationInfo->FindFunctionChecked(FName(TEXT("GetPlayerName"), FNAME_Add)), &TextParms);
+        PlayerReplicationInfo->ProcessEvent(PlayerReplicationInfo->FindFunctionChecked([]() { static const FName Name(TEXT("GetPlayerName"), FNAME_Add); return Name; }()), &TextParms);
     FString Text = TextParms.ReturnValue;
     if (!bTargeted && !bTactical && PawnTeam == LocalTeam)
         Text += FString::Printf(TEXT(" (%d)"), static_cast<INT>(Health));
@@ -8188,9 +8200,12 @@ void AMover::SetBrushRaytraceKey()
     MoveToKey(this, BrushRaytraceKey);
 }
 
+void ForgetShadowDrawnLight(UShadowBitmapMaterial* Texture);
+
 // 0x0011b5a1
 void UShadowBitmapMaterial::Destroy()
 {
+    ForgetShadowDrawnLight(this); // port: UnShadowBitmap.cpp
     if (TextureInterfaces)
     {
         delete TextureInterfaces;
@@ -8367,6 +8382,8 @@ void ABrush::CopyPosRotScaleFrom(ABrush* Other)
 // 0x000fcb78
 void AEmitter::PostScriptDestroyed()
 {
+    // port: the worker may still be updating these emitters
+    PortJoinParticlesFor(this);
     for (INT i = 0; i < Emitters.Num(); i++)
     {
         delete Emitters[i];

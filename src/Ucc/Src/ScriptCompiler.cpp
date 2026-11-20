@@ -648,6 +648,11 @@ public:
         UFunction* Function = nullptr;
         if (bCreate)
         {
+            // constructing over an existing function reuses it, and adding it again cuts the field chain after it
+            if (bExtend)
+                for (UField* Field = Owner->Children; Field; Field = Field->Next)
+                    if (Field->IsA(UFunction::StaticClass()) && !appStricmp(Field->GetName(), Name.c_str()))
+                        Fail("an extended class can only add functions; " + Name + " is already there");
             Function = static_cast<UFunction*>(UObject::StaticConstructObject(UFunction::StaticClass(), Owner, FName(Name.c_str()), RF_Public));
             Function->FunctionFlags = Flags;
             Function->iNative = static_cast<_WORD>(NativeIndex);

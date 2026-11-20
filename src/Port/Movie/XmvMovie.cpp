@@ -5,7 +5,12 @@
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
+#include <new>
+#ifdef __vita__
+#include <psp2/io/fcntl.h>
+#else
 #include <sys/mman.h>
+#endif
 #include <sys/stat.h>
 #include <unistd.h>
 #include <vector>
@@ -58,6 +63,13 @@ struct FBitReader
 
     uint32_t Peek(int Count) const
     {
+        // two whole dwords hold any run of up to 32 bits; bits past the data read as zero, so the end goes bit by bit
+        const size_t First = (Position >> 5) * 4;
+        if (Count > 0 && First + 8 <= Size)
+        {
+            const uint64_t Window = (static_cast<uint64_t>(ReadU32(Data + First)) << 32) | ReadU32(Data + First + 4);
+            return static_cast<uint32_t>((Window << (Position & 31)) >> (64 - Count));
+        }
         uint32_t Value = 0;
         uint64_t P = Position;
         for (int i = 0; i < Count; i++, P++)
@@ -157,6 +169,14 @@ void Inverse4(const int* X, int Step, int* Out, int OutStep, int Round, int Shif
 
 void Row8(int* B)
 {
+    // a row with only its first coefficient comes out flat, the same value the full transform gives
+    if (!(B[1] | B[2] | B[3] | B[4] | B[5] | B[6] | B[7]))
+    {
+        const int V = (B[0] * 2048 + 128) >> 8;
+        for (int i = 0; i < 8; i++)
+            B[i] = V;
+        return;
+    }
     int X1 = B[4] * 2048, X2 = B[6], X3 = B[2], X4 = B[1], X5 = B[7], X6 = B[5], X7 = B[3];
     int X0 = B[0] * 2048 + 128;
     int X8 = W7 * (X4 + X5);
@@ -192,6 +212,13 @@ void Row8(int* B)
 
 void Column8(int* B)
 {
+    if (!(B[8] | B[16] | B[24] | B[32] | B[40] | B[48] | B[56]))
+    {
+        const int V = (B[0] * 256 + 8192) >> 14;
+        for (int i = 0; i < 8; i++)
+            B[i * 8] = V;
+        return;
+    }
     int X1 = B[8 * 4] * 256, X2 = B[8 * 6], X3 = B[8 * 2], X4 = B[8 * 1], X5 = B[8 * 7], X6 = B[8 * 5], X7 = B[8 * 3];
     int X0 = B[0] * 256 + 8192;
     int X8 = W7 * (X4 + X5) + 4;
@@ -679,44 +706,83 @@ struct FXmvMovie::FImpl
     static void Predict8x8(uint8_t* Out, const uint8_t* Ref, int Stride, int W, int H, int X2, int Y2, bool bMspel, bool bFilter, int Rounding)
     {
         const int Sx = X2 >> 1, Sy = Y2 >> 1, Fx = X2 & 1, Fy = Y2 & 1;
-        auto P = [&](int X, int Y) { return FetchClamped(Ref, Stride, W, H, Sx + X, Sy + Y); };
-        if (!bMspel)
+        // the samples any filter below reads, from one before the block to two past its end, fetched once. edge
+        // samples repeat, so only a block near the edge clamps each fetch.
+        const int Span = 12;
+        uint8_t Window[Span * Span];
+        if (Sx - 1 >= 0 && Sy - 1 >= 0 && Sx - 1 + Span <= W && Sy - 1 + Span <= H)
+        {
+            for (int Y = 0; Y < Span; Y++)
+                memcpy(Window + Y * Span, Ref + (Sy - 1 + Y) * Stride + Sx - 1, Span);
+        }
+        else
+        {
+            for (int Y = 0; Y < Span; Y++)
+                for (int X = 0; X < Span; X++)
+                    Window[Y * Span + X] = static_cast<uint8_t>(FetchClamped(Ref, Stride, W, H, Sx - 1 + X, Sy - 1 + Y));
+        }
+        auto P = [&](int X, int Y) -> int { return Window[(Y + 1) * Span + X + 1]; };
+        // each case gets its own loop, so the choice is made once per block
+        if (!Fx && !Fy)
         {
             for (int Y = 0; Y < 8; Y++)
-                for (int X = 0; X < 8; X++)
-                {
-                    int V;
-                    if (Fx && Fy)
-                        V = (P(X, Y) + P(X + 1, Y) + P(X, Y + 1) + P(X + 1, Y + 1) + 2 - Rounding) >> 2;
-                    else if (Fx)
-                        V = (P(X, Y) + P(X + 1, Y) + 1 - Rounding) >> 1;
-                    else if (Fy)
-                        V = (P(X, Y) + P(X, Y + 1) + 1 - Rounding) >> 1;
-                    else
-                        V = P(X, Y);
-                    Out[Y * 8 + X] = static_cast<uint8_t>(V);
-                }
+                memcpy(Out + Y * 8, Window + (Y + 1) * Span + 1, 8);
+            return;
+        }
+        if (!bMspel)
+        {
+            if (Fx && Fy)
+            {
+                for (int Y = 0; Y < 8; Y++)
+                    for (int X = 0; X < 8; X++)
+                        Out[Y * 8 + X] = static_cast<uint8_t>((P(X, Y) + P(X + 1, Y) + P(X, Y + 1) + P(X + 1, Y + 1) + 2 - Rounding) >> 2);
+            }
+            else if (Fx)
+            {
+                for (int Y = 0; Y < 8; Y++)
+                    for (int X = 0; X < 8; X++)
+                        Out[Y * 8 + X] = static_cast<uint8_t>((P(X, Y) + P(X + 1, Y) + 1 - Rounding) >> 1);
+            }
+            else
+            {
+                for (int Y = 0; Y < 8; Y++)
+                    for (int X = 0; X < 8; X++)
+                        Out[Y * 8 + X] = static_cast<uint8_t>((P(X, Y) + P(X, Y + 1) + 1 - Rounding) >> 1);
+            }
             return;
         }
         auto Tap = [](int A, int B, int C, int D) { return ClampByte((9 * (B + C) - A - D + 8) >> 4); };
-        auto H1 = [&](int X, int Y) { return Tap(P(X - 1, Y), P(X, Y), P(X + 1, Y), P(X + 2, Y)); };
         auto V1 = [&](int X, int Y) { return Tap(P(X, Y - 1), P(X, Y), P(X, Y + 1), P(X, Y + 2)); };
-        auto Hv = [&](int X, int Y) { return Tap(H1(X, Y - 1), H1(X, Y), H1(X, Y + 1), H1(X, Y + 2)); };
         auto Avg = [](int A, int B) { return (A + B + 1) >> 1; };
-        for (int Y = 0; Y < 8; Y++)
-            for (int X = 0; X < 8; X++)
-            {
-                int V;
-                if (!Fx && !Fy)
-                    V = P(X, Y);
-                else if (Fx && !Fy)
-                    V = bFilter ? Avg(H1(X, Y), P(X + 1, Y)) : H1(X, Y);
-                else if (!Fx && Fy)
-                    V = bFilter ? Avg(V1(X, Y), Hv(X, Y)) : V1(X, Y);
-                else
-                    V = bFilter ? Avg(V1(X + 1, Y), Hv(X, Y)) : Hv(X, Y);
-                Out[Y * 8 + X] = static_cast<uint8_t>(V);
-            }
+        // the horizontal taps of rows -1 to 9, each worked out once
+        int Horizontal[11][8];
+        if (Fx || Fy)
+        {
+            const int First = Fy ? -1 : 0, Last = Fy ? 9 : 7;
+            for (int Y = First; Y <= Last; Y++)
+                for (int X = 0; X < 8; X++)
+                    Horizontal[Y + 1][X] = Tap(P(X - 1, Y), P(X, Y), P(X + 1, Y), P(X + 2, Y));
+        }
+        auto H1 = [&](int X, int Y) { return Horizontal[Y + 1][X]; };
+        auto Hv = [&](int X, int Y) { return Tap(H1(X, Y - 1), H1(X, Y), H1(X, Y + 1), H1(X, Y + 2)); };
+        if (Fx && !Fy)
+        {
+            for (int Y = 0; Y < 8; Y++)
+                for (int X = 0; X < 8; X++)
+                    Out[Y * 8 + X] = static_cast<uint8_t>(bFilter ? Avg(H1(X, Y), P(X + 1, Y)) : H1(X, Y));
+        }
+        else if (!Fx)
+        {
+            for (int Y = 0; Y < 8; Y++)
+                for (int X = 0; X < 8; X++)
+                    Out[Y * 8 + X] = static_cast<uint8_t>(bFilter ? Avg(V1(X, Y), Hv(X, Y)) : V1(X, Y));
+        }
+        else
+        {
+            for (int Y = 0; Y < 8; Y++)
+                for (int X = 0; X < 8; X++)
+                    Out[Y * 8 + X] = static_cast<uint8_t>(bFilter ? Avg(V1(X + 1, Y), Hv(X, Y)) : Hv(X, Y));
+        }
     }
 
     void ReadInterCoefficients(int Quant, const FRlTable& Rl, const uint8_t* Scan, int* Block)
@@ -744,8 +810,14 @@ struct FXmvMovie::FImpl
         const int W = Stride, H = static_cast<int>(Planes[Plane].size()) / Stride;
         uint8_t Pred[64];
         Predict8x8(Pred, References[Plane].data(), Stride, W, H, X * 2 + MvX, Y * 2 + MvY, bMspel, bFilter, Rounding);
+        uint8_t* Dst = Planes[Plane].data() + Y * Stride + X;
+        if (!bCoded)
+        {
+            for (int R = 0; R < 8; R++)
+                memcpy(Dst + R * Stride, Pred + R * 8, 8);
+            return;
+        }
         int Residual[64] = {};
-        if (bCoded)
         {
             int Block[64];
             if (bPerBlockAbt)
@@ -779,7 +851,6 @@ struct FXmvMovie::FImpl
                 }
             }
         }
-        uint8_t* Dst = Planes[Plane].data() + Y * Stride + X;
         for (int R = 0; R < 8; R++)
             for (int C = 0; C < 8; C++)
                 Dst[R * Stride + C] = static_cast<uint8_t>(ClampByte(Pred[R * 8 + C] + Residual[R * 8 + C]));
@@ -1122,21 +1193,49 @@ struct FXmvMovie::FImpl
 FXmvMovie::FXmvMovie() : Impl(new FImpl) {}
 FXmvMovie::~FXmvMovie() { Close(); }
 
-bool FXmvMovie::Open(const char* Path)
+bool FXmvMovie::Open(const char* Path, int64_t Offset, int64_t Size)
 {
     Close();
+#ifdef __vita__
+    // the vita has no mmap, so the movie is read whole. newlib's off_t is 32 bit, and a disc image holds movies past
+    // 2 GB, so the read goes through sceIoPread's 64 bit offset.
+    const SceUID F = sceIoOpen(Path, SCE_O_RDONLY, 0);
+    if (F < 0)
+        return false;
+    if (Size < 0)
+        Size = sceIoLseek(F, 0, SCE_SEEK_END);
+    uint8_t* Mapped = Size > 0 ? new (std::nothrow) uint8_t[Size] : nullptr;
+    const bool bRead = Mapped && sceIoPread(F, Mapped, static_cast<SceSize>(Size), static_cast<SceOff>(Offset)) == Size;
+    sceIoClose(F);
+    if (!bRead)
+    {
+        delete[] Mapped;
+        return false;
+    }
+    const uint8_t* Start = Mapped;
+#else
     const int F = open(Path, O_RDONLY);
     if (F < 0)
         return false;
-    struct stat Info;
-    fstat(F, &Info);
-    void* Mapped = mmap(nullptr, Info.st_size, PROT_READ, MAP_PRIVATE, F, 0);
+    if (Size < 0)
+    {
+        struct stat Info;
+        fstat(F, &Info);
+        Size = Info.st_size;
+    }
+    // a mapping starts on a page, so it begins at the page holding Offset
+    const int64_t Page = sysconf(_SC_PAGESIZE);
+    const int64_t Lead = Offset % Page;
+    void* Mapped = mmap(nullptr, Size + Lead, PROT_READ, MAP_PRIVATE, F, Offset - Lead);
     close(F);
     if (Mapped == MAP_FAILED)
         return false;
+    const uint8_t* Start = static_cast<const uint8_t*>(Mapped) + Lead;
+    MapLead = Lead;
+#endif
     FImpl& M = *Impl;
-    M.File = static_cast<const uint8_t*>(Mapped);
-    M.FileSize = Info.st_size;
+    M.File = Start;
+    M.FileSize = Size;
     if (M.FileSize < 0x40 || memcmp(M.File + 12, "xobX", 4) != 0)
     {
         Close();
@@ -1161,8 +1260,13 @@ bool FXmvMovie::Open(const char* Path)
 void FXmvMovie::Close()
 {
     FImpl& M = *Impl;
+#ifdef __vita__
+    delete[] M.File;
+#else
     if (M.File)
-        munmap(const_cast<uint8_t*>(M.File), M.FileSize);
+        munmap(const_cast<uint8_t*>(M.File) - MapLead, M.FileSize + MapLead);
+    MapLead = 0;
+#endif
     M.File = nullptr;
 }
 

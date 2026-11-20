@@ -4,6 +4,7 @@
 #include "UnEngineGlobals.h"
 #include "UnRender.h"
 #include "UnProfile.h"
+#include "PortProfile.h"
 
 void KInitGameKarma();
 void KTermGameKarma();
@@ -568,6 +569,8 @@ void UGameEngine::Init()
     if (GSys->bLinearSave && GFileManager->FileSize(*EntryPath) <= 0)
     {
         GFileManager->MakeDirectory(TEXT("../LinearMaps"));
+        // port: no particle update may be running while the level is written
+        PortJoinParticles();
         UObject::SavePackage(GEntry->GetOuter(), nullptr, 0, *EntryPath, GWarn, GLevel->GetLinker(), 0x20, 0);
         UObject::LoadPackage(GEntry->GetOuter(), nullptr, 0);
         for (INT i = 0; i < GObjObjects.Num(); i++)
@@ -834,6 +837,7 @@ static UConsole* GetViewportConsole(UViewport* Viewport)
 
 void UGameEngine::Tick(FLOAT DeltaSeconds)
 {
+    FPortZone PortZone(PZ_EngineTick);
     if (Client && !Client->Viewports.Num())
     {
         GLog->Logf(TEXT("All Windows Closed"));
@@ -994,7 +998,7 @@ void UGameEngine::Tick(FLOAT DeltaSeconds)
             Info->bDropDetail = DeltaSeconds > 1.f / Clamp(Client->MinDesiredFrameRate, 1.f, 100.f) && !GIsBenchmarking;
             Info->bAggressiveLOD = DeltaSeconds > 1.f / Clamp(Client->MinDesiredFrameRate - 5.f, 1.f, 100.f) && !GIsBenchmarking;
         }
-        GLevel->Tick(LEVELTICK_All, DeltaSeconds);
+        { FPortZone PortLevel(PZ_LevelTick); GLevel->Tick(LEVELTICK_All, DeltaSeconds); }
     }
     if (Client && Client->Viewports.Num() && Viewport->Actor->XLevel != GLevel)
         Viewport->Actor->XLevel->Tick(LEVELTICK_All, DeltaSeconds);
@@ -1099,7 +1103,10 @@ void UGameEngine::Tick(FLOAT DeltaSeconds)
             }
         }
         if (Client)
+        {
+            FPortZone PortClient(PZ_ClientTick);
             Client->Tick();
+        }
     }
 
     // the xbox also ticks an object at 0x00459600 here; nothing ever sets it
@@ -1160,6 +1167,8 @@ void UGameEngine::SaveGame(const TCHAR* Name)
     Info->LevelAction = 2;
     GPeriodicCallbacks.Tick();
     GLevel->CleanupDestroyed(1);
+    // port: no particle update may be running while the level is written
+    PortJoinParticles();
     UObject::SavePackage(GLevel->GetOuter(), GLevel, 0, *Path, GWarn, nullptr, 0x40, Client->GetSaveGamePadSize());
     for (INT i = 0; i < GLevel->Actors.Num(); i++)
     {
@@ -1602,6 +1611,11 @@ void UGameEngine::UnloadCurrentMap()
         GEngineMem.Exit();
         GLevel = nullptr;
         // skeletal meshes drop their render data here on the xbox (0x00050b88), which the port does not have
+        // port: the backend's jobs (skinning reads meshes) finish before anything is freed, and the model collision
+        // caches let go of the models
+        if (GPortParticleWait)
+            GPortParticleWait();
+        PortFlushOwnedModels();
         UObject::CollectGarbage(0xc000000);
         GLog->Logf(TEXT("FName Current Count: %d"), FName::GetNumNames());
         // the xbox also compacts both allocators twice here when leaving a real level
@@ -1730,6 +1744,8 @@ ULevel* UGameEngine::LoadMap(const FURL& URL, UPendingLevel* Pending, const TMap
         if (GFileManager->FileSize(*LinearPath) < 1)
         {
             GWarn->SetProgressRange(-1.f, 0.5f);
+            // port: no particle update may be running while the level is written
+            PortJoinParticles();
             UObject::SavePackage(GLevel->GetOuter(), GLevel, 0, *LinearPath, GWarn, GLevel->GetLinker(), 0x20, 0);
             UObject::LoadPackage(GLevel->GetOuter(), nullptr, 0);
             if (Pending)
@@ -2352,6 +2368,9 @@ namespace
 // 0x0011f6ab. one frame for a viewport.
 void UGameEngine::Draw(UViewport* Viewport, UBOOL Blit, BYTE* HitData, INT* HitSize)
 {
+    FPortZone PortZone(PZ_Draw);
+    // port: hud and canvas draws of actors read particles too
+    PortJoinParticles();
     static INT FramesDrawn = 0;
     if (!GIsRunning || Viewport->Unknown18C || !Viewport->Actor)
         return;
@@ -2363,7 +2382,7 @@ void UGameEngine::Draw(UViewport* Viewport, UBOOL Blit, BYTE* HitData, INT* HitS
             APlayerController* Player = Viewport->Actor;
             FRotator Rotation = Player->Rotation;
             FPlayerSceneNode Node(Viewport, &Viewport->RenderTarget, Player, Player->Location, Rotation, Player->FovAngle);
-            Audio->Update(&Node);
+            { FPortZone PortAudio(PZ_Audio); Audio->Update(&Node); }
         }
         if (!Client->UpdateMovie())
             return;
@@ -2383,7 +2402,7 @@ void UGameEngine::Draw(UViewport* Viewport, UBOOL Blit, BYTE* HitData, INT* HitS
     FRotator CameraRotation = Viewport->Actor->Rotation;
     {
         struct { AActor* ViewActor; FVector Location; FRotator Rotation; } Parms = { CameraActor, CameraLocation, CameraRotation };
-        Viewport->Actor->ProcessEvent(Viewport->Actor->FindFunctionChecked(FName(TEXT("PlayerCalcView"), FNAME_Intrinsic)), &Parms);
+        Viewport->Actor->ProcessEvent(Viewport->Actor->FindFunctionChecked([]() { static const FName Name(TEXT("PlayerCalcView"), FNAME_Intrinsic); return Name; }()), &Parms);
         CameraActor = Parms.ViewActor;
         CameraLocation = Parms.Location;
         CameraRotation = Parms.Rotation;

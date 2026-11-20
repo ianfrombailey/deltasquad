@@ -26,6 +26,7 @@ float OnePoleFor(float Target, float Frequency, int Rate)
 // line lengths in milliseconds, mutually prime enough to keep the echoes from lining up
 const float LineMs[8] = { 29.7f, 37.1f, 41.1f, 43.7f, 53.3f, 59.9f, 67.7f, 73.1f };
 const float DiffuserMs[4] = { 4.7f, 3.6f, 12.7f, 9.3f };
+const float LoopDiffuserMs[8] = { 3.1f, 4.3f, 5.3f, 6.7f, 7.9f, 8.9f, 10.3f, 11.7f };
 const float TapMs[6] = { 0.f, 7.1f, 11.3f, 17.9f, 23.3f, 29.1f };
 const float TapGain[6] = { 1.f, 0.85f, 0.72f, 0.6f, 0.5f, 0.42f };
 
@@ -36,6 +37,8 @@ FI3DL2Reverb::FI3DL2Reverb(int InRate) : Rate(InRate)
     PreDelay.Resize(Rate / 2 + Rate / 10);
     for (int i = 0; i < Diffusers; i++)
         Diffuser[i].Resize(static_cast<int>(DiffuserMs[i] * Rate / 1000.f));
+    for (int i = 0; i < Lines; i++)
+        LoopDiffuser[i].Resize(static_cast<int>(LoopDiffuserMs[i] * Rate / 1000.f));
     SetParams(FI3DL2Params());
 }
 
@@ -49,7 +52,13 @@ void FI3DL2Reverb::SetParams(const FI3DL2Params& InParams)
     InputLowpass = OnePoleFor(MillibelsToGain(Params.RoomHF), Params.HFReference, Rate);
     ReflectionsDelay = static_cast<int>(Params.ReflectionsDelay * Rate);
     LateDelay = static_cast<int>((Params.ReflectionsDelay + Params.ReverbDelay) * Rate);
-    DiffuserCoefficient = 0.7f * std::clamp(Params.Diffusion, 0.f, 100.f) / 100.f;
+    for (int t = 0; t < 6; t++)
+        TapDelay[t] = ReflectionsDelay + static_cast<int>(TapMs[t] * Rate / 1000.f) + 1;
+    // with the plain lines alone, low diffusion left a few echoes ringing at the lines' pitches (the geonosis caves'
+    // presets have 1%). diffusion now only thins the echoes; the network always stays dense.
+    const float Diffusion = std::clamp(Params.Diffusion, 0.f, 100.f) / 100.f;
+    DiffuserCoefficient = 0.65f + 0.1f * Diffusion;
+    LoopCoefficient = 0.5f + 0.1f * Diffusion;
 
     // lower density spreads the modes out by shortening the lines
     const float Scale = 0.6f + 0.4f * std::clamp(Params.Density, 0.f, 100.f) / 100.f;
@@ -63,8 +72,10 @@ void FI3DL2Reverb::SetParams(const FI3DL2Params& InParams)
             Line[i].Resize(Length);
             LineState[i] = 0.f;
         }
-        LineFeedback[i] = std::pow(10.f, -3.f * Length / (Decay * Rate));
-        const float FeedbackHF = std::pow(10.f, -3.f * Length / (DecayHF * Rate));
+        // the loop's allpass adds its length to the trip
+        const float Trip = static_cast<float>(Length) + LoopDiffuser[i].N;
+        LineFeedback[i] = std::pow(10.f, -3.f * Trip / (Decay * Rate));
+        const float FeedbackHF = std::pow(10.f, -3.f * Trip / (DecayHF * Rate));
         LineDamping[i] = OnePoleFor(std::min(1.f, FeedbackHF / LineFeedback[i]), Params.HFReference, Rate);
     }
 }
@@ -84,7 +95,7 @@ void FI3DL2Reverb::Process(const float* Send, float* Out, int Frames)
         float Left = 0.f, Right = 0.f;
         for (int t = 0; t < 6; t++)
         {
-            const float Tap = PreDelay.Read(ReflectionsDelay + static_cast<int>(TapMs[t] * Rate / 1000.f) + 1) * TapGain[t];
+            const float Tap = PreDelay.Read(TapDelay[t]) * TapGain[t];
             (t & 1 ? Right : Left) += Tap;
         }
         Left *= TapScale;
@@ -93,7 +104,7 @@ void FI3DL2Reverb::Process(const float* Send, float* Out, int Frames)
         float X = PreDelay.Read(LateDelay + 1);
         for (int d = 0; d < Diffusers; d++)
         {
-            const float Delayed = Diffuser[d].Read(static_cast<int>(Diffuser[d].Buffer.size()));
+            const float Delayed = Diffuser[d].Oldest();
             const float Y = -DiffuserCoefficient * X + Delayed;
             Diffuser[d].Write(X + DiffuserCoefficient * Y);
             X = Y;
@@ -103,7 +114,7 @@ void FI3DL2Reverb::Process(const float* Send, float* Out, int Frames)
         float Sum = 0.f;
         for (int i = 0; i < Lines; i++)
         {
-            const float Delayed = Line[i].Read(static_cast<int>(Line[i].Buffer.size()));
+            const float Delayed = Line[i].Oldest();
             LineState[i] += LineDamping[i] * (Delayed - LineState[i]);
             Outputs[i] = LineState[i] * LineFeedback[i];
             Sum += Outputs[i];
@@ -112,7 +123,12 @@ void FI3DL2Reverb::Process(const float* Send, float* Out, int Frames)
         const float Mix = 2.f / Lines * Sum;
         for (int i = 0; i < Lines; i++)
         {
-            Line[i].Write(Outputs[i] - Mix + X);
+            // the input enters with alternating signs so the lines start out of step
+            const float Into = Outputs[i] - Mix + (i & 2 ? -X : X);
+            const float Delayed = LoopDiffuser[i].Oldest();
+            const float Y = -LoopCoefficient * Into + Delayed;
+            LoopDiffuser[i].Write(Into + LoopCoefficient * Y);
+            Line[i].Write(Y);
             (i & 1 ? Right : Left) += Outputs[i] * LateScale;
         }
         Out[f * 2] += Left;

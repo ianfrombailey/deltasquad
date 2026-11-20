@@ -5,6 +5,7 @@
 #include "UnRender.h"
 #include "Karma.h"
 #include "UnEngineGlobals.h"
+#include "PortProfile.h"
 
 // ---------------------------------------------------------------------------------------------- old formats
 
@@ -1225,6 +1226,7 @@ void USkeletalMeshInstance::SetMesh(UMesh* InMesh)
 // 0x000434c9
 void USkeletalMeshInstance::UpdateAnimation(FLOAT DeltaSeconds)
 {
+    FPortZone PortZone(PZ_Animation);
     ULodMeshInstance::UpdateAnimation(DeltaSeconds);
     for (INT i = 0; i < Directors.Num(); i++)
         if (Directors[i].TurnRate >= 0.f)
@@ -1519,9 +1521,14 @@ UBOOL USkeletalMeshInstance::ApplyAnimChannel(INT ChannelIndex)
 }
 
 // 0x0004adcb
+// port: skeletons posed, for the level render line's per frame count (UnRenderLevel.cpp)
+INT GPortPoses = 0;
+
 void USkeletalMeshInstance::ApplyAnimation(const AActor* Owner, UBOOL bRootOnly)
 {
     USkeletalMesh* SkelMesh = static_cast<USkeletalMesh*>(Mesh);
+    FPortZone PortZone(PZ_Pose, SkelMesh ? SkelMesh->GetFName().GetIndex() : 0, 0);
+    GPortPoses++;
     const INT NumBones = SkelMesh->RefSkeleton.Num();
     if (CachedQuats.Num() != NumBones || CachedPositions.Num() != NumBones)
     {
@@ -1582,6 +1589,7 @@ void USkeletalMeshInstance::ApplyAnimation(const AActor* Owner, UBOOL bRootOnly)
         GAnimPositions.Set(NumBones);
     }
     UBOOL bAnimated = 0;
+    PortZoneEnter(PZ_PoseChannels);
     if (!Unknown11C)
     {
         for (INT i = 0; i < Channels.Num(); i++)
@@ -1604,7 +1612,9 @@ void USkeletalMeshInstance::ApplyAnimation(const AActor* Owner, UBOOL bRootOnly)
         }
     }
 
+    PortZoneLeave();
     // bones to mesh space, and the box around the bones below the root motion bone
+    FPortZone PortBones(PZ_PoseBones);
     const INT FirstBoxBone = SkelMesh->MoveBone + 1;
     for (INT i = 0; i < SkelMesh->RefSkeleton.Num(); i++)
     {
@@ -1850,6 +1860,7 @@ UBOOL UMeshInstance::PointCheck(FCheckResult& Result, AActor* Owner, const FVect
 
 UBOOL UMeshInstance::LineCheck(FCheckResult& Result, AActor* Owner, const FVector& End, const FVector& Start, const FVector& Extent, DWORD ExtraNodeFlags, DWORD TraceFlags)
 {
+    FPortZone PortZone(PZ_LineMesh, Mesh ? Mesh->GetFName().GetIndex() : 0, 0);
     return Mesh->LineCheck(Result, Owner, End, Start, Extent, ExtraNodeFlags, TraceFlags);
 }
 
@@ -2507,6 +2518,7 @@ void KPlaceRagdollBodies(USkeletalMeshInstance* Inst);
 // TRACE_StopAtFirstHit; the bone hit is kept in LastHitBone.
 UBOOL USkeletalMesh::LineCheck(FCheckResult& Result, AActor* Owner, const FVector& End, const FVector& Start, const FVector& Extent, DWORD ExtraNodeFlags, DWORD TraceFlags)
 {
+    FPortZone PortZone(PZ_LineMesh, GetFName().GetIndex(), 0);
     USkeletalMeshInstance* Instance = Cast<USkeletalMeshInstance>(MeshGetInstance(Owner));
     if (!Instance)
         return 1;

@@ -2816,9 +2816,16 @@ void AMenuBase::DrawMenu(UCanvas* Canvas, UBOOL bInFocus)
     ScreenToNormalScaleY = 1.f / NormalToScreenScaleY;
     // port: the hints are found again each frame
     GPadHints.erase(this);
+    // port: a menu re-anchors on a wide screen apart from the hud under it
+    FCanvasUtil* Util = Canvas->pCanvasUtil;
+    const INT OldLayer = Util ? Util->PortLayer : 0;
+    if (Util)
+        Util->PortSetLayer(1);
     for (INT Pass = 0; DrawMenu(Canvas, GetClass(), (BYTE*)this, Pass); Pass++)
     {
     }
+    if (Util)
+        Util->PortSetLayer(OldLayer);
     // the xbox draws no mouse cursor: where a focused menu that shows one would draw it, it calls an empty function
     if (!bDeferAutoFocus)
         return;

@@ -231,6 +231,73 @@ bool port::QuitRequested()
     return GQuitRequested;
 }
 
+const char* port::IniName()
+{
+    return "MacPort.ini";
+}
+
+const char* port::SettingsName()
+{
+    return "PortSettings.ini";
+}
+
+void port::DefaultResolution(int& width, int& height)
+{
+    width = 640;
+    height = 480;
+}
+
+const char* port::DefaultAspect()
+{
+    return "4:3";
+}
+
+const char* port::ButtonIconFolder()
+{
+    return nullptr;
+}
+
+void port::PinWorkerThread() {}
+
+// DELTASQUAD_FIXED_STEP holds the step in seconds
+float port::FixedStep()
+{
+    const char* Step = getenv("DELTASQUAD_FIXED_STEP");
+    return Step ? static_cast<float>(atof(Step)) : 0.f;
+}
+
+const char* port::ButtonKeyName(int key)
+{
+    return nullptr;
+}
+
+const char* port::ButtonIconNote(int key)
+{
+    return nullptr;
+}
+
+bool port::LookResponse(float stickX, float stickY, float seconds, float& lookX, float& lookY)
+{
+    return false;
+}
+
+// dev aid: DELTASQUAD_AIM_ASSIST=1 tries the vita's aim help on the mac
+bool port::AimAssist(float& coneScale, float& slowdown, float& pullRate, float& pullDegrees)
+{
+    if (!getenv("DELTASQUAD_AIM_ASSIST"))
+        return false;
+    coneScale = 3.f;
+    slowdown = 0.4f;
+    pullRate = 4.f;
+    pullDegrees = 8.f;
+    return true;
+}
+
+const char* port::ConsoleName()
+{
+    return nullptr;
+}
+
 // dev aid: a crash prints its stack to stderr, since the system does not always write a report
 static void CrashHandler(int Signal)
 {
@@ -273,6 +340,11 @@ int port::RunApp(int (*game)(int, char**), int argc, char** argv)
     return 0;
 }
 
+bool port::HasPointer()
+{
+    return true;
+}
+
 void port::ReadMouse(MouseState* State)
 {
     {
@@ -312,6 +384,8 @@ void port::ReadMouse(MouseState* State)
             State->Buttons |= Body[Colon + 1] == 'l' ? MOUSE_Left : Body[Colon + 1] == 'r' ? MOUSE_Right : MOUSE_Middle;
     }
 }
+
+void port::SetMenuOpen(bool Open) {}
 
 bool port::PadConnected(int Index)
 {

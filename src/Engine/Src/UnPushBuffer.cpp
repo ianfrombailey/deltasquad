@@ -110,8 +110,12 @@ FCompiledPushBuffer::FCompiledPushBuffer(DWORD InSize) : Size(InSize), Allocated
     }
 }
 
+void (*GPortPushBufferFreed)(const void* Data) = nullptr;
+
 FCompiledPushBuffer::~FCompiledPushBuffer()
 {
+    if (GPortPushBufferFreed)
+        GPortPushBufferFreed(Data);
     if (Size < 0x9ec)
     {
         GSmallPushBuffers--;
