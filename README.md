@@ -11,7 +11,7 @@ Delta Squad is a decompilation of *Star Wars: Republic Commando* for the origina
 
 This decompilation is non-matching. The code is meant to compile and behave like the original, and the compiled output does not match the original binary.
 
-This is the `portvita` branch, the PlayStation Vita port. It is built on `portmain` and also keeps the macOS build. See [PlayStation Vita port](#playstation-vita-port) to install and play it.
+This is the `portvita` branch, the PlayStation Vita port. Version 1.0 is the first release. The branch is built on `portmain` and also keeps the macOS build. See [PlayStation Vita port](#playstation-vita-port) to install and play it.
 
 > [!IMPORTANT]
 > This repository contains no game files. You need your own copy of the game to build and run the project.
@@ -38,7 +38,7 @@ The other branches (`actor`, `arrays`, `dk`, `karma`, `loadmap`, `meshanim`, `qh
 
 ### Install
 
-1. Install `deltasquad.vpk` with VitaShell.
+1. Download `deltasquad.vpk` from the latest release on the Releases page and install it with VitaShell.
 2. Copy the game's `.iso` into `ux0:data/deltasquad/`. Create the folder if it does not exist. Only one `.iso` is read, so keep one in the folder.
 3. Start Delta Squad from the LiveArea.
 
@@ -107,6 +107,18 @@ Other files the port checks for are development switches: `padseq.txt`, `fixedst
 - Kashyyyk canopy and plants may be brighter than on the Xbox.
 - Some reflective surfaces (bacta tanks, screens, glass, floors) show colored noise.
 - Squad mates sometimes walk into walls, stand idle under fire or return to an old position.
+
+### Credits
+
+- Rinnegatamante for vitaGL, vitaShaRK and ShaRKF00D, and the Vita build of math-neon (by Lachlan Tychsen-Smith).
+- The VitaSDK team for the toolchain.
+- The Vita3K team. The shipped shader cache is built in Vita3K.
+- TheFloW and the HENkaku and Ensō teams, and VitaShell.
+- antangelo for xdvdfs.
+- Jean-loup Gailly and Mark Adler for zlib.
+- The NSA's Ghidra team. The decompilation was done in Ghidra.
+
+*Star Wars: Republic Commando* was developed and published by LucasArts. This project is not affiliated with or endorsed by Lucasfilm, LucasArts or Disney.
 
 ## Status
 
