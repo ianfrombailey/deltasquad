@@ -806,8 +806,8 @@ void port::gfx::Resize(int width, int height) {}
 void port::gfx::SetFullscreen(bool fullscreen) {}
 bool port::gfx::IsFullscreen() { return true; }
 void port::gfx::SetVSync(bool vsync) { vgl::SetVSync(vsync); }
-// frames the game may be ahead of the screen (EndFrame); 2 unless the video setting says 1
-int GFramesAhead = 2;
+// frames the game may be ahead of the screen (EndFrame); 1 unless the video setting says 2
+int GFramesAhead = 1;
 bool port::gfx::FramesAheadAvailable() { return true; }
 void port::gfx::SetFramesAhead(int frames)
 {

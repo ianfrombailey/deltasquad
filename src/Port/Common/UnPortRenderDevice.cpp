@@ -51,6 +51,7 @@ struct FFlatMaterial
     float UV[6] = {1.f, 0.f, 0.f, 1.f, 0.f, 0.f};
     // the stream the base coordinates come from: a tex modifier's TexCoordSource below 8 picks it (0x0026d61c)
     BYTE UVSource = 0;
+    BYTE UV2Source = 0; // the same for Texture2, which an xbox stage picks on its own
     FBaseTexture* Texture2 = nullptr;
     FBaseTexture* MaskTexture = nullptr;
     float UV2[6] = {1.f, 0.f, 0.f, 1.f, 0.f, 0.f};
@@ -590,6 +591,7 @@ void Flatten(UMaterial* Material, FFlatMaterial& Out, INT Depth = 0)
         // inputs inherit any modifier outside the combiner, so copy it before Material1 adds its own
         FFlatMaterial Second, Mask;
         memcpy(Second.UV, Out.UV, sizeof(Out.UV));
+        Second.UVSource = Out.UVSource;
         memcpy(Mask.UV, Out.UV, sizeof(Out.UV));
         Flatten(Combiner->Material1 ? Combiner->Material1 : Combiner->Material2, Out, Depth + 1);
         if (Combiner->Material1 && Combiner->Material2)
@@ -608,6 +610,7 @@ void Flatten(UMaterial* Material, FFlatMaterial& Out, INT Depth = 0)
             else
                 Flatten(Combiner->Mask, Mask, Depth + 1);
             Out.Texture2 = Second.Texture;
+            Out.UV2Source = Second.UVSource;
             Out.MaskTexture = Mask.Texture;
             memcpy(Out.UV2, Second.UV, sizeof(Out.UV2));
             memcpy(Out.MaskUV, Mask.UV, sizeof(Out.MaskUV));
@@ -1329,6 +1332,7 @@ public:
     void FlushResource(QWORD CacheId);
     void FlushCaches();
     INT CullOverride = -1;
+    INT UVSplit = 0; // FillGeometry's choice for VertexWork::UVSplit
 
     void Reset();
     static constexpr INT MaxLights = 16;
@@ -2463,7 +2467,22 @@ INT FPortRenderInterface::SetDynamicIndexBuffer(FIndexBuffer* IndexBuffer, INT B
 void FPortRenderInterface::FillGeometry(port::gfx::Geometry& G)
 {
     using namespace port::gfx;
+    const FFlatMaterial& M = State.Material;
     G.NumStreams = Min(static_cast<INT>(Views.size()), MaxStreams);
+    // combiner inputs on different sets (the geo briefing cliffs: sand on the second set over rock on the first): the
+    // vertex program swaps in the second set where one input wants it. the sets often come in separate streams.
+    UVSplit = 0;
+    if (M.Texture2 && !M.bStaticProjector && !M.bTerrain && M.UVSource != M.UV2Source)
+    {
+        bool bSet0 = false, bSet1 = false;
+        for (INT i = 0; i < G.NumStreams; i++)
+        {
+            bSet0 |= Views[i].Offsets[FVF_TexCoord0] != -1;
+            bSet1 |= Views[i].Offsets[FVF_TexCoord1] != -1;
+        }
+        if (bSet0 && bSet1)
+            UVSplit = M.UVSource == 1 && M.UV2Source == 0 ? 1 : M.UVSource == 0 && M.UV2Source == 1 ? 2 : 0;
+    }
     for (INT i = 0; i < G.NumStreams; i++)
     {
         const FStreamView& View = Views[i];
@@ -2473,7 +2492,7 @@ void FPortRenderInterface::FillGeometry(port::gfx::Geometry& G)
             Set(AttribPosition, AttribType::Float3, View.Offsets[FVF_Position]);
         if (View.GpuNormal() != -1)
             Set(AttribNormal, AttribType::Float3, View.GpuNormal());
-        const INT BaseUV = FVF_TexCoord0 + State.Material.UVSource;
+        const INT BaseUV = UVSplit == 1 ? FVF_TexCoord0 : FVF_TexCoord0 + M.UVSource;
         if (BaseUV < 16 && View.Offsets[BaseUV] != -1)
             Set(AttribUV, AttribType::Float2, View.Offsets[BaseUV]);
         if (State.Material.bStaticProjector && View.Offsets[FVF_TexCoord0] != -1)
@@ -2587,6 +2606,7 @@ void FPortRenderInterface::FillWork(port::gfx::VertexWork& W, const port::gfx::G
 
     // texture coordinate source 8, world coordinates; the weight map keeps the stream's
     W.Terrain = M.bTerrain;
+    W.UVSplit = M.bTerrain ? 0 : UVSplit;
     if (W.Terrain)
     {
         const FMatrix Terrain = LocalToWorld * M.TerrainMatrix;

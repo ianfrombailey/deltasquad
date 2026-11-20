@@ -547,7 +547,7 @@ void UPortClient::SetResolution(INT X, INT Y)
 void UPortClient::LoadVideoSettings()
 {
     FrameLimit = appAtoi(*ReadVideoSetting(TEXT("FrameLimit"), TEXT("0")));
-    port::gfx::SetFramesAhead(appAtoi(*ReadVideoSetting(TEXT("FramesAhead"), TEXT("2"))));
+    port::gfx::SetFramesAhead(appAtoi(*ReadVideoSetting(TEXT("FramesAhead"), TEXT("1"))));
 #ifdef __vita__
     // the vita has no video options menu and always runs without vsync
     port::gfx::SetVSync(false);
@@ -571,7 +571,7 @@ FString UPortClient::GetVideoSetting(const FString& Key)
     if (Key == TEXT("VSync"))
         return ReadVideoSetting(TEXT("VSync"), TEXT("ON"));
     if (Key == TEXT("FramesAhead"))
-        return ReadVideoSetting(TEXT("FramesAhead"), TEXT("2"));
+        return ReadVideoSetting(TEXT("FramesAhead"), TEXT("1"));
     return TEXT("");
 }
 
@@ -724,7 +724,7 @@ UBOOL UPortClient::Exec(const TCHAR* Cmd, FOutputDevice& Ar)
             else if (Key == TEXT("VSync"))
                 Ar.Log(TEXT("ON"));
             else if (Key == TEXT("FramesAhead"))
-                Ar.Log(TEXT("2"));
+                Ar.Log(TEXT("1"));
             return 1;
         }
         return 0;

@@ -93,6 +93,9 @@ struct VertexWork
     EnvGen DiffuseGen, SpecGen;
     EnvGen CoordsGen;        // its first two components replace the first coordinates, or with CoordsToRefl go
     bool CoordsToRefl;       // through EnvUV into the reflection
+    // a combiner whose inputs read different coordinate sets: 1 the base reads the second set (AttribUV then holds the
+    // set the second texture reads), 2 the second texture reads the second set
+    int UVSplit;
     float EnvUV[6];
     // last, so a draw's copy can stop after the lights in use (DrawStateBytes)
     int NumLights;

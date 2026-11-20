@@ -384,10 +384,18 @@ void main()
 
     vec3 t = vec3(uv, 1.0);
 #ifdef V_UV
+#ifdef BASE_FROM_UV2
+    v_uv = rows(vec3(uv2, 1.0), 0);
+#else
     v_uv = rows(t, 0);
 #endif
+#endif
 #ifdef V_UVB
+#ifdef SECOND_FROM_UV2
+    v_uvB = rows(vec3(uv2, 1.0), 2);
+#else
     v_uvB = rows(t, 2);
+#endif
 #endif
 #ifdef V_UVM
     v_uvM = rows(t, 4);
@@ -776,6 +784,7 @@ struct FVertexFeatures
     int Projector = 0;
     bool Lit = false, StaticAdd = false, Terrain = false, ProjAtten = false;
     bool CubeReflect = false, CubeGen = false, DiffuseGen = false, SpecGen = false, CoordsGen = false, CoordsToRefl = false, Camera = false;
+    int UVSplit = 0;
 };
 
 FVertexFeatures VertexFeatures(const DrawState& S, const Geometry& G)
@@ -808,6 +817,7 @@ FVertexFeatures VertexFeatures(const DrawState& S, const Geometry& G)
     F.Attr[AttribUV] = Present(AttribUV);
     F.Attr[AttribUV2] = Present(AttribUV2);
     F.Attr[AttribProjector] = Present(AttribProjector) && F.Projector == 1;
+    F.UVSplit = F.Attr[AttribUV] && F.Attr[AttribUV2] && !F.Terrain ? W.UVSplit : 0;
     return F;
 }
 
@@ -835,6 +845,8 @@ uint64_t VertexKey(const FVertexFeatures& F)
     Put(F.SpecGen, 1);
     Put(F.CoordsGen, 1);
     Put(F.CoordsToRefl, 1);
+    // last, so the keys made before it keep their bits
+    Put(F.UVSplit, 2);
     return K;
 }
 
@@ -866,6 +878,8 @@ std::string VertexDefines(const FVertexFeatures& F)
     Flag(F.SpecGen, "SPEC_GEN");
     Flag(F.CoordsGen, "COORDS_GEN");
     Flag(F.CoordsToRefl, "COORDS_TO_REFL");
+    Flag(F.UVSplit == 1, "BASE_FROM_UV2");
+    Flag(F.UVSplit == 2, "SECOND_FROM_UV2");
     Flag(F.Camera, "CAMERA");
     Flag(F.Lit || F.ProjAtten || (F.CubeReflect && !F.CubeGen), "WORLD");
     return D;
@@ -1204,6 +1218,7 @@ void DecodeProgramKey(const FProgramKey& Key, DrawState& S, FVertexFeatures& F)
     F.SpecGen = Get(1);
     F.CoordsGen = Get(1);
     F.CoordsToRefl = Get(1);
+    F.UVSplit = Get(2);
     F.Camera = F.CubeGen || F.DiffuseGen || F.SpecGen || F.CoordsGen;
 }
 

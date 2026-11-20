@@ -180,8 +180,10 @@ vertex VOut vs(uint vid [[vertex_id]], constant VU& u [[buffer(1)]], constant WU
     }
 
     const float3 t = float3(uv, 1.0);
-    o.uv = float2(dot(t, u.uvU.xyz), dot(t, u.uvV.xyz));
-    o.uvB = float2(dot(t, u.bU.xyz), dot(t, u.bV.xyz));
+    const float3 tBase = w.flags3.y == 1 ? float3(uv2, 1.0) : t;
+    const float3 tSecond = w.flags3.y == 2 ? float3(uv2, 1.0) : t;
+    o.uv = float2(dot(tBase, u.uvU.xyz), dot(tBase, u.uvV.xyz));
+    o.uvB = float2(dot(tSecond, u.bU.xyz), dot(tSecond, u.bV.xyz));
     o.uvM = float2(dot(t, u.mU.xyz), dot(t, u.mV.xyz));
     o.uvE = float2(dot(t, u.eU.xyz), dot(t, u.eV.xyz));
     o.uvEM = float2(dot(t, u.emU.xyz), dot(t, u.emV.xyz));
@@ -1328,6 +1330,7 @@ void port::gfx::Draw(const DrawState& state, const Geometry& geometry)
     WU.Flags2[2] = W.SpecGen.On;
     WU.Flags2[3] = W.CoordsGen.On;
     WU.Flags3[0] = W.CoordsGen.On && W.CoordsToRefl;
+    WU.Flags3[1] = W.UVSplit;
     memcpy(WU.Terrain, W.TerrainU, 16);
     memcpy(WU.Terrain + 4, W.TerrainV, 16);
     memcpy(WU.Proj + 0, W.ProjS, 16);
