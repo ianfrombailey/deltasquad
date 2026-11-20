@@ -11,10 +11,21 @@ Delta Squad is a decompilation of *Star Wars: Republic Commando* for the origina
 
 This decompilation is non-matching. The code is meant to compile and behave like the original, and the compiled output does not match the original binary.
 
-Every counted function is now accounted for, and a macOS port is the next step. The game does not run as a client yet. See [Status](#status).
+Every counted function is now accounted for. This branch holds the decompilation only. The ports that make the game playable are on other branches, listed in [Branches](#branches).
 
 > [!IMPORTANT]
 > This repository contains no game files. You need your own copy of the game to build and run the project.
+
+## Branches
+
+| Branch | Contents |
+|---|---|
+| `main` | The decompilation only, with no port work. Builds on macOS but does not run as a client. |
+| `portmain` | All code changes made to the game to make it playable, with the macOS backend (Metal renderer). If you want to fork the project, this is most likely the branch to start from. |
+| `portvita` | The PlayStation Vita port, built on `portmain`. |
+| `portmac` | The original macOS port branch that `portmain` was made from. |
+
+The other branches (`actor`, `arrays`, `dk`, `karma`, `loadmap`, `meshanim`, `qhull`) are earlier decompilation work and are already merged into `main`.
 
 ## Status
 
@@ -40,7 +51,7 @@ What has been tested:
 
 - The unit tests in `src/Tests` pass.
 - Earlier versions ran as a dedicated server: server travel and bot movement worked. The code added since then has not been run in the game.
-- No client has run. The repository has no graphics, audio or window backend for macOS yet, so nothing is drawn.
+- This branch has no graphics, audio or window backend, so it does not run as a client. The game runs on the port branches (see [Branches](#branches)).
 
 To update the progress figure above, run:
 
@@ -104,7 +115,7 @@ cmake --build build
 
 `BASEDIR` must point to the game's `System` directory. The engine reads `System.ini` and `User.ini` from there.
 
-Add `SERVER` to the command line to run without a client. Running as a client needs the macOS backends described in [Status](#status).
+Add `SERVER` to the command line to run without a client. Running as a client needs one of the port branches described in [Branches](#branches).
 
 ### Tests
 
