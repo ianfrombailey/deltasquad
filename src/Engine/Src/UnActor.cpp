@@ -1,4 +1,5 @@
 #include "EngineClasses.h"
+#include "UnAudio.h"
 #include "UnRender.h"
 #include "UnEngineGlobals.h"
 #include "Karma.h"
@@ -4623,6 +4624,9 @@ void AActor::execPlaySound(FFrame& Stack, RESULT_DECL)
     if (Sound->Looping)
         Flags |= 2;
     UFunction* Function = Cast<UFunction>(Stack.Node);
+    const FString Caller = Stack.Node ? Stack.Node->GetFullName() : TEXT("");
+    GPortSoundCaller = *Caller;
+    struct FClearCaller { ~FClearCaller() { GPortSoundCaller = nullptr; } } ClearCaller;
     // NM_Client
     if (Level->NetMode == 3 || (Function && (Function->FunctionFlags & FUNC_Simulated)))
     {
@@ -4656,7 +4660,10 @@ void AActor::execPlayOwnedSound(FFrame& Stack, RESULT_DECL)
     INT Flags = Sound->Looping ? 2 : 0;
     if (!bNoOverride)
         Flags |= 0x2000;
+    const FString Caller = Stack.Node ? Stack.Node->GetFullName() : TEXT("");
+    GPortSoundCaller = *Caller;
     PlayOwnedSound(Sound, Flags);
+    GPortSoundCaller = nullptr;
 }
 
 UBOOL APawn::IsLocallyControlled() const

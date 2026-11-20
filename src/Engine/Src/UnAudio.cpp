@@ -978,6 +978,10 @@ INT UAudioSubsystem::PlayUSound(AActor* Actor, USound* Sound, const FVector& Loc
         return 0;
     FLOAT Radius = Params->RadiusXBox <= 0.f ? Params->Radius : Params->RadiusXBox;
     Source->Init(0, Actor, Rendered, Sound, NewFlags, Slot, Index, &Location, BaseVolume, Volume, Pitch, FadeTime, Radius, Priority);
+    // port: a voice line's request, to tell a line asked for twice from one played twice
+    if (Params->Category == 1)
+        GLog->Logf(TEXT("voice line: queue %s (%s) id %d on %s flags %x slot %x from %s"), Rendered->GetName(), Sound->GetName(), Source->Id,
+            Actor ? Actor->GetName() : TEXT("none"), NewFlags, Slot, GPortSoundCaller ? GPortSoundCaller : TEXT("native"));
     return Source->Id;
 }
 
@@ -2006,7 +2010,12 @@ void UAudioSubsystem::Update(FSceneNode* SceneNode)
         FAbstractSource* Source = Sources[i];
         if (!Source->bInUse || !(Cutoff < Source->Priority) || (Source->IsPlaying() && !Source->IsQueued()))
             continue;
+        const INT QueuedId = Source->Id;
+        USound* QueuedSound = Source->Sound;
         PlaySource(Source);
+        // port: which queued voice line got a voice
+        if (QueuedSound && QueuedSound->GetParams()->Category == 1)
+            GLog->Logf(TEXT("voice line: start %s id %d %s"), QueuedSound->GetName(), QueuedId, Source->Sound ? TEXT("playing") : TEXT("dropped"));
         // category 1 sounds may be subtitled
         if (!Source->Sound || Source->Sound->GetParams()->Category != 1)
             continue;
@@ -2051,6 +2060,8 @@ void UAudioSubsystem::Update(FSceneNode* SceneNode)
     if (DebugFlags & 0x100)
         UpdateTime = appSeconds() - StartUpdate;
 }
+
+const TCHAR* GPortSoundCaller = nullptr;
 
 static const TCHAR* NameOrNone(UObject* Object)
 {

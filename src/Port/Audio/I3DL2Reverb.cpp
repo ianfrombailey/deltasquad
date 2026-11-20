@@ -29,6 +29,8 @@ const float DiffuserMs[4] = { 4.7f, 3.6f, 12.7f, 9.3f };
 const float LoopDiffuserMs[8] = { 3.1f, 4.3f, 5.3f, 6.7f, 7.9f, 8.9f, 10.3f, 11.7f };
 const float TapMs[6] = { 0.f, 7.1f, 11.3f, 17.9f, 23.3f, 29.1f };
 const float TapGain[6] = { 1.f, 0.85f, 0.72f, 0.6f, 0.5f, 0.42f };
+// the decay time whose tail level the late gain was tuned at
+const float ReferenceDecay = 1.5f;
 
 }
 
@@ -77,6 +79,9 @@ void FI3DL2Reverb::SetParams(const FI3DL2Params& InParams)
         LineFeedback[i] = std::pow(10.f, -3.f * Trip / (Decay * Rate));
         const float FeedbackHF = std::pow(10.f, -3.f * Trip / (DecayHF * Rate));
         LineDamping[i] = OnePoleFor(std::min(1.f, FeedbackHF / LineFeedback[i]), Params.HFReference, Rate);
+        // a tail's energy grows as 1 / (1 - feedback^2); past the reference decay the input is cut by the same amount
+        const float Reference = std::pow(10.f, -3.f * Trip / (ReferenceDecay * Rate));
+        LineInput[i] = std::min(1.f, std::sqrt((1.f - LineFeedback[i] * LineFeedback[i]) / (1.f - Reference * Reference)));
     }
 }
 
@@ -124,7 +129,7 @@ void FI3DL2Reverb::Process(const float* Send, float* Out, int Frames)
         for (int i = 0; i < Lines; i++)
         {
             // the input enters with alternating signs so the lines start out of step
-            const float Into = Outputs[i] - Mix + (i & 2 ? -X : X);
+            const float Into = Outputs[i] - Mix + (i & 2 ? -X : X) * LineInput[i];
             const float Delayed = LoopDiffuser[i].Oldest();
             const float Y = -LoopCoefficient * Into + Delayed;
             LoopDiffuser[i].Write(Into + LoopCoefficient * Y);

@@ -76,5 +76,7 @@ private:
     float LoopCoefficient = 0.f;
     float LineFeedback[Lines] = {};
     float LineDamping[Lines] = {};
+    // what the input enters each line with: long decays are scaled down so the tail's energy stays near a 1.5 s room's
+    float LineInput[Lines] = {};
     float LineState[Lines] = {};
 };

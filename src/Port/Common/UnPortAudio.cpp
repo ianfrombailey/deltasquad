@@ -865,11 +865,14 @@ static_assert(!std::is_abstract_v<UPortAudioSubsystem>);
 
 void FPortSource::Clear()
 {
-    UPortAudioSubsystem* Subsystem = static_cast<UPortAudioSubsystem*>(Audio);
     std::shared_ptr<FWaveStream> Stream;
     FWaveBytes Resident;
     {
         std::lock_guard<std::mutex> Guard(Voice.Lock);
+        // port: a voice line's end, finished or cut, with how far it got
+        if (bInUse && Sound && Sound->GetParams()->Category == 1 && (Voice.Wave || Voice.bFinished.load()))
+            GLog->Logf(TEXT("voice line: end %s id %d %s at block %u of %u"), Sound->GetName(), Id,
+                Voice.bFinished.load() ? TEXT("finished") : TEXT("stopped"), Voice.Block, Voice.Wave ? Voice.Wave->Blocks : 0u);
         Voice.Wave = nullptr;
         Stream.swap(Voice.Stream);
         Resident.swap(Voice.Resident);
@@ -1006,9 +1009,11 @@ void FPortSource::UpdateGains()
             FLOAT Falloff = Distance > PortFullVolumeDistance ? 1.f / (1.f + PortFalloffRolloff * (Distance / PortFullVolumeDistance - 1.f)) : 1.f;
             const FLOAT Fraction = Reach > 0.f ? Distance / Reach : 1.f;
             Falloff *= Clamp(1.f - Fraction * Fraction * Fraction * Fraction, 0.f, 1.f);
-            // the reverb falls off by the room rolloff factor, and stops past the radius
+            // the xbox kept direct and reverb at full volume at any distance, so the send takes the port's falloff too
+            // and the wet to dry balance stays the xbox's; a full send under a faded direct sound made far sounds
+            // mostly reverb. the room rolloff factor takes more off, and the send stops past the radius.
             const FLOAT Rolloff = Min(static_cast<UPortAudioSubsystem*>(Audio)->RoomRolloff, 1.f);
-            SendGain = Fraction < 1.f ? Left * (1.f + (Falloff - 1.f) * Rolloff) : 0.f;
+            SendGain = Fraction < 1.f ? Left * Falloff * (1.f + (Falloff - 1.f) * Rolloff) : 0.f;
             Left *= Falloff;
             Right *= Falloff;
         }
