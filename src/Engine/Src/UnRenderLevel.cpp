@@ -3037,6 +3037,44 @@ namespace
         }
     }
 
+    // port: a batched static mesh drawn with its baked colours alone or with dynamic lights on top; logs each switch
+    // with the lights behind it, at most once a second per mesh, to find meshes that flash bright
+    void PortLogStaticLightSwitch(AActor* Actor, TMemLink<FDynamicLight*>* Lighting, const FSphere& Sphere, UBOOL bDynamic, UBOOL bInstance)
+    {
+        // a mesh not drawn here last frame came from the level's batches, drawn with its baked colours
+        struct FSwitch { UBOOL bDynamic; DOUBLE LastLog; INT Count; QWORD LastFrame; };
+        static TMap<AActor*, FSwitch> Last;
+        FSwitch* Found = Last.Find(Actor);
+        if (!Found)
+        {
+            FSwitch New = { 0, 0.0, 0, GFrameCounter };
+            Found = &Last.Set(Actor, New);
+        }
+        else if (Found->LastFrame + 1 < GFrameCounter)
+            Found->bDynamic = 0;
+        Found->LastFrame = GFrameCounter;
+        if (Found->bDynamic == bDynamic)
+            return;
+        Found->bDynamic = bDynamic;
+        Found->Count++;
+        const DOUBLE Now = appSeconds();
+        if (Now - Found->LastLog < 1.0)
+            return;
+        FString Lights;
+        for (TMemLink<FDynamicLight*>* Link = Lighting; Link; Link = Link->Next)
+        {
+            const FDynamicLight* L = Link->Value;
+            const FLOAT Distance = (L->Position - FVector(Sphere.X, Sphere.Y, Sphere.Z)).Size();
+            Lights += FString::Printf(TEXT(" [%s%s%s col %.2f %.2f %.2f a %.2f r %.0f in %.0f d %.0f effect %d type %d]"), L->Actor ? L->Actor->GetName() : TEXT("?"),
+                L->Dynamic ? TEXT(" dyn") : TEXT(""), L->Changed ? TEXT(" chg") : TEXT(""), L->Color.X, L->Color.Y, L->Color.Z, L->Alpha,
+                L->Radius, L->InnerRadius, Distance, L->Actor ? L->Actor->LightEffect : -1, L->Actor ? L->Actor->LightType : -1);
+        }
+        GLog->Logf(TEXT("static light switch: %s (%s) now %s, %d switches, instance %d, sphere r %.0f;%s"), Actor->GetName(),
+            Actor->StaticMesh ? Actor->StaticMesh->GetName() : TEXT("?"), bDynamic ? TEXT("dynamic") : TEXT("baked"), Found->Count, bInstance, Sphere.W, *Lights);
+        Found->LastLog = Now;
+        Found->Count = 0;
+    }
+
     // 0x0019fe7c
     void RenderStaticMeshActor(FActorRenderData* Data, FLevelSceneNode* SceneNode, TMemLink<FDynamicLight*>* Lighting, TMemLink<FProjectorRenderInfo*>* Projectors, FRenderInterface* RI)
     {
@@ -3108,6 +3146,7 @@ namespace
                             }
                         }
                         RI->EnableLighting(bDynamic, 1, 1, nullptr, bLightingOnly, Sphere, 0);
+                        PortLogStaticLightSwitch(Actor, Lighting, Sphere, bDynamic, Instance != nullptr);
                     }
                     else
                     {
@@ -3964,6 +4003,41 @@ namespace
         AActor* Actor;
     };
 
+    // port: a pawn's shadow light that is level with or below its middle, or close, throws the shadow sideways, up onto
+    // ceilings or small; logs entering that state with the lights it was averaged from, at most once a second a pawn
+    void PortLogShadowLight(APawn* Pawn, const FVector& Direction, FLOAT Distance, FLOAT Concentration, TMemLink<FDynamicLight*>* Lighting, const FSphere& Sphere)
+    {
+        struct FState { UBOOL bOdd; DOUBLE LastLog; };
+        static TMap<APawn*, FState> Last;
+        const UBOOL bOdd = Direction.Z < 0.25f || Distance < 300.f;
+        FState* Found = Last.Find(Pawn);
+        if (!Found)
+        {
+            FState New = { 0, 0.0 };
+            Found = &Last.Set(Pawn, New);
+        }
+        const UBOOL bWas = Found->bOdd;
+        Found->bOdd = bOdd;
+        if (!bOdd || bWas)
+            return;
+        const DOUBLE Now = appSeconds();
+        if (Now - Found->LastLog < 1.0)
+            return;
+        Found->LastLog = Now;
+        const FVector Center(Sphere.X, Sphere.Y, Sphere.Z);
+        FString Lights;
+        for (TMemLink<FDynamicLight*>* Link = Lighting; Link; Link = Link->Next)
+        {
+            const FDynamicLight* L = Link->Value;
+            const FVector To = L->Position - Center;
+            Lights += FString::Printf(TEXT(" [%s at %.0f %.0f %.0f a %.2f bright %.0f r %.0f effect %d]"), L->Actor ? L->Actor->GetName() : TEXT("?"),
+                To.X, To.Y, To.Z, L->Alpha, L->Actor ? L->Actor->LightBrightness : 0.f, L->Radius, L->Actor ? L->Actor->LightEffect : -1);
+        }
+        GLog->Logf(TEXT("shadow light: %s at %.0f %.0f %.0f dir %.2f %.2f %.2f dist %.0f conc %.2f phys %d speed %.0f; lights (offset from middle)%s"), Pawn->GetName(),
+            Pawn->Location.X, Pawn->Location.Y, Pawn->Location.Z, Direction.X, Direction.Y, Direction.Z, Distance, Concentration, Pawn->Physics,
+            Pawn->Velocity.Size(), *Lights);
+    }
+
     // 0x001409a7. draws an actor by its draw type.
     void RenderActorToScene(FActorRenderData* Data, FLevelSceneNode* SceneNode, TMemLink<FDynamicLight*>* Lighting, TMemLink<FProjectorRenderInfo*>* Projectors, FRenderInterface* RI)
     {
@@ -4057,6 +4131,7 @@ namespace
             Shadow->LightDistance = Distance;
             Shadow->LightDirection = Direction;
             Shadow->ShadowIntensity = Data->Unknown0EC[6];
+            PortLogShadowLight(Pawn, Direction, Distance, Data->Unknown0EC[6], Lighting, Data->BoundingSphere);
         }
 
         if (Actor->DrawType == 11 && Actor->AntiPortal && (Viewport->Actor->ShowFlags & 0x800000))
