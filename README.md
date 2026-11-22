@@ -11,7 +11,7 @@ Delta Squad is a decompilation of *Star Wars: Republic Commando* for the origina
 
 This decompilation is non-matching. The code is meant to compile and behave like the original, and the compiled output does not match the original binary.
 
-Every counted function is now accounted for, and the macOS port is in progress. See [Status](#status).
+Every counted function is now accounted for, and the game runs on macOS. See [Status](#status).
 
 > [!IMPORTANT]
 > This repository contains no game files. You need your own copy of the game to build and run the project.
@@ -39,8 +39,11 @@ The 100% does not mean all of the code is hand-written. Each row in `progress/do
 What has been tested:
 
 - The unit tests in `src/Tests` pass.
-- Earlier versions ran as a dedicated server: server travel and bot movement worked. The code added since then has not been run in the game.
-- The game now starts as a macOS client with a Metal renderer and draws level geometry, textures and lightmaps. The front end opens and responds to keyboard and game controller input, and a profile created there starts the campaign. Materials are flattened to one texture and one blend, pixel shaders are not run, and audio is silent. Movies do not play.
+- The game runs as a macOS client with a Metal renderer. Almost all of the levels used in testing load and play.
+- Rendering covers level geometry, textures, lightmaps, materials, pixel shaders, shadows and the helmet HUD.
+- Audio plays from the game's sound banks, and movies play through a decoder in the repository.
+- The front end, profiles and saves work. Keyboard, mouse and game controller input work.
+- Split screen and system link multiplayer work.
 
 To update the progress figure above, run:
 
