@@ -1,5 +1,6 @@
 #include <cmath>
 #include "EngineClasses.h"
+#include "PortProfile.h"
 #include "UnPushBuffer.h"
 #include "UnEngineGlobals.h"
 #include "Karma.h"
@@ -64,6 +65,7 @@ UBOOL UPrimitive::PointCheck(FCheckResult& Result, AActor* Owner, const FVector&
 // the line is clipped against the cylinder's top and bottom, then its side
 UBOOL UPrimitive::LineCheck(FCheckResult& Result, AActor* Owner, const FVector& End, const FVector& Start, const FVector& Extent, DWORD ExtraNodeFlags, DWORD TraceFlags)
 {
+    FPortZone PortZone(PZ_LineCylinder);
     Result.Time = 1.f;
     if (!Owner)
         return 1;
@@ -937,17 +939,37 @@ void UStaticMesh::PostLoad()
 
     // InternalVersion < 9 called an empty function here (0x00052bf0)
 
-    // the Xbox fills Unknown14 with a compiled push buffer (0x0025e74c) when NumPrimitives is not 0.
-    // that waits on the push buffer decision, so it stays null, which the draw code already handles.
+    // port: a mod's loose .glb for this mesh, if it has one, before the index data is compiled below
+    if (GActiveMods[0])
+        PortApplyLooseStaticMesh(this);
+
+    // 5 is the xbox triangle list
     for (INT i = 0; i < Sections.Num(); i++)
-        Sections[i].Unknown14 = nullptr;
+    {
+        FStaticMeshSection& Section = Sections[i];
+        // port: a wide mesh has no 16-bit index data to compile; it draws from its index buffer
+        Section.Unknown14 = Section.NumPrimitives && !IndexBuffer.IsWide()
+            ? CompilePushBuffer(5, Section.NumPrimitives * 3, &IndexBuffer.Indices[Section.FirstIndex], 0)
+            : nullptr;
+    }
 
     KCacheDefaultStaticMeshGeometry(this);
 }
 
 FArchive& operator<<(FArchive& Ar, FStaticMeshSection& S)
 {
-    Ar << S.IsStrip << S.FirstIndex << S.MinVertexIndex << S.MaxVertexIndex << S.NumTriangles << S.NumPrimitives;
+    // the packages store these as 16 bits
+    _WORD First = static_cast<_WORD>(S.FirstIndex), Min = static_cast<_WORD>(S.MinVertexIndex), Max = static_cast<_WORD>(S.MaxVertexIndex);
+    _WORD Triangles = static_cast<_WORD>(S.NumTriangles), Primitives = static_cast<_WORD>(S.NumPrimitives);
+    Ar << S.IsStrip << First << Min << Max << Triangles << Primitives;
+    if (Ar.IsLoading())
+    {
+        S.FirstIndex = First;
+        S.MinVertexIndex = Min;
+        S.MaxVertexIndex = Max;
+        S.NumTriangles = Triangles;
+        S.NumPrimitives = Primitives;
+    }
     if (S.Unknown14)
         static_cast<FCompiledPushBuffer*>(S.Unknown14)->Serialize(Ar);
     return Ar;
@@ -1133,13 +1155,16 @@ void UStaticMesh::Rename(const TCHAR* NewName, UObject* NewOuter)
 void UStaticMesh::Destroy()
 {
     KTermStaticMeshKarma(this);
-    if (KarmaProps && !GExitPurge)
+    if (KarmaProps && !GIsGarbageCollecting)
     {
         delete KarmaProps;
         KarmaProps = nullptr;
     }
     for (INT i = 0; i < Sections.Num(); i++)
+    {
         delete static_cast<FCompiledPushBuffer*>(Sections[i].Unknown14);
+        Sections[i].Unknown14 = nullptr;
+    }
     UObject::Destroy();
 }
 
@@ -1945,6 +1970,7 @@ UBOOL UStaticMesh::LineCheck(FCheckResult& Result, AActor* Owner, const FVector&
         if (!CollisionNodes.Num() || (bSimple && !(TraceFlags & 0x100)))
             return 1;
         Result.Time = 1.f;
+        FPortZone PortZone(PZ_LineStaticMesh, GetFName().GetIndex(), 0);
         if (bZeroExtent)
             bHit = LineCheckCollisionTree(Result, Owner, this, Start, End);
         else

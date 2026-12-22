@@ -1,10 +1,12 @@
 #include <cfloat>
+#include <vector>
 
 #include "EngineClasses.h"
 #include "UnPushBuffer.h"
 #include "UnRender.h"
 #include "Karma.h"
 #include "UnEngineGlobals.h"
+#include "PortProfile.h"
 
 // ---------------------------------------------------------------------------------------------- old formats
 
@@ -73,40 +75,58 @@ namespace
     };
 
     // the entries that refer back to one weighted entry in PackSkinData
+    // port: grows to fit. the fixed 15 slots of the original overflowed on the larger meshes of the pc data
     struct FSkinLink
     {
-        SWORD        Count;
-        SWORD        Indices[15];
-        const DWORD* Entries[15];
+        SWORD                      Count = 0;
+        // port: whole numbers, a wedge number past 32767 does not fit a SWORD
+        std::vector<INT>           Indices;
+        std::vector<const DWORD*>  Entries;
     };
 
     // 0x00050be9. rewrites a lod model's skin data into groups by influence count, each group headed by its
     // count, and puts the points in the order of the new entries. an entry is a header dword with the
     // influence count in bits 28 to 30, more influence dwords, and two dwords of data. a top nibble of 15
     // marks a link to an earlier entry instead, by its position in the data divided by 6.
-    void PackSkinData(TArray<DWORD>& SkinData, TArray<FSkinPoint>* Points)
+    // port: every step is bounds-checked. false when the data does not fit what the passes expect; nothing is changed
+    // then, and Info says what was seen.
+    bool PackSkinDataChecked(TArray<DWORD>& SkinData, TArray<FSkinPoint>* Points, FString& Info)
     {
         FSkinGroup Groups[10];
         memset(Groups, 0, sizeof(Groups));
         for (INT g = 0; g < 10; g++)
             Groups[g].Next = -1;
 
-        TArray<FSkinLink> Links;
-        Links.AddZeroed(3000);
+        // port: the terminator bounds every walk below
+        const DWORD* Data = SkinData.GetData();
+        INT NumWords = 0;
+        while (NumWords < SkinData.Num() && Data[NumWords] != 0xffffffff)
+            NumWords++;
+        if (NumWords >= SkinData.Num())
+        {
+            Info = FString::Printf(TEXT("no terminator in %d words"), SkinData.Num());
+            return false;
+        }
+        const DWORD* End = Data + NumWords;
+        // one slot per 6 dwords of data is the most the entries can refer to, not a fixed 3000
+        std::vector<FSkinLink> Links(NumWords / 6 + 16);
 
         // count the entries in each group and gather the links
-        const DWORD* Data = SkinData.GetData();
         const DWORD* P = Data;
         INT Entry = 0;
         INT MaxLinks = 0;
-        while (*P != 0xffffffff)
+        INT Wide = 0;
+        while (P < End)
         {
             const DWORD Tag = *P >> 28;
             if (Tag == 15)
             {
-                FSkinLink& Link = Links[(*P & 0x0fffffff) / 6];
-                Link.Indices[Link.Count] = static_cast<SWORD>(Entry);
-                Link.Entries[Link.Count] = P;
+                const size_t LinkIndex = (*P & 0x0fffffff) / 6;
+                if (LinkIndex >= Links.size())
+                    Links.resize(LinkIndex + 16);
+                FSkinLink& Link = Links[LinkIndex];
+                Link.Indices.push_back(Entry);
+                Link.Entries.push_back(P);
                 Link.Count++;
                 if (MaxLinks < Link.Count)
                     MaxLinks = Link.Count;
@@ -115,17 +135,35 @@ namespace
             else
             {
                 const DWORD Num = SkinInfluenceCount(Tag);
+                const DWORD FullNum = (Tag & 7) + 1;
                 Groups[Num].Count++;
-                P += Num;
+                if (FullNum > Num)
+                    Wide++;
+                // port: the entry holds all its influences, as the pass that writes them takes it
+                P += FullNum;
             }
             P += 2;
             Entry++;
         }
+        if (P != End)
+        {
+            Info = FString::Printf(TEXT("entries run past the terminator (%d words, %d entries, %d with more than 3 influences)"), NumWords, Entry, Wide);
+            return false;
+        }
+
+        // port: the entry number has 15 bits and bit 15 says the entry has copies. a model with more entries than that (a loose mesh) is packed in
+        // a wide form instead: the number takes all 16 bits, every entry has a copy count word, and bit 31 of the second header dword says so.
+        // a model that fits is packed as it always was
+        const bool WideEntries = Entry > 0x7fff;
+        // port: past 16 bits the entry number does not fit its word at all, so every entry also has a dword with the whole number in front of its
+        // copy count, and bit 30 of the entry count says so. the groups' counts take bits 24 and up of their header for what 16 bits do not hold
+        const bool HugeEntries = Entry > 0xffff;
 
         // the size of each group
         INT NumOut = 0;
-        const FSkinLink* Link = Links.GetData();
-        for (P = Data; *P != 0xffffffff; P += 2)
+        const FSkinLink* Link = Links.data();
+        const FSkinLink* LinksEnd = Links.data() + Links.size();
+        for (P = Data; P < End; P += 2)
         {
             const DWORD Value = *P;
             const DWORD Tag = Value >> 28;
@@ -140,18 +178,38 @@ namespace
             else
             {
                 const DWORD Num = SkinInfluenceCount(Tag);
+                const DWORD FullNum = (Tag & 7) + 1;
                 Size = (Num >> 1) * 4 + 4;
                 if (static_cast<INT>(Value) < 0)
                 {
+                    if (Link >= LinksEnd)
+                    {
+                        Info = TEXT("more linked entries than link slots");
+                        return false;
+                    }
                     Size += Link->Count * 12 + 4;
                     Link++;
                 }
+                else if (WideEntries)
+                    Size += 4;
+                if (HugeEntries)
+                    Size += 4;
                 Size += 8;
                 NumOut++;
-                P += Num;
+                P += FullNum;
                 Group = Num;
             }
             Groups[Group].Size += Size;
+        }
+        if (P != End)
+        {
+            Info = FString::Printf(TEXT("size pass ran past the terminator (%d words, %d entries)"), NumWords, Entry);
+            return false;
+        }
+        if (Points && NumOut > Points->Num())
+        {
+            Info = FString::Printf(TEXT("%d packed entries but only %d skin points"), NumOut, Points->Num());
+            return false;
         }
 
         // place the groups after the two header dwords
@@ -173,13 +231,15 @@ namespace
         const INT TotalDwords = TotalBytes >> 2;
         TArray<DWORD> Out;
         Out.AddZeroed(TotalDwords);
+        const BYTE* OutEnd = reinterpret_cast<const BYTE*>(Out.GetData()) + TotalDwords * 4;
 
         for (INT g = 0; g < 10; g++)
         {
             if (Groups[g].Count)
             {
-                const DWORD Header = g == 9 ? (Groups[9].Count & 0xffff) : ((Groups[g].Count & 0xffff) | (g << 16));
-                Out[Groups[g].Next++] = Header;
+                const DWORD Extra = static_cast<DWORD>(Groups[g].Count >> 16) << 24;
+                const DWORD Header = g == 9 ? ((Groups[9].Count & 0xffff) | Extra) : ((Groups[g].Count & 0xffff) | (g << 16) | Extra);
+                Out.GetData()[Groups[g].Next++] = Header;
             }
         }
 
@@ -188,9 +248,9 @@ namespace
         Order.AddZeroed(NumOut);
         INT OutIndex = 0;
         Entry = 0;
-        Link = Links.GetData();
+        Link = Links.data();
         P = Data;
-        while (*P != 0xffffffff)
+        while (P < End)
         {
             DWORD Value = *P;
             const DWORD Tag = Value >> 28;
@@ -204,9 +264,17 @@ namespace
                 const DWORD FullNum = (Tag & 7) + 1;
                 const DWORD Num = SkinInfluenceCount(Tag);
                 FSkinGroup& Group = Groups[Num];
-                BYTE* Dest = reinterpret_cast<BYTE*>(&Out[Group.Next]);
                 const UBOOL Linked = static_cast<INT>(Value) < 0;
-                *reinterpret_cast<_WORD*>(Dest) = static_cast<_WORD>(Entry) | (Linked ? 0x8000 : 0);
+                // the bytes this entry takes, and the places it reads and writes
+                const INT Bytes = 2 + Num * 2 + ((Num & 1) ? 0 : 2) + 8 + (Linked ? 4 + (Link < LinksEnd ? Link->Count : 0) * 12 : (WideEntries ? 4 : 0)) + (HugeEntries ? 4 : 0);
+                BYTE* Dest = reinterpret_cast<BYTE*>(Out.GetData() + Group.Next);
+                if (Group.Next < 0 || Group.Next >= TotalDwords || Dest + Bytes > OutEnd || Group.NextOrder >= NumOut
+                    || OutIndex >= NumOut || P + FullNum + 2 > End || (Linked && Link >= LinksEnd))
+                {
+                    Info = FString::Printf(TEXT("entry %d does not fit its group (influences %d, group %d, %d words)"), Entry, FullNum, Num, NumWords);
+                    return false;
+                }
+                *reinterpret_cast<_WORD*>(Dest) = static_cast<_WORD>(Entry) | (Linked && !WideEntries ? 0x8000 : 0);
                 Order[Group.NextOrder++] = OutIndex;
 
                 // each influence becomes a byte of its bits 20 and up and a byte of its low 12 bits over 6
@@ -225,6 +293,8 @@ namespace
                 D[0] = P[0];
                 D[1] = P[1];
                 D += 2;
+                if (HugeEntries)
+                    *D++ = static_cast<DWORD>(Entry);
                 if (Linked)
                 {
                     *D++ = Link->Count;
@@ -237,11 +307,18 @@ namespace
                     }
                     Link++;
                 }
+                else if (WideEntries)
+                    *D++ = 0;
                 Group.Next += static_cast<INT>((reinterpret_cast<BYTE*>(D) - Dest) >> 2);
                 Entry++;
                 OutIndex++;
             }
             P += 2;
+        }
+        if (P != End || OutIndex != NumOut)
+        {
+            Info = FString::Printf(TEXT("write pass ended off the terminator (%d of %d entries)"), OutIndex, NumOut);
+            return false;
         }
 
         if (Points)
@@ -249,16 +326,36 @@ namespace
             TArray<FSkinPoint> Sorted;
             Sorted.AddZeroed(NumOut);
             for (INT i = 0; i < NumOut; i++)
+            {
+                if (Order[i] < 0 || Order[i] >= Points->Num())
+                {
+                    Info = FString::Printf(TEXT("skin point %d is out of range (%d points)"), Order[i], Points->Num());
+                    return false;
+                }
                 Sorted[i] = (*Points)[Order[i]];
+            }
             memcpy(Points->GetData(), Sorted.GetData(), NumOut * sizeof(FSkinPoint));
         }
 
         Out[0] = TotalBytes;
-        Out[1] = Entry;
+        Out[1] = static_cast<DWORD>(Entry) | (WideEntries ? 0x80000000u : 0u) | (HugeEntries ? 0x40000000u : 0u);
         Out[Out.Num() - 1] = 0x12345678;
         SkinData.Empty();
         SkinData.AddZeroed(TotalDwords);
         memcpy(SkinData.GetData(), Out.GetData(), Out.Num() * sizeof(DWORD));
+        return true;
+    }
+
+    // 0x00050be9. a mesh whose data does not fit is left without skin data, so it is not drawn, and the log says why
+    void PackSkinData(TArray<DWORD>& SkinData, TArray<FSkinPoint>* Points)
+    {
+        FString Info;
+        const INT Words = SkinData.Num();
+        if (!PackSkinDataChecked(SkinData, Points, Info))
+        {
+            GLog->Logf(TEXT("PackSkinData: skin data not packed (%d words, %d points): %s"), Words, Points ? Points->Num() : 0, *Info);
+            SkinData.Empty();
+        }
     }
 }
 
@@ -340,8 +437,18 @@ void USkeletalMesh::ConvertLegacyData()
 // 0x00041bfd
 FArchive& operator<<(FArchive& Ar, FSkelMeshSection& S)
 {
-    Ar << S.MaterialIndex << S.Unknown2 << S.Unknown4 << S.Unknown6 << S.Unknown8;
-    Ar << S.UnknownC << S.UnknownE << S.Unknown10 << S.Unknown12;
+    _WORD MinWedge = static_cast<_WORD>(S.Unknown4), MaxWedge = static_cast<_WORD>(S.Unknown6), NumWedges = static_cast<_WORD>(S.Unknown8);
+    Ar << S.MaterialIndex << S.Unknown2 << MinWedge << MaxWedge << NumWedges;
+    _WORD FirstFace = static_cast<_WORD>(S.Unknown10), NumFaces = static_cast<_WORD>(S.Unknown12);
+    Ar << S.UnknownC << S.UnknownE << FirstFace << NumFaces;
+    if (Ar.IsLoading())
+    {
+        S.Unknown4 = MinWedge;
+        S.Unknown6 = MaxWedge;
+        S.Unknown8 = NumWedges;
+        S.Unknown10 = FirstFace;
+        S.Unknown12 = NumFaces;
+    }
     if (S.Unknown1C)
         static_cast<FCompiledPushBuffer*>(S.Unknown1C)->Serialize(Ar);
     return Ar;
@@ -583,6 +690,9 @@ void USkeletalMesh::PostLoad()
     }
     if (LodMeshVersion < 2)
         ConvertLegacyData();
+    // port: a mod's loose .glb for this mesh, if it has one, replaces the raw data and the lod models built from it
+    if (GActiveMods[0])
+        PortApplyLooseSkeletalMesh(this);
     if (!LODModels.Num())
     {
         GLog->Logf(TEXT("Postload-generating LOD models for mesh [%s]"), GetName());
@@ -599,7 +709,34 @@ void USkeletalMesh::PostLoad()
             LODModels.Remove(0, Drop);
         Unknown1C4 += Drop;
     }
-    // the rest makes xbox push buffers for each lod model's sections
+    // both section lists of each lod model. 5 is the xbox triangle list
+    for (INT Pass = 0; Pass < 2; Pass++)
+    {
+        for (INT i = 0; i < LODModels.Num(); i++)
+        {
+            FStaticLODModel& Model = LODModels[i];
+            TArray<FSkelMeshSection>& List = Pass == 0 ? Model.Sections : Model.Sections2;
+            FRawIndexBuffer& Buffer = Pass == 0 ? Model.IndexBuffer : Model.IndexBuffer2;
+            INT First = 0;
+            for (INT j = 0; j < List.Num(); j++)
+            {
+                FSkelMeshSection& Section = List[j];
+                if (Section.Unknown12 && Buffer.IsWide())
+                {
+                    // port: a section of a wide model is drawn from the index buffer, a push buffer holds 16-bit indices
+                    Section.Unknown1C = nullptr;
+                    First += Section.Unknown12 * 3;
+                }
+                else if (Section.Unknown12)
+                {
+                    Section.Unknown1C = CompilePushBuffer(5, Section.Unknown12 * 3, &Buffer.Indices[First], 0);
+                    First += Section.Unknown12 * 3;
+                }
+                else
+                    Section.Unknown1C = nullptr;
+            }
+        }
+    }
 }
 
 // 0x000455a6
@@ -1151,6 +1288,18 @@ FPlayAnim ULodMeshInstance::GetActiveAnim(FName Bone)
     return Anim;
 }
 
+void KTermSkeletonKarma(USkeletalMeshInstance* Inst);
+
+// 0x00041f58. the xbox calls UObject's version directly
+void PortForgetSkinResult(const void* Instance);
+
+void USkeletalMeshInstance::Destroy()
+{
+    PortForgetSkinResult(this);
+    KTermSkeletonKarma(this);
+    UObject::Destroy();
+}
+
 USkeletalMeshInstance::USkeletalMeshInstance()
     : LastHitBone(-1)
 {
@@ -1195,6 +1344,7 @@ void USkeletalMeshInstance::SetMesh(UMesh* InMesh)
 // 0x000434c9
 void USkeletalMeshInstance::UpdateAnimation(FLOAT DeltaSeconds)
 {
+    FPortZone PortZone(PZ_Animation);
     ULodMeshInstance::UpdateAnimation(DeltaSeconds);
     for (INT i = 0; i < Directors.Num(); i++)
         if (Directors[i].TurnRate >= 0.f)
@@ -1489,9 +1639,14 @@ UBOOL USkeletalMeshInstance::ApplyAnimChannel(INT ChannelIndex)
 }
 
 // 0x0004adcb
+// port: skeletons posed, for the level render line's per frame count (UnRenderLevel.cpp)
+INT GPortPoses = 0;
+
 void USkeletalMeshInstance::ApplyAnimation(const AActor* Owner, UBOOL bRootOnly)
 {
     USkeletalMesh* SkelMesh = static_cast<USkeletalMesh*>(Mesh);
+    FPortZone PortZone(PZ_Pose, SkelMesh ? SkelMesh->GetFName().GetIndex() : 0, 0);
+    GPortPoses++;
     const INT NumBones = SkelMesh->RefSkeleton.Num();
     if (CachedQuats.Num() != NumBones || CachedPositions.Num() != NumBones)
     {
@@ -1552,6 +1707,7 @@ void USkeletalMeshInstance::ApplyAnimation(const AActor* Owner, UBOOL bRootOnly)
         GAnimPositions.Set(NumBones);
     }
     UBOOL bAnimated = 0;
+    PortZoneEnter(PZ_PoseChannels);
     if (!Unknown11C)
     {
         for (INT i = 0; i < Channels.Num(); i++)
@@ -1574,7 +1730,9 @@ void USkeletalMeshInstance::ApplyAnimation(const AActor* Owner, UBOOL bRootOnly)
         }
     }
 
+    PortZoneLeave();
     // bones to mesh space, and the box around the bones below the root motion bone
+    FPortZone PortBones(PZ_PoseBones);
     const INT FirstBoxBone = SkelMesh->MoveBone + 1;
     for (INT i = 0; i < SkelMesh->RefSkeleton.Num(); i++)
     {
@@ -1820,6 +1978,7 @@ UBOOL UMeshInstance::PointCheck(FCheckResult& Result, AActor* Owner, const FVect
 
 UBOOL UMeshInstance::LineCheck(FCheckResult& Result, AActor* Owner, const FVector& End, const FVector& Start, const FVector& Extent, DWORD ExtraNodeFlags, DWORD TraceFlags)
 {
+    FPortZone PortZone(PZ_LineMesh, Mesh ? Mesh->GetFName().GetIndex() : 0, 0);
     return Mesh->LineCheck(Result, Owner, End, Start, Extent, ExtraNodeFlags, TraceFlags);
 }
 
@@ -2477,6 +2636,7 @@ void KPlaceRagdollBodies(USkeletalMeshInstance* Inst);
 // TRACE_StopAtFirstHit; the bone hit is kept in LastHitBone.
 UBOOL USkeletalMesh::LineCheck(FCheckResult& Result, AActor* Owner, const FVector& End, const FVector& Start, const FVector& Extent, DWORD ExtraNodeFlags, DWORD TraceFlags)
 {
+    FPortZone PortZone(PZ_LineMesh, GetFName().GetIndex(), 0);
     USkeletalMeshInstance* Instance = Cast<USkeletalMeshInstance>(MeshGetInstance(Owner));
     if (!Instance)
         return 1;
@@ -2540,6 +2700,11 @@ void USkeletalMeshInstance::ForceBoneRefresh()
 INT FSkinnedVertexStream::GetSize()
 {
     return (bFromInstance ? Owner->GetSkinnedVertexCount() : Vertices.Num()) * sizeof(FUntransformedVertex);
+}
+
+UBOOL FSkinnedVertexStream::PortGpuSkin(FPortGpuSkinJob& Job)
+{
+    return bFromInstance && Owner ? Owner->PortGpuSkin(Job) : 0;
 }
 
 void FSkinnedVertexStream::GetStreamData(void* Dest)
@@ -2677,10 +2842,10 @@ void FStaticLODModel::TrimUnused()
                     NewPoints.AddItem(Points[Point]);
                 }
                 FMeshWedge Remapped = Wedges[Wedge];
-                Remapped.VertexIndex = static_cast<_WORD>(PointRemap[Point] - 1);
+                Remapped.VertexIndex = static_cast<DWORD>(PointRemap[Point] - 1);
                 NewWedges.AddItem(Remapped);
             }
-            Face.Wedges[Corner] = static_cast<_WORD>(WedgeRemap[Wedge] - 1);
+            Face.Wedges[Corner] = static_cast<DWORD>(WedgeRemap[Wedge] - 1);
         }
     }
     Wedges.Empty();
@@ -2691,7 +2856,7 @@ void FStaticLODModel::TrimUnused()
         Points.AddItem(NewPoints[Index]);
 
     for (INT Index = 0; Index < Influences.Num(); Index++)
-        Influences[Index].PointIndex = static_cast<_WORD>(PointRemap[Influences[Index].PointIndex] - 1);
+        Influences[Index].PointIndex = static_cast<DWORD>(PointRemap[Influences[Index].PointIndex] - 1);
     qsort(&Influences[0], Influences.Num(), sizeof(FVertInfluence), CompareInfluences);
 
     INT LastPoint = -1;
@@ -2739,6 +2904,7 @@ void FStaticLODModel::BuildSkinData(USkeletalMesh* Mesh)
     SkinPoints.Empty();
     SkinData.Empty();
     IndexBuffer.Indices.Empty();
+    IndexBuffer.WideIndices.Empty();
     SkinPoints.AddZeroed(Points.Num());
     for (INT Index = 0; Index < Points.Num(); Index++)
         SkinPoints[Index].Point = Points[Index];
@@ -2756,19 +2922,23 @@ void FStaticLODModel::BuildSkinData(USkeletalMesh* Mesh)
             WedgeShare[Index] = -1;
     }
     INT NumShared = 0;
+    // port: the share number of each point has an array of its own. the counts above were reused for it, so a point numbered 1 failed the
+    // test for more than one use, and its later wedges were written as entries of their own, shifting every influence after it by one
+    TArray<INT> PointShare;
+    PointShare.AddZeroed(SkinPoints.Num());
     for (INT Index = 0; Index < Wedges.Num(); Index++)
     {
-        INT& Uses = PointUses[Wedges[Index].VertexIndex];
-        if (Uses > 1)
+        const INT Point = Wedges[Index].VertexIndex;
+        if (PointUses[Point] > 1)
         {
             if (WedgeShare[Index] == -1)
             {
                 WedgeShare[Index] = 0;
-                Uses = ++NumShared;
+                PointShare[Point] = ++NumShared;
             }
             else if (WedgeShare[Index] == 0)
             {
-                WedgeShare[Index] = Uses;
+                WedgeShare[Index] = PointShare[Point];
             }
         }
     }
@@ -2819,10 +2989,17 @@ void FStaticLODModel::BuildSkinData(USkeletalMesh* Mesh)
     }
     SkinData.AddItem(0xffffffff);
 
+    // port: a model with more wedges than 16 bits count keeps 32-bit indices, which a loose mesh is the only kind to have
+    const UBOOL bWideIndices = Wedges.Num() > 0xffff;
     for (INT FaceIndex = 0; FaceIndex < Faces.Num(); FaceIndex++)
     {
         for (INT Corner = 0; Corner < 3; Corner++)
-            IndexBuffer.Indices.AddItem(Faces[FaceIndex].Wedges[Corner]);
+        {
+            if (bWideIndices)
+                IndexBuffer.WideIndices.AddItem(Faces[FaceIndex].Wedges[Corner]);
+            else
+                IndexBuffer.Indices.AddItem(static_cast<_WORD>(Faces[FaceIndex].Wedges[Corner]));
+        }
     }
     IndexBuffer.Revision++;
     if (IndexBuffer.Revision < 1)
@@ -2837,10 +3014,10 @@ void FStaticLODModel::BuildSkinData(USkeletalMesh* Mesh)
         {
             const INT NewIndex = Sections.AddZeroed(1);
             Section = &Sections[NewIndex];
-            Section->Unknown10 = static_cast<_WORD>(FaceIndex);
+            Section->Unknown10 = static_cast<DWORD>(FaceIndex);
             Section->MaterialIndex = Face.MaterialIndex;
             Section->Unknown12 = 0;
-            Section->Unknown4 = static_cast<_WORD>(Wedges.Num());
+            Section->Unknown4 = static_cast<DWORD>(Wedges.Num());
             Section->Unknown6 = 0;
         }
         Section->Unknown12++;
@@ -2851,7 +3028,12 @@ void FStaticLODModel::BuildSkinData(USkeletalMesh* Mesh)
         }
     }
     for (INT Index = 0; Index < Sections.Num(); Index++)
-        Sections[Index].Unknown8 = static_cast<_WORD>(Sections[Index].Unknown6 - Sections[Index].Unknown4 + 1);
+        Sections[Index].Unknown8 = Sections[Index].Unknown6 - Sections[Index].Unknown4 + 1;
+
+    // port: the skinning code reads the packed form, which loading puts a stored model in (operator<<); a model made from raw data is in the
+    // unpacked form here and was never packed, so it skinned as garbage
+    PackSkinData(SkinData, &SkinPoints);
+    Unknown0 = 1;
 }
 
 void FStaticLODModel::ClearRenderData()
@@ -2861,6 +3043,7 @@ void FStaticLODModel::ClearRenderData()
     Sections.Empty();
     Sections2.Empty();
     IndexBuffer.Indices.Empty();
+    IndexBuffer.WideIndices.Empty();
     IndexBuffer2.Indices.Empty();
     Unknown70.Empty();
     Faces.Empty();
@@ -2920,7 +3103,7 @@ void USkeletalMesh::GenerateLodModel(INT Index, FLOAT Rate, FLOAT ScreenSize, IN
                         Wedge = 0;
                     }
                 }
-                Collapsed.Wedges[Corner] = static_cast<_WORD>(Wedge);
+                Collapsed.Wedges[Corner] = static_cast<DWORD>(Wedge);
             }
             if (Collapsed.Wedges[0] != Collapsed.Wedges[1] && Collapsed.Wedges[0] != Collapsed.Wedges[2])
             {
@@ -2961,7 +3144,7 @@ void USkeletalMesh::Destroy()
             }
         }
     }
-    if (!GExitPurge && KarmaProps)
+    if (!GIsGarbageCollecting && KarmaProps)
     {
         delete KarmaProps;
         KarmaProps = nullptr;

@@ -1,3 +1,4 @@
+#include <cstdio>
 #include "Core.h"
 
 INT GPackageFileMinVersion = 60;
@@ -185,7 +186,11 @@ ULinkerLoad::ULinkerLoad(UObject* InParent, const TCHAR* InFilename, DWORD InLoa
 {
     Loader = GFileManager->CreateFileReader(InFilename, 0, GError);
     if (!Loader)
+    {
+        fprintf(stderr, "OpenFailed: %s\n", InFilename);
+        fflush(stderr);
         appThrowf(LocalizeError(TEXT("OpenFailed"), TEXT("Core")));
+    }
 
     for (INT i = 0; i < GObjLoaders.Num(); i++)
     {
@@ -326,8 +331,9 @@ void ULinkerLoad::DetachExport(INT i)
     if (!IsValid(Export._Object))
         appErrorf(TEXT("Linker object %s %s.%s is invalid"), *GetExportClassName(i), LinkerRoot->GetName(), *Export.ObjectName);
 
+    // the object keeps its export index, which the net package map still reads after the loader is gone
     if (Export._Object->GetLinker() == this && Export._Object->GetLinkerIndex() == i)
-        Export._Object->SetLinker(nullptr, INDEX_NONE);
+        Export._Object->SetLinker(nullptr, i);
     else
         Export._Object = nullptr;
 }

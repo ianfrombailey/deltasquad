@@ -1,0 +1,4 @@
+// the program icon, for deltasquad.exe and the launcher. Windows shows the lowest numbered icon in Explorer and the taskbar;
+// the launcher loads icon 1 for its window, and SDL's windows look for 101.
+1 ICON "deltasquad.ico"
+101 ICON "deltasquad.ico"

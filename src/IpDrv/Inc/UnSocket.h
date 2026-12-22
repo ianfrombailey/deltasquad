@@ -1,8 +1,18 @@
 #pragma once
 
 // port: posix sockets stand in for the xbox's winsock. the calls keep their winsock names and meaning.
+// on Windows the same calls come from winsock again, through UnSocketWin.h (which keeps windows.h out of the engine).
+#if defined(_WIN32) || defined(IPDRV_FORCE_WINSOCK)
+#define IPDRV_WINSOCK 1
+#include "UnSocketWin.h"
+#else
 #include <netinet/in.h>
 #include <cerrno>
+#include <unistd.h>
+#ifndef __vita__
+#include <sys/ioctl.h>
+#endif
+#endif
 
 #include "Core.h"
 
@@ -20,6 +30,30 @@ enum
 UBOOL InitSockets(FString& Error);
 // 0x00234a6b. the error's winsock name; -1 means the last error.
 const TCHAR* SocketError(INT Code = -1);
+
+// the last socket error: errno on posix, WSAGetLastError on Windows (so the numbers are winsock's there)
+inline INT SocketErrno()
+{
+#ifdef IPDRV_WINSOCK
+    return PortSock_LastError();
+#else
+    return errno;
+#endif
+}
+
+#ifndef IPDRV_WINSOCK
+// winsock's names for what posix calls close and ioctl, which on Windows would be the C library's file calls
+inline INT closesocket(SOCKET Socket)
+{
+    return close(Socket);
+}
+#ifndef __vita__
+inline INT ioctlsocket(SOCKET Socket, long Command, void* Arg)
+{
+    return ioctl(Socket, static_cast<unsigned long>(Command), Arg);
+}
+#endif
+#endif
 
 inline UBOOL WouldBlock(INT Code)
 {

@@ -1,5 +1,7 @@
 #include <cstring>
+#ifndef __vita__
 #include <sys/ioctl.h>
+#endif
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -30,7 +32,7 @@ void AInternetLink::Destroy()
 {
     if (Socket != INVALID_SOCKET)
     {
-        close(Socket);
+        closesocket(Socket);
         Socket = INVALID_SOCKET;
     }
     Super::Destroy();
@@ -47,7 +49,7 @@ void AInternetLink::execIsDataPending(FFrame& Stack, RESULT_DECL)
 void AInternetLink::execGetLastError(FFrame& Stack, RESULT_DECL)
 {
     P_FINISH;
-    *static_cast<INT*>(Result) = errno;
+    *static_cast<INT*>(Result) = SocketErrno();
 }
 
 // 0x002330c1
@@ -164,7 +166,7 @@ void AInternetLink::execParseURL(FFrame& Stack, RESULT_DECL)
 void AUdpLink::PostScriptDestroyed()
 {
     if (Socket != INVALID_SOCKET)
-        close(Socket);
+        closesocket(Socket);
 }
 
 // 0x00230d7f
@@ -252,7 +254,7 @@ void AUdpLink::execBindPort(FFrame& Stack, RESULT_DECL)
         }
     }
     // the xbox leaves the socket 0 here instead of invalid
-    close(Socket);
+    closesocket(Socket);
     Socket = 0;
     *static_cast<DWORD*>(Result) = 0;
 }
@@ -262,9 +264,9 @@ void AUdpLink::execBindPort(FFrame& Stack, RESULT_DECL)
 void ATcpLink::PostScriptDestroyed()
 {
     if (Socket != INVALID_SOCKET)
-        close(Socket);
+        closesocket(Socket);
     if (RemoteSocket != INVALID_SOCKET)
-        close(RemoteSocket);
+        closesocket(RemoteSocket);
 }
 
 // ---------------------------------------------------------------------------------------
@@ -378,7 +380,7 @@ void ATcpLink::execBindPort(FFrame& Stack, RESULT_DECL)
         }
     }
     // the xbox leaves the socket 0 here instead of invalid
-    close(Socket);
+    closesocket(Socket);
     Socket = 0;
     *static_cast<DWORD*>(Result) = 0;
 }
@@ -419,9 +421,9 @@ void ATcpLink::execOpen(FFrame& Stack, RESULT_DECL)
     if (SocketsReady() && Socket != INVALID_SOCKET)
     {
         sockaddr_in Addr = GetSockAddr(Remote);
-        if (connect(Socket, reinterpret_cast<sockaddr*>(&Addr), sizeof(Addr)) == -1 && !WouldBlock(errno))
+        if (connect(Socket, reinterpret_cast<sockaddr*>(&Addr), sizeof(Addr)) == -1 && !WouldBlock(SocketErrno()))
         {
-            GLog->Logf(NAME_Log, TEXT("Open: An error occured while attempting to connect: %i"), errno);
+            GLog->Logf(NAME_Log, TEXT("Open: An error occured while attempting to connect: %i"), SocketErrno());
             *static_cast<DWORD*>(Result) = 0;
             return;
         }
@@ -530,7 +532,7 @@ void ATcpLink::execReadText(FFrame& Stack, RESULT_DECL)
     if (Received == -1)
     {
         *static_cast<DWORD*>(Result) = 0;
-        if (!WouldBlock(errno))
+        if (!WouldBlock(SocketErrno()))
             GLog->Logf(NAME_Log, TEXT("ReadText: Error reading text."));
     }
     else
@@ -556,7 +558,7 @@ void ATcpLink::execReadBinary(FFrame& Stack, RESULT_DECL)
     if (Received == -1)
     {
         *static_cast<DWORD*>(Result) = 0;
-        if (!WouldBlock(errno))
+        if (!WouldBlock(SocketErrno()))
             GLog->Logf(NAME_Log, TEXT("ReadBinary: Error reading bytes."));
     }
     else
@@ -588,7 +590,7 @@ void ATcpLink::CheckConnectionQueue()
     const INT Ready = SelectSocket(Socket, 0);
     if (Ready == -1)
     {
-        GLog->Logf(NAME_Log, TEXT("CheckConnectionQueue: Error while checking socket status. %i"), errno);
+        GLog->Logf(NAME_Log, TEXT("CheckConnectionQueue: Error while checking socket status. %i"), SocketErrno());
         return;
     }
     if (Ready == 0)
@@ -599,7 +601,7 @@ void ATcpLink::CheckConnectionQueue()
     const INT NewSocket = accept(Socket, reinterpret_cast<sockaddr*>(&Incoming), &AddrSize);
     if (NewSocket == -1)
     {
-        GLog->Logf(NAME_Log, TEXT("CheckConnectionQueue: Failed to accept queued connection: %i"), errno);
+        GLog->Logf(NAME_Log, TEXT("CheckConnectionQueue: Failed to accept queued connection: %i"), SocketErrno());
         return;
     }
     if (!AcceptClass && RemoteSocket != INVALID_SOCKET)
@@ -677,7 +679,7 @@ void ATcpLink::ShutdownConnection()
         return;
     }
     GLog->Logf(NAME_Log, TEXT("Close: Error while attempting to close socket."));
-    if (errno == ENOTSOCK)
+    if (SocketErrno() == ENOTSOCK)
         GLog->Logf(NAME_Log, TEXT("Close: Tried to close an invalid socket."));
 }
 
@@ -762,13 +764,19 @@ UBOOL ATcpLink::Tick(FLOAT DeltaTime, ELevelTick TickType)
         if (Ready != -1 && Ready != 0)
         {
             INT Pending = 0;
-            ioctl(*Sock, FIONREAD, &Pending);
+#ifdef __vita__
+            // the vita has no FIONREAD. a peek tells data from a close the same way
+            BYTE Peek;
+            Pending = static_cast<INT>(recv(*Sock, &Peek, 1, MSG_PEEK));
+#else
+            ioctlsocket(*Sock, FIONREAD, &Pending);
+#endif
             // readable with nothing to read means the peer closed
-            if (Pending == 0 || (Pending == -1 && !WouldBlock(errno)))
+            if (Pending == 0 || (Pending == -1 && !WouldBlock(SocketErrno())))
             {
                 if (LinkState != 2)
                     LinkState = 0;
-                close(*Sock);
+                closesocket(*Sock);
                 *Sock = INVALID_SOCKET;
                 LinkEvent(this, TEXT("Closed"));
             }
@@ -819,7 +827,7 @@ void AUdpLink::execReadBinary(FFrame& Stack, RESULT_DECL)
     if (Received == -1)
     {
         *static_cast<DWORD*>(Result) = 0;
-        if (!WouldBlock(errno))
+        if (!WouldBlock(SocketErrno()))
             GLog->Logf(NAME_Log, TEXT("ReadBinary: Error reading text."));
     }
     else
@@ -870,7 +878,7 @@ void AUdpLink::execReadText(FFrame& Stack, RESULT_DECL)
     if (Received == -1)
     {
         *static_cast<DWORD*>(Result) = 0;
-        if (!WouldBlock(errno))
+        if (!WouldBlock(SocketErrno()))
             GLog->Logf(NAME_Log, TEXT("ReadText: Error reading text."));
     }
     else

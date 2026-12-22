@@ -15,6 +15,10 @@ extern TCHAR   GErrorHist[4096];
 extern FString GBuildLabel;
 extern FString GOutDir;
 extern TCHAR   GModDir[256];
+// port: the mods named by -MODS=, first one first, as "A;B" (empty when there are none)
+extern TCHAR   GActiveMods[2048];
+// port: writes the PropertyOverrides text files over class defaults, after the packages (and the mods' .u files) are loaded
+void appApplyPropertyOverrides();
 // set first thing in main; Localize only looks keys up once it is set
 extern UBOOL   GIsStarted;
 extern UBOOL   GIsStrict;

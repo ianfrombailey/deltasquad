@@ -631,9 +631,10 @@ AActor* ACTBot::PickEnemy()
     return Commanded->IsValidEnemy() ? Commanded : Situation->BestTarget;
 }
 
+// a bot with no squad counts as in combat
 UBOOL ACTBot::IsSquadInCombat() const
 {
-    return Pawn->Squad ? static_cast<ACTSquadNative*>(Pawn->Squad)->IsBattleRestricted() : 0;
+    return Pawn->Squad ? static_cast<ACTSquadNative*>(Pawn->Squad)->IsBattleRestricted() : 1;
 }
 
 void ACTBot::DoDodge(INT Dir, UGoalQueue* Queue)
@@ -679,7 +680,7 @@ void ACTBot::DoStep(INT Dir, UBOOL bAimOnly, UGoalQueue* Queue)
     if (bAimOnly)
         Queue->AddGoal(new(GetOuter()) UGOAL_ChangeAimTurn(Focus, 1, 1, 0, 0));
     Queue->AddGoal(new(GetOuter()) UGOAL_ChangePhysics((BYTE)2));
-    Queue->AddGoal(new(GetOuter()) UGOAL_WaitForLanding());
+    Queue->AddGoal(new(GetOuter()) UGOAL_WaitForLanding);
 }
 
 INT ACTBot::DoCornerStep(INT Dir, UGoalQueue* Queue)

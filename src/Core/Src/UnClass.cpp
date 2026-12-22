@@ -816,7 +816,7 @@ void UStruct::Serialize(FArchive& Ar)
         Link(Ar, 1);
 }
 
-// 0x0009a9d1. object and name references are kept as 4 byte indices, see ReadScriptObject.
+// 0x0009a9d1. object and name references are kept in 4 bytes, see ReadScriptObject.
 BYTE UStruct::SerializeExpr(INT& iCode, FArchive& Ar)
 {
     auto Xfer = [&](INT Size)
@@ -1040,9 +1040,10 @@ void UStruct::SerializeBin(FArchive& Ar, BYTE* Data, INT MaxReadBytes)
     // old DecorationLayer structs lack two properties
     const UBOOL DecoHack = Ar.Ver() < 115 && !appStrcmp(GetName(), TEXT("DecorationLayer"));
 
-    for (TFieldIterator<UProperty> It(this); It; ++It)
+    // port: each struct's property chain, as in SerializeTaggedProperties
+    for (UStruct* S = this; S; S = S->GetInheritanceSuper())
+    for (UProperty* Property = S->PropertyLink; Property; Property = static_cast<UProperty*>(Property->Next))
     {
-        UProperty* Property = *It;
         if (DecoHack && (!appStrcmp(Property->GetName(), TEXT("LitDirectional")) || !appStrcmp(Property->GetName(), TEXT("DisregardTerrainLighting"))))
         {
             GLog->Logf(NAME_Warning, TEXT("DecoHack: skipping property %s"), Property->GetName());
@@ -1192,9 +1193,11 @@ void UStruct::SerializeTaggedProperties(FArchive& Ar, BYTE* Data, UClass* Defaul
     else
     {
         const UBOOL IsClass = IsA(UClass::StaticClass());
-        for (TFieldIterator<UProperty> It(this); It; ++It)
+        // port: walks each struct's property chain (Link puts the properties last in Children, in the same order)
+        // instead of a field iterator that tests every function, state and const on the way. checked equal on mac.
+        for (UStruct* S = this; S; S = S->GetInheritanceSuper())
+        for (UProperty* Property = S->PropertyLink; Property; Property = static_cast<UProperty*>(Property->Next))
         {
-            UProperty* Property = *It;
             if (Unknown && (Property->PropertyFlags & CPF_Static))
                 continue;
             if (!Property->ShouldSerializeValue(Ar))
@@ -1402,4 +1405,141 @@ UBOOL UClass::IsDefaultValue(const FPropertyInstance& Property)
 {
     UObject* ParentDefaults = Property.GetProperty()->GetOuter() == this ? nullptr : GetSuperClass()->GetDefaultObject();
     return Property.Matches(GetDefaultObject(), ParentDefaults);
+}
+
+// port: property overrides. a text file PropertyOverrides\Package.Class.txt holds lines of defaultproperties syntax (Name=Value,
+// Name(2)=Value, Array=(a,b), Struct=(X=1,Y=2), Obj=Class'Package.Name') that are written over that class's defaults, so a
+// mod can change a default without shipping a changed .u. the files of the game's own PropertyOverrides folder (beside
+// System) come first and then each mod's (..\Mods\Name\System\PropertyOverrides) in the mods' order, so the last one to set a
+// property wins. this runs after the packages are loaded, mods' .u files included: the .u decides what a class is and the
+// text then adjusts it. only that class's own defaults change, a subclass loaded before keeps what it copied.
+static void ApplyOverrideLine(UClass* Class, const FString& ClassName, const TCHAR* Line)
+{
+    while (*Line == ' ' || *Line == '\t')
+        Line++;
+    if (!*Line || *Line == ';' || *Line == '#' || (Line[0] == '/' && Line[1] == '/'))
+        return;
+
+    TCHAR Name[NAME_SIZE];
+    INT Length = 0;
+    while (*Line && *Line != '=' && *Line != '(' && *Line != '[' && *Line != ' ' && *Line != '\t' && Length < NAME_SIZE - 1)
+        Name[Length++] = *Line++;
+    Name[Length] = 0;
+    while (*Line == ' ' || *Line == '\t')
+        Line++;
+
+    INT Index = -1;
+    if (*Line == '(' || *Line == '[')
+    {
+        const TCHAR Close = *Line == '(' ? ')' : ']';
+        Line++;
+        Index = appAtoi(Line);
+        while (*Line && *Line != Close)
+            Line++;
+        if (*Line == Close)
+            Line++;
+        while (*Line == ' ' || *Line == '\t')
+            Line++;
+    }
+    if (*Line != '=')
+        return;
+    Line++;
+    while (*Line == ' ' || *Line == '\t')
+        Line++;
+
+    // trailing blanks and the line break are not part of the value
+    FString Value = Line;
+    while (Value.Len() && (Value.Right(1) == TEXT(" ") || Value.Right(1) == TEXT("\t") || Value.Right(1) == TEXT("\r") || Value.Right(1) == TEXT("\n")))
+        Value = Value.Left(Value.Len() - 1);
+
+    UProperty* Property = FindField<UProperty>(Class, Name);
+    if (!Property)
+    {
+        GLog->Logf(NAME_Warning, TEXT("Property override: %s has no property %s"), *ClassName, Name);
+        return;
+    }
+    BYTE* Defaults = Class->Defaults.GetData();
+    if (!Defaults)
+        return;
+
+    const TCHAR* Rest = nullptr;
+    if (UArrayProperty* Array = Cast<UArrayProperty>(Property))
+    {
+        if (Index < 0)
+        {
+            // the whole array: Name=(a,b,c)
+            Rest = Property->ImportText(*Value, Defaults + Property->Offset, PPF_Delimited);
+        }
+        else
+        {
+            // one element, growing the array to hold it
+            FArray& Data = *reinterpret_cast<FArray*>(Defaults + Property->Offset);
+            const INT Size = Array->Inner->GetElementSize();
+            while (Data.Num() <= Index)
+            {
+                const INT Added = Data.Add(1, Size);
+                memset(static_cast<BYTE*>(Data.GetData()) + Added * Size, 0, Size);
+            }
+            Rest = Array->Inner->ImportText(*Value, static_cast<BYTE*>(Data.GetData()) + Index * Size, PPF_Delimited);
+        }
+    }
+    else
+    {
+        if (Index < 0)
+            Index = 0;
+        if (Index >= Property->ArrayDim)
+        {
+            GLog->Logf(NAME_Warning, TEXT("Property override: %s.%s has no element %i"), *ClassName, Name, Index);
+            return;
+        }
+        Rest = Property->ImportText(*Value, Defaults + Property->Offset + Index * Property->GetElementSize(), PPF_Delimited);
+    }
+    if (!Rest)
+        GLog->Logf(NAME_Warning, TEXT("Property override: %s.%s could not read '%s'"), *ClassName, Name, *Value);
+}
+
+static void ApplyOverrideFolder(const FString& Folder)
+{
+    TArray<FString> Files = GFileManager->FindFiles(*(Folder + TEXT("\\*.txt")), 1, 0);
+    for (INT f = 0; f < Files.Num(); f++)
+    {
+        // Package.Class.txt: the file's name without the extension is the class
+        const FString ClassName = Files[f].Left(Files[f].Len() - 4);
+        FString Content;
+        if (!appLoadFileToString(Content, *(Folder + TEXT("\\") + Files[f])))
+        {
+            GLog->Logf(NAME_Warning, TEXT("Property override: could not read %s\\%s"), *Folder, *Files[f]);
+            continue;
+        }
+        UClass* Class = UObject::StaticLoadClass(UObject::StaticClass(), nullptr, *ClassName, nullptr, LOAD_NoThrow | LOAD_Quiet, nullptr);
+        if (!Class)
+        {
+            GLog->Logf(NAME_Warning, TEXT("Property override: class %s was not found (%s\\%s)"), *ClassName, *Folder, *Files[f]);
+            continue;
+        }
+        GLog->Logf(NAME_Init, TEXT("Property overrides for %s from %s"), *ClassName, *Folder);
+        INT Start = 0;
+        while (Start <= Content.Len())
+        {
+            INT End = Start;
+            while (End < Content.Len() && (*Content)[End] != '\n')
+                End++;
+            ApplyOverrideLine(Class, ClassName, *Content.Mid(Start, End - Start));
+            Start = End + 1;
+        }
+    }
+}
+
+void appApplyPropertyOverrides()
+{
+    ApplyOverrideFolder(TEXT("PropertyOverrides"));
+    FString Rest = GActiveMods;
+    while (Rest.Len())
+    {
+        const INT Cut = Rest.InStr(TEXT(";"));
+        const FString Name = Cut >= 0 ? Rest.Left(Cut) : Rest;
+        Rest = Cut >= 0 ? Rest.Mid(Cut + 1) : FString();
+        if (Name.Len())
+            ApplyOverrideFolder(FString::Printf(TEXT("..\\Mods\\%s\\System\\PropertyOverrides"), *Name));
+    }
 }

@@ -7,6 +7,7 @@ void KTermActorKarma(AActor* Actor);
 #include "FConfigCacheIni.h"
 #include "UnPath.h"
 #include "UnProfile.h"
+#include "PortProfile.h"
 
 void KSetActorListed(AActor* Actor, UBOOL bListed);
 void KCloseActorPairs(AActor* Actor);
@@ -260,6 +261,12 @@ UPrimitive* AProjector::GetPrimitive()
     if (!GProjectorPrimitive)
         GProjectorPrimitive = static_cast<UPrimitive*>(StaticConstructObject(UProjectorPrimitive::StaticClass(), ANY_PACKAGE, NAME_None, 0, nullptr, GError));
     return GProjectorPrimitive;
+}
+
+void UProjectorPrimitive::Destroy()
+{
+    GProjectorPrimitive = nullptr;
+    Super::Destroy();
 }
 
 UPrimitive* ATerrainInfo::GetPrimitive()
@@ -1614,6 +1621,7 @@ void AActor::execTouchingActors(FFrame& Stack, RESULT_DECL)
 
 UBOOL AActor::Tick(FLOAT DeltaSeconds, ELevelTick TickType)
 {
+    FPortZone PortZone(PZ_ActorTick, GetClass()->GetFName().GetIndex(), 0);
     // an actor in stasis rests while nobody has seen it for five seconds in a standalone game (physics 0 none,
     // 5 rotating)
     if (bStasis && (Physics == 0 || Physics == 5) && Level->TimeSeconds - LastRenderTime > 5.f && Level->NetMode == 0)
@@ -1667,9 +1675,12 @@ UBOOL AActor::Tick(FLOAT DeltaSeconds, ELevelTick TickType)
 
     if (!bDeleteMe)
     {
-        TickSpecial(DeltaSeconds);
+        { FPortZone PortSpecial(PZ_TickSpecial); TickSpecial(DeltaSeconds); }
         if (MeshInstance)
+        {
+            FPortZone PortAttach(PZ_Attachments);
             MeshInstance->UpdateAttachments();
+        }
     }
     return 1;
 }
@@ -1680,6 +1691,7 @@ void AActor::ProcessState(FLOAT DeltaSeconds)
     FStateFrame* Frame = GetStateFrame();
     if (!Frame || !Frame->Code || (Role < 4 && !(Frame->StateNode->StateFlags & STATE_Simulated)) || IsPendingKill())
         return;
+    FPortZone PortZone(PZ_StateCode, GetClass()->GetFName().GetIndex(), Frame->StateNode->GetFName().GetIndex());
 
     UState* OldStateNode = Frame->StateNode;
     if (Frame->LatentAction)
@@ -1706,6 +1718,7 @@ void AActor::ProcessState(FLOAT DeltaSeconds)
 
 void AActor::UpdateAnimation(FLOAT DeltaSeconds)
 {
+    FPortZone PortZone(PZ_Animation);
     if (Mesh)
         Mesh->MeshGetInstance(this)->UpdateAnimation(DeltaSeconds);
 }
@@ -1733,6 +1746,7 @@ void AActor::TickAuthoritative(FLOAT DeltaSeconds)
 
 void AActor::performPhysics(FLOAT DeltaSeconds)
 {
+    FPortZone PortZone(PZ_Physics);
     // rotating actors nobody has seen for a second stop
     if (Physics == 5 && !bInterpolating && Level->TimeSeconds - LastRenderTime > 1.f)
         return;
@@ -2971,6 +2985,36 @@ void APawn::startNewPhysics(FLOAT DeltaTime, INT Iterations)
 
 // moves in steps of at most 0.05 seconds, stepping up what blocks it and keeping to the floor. without a walkable floor
 // the pawn falls, or goes back when it may not.
+// port: -portmovelog. the player's movement input and the speed it gives, twice a second while moving and whenever
+// walking starts or stops, to find why the keyboard sometimes moves at part speed
+static void PortMoveLog(APawn* Pawn, FLOAT DeltaTime)
+{
+    static INT bLog = -1;
+    if (bLog < 0)
+    {
+        bLog = ParseParam(appCmdLine(), TEXT("PORTMOVELOG")) ? 1 : 0;
+        if (bLog)
+            GLog->Logf(TEXT("PortMove: logging on"));
+    }
+    if (!bLog || !Pawn->IsHumanControlled())
+        return;
+    APlayerController* PC = Cast<APlayerController>(Pawn->Controller);
+    if (!PC)
+        return;
+    static FLOAT NextTime = 0.f;
+    static INT LastWalking = -1;
+    const FLOAT Now = Pawn->Level ? Pawn->Level->TimeSeconds : 0.f;
+    const UBOOL bMoving = Pawn->Acceleration.SizeSquared() > 0.f;
+    const INT Walking = Pawn->bIsWalking ? 1 : 0;
+    if (Walking == LastWalking && (!bMoving || Now < NextTime) && Now >= NextTime - 1.f)
+        return;
+    NextTime = Now + 0.5f;
+    LastWalking = Walking;
+    GLog->Logf(TEXT("PortMove: phys %d air %.0f dt %.4f baseX %.1f baseY %.1f fwd %.1f strafe %.1f | accel %.0f analog %d analogspeed %.0f maxdesired %.0f ground %.0f speed %.0f walking %d crouched %d"),
+        Pawn->Physics, Pawn->AirSpeed, DeltaTime, PC->aBaseX, PC->aBaseY, PC->aForward, PC->aStrafe, Pawn->Acceleration.Size(), Pawn->bUseAnalogSpeed ? 1 : 0, Pawn->AnalogSpeed,
+        Pawn->MaximumDesiredSpeed, Pawn->GroundSpeed, Pawn->Velocity.Size2D(), Walking, Pawn->bIsCrouched ? 1 : 0);
+}
+
 void APawn::physWalking(FLOAT DeltaTime, INT Iterations)
 {
     if (!Controller)
@@ -3866,6 +3910,7 @@ APlayerController* AActor::GetTopPlayerController()
 
 void AActor::UpdateTimers(FLOAT DeltaSeconds)
 {
+    FPortZone PortZone(PZ_Timers);
     if (TimerRate <= 0.f)
         return;
     TimerCounter += DeltaSeconds;
@@ -4993,6 +5038,12 @@ namespace
     }
 }
 
+void AProjector::Destroy()
+{
+    Detach(1);
+    Super::Destroy();
+}
+
 void AProjector::Detach(UBOOL Force)
 {
     if (!RenderInfo)
@@ -5136,6 +5187,7 @@ void UParticleEmitter::Reset()
 void UParticleEmitter::execTrigger(FFrame& Stack, RESULT_DECL)
 {
     P_FINISH;
+    PortJoinParticlesFor(Owner);
     if (TriggerDisabled)
         Disabled = !Disabled;
     if (ResetOnTrigger)
@@ -5497,6 +5549,7 @@ void AActor::execGetNextIntDesc(FFrame& Stack, RESULT_DECL)
 
 void APawn::performPhysics(FLOAT DeltaSeconds)
 {
+    PortMoveLog(this, DeltaSeconds);
     if (Physics == 0)
     {
         physRootMotion(DeltaSeconds);
@@ -5857,8 +5910,8 @@ void APlayerController::execSetWindowedViewport(FFrame& Stack, RESULT_DECL)
     P_GET_INT(XSize);
     P_GET_INT(YSize);
     P_FINISH;
-    GEngine->Client->WindowedViewportX = XSize;
-    GEngine->Client->WindowedViewportY = YSize;
+    // port: the size belongs to the port's video options; the pc graphics menu's presets would change it under the
+    // renderer
 }
 
 // 0x000fe7bf
@@ -5877,8 +5930,7 @@ void APlayerController::execSetFullscreenViewport(FFrame& Stack, RESULT_DECL)
     P_GET_INT(XSize);
     P_GET_INT(YSize);
     P_FINISH;
-    GEngine->Client->FullscreenViewportX = XSize;
-    GEngine->Client->FullscreenViewportY = YSize;
+    // port: as SetWindowedViewport
 }
 
 // 0x000fe91f
@@ -6159,6 +6211,19 @@ void APlayerController::execGetConfigValue(FFrame& Stack, RESULT_DECL)
     P_GET_STR(File);
     P_FINISH;
     *static_cast<UBOOL*>(Result) = GConfig->GetString(*Section, *Key, *Value, File.Len() ? *File : nullptr);
+    // port: the pc graphics menu's quality presets each name a size, and a preset only matches when the size does.
+    // the size is the port's video options' business, so every preset names the one in use.
+    if (*static_cast<UBOOL*>(Result) && GEngine && GEngine->Client)
+    {
+        if (Key == TEXT("WindowedViewportX"))
+            *Value = FString::Printf(TEXT("%d"), GEngine->Client->WindowedViewportX);
+        else if (Key == TEXT("WindowedViewportY"))
+            *Value = FString::Printf(TEXT("%d"), GEngine->Client->WindowedViewportY);
+        else if (Key == TEXT("FullscreenViewportX"))
+            *Value = FString::Printf(TEXT("%d"), GEngine->Client->FullscreenViewportX);
+        else if (Key == TEXT("FullscreenViewportY"))
+            *Value = FString::Printf(TEXT("%d"), GEngine->Client->FullscreenViewportY);
+    }
 }
 
 void AEmitter::Initialize()
@@ -6209,6 +6274,8 @@ void AProjector::FillParticleProjector(UParticleMaterial* Material, INT Index)
 
 void AEmitter::Kill()
 {
+    // port: not while the worker updates this tick's particles
+    PortJoinParticlesFor(this);
     for (INT i = 0; i < Emitters.Num(); i++)
     {
         UParticleEmitter* Emitter = Emitters[i];
@@ -6345,6 +6412,7 @@ void UParticleEmitter::execSetStartLocationRange(FFrame& Stack, RESULT_DECL)
     P_GET_FLOAT(ZMax);
     P_GET_FLOAT(ZMin);
     P_FINISH;
+    PortJoinParticlesFor(Owner);
     SetStartLocationRange(XMax, XMin, YMax, YMin, ZMax, ZMin);
 }
 
@@ -7152,7 +7220,18 @@ void APlayerController::execChangeKeyBinding(FFrame& Stack, RESULT_DECL)
     UInput* Input = Cast<UViewport>(Player)->Input;
     if (Key)
         Input->Bindings[Key] = Command;
-    if (bClearOthers)
+    // port: keyboard and mouse keys and pad keys (200 to 215) share the table, and a command has a key of each kind.
+    // a rebind replaces the other keys of its own kind only, so a pad button is not lost by binding a key and back
+    if (Key)
+    {
+        const UBOOL bPad = Key >= 200 && Key <= 215;
+        for (INT i = 0; i < 255; i++)
+        {
+            if (Input->Bindings[i] == Command && i != Key && (i >= 200 && i <= 215) == bPad)
+                Input->Bindings[i] = TEXT("");
+        }
+    }
+    else if (bClearOthers)
     {
         for (INT i = 0; i < 255; i++)
         {
@@ -7252,9 +7331,9 @@ void APlayerController::execGetMissionStart(FFrame& Stack, RESULT_DECL)
 void APlayerController::execGetNextLevel(FFrame& Stack, RESULT_DECL)
 {
     P_GET_INT(Index);
-    P_GET_STRUCT_REF(FString, Unused);
+    P_GET_STRUCT_REF(FString, NextLevel);
     P_FINISH;
-    *(FString*)Result = Cast<UGameEngine>(GEngine)->eventGetNextLevel(Index);
+    *NextLevel = Cast<UGameEngine>(GEngine)->eventGetNextLevel(Index);
 }
 
 // 0x00103417. back to the entry level's front end menu.
@@ -7422,7 +7501,7 @@ void APawn::UpdateMovementAnimation(FLOAT DeltaTime)
         else
         {
             {
-                struct { UClass* DamageType; FVector HitLocation; DWORD Unknown; } Parms = { HitDamageType, TakeHitLocation, 0 };
+                struct { UClass* DamageType; FVector HitLocation; FName BoneName; } Parms = { HitDamageType, TakeHitLocation, FName(NAME_None) };
                 ProcessEvent(FindFunctionChecked(FName(TEXT("PlayDying"), FNAME_Intrinsic)), &Parms);
             }
         }
@@ -7481,7 +7560,8 @@ void APawn::UpdateMovementAnimation(FLOAT DeltaTime)
                 }
             }
         }
-        else if (bEnableTurn && !MeshInstance->IsAnimating(0))
+        // xbox vtable slot 0xe0: turns only while no root motion moves the pawn
+        else if (bEnableTurn && !MeshInstance->GetMoveCoords(nullptr, 0))
         {
             INT Delta = static_cast<SWORD>(DesiredRotation.Yaw - Rotation.Yaw);
             const INT Limit = static_cast<INT>(MaxAimYaw * 145.63555908203125f);
@@ -7551,7 +7631,7 @@ void APawn::UpdateMovementAnimation(FLOAT DeltaTime)
             }
         }
 
-        if (bEnableTurn && !MeshInstance->IsAnimating(0))
+        if (bEnableTurn && !MeshInstance->GetMoveCoords(nullptr, 0))
         {
             INT Pitch;
             INT Yaw;
@@ -7653,7 +7733,7 @@ UBOOL APawn::UpdateAim(FLOAT DeltaTime)
     return bEnableAim && bPlaced;
 }
 
-void APawn::UpdateAnimation(FLOAT DeltaSeconds)
+void APawn::TickSpecial(FLOAT DeltaSeconds)
 {
     if (!bInterpolating && Mesh)
     {
@@ -7690,9 +7770,7 @@ void APawn::DrawTeamBeacon(FSceneNode* Node)
     INT LocalTeam = -1;
     if (PC->Pawn && PC->Pawn->Squad && PC->Pawn->Squad->GetMemberIndex(this) >= 0)
     {
-        struct { UBOOL ReturnValue; } TacticalParms = { 0 };
-        PC->ProcessEvent(PC->FindFunctionChecked(FName(TEXT("InTacticalVisionMode"), FNAME_Add)), &TacticalParms);
-        if (TacticalParms.ReturnValue)
+        if (PortInTacticalVisionMode(PC))
             bTactical = 1;
         else if (PC->Target == this)
             bTargeted = 1;
@@ -7768,11 +7846,11 @@ void APawn::DrawTeamBeacon(FSceneNode* Node)
 
     struct { FString ReturnValue; } TextParms;
     if (bTargeted)
-        ProcessEvent(FindFunctionChecked(FName(TEXT("GetHudDescription"), FNAME_Add)), &TextParms);
+        ProcessEvent(FindFunctionChecked([]() { static const FName Name(TEXT("GetHudDescription"), FNAME_Add); return Name; }()), &TextParms);
     else if (bTactical)
-        ProcessEvent(FindFunctionChecked(FName(TEXT("GetHudNickname"), FNAME_Add)), &TextParms);
+        ProcessEvent(FindFunctionChecked([]() { static const FName Name(TEXT("GetHudNickname"), FNAME_Add); return Name; }()), &TextParms);
     else if (PlayerReplicationInfo)
-        PlayerReplicationInfo->ProcessEvent(PlayerReplicationInfo->FindFunctionChecked(FName(TEXT("GetPlayerName"), FNAME_Add)), &TextParms);
+        PlayerReplicationInfo->ProcessEvent(PlayerReplicationInfo->FindFunctionChecked([]() { static const FName Name(TEXT("GetPlayerName"), FNAME_Add); return Name; }()), &TextParms);
     FString Text = TextParms.ReturnValue;
     if (!bTargeted && !bTactical && PawnTeam == LocalTeam)
         Text += FString::Printf(TEXT(" (%d)"), static_cast<INT>(Health));
@@ -8176,9 +8254,12 @@ void AMover::SetBrushRaytraceKey()
     MoveToKey(this, BrushRaytraceKey);
 }
 
+void ForgetShadowDrawnLight(UShadowBitmapMaterial* Texture);
+
 // 0x0011b5a1
 void UShadowBitmapMaterial::Destroy()
 {
+    ForgetShadowDrawnLight(this); // port: UnShadowBitmap.cpp
     if (TextureInterfaces)
     {
         delete TextureInterfaces;
@@ -8355,6 +8436,8 @@ void ABrush::CopyPosRotScaleFrom(ABrush* Other)
 // 0x000fcb78
 void AEmitter::PostScriptDestroyed()
 {
+    // port: the worker may still be updating these emitters
+    PortJoinParticlesFor(this);
     for (INT i = 0; i < Emitters.Num(); i++)
     {
         delete Emitters[i];

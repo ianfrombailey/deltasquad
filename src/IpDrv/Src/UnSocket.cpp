@@ -1,14 +1,30 @@
 #include <cstring>
 #include <cerrno>
+#if defined(_WIN32) || defined(IPDRV_FORCE_WINSOCK)
+// winsock: the calls are in UnSocketWin.h and WinSock.cpp
+#elif defined(__vita__)
+#include <fcntl.h>
+#include <psp2/net/netctl.h>
+#include <arpa/inet.h>
+#include <sys/socket.h>
+#else
 #include <fcntl.h>
 #include <ifaddrs.h>
 #include <net/if.h>
 #include <sys/socket.h>
+#endif
 
 #include "UnSocket.h"
 
 UBOOL InitSockets(FString& Error)
 {
+#ifdef IPDRV_WINSOCK
+    if (!PortSock_Startup())
+    {
+        Error = FString::Printf(TEXT("%s: WSAStartup failed"), SOCKET_API);
+        return 0;
+    }
+#endif
     // port: posix sockets need no start up
     return 1;
 }
@@ -16,7 +32,7 @@ UBOOL InitSockets(FString& Error)
 const TCHAR* SocketError(INT Code)
 {
     if (Code == -1)
-        Code = errno;
+        Code = SocketErrno();
     switch (Code)
     {
     case 0:               return TEXT("WSANO_ERROR");
@@ -71,8 +87,13 @@ const TCHAR* SocketError(INT Code)
 
 UBOOL SetNonBlocking(SOCKET Socket)
 {
+#ifdef IPDRV_WINSOCK
+    unsigned long Mode = 1;
+    return ioctlsocket(Socket, FIONBIO, &Mode) == 0;
+#else
     const INT Flags = fcntl(Socket, F_GETFL, 0);
     return Flags != -1 && fcntl(Socket, F_SETFL, Flags | O_NONBLOCK) == 0;
+#endif
 }
 
 UBOOL SetSocketReuseAddr(SOCKET Socket, UBOOL ReUse)
@@ -124,6 +145,17 @@ in_addr GetTitleAddr()
 {
     in_addr Result;
     Result.s_addr = 0;
+#ifdef IPDRV_WINSOCK
+    // the first up, non loopback ipv4 address (WinSock.cpp)
+    Result.s_addr = PortSock_LocalIPv4();
+    return Result;
+#elif defined(__vita__)
+    // the vita names its address through netctl
+    SceNetCtlInfo Info;
+    if (sceNetCtlInetGetInfo(SCE_NETCTL_INFO_GET_IP_ADDRESS, &Info) == 0)
+        inet_pton(AF_INET, Info.ip_address, &Result);
+    return Result;
+#else
     ifaddrs* List = nullptr;
     if (getifaddrs(&List) != 0)
         return Result;
@@ -137,6 +169,7 @@ in_addr GetTitleAddr()
     }
     freeifaddrs(List);
     return Result;
+#endif
 }
 
 UBOOL SetSocketLinger(SOCKET Socket)

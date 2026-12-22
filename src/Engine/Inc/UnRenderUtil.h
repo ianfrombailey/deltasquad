@@ -7,6 +7,9 @@ class UFont;
 
 // at 0x0045a778 on the xbox. set when the renderer wants colours with red and blue swapped.
 extern UBOOL GSwapRedBlue;
+// port: -portlayoutlog on the command line logs how the widescreen re-anchoring groups the 2D whenever that changes
+extern UBOOL GPortLayoutLog;
+extern UBOOL GPortControlsOnly;
 
 // 0x000a0cf6. a colour in the order the renderer reads it.
 inline FColor RenderColor(FColor C)
@@ -97,6 +100,177 @@ public:
     void SetIconColor(const FColor& Color) { IconColor = Color; }
 
     static UBOOL CheckIfCubemap(UMaterial* InMaterial);
+
+    // port: re-anchors 2D on screens wider than the xbox's. the canvas lays out in a 4:3 width. pieces that touch
+    // (or in a menu, sit close on one text row) join into one block, and each block moves to the left edge, the centre or the right edge by where its middle
+    // falls. a piece or block that spans the width stretches instead. in a stretched block the frame (pieces at the
+    // edges or across the width) follows the stretch, wide frame pieces stretching and the rest moving with it, and
+    // the other pieces that touch form sub-blocks that keep their shape. blocks come from the last presented frame's
+    // pieces, since a piece is placed before the rest of the frame is drawn. only the UCanvas's util turns it on
+    // (PortLayoutW > 0).
+    struct FPortRect
+    {
+        FLOAT X1, Y1, X2, Y2;
+        // menus draw on layer 1 and the rest on 0; pieces and blocks join and place only within their layer, so a
+        // dialog over the hud does not pull the hud's pieces into its block
+        INT Layer = 0;
+        // drawn as one group that keeps its shape (a string of text): it joins a sprite's sub-block by touching only as
+        // that sprite's caption or label, so a caption under one icon cannot bridge the icon to the panel below it
+        UBOOL bString = 0;
+        // in PortStretchMids, the part of its box (see PortBoxPart)
+        INT Part = 0;
+        // for a string in a box, which of its own points keeps to the box: 0 its left, 1 its right, 0.5 its middle
+        FLOAT T = 0.f;
+    };
+    INT PortLayer = 0;
+    void PortSetLayer(INT Layer)
+    {
+        PortEndDraw();
+        PortLayer = Layer;
+    }
+    FLOAT PortLayoutW = 0.f;
+    FLOAT PortScreenW = 0.f;
+    // first vertex and primitive count of the draw in progress
+    INT   PortDrawStart = 0;
+    INT   PortDrawPrims = 0;
+    // while measuring, draws only widen the extent and are dropped. in a group, every draw takes one placement.
+    UBOOL PortMeasuring = 0;
+    UBOOL PortInGroup = 0;
+    // while collecting, draws only keep their piece for the blocks and are dropped
+    UBOOL PortCollecting = 0;
+    FPortRect PortExtent = {0.f, 0.f, 0.f, 0.f};
+    FLOAT PortGroupShift = 0.f;
+    UBOOL PortGroupStretch = 0;
+    // the pieces the blocks are built from (a collect's, or the presented frame's), and the blocks with their shifts
+    TArray<FPortRect> PortPieces;
+    TArray<FPortRect> PortBlocks;
+    TArray<FLOAT> PortBlockShifts;
+    TArray<UBOOL> PortBlockStretch;
+    // whether a block is a sub-block of a stretched one
+    TArray<UBOOL> PortBlockSub;
+    // the parts of boxes drawn in pieces in a stretched block (Part says which): the middles stretch whatever their
+    // width, the ends keep to them, and the strings in them keep their place along them
+    TArray<FPortRect> PortStretchMids;
+    INT PortBoxPart(const FPortRect& Piece, FLOAT* OutT = nullptr) const;
+    // the pieces placed since the last present and where they went, to check against the frame's own blocks
+    struct FPortPlaced
+    {
+        FPortRect Piece;
+        FLOAT Shift;
+        UBOOL bStretch;
+        UBOOL bKeepShape;
+        // what drew it (a menu widget's property name), for -portlayoutlog
+        const TCHAR* Tag;
+    };
+    TArray<FPortPlaced> PortPlaced;
+    // the menu widget being drawn, set by the menus for -portlayoutlog
+    const TCHAR* PortTag = nullptr;
+    // set by the menus while a sprite that must keep its shape is drawn (the logo): it moves with a stretched block but never stretches
+    UBOOL PortKeepShape = 0;
+    // -portlayoutlog: the last logged grouping, so a frame is logged only when the grouping changes
+    DWORD PortLogSig = 0;
+    void PortLogGrouping();
+    // a full screen picture drawn in a layer since the blocks were last built: the blocks over it keep their place on
+    // the stretched picture (move their middle with the stretch) rather than going to an edge or the centre
+    UBOOL PortBackdropSeen[2] = {0, 0};
+    void PortNoteBackdrop(const FPortRect& Piece)
+    {
+        if (Piece.Layer >= 0 && Piece.Layer < 2 && Piece.X2 - Piece.X1 >= PortLayoutW * 0.9f && Piece.Y2 - Piece.Y1 >= PortLayoutW * 0.75f * 0.9f)
+            PortBackdropSeen[Piece.Layer] = 1;
+    }
+    UBOOL PortSkipped = 0;
+    // the menus drawn this frame and last frame. the sub-blocks a frame keeps from the one before (so an animated piece
+    // brushing its neighbour does not join it) are only for one screen: when the menus change, the next blocks start
+    // afresh, or the last screen's sub-blocks would keep the new screen's pieces apart (the main menu's panel fell to
+    // pieces coming back from the campaign map).
+    DWORD PortFrameMenus = 0;
+    DWORD PortLastMenus = 0;
+    UBOOL PortForgetSubs = 0;
+    // the screen and layout widths of the last frame, and how many more frames start the sub-blocks afresh after they changed
+    FLOAT PortLastScreenW = 0.f, PortLastLayoutW = 0.f;
+    INT PortForgetLeft = 0;
+    void PortNoteMenu(const void* Menu)
+    {
+        PortFrameMenus = (PortFrameMenus ^ static_cast<DWORD>(reinterpret_cast<PTRINT>(Menu))) * 16777619u + 1u;
+    }
+
+    // the size to lay out in, and on a new frame the blocks from the frame before
+    void PortSetLayout(FLOAT LayoutW, FLOAT ScreenW);
+    void PortBuildBlocks();
+    void PortRecord(const FPortRect& Piece);
+    FLOAT PortThirdsShift(FLOAT X1, FLOAT X2) const;
+    UBOOL PortIsFrame(const FPortRect& Piece) const;
+    // bKeepShape: a string or a box of pieces, which never stretches in a stretched block
+    void PortPlace(const FPortRect& Piece, UBOOL bKeepShape, FLOAT& Shift, UBOOL& bStretch);
+    void PortFind(const FPortRect& Piece, UBOOL bKeepShape, FLOAT& Shift, UBOOL& bStretch, INT* OutBlock = nullptr) const;
+    void PortEndDraw();
+    // a screen x back to the layout, for the pointer: through the last frame's block under it, else by thirds,
+    // where the gaps the thirds leave between them clamp to their edges
+    FLOAT PortScreenToLayoutX(FLOAT X, FLOAT Y) const;
+    // at a present: whether to hide the frame, since most of its 2D sits elsewhere than its own blocks put it, as
+    // on the first frame of a new screen. never two frames in a row.
+    UBOOL PortTakeSkip();
+    // runs Draw unseen and builds the blocks from what it draws, for a screen whose first frame must already be
+    // placed right, like a loading menu drawn once while the engine does not tick
+    template <typename F> void PortCollect(F&& Draw)
+    {
+        if (PortLayoutW <= 0.f)
+            return;
+        PortEndDraw();
+        PortPieces.Empty();
+        PortBackdropSeen[0] = PortBackdropSeen[1] = 0;
+        PortCollecting = 1;
+        Draw();
+        PortEndDraw();
+        PortCollecting = 0;
+        PortBuildBlocks();
+    }
+    // runs Draw so that everything it draws moves as one piece
+    template <typename F> void PortGroup(F&& Draw)
+    {
+        if (PortLayoutW <= 0.f || PortMeasuring || PortInGroup)
+        {
+            Draw();
+            return;
+        }
+        PortEndDraw();
+        PortMeasuring = 1;
+        PortExtent = {1e30f, 1e30f, -1e30f, -1e30f, PortLayer};
+        Draw();
+        PortEndDraw();
+        PortMeasuring = 0;
+        if (PortExtent.X1 > PortExtent.X2)
+            return;
+        if (PortCollecting)
+        {
+            FPortRect Piece = PortExtent;
+            Piece.bString = 1;
+            PortRecord(Piece);
+            return;
+        }
+        PortPlace(PortExtent, 1, PortGroupShift, PortGroupStretch);
+        PortInGroup = 1;
+        Draw();
+        PortEndDraw();
+        PortInGroup = 0;
+    }
+    // the gap left of the 4:3 layout on a wide screen, in screen pixels
+    FLOAT PortLayoutPad() const { return PortLayoutW > 0.f ? (PortScreenW - PortLayoutW) * 0.5f : 0.f; }
+    // runs Draw at its own screen positions without re-anchoring, for 2D that marks a spot in the 3D view
+    template <typename F> void PortOnScreen(F&& Draw)
+    {
+        const FLOAT LayoutW = PortLayoutW;
+        if (LayoutW <= 0.f)
+        {
+            Draw();
+            return;
+        }
+        if (PortCollecting || PortMeasuring)
+            return;
+        PortSetLayout(PortScreenW, PortScreenW);
+        Draw();
+        PortSetLayout(LayoutW, PortScreenW);
+    }
 
     // FVertexStream interface
     INT GetStride() override;
@@ -230,6 +404,8 @@ public:
     {
         CacheId = MakeCacheId(RRT_Texture);
     }
+    // 0x00156506
+    ~FAuxRenderTarget() override;
 
     // FBaseTexture interface
     INT GetWidth() override { return Width; }

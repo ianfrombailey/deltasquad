@@ -11,27 +11,41 @@ class USkeletalMesh;
 // a triangle of wedges with its material
 struct FMeshFace
 {
-    _WORD Wedges[3];
+    // port: held as 32 bits so a loose mesh can have more than 65535 wedges; packages still store 16
+    DWORD Wedges[3];
     _WORD MaterialIndex;
 
     // 0x0003fab0
     friend FArchive& operator<<(FArchive& Ar, FMeshFace& F)
     {
-        return Ar << F.Wedges[0] << F.Wedges[1] << F.Wedges[2] << F.MaterialIndex;
+        _WORD Narrow[3] = { static_cast<_WORD>(F.Wedges[0]), static_cast<_WORD>(F.Wedges[1]), static_cast<_WORD>(F.Wedges[2]) };
+        Ar << Narrow[0] << Narrow[1] << Narrow[2] << F.MaterialIndex;
+        if (Ar.IsLoading())
+        {
+            F.Wedges[0] = Narrow[0];
+            F.Wedges[1] = Narrow[1];
+            F.Wedges[2] = Narrow[2];
+        }
+        return Ar;
     }
 };
 
 // a vertex index with a uv, so one vertex can carry several uvs
 struct FMeshWedge
 {
-    _WORD VertexIndex;
+    // port: 32 bits, as the faces' wedges are; packages store 16
+    DWORD VertexIndex;
     FLOAT U;
     FLOAT V;
 
     // 0x0003fa93. the uv uses the code FGenerationInfo's serializer folded into.
     friend FArchive& operator<<(FArchive& Ar, FMeshWedge& W)
     {
-        return Ar << W.VertexIndex << W.U << W.V;
+        _WORD Narrow = static_cast<_WORD>(W.VertexIndex);
+        Ar << Narrow << W.U << W.V;
+        if (Ar.IsLoading())
+            W.VertexIndex = Narrow;
+        return Ar;
     }
 };
 
@@ -223,7 +237,8 @@ struct FMeshBone
 // a triangle of a skeletal mesh's raw data
 struct FSkelMeshFace
 {
-    _WORD Wedges[3];
+    // port: 32 bits, packages store 16
+    DWORD Wedges[3];
     BYTE  MaterialIndex;
     BYTE  Unknown7;
     DWORD SmoothingGroups;
@@ -231,7 +246,14 @@ struct FSkelMeshFace
     // 0x00041da2
     friend FArchive& operator<<(FArchive& Ar, FSkelMeshFace& F)
     {
-        Ar << F.Wedges[0] << F.Wedges[1] << F.Wedges[2] << F.MaterialIndex << F.Unknown7;
+        _WORD Narrow[3] = { static_cast<_WORD>(F.Wedges[0]), static_cast<_WORD>(F.Wedges[1]), static_cast<_WORD>(F.Wedges[2]) };
+        Ar << Narrow[0] << Narrow[1] << Narrow[2] << F.MaterialIndex << F.Unknown7;
+        if (Ar.IsLoading())
+        {
+            F.Wedges[0] = Narrow[0];
+            F.Wedges[1] = Narrow[1];
+            F.Wedges[2] = Narrow[2];
+        }
         return Ar << F.SmoothingGroups;
     }
 };
@@ -240,13 +262,18 @@ struct FSkelMeshFace
 struct FVertInfluence
 {
     FLOAT Weight;
-    _WORD PointIndex;
+    // port: 32 bits, packages store 16
+    DWORD PointIndex;
     _WORD BoneIndex;
 
     // 0x00041df6
     friend FArchive& operator<<(FArchive& Ar, FVertInfluence& I)
     {
-        return Ar << I.Weight << I.PointIndex << I.BoneIndex;
+        _WORD Narrow = static_cast<_WORD>(I.PointIndex);
+        Ar << I.Weight << Narrow << I.BoneIndex;
+        if (Ar.IsLoading())
+            I.PointIndex = Narrow;
+        return Ar;
     }
 };
 
@@ -272,14 +299,16 @@ struct FSkelMeshSection
 
     _WORD MaterialIndex;
     _WORD Unknown2;
-    _WORD Unknown4;
-    _WORD Unknown6;
-    _WORD Unknown8;
+    // port: the lowest and the highest wedge of the section and how many that is, 32 bits like the two after UnknownE
+    DWORD Unknown4;
+    DWORD Unknown6;
+    DWORD Unknown8;
     _WORD UnknownA;
     _WORD UnknownC;
     _WORD UnknownE;
-    _WORD Unknown10;
-    _WORD Unknown12;
+    // port: held as 32 bits so a loose mesh can have a section of more than 65535 faces; packages still store 16
+    DWORD Unknown10;
+    DWORD Unknown12;
     INT   Unknown14;
     INT   Unknown18;
     // an object with a vtable that serializes itself; null after loading
@@ -346,6 +375,10 @@ public:
     {
         *Dest = bFromInstance ? nullptr : &Vertices[FirstVertex];
     }
+    // port: the instance that poses these vertices stays the same from frame to frame
+    const void* GetMotionKey() override { return bFromInstance ? static_cast<const void*>(Owner) : nullptr; }
+    // port: see FPortGpuSkinJob (UnSkeletalMesh.cpp)
+    UBOOL PortGpuSkin(FPortGpuSkinJob& Job) override;
 
     class USkeletalMeshInstance* Owner = nullptr;
     UBOOL                        bFromInstance = 0;

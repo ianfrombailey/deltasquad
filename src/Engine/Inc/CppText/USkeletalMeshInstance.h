@@ -51,6 +51,8 @@
 
     // 0x0005115c
     USkeletalMeshInstance();
+    // 0x00041f58
+    void Destroy() override;
     // 0x0004aa9c
     void SetMesh(UMesh* InMesh) override;
     // 0x000434c9
@@ -89,6 +91,7 @@
     INT GetSkinnedVertexCount();
     // 0x000483bb
     void SkinVertices(FUntransformedVertex* Dest);
+    UBOOL PortGpuSkin(FPortGpuSkinJob& Job);
     // 0x0004c577
     void DrawImpostor(FActorRenderData* Data, FLevelSceneNode* SceneNode, FRenderInterface* RI, TMemLink<FDynamicLight*>* Lights);
     // 0x0004d6d3

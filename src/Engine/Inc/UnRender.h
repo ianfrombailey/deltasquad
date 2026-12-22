@@ -220,6 +220,8 @@ struct FActorRenderData
 
     // 0x001394ed
     explicit FActorRenderData(AActor* InActor);
+    // port only: a query can outlive the actor, and the xbox reads freed memory there
+    ~FActorRenderData();
     // 0x001397a5
     void Update();
 };
@@ -254,3 +256,37 @@ public:
     // 0x001613e0. the light reaching a point with this surface normal, bShadowed cutting direct light.
     FLOAT SampleIntensity(const FVector& Point, const FVector& Normal, UBOOL bShadowed) const;
 };
+
+// port: set by a renderer while it fills a vertex stream it can wait for. SkinVertices then copies its bones into
+// memory from GPortSkinAlloc and hands its vertex loop to GPortSkinRun, which finishes it before the frame is drawn.
+extern void* (*GPortSkinAlloc)(INT Bytes);
+extern void (*GPortSkinRun)(void (*Fn)(void*), void* Arg);
+// port: the number of the skin result SkinVertices last handed out. a result of its own gets a new number, a result served again
+// from the last pose keeps the one it had, and 0 means it was not one that is numbered. the same number means the same vertices.
+extern unsigned GPortSkinSerial;
+extern unsigned GPortSkinPath; // diagnostic: which way SkinVertices went last
+// port: set by a renderer around a vertex stream's fill when it can use the result where SkinVertices keeps it. a big skinned mesh then
+// leaves its vertices in its kept result, puts that address in GPortSkinPointer and does not write Dest at all (no copy of the vertices
+// in or out). the address stays good until the mesh is posed differently or dropped.
+extern bool GPortSkinWantPointer;
+extern const void* GPortSkinPointer;
+// port: called as the player's view starts to draw its world, with that view's world to clip matrix (row vectors, 16 floats), which
+// temporal anti-aliasing follows the camera with. null for a port without it. (UnRender.cpp)
+extern void (*GPortSceneBegin)(const FLOAT* WorldToClip);
+// port: called when the player's world and frame effects are drawn and only 2D (the hud, helmet and menus) follows. the windows
+// backend runs its anti-aliasing here, so the 2D stays sharp. null for a port without one. (UnRender.cpp)
+extern void (*GPortSceneDone)();
+// port: called with the actor as its draw starts, and with null as it ends (UnRenderLevel.cpp). what is drawn in between is that
+// actor's, which a renderer with motion vectors follows from frame to frame (its transforms, and the poses of a skinned mesh).
+// null for a port without one.
+extern void (*GPortMotionObject)(const void* Object);
+// port: the backend's worker for particle updates and the wait for it; null runs them at once (UnEmitter.cpp)
+extern void (*GPortParticleRun)(void (*Fn)(void*), void* Arg);
+extern void (*GPortParticleWait)();
+// finishes the particle updates handed to the worker this tick; anything that reads, changes or deletes an
+// emitter's particles first calls it
+void PortJoinParticles();
+// forgets the static owners' model collision caches (UnModel.cpp)
+void PortFlushOwnedModels();
+// the same, only when this emitter actor has an update on the worker; for script changing one emitter mid tick
+void PortJoinParticlesFor(class AEmitter* Owner);

@@ -1,3 +1,4 @@
+#include <map>
 #include "XInterfaceClasses.h"
 #include "UnEngineGlobals.h"
 #include <cctype>
@@ -1483,6 +1484,11 @@ void AMenuBase::execHandleInputMouseDown(FFrame& Stack, RESULT_DECL)
         bDoubleClick = 1;
     if (!WidgetInFocus)
         return;
+    // port: with hover focus, a click away from the focused widget would press whatever was hovered last
+    const FRenderBounds& Area = WidgetInFocus->ActiveArea;
+    const FLOAT X = MouseX / CanvasSizeX, Y = MouseY / CanvasSizeY;
+    if ((Area.X1 != 0.f || Area.X2 != 0.f || Area.Y1 != 0.f || Area.Y2 != 0.f) && !(Area.X1 <= X && X <= Area.X2 && Area.Y1 <= Y && Y <= Area.Y2))
+        return;
     MouseRepeatDelayCurrent = MouseRepeatDelayInitial;
     ClickWidget = WidgetInFocus;
     SelectWidget(WidgetInFocus, StructInFocus);
@@ -1511,10 +1517,52 @@ void AMenuBase::execHandleInputMouseUp(FFrame& Stack, RESULT_DECL)
     MouseRepeatDelayCurrent = 0.f;
 }
 
-// 0x00240c94
+// port: the widget under a point in canvas fractions, walked the way FocusOnNextWidget walks
+static void FindWidgetAt(AMenuBase* Menu, UStruct* Struct, BYTE* Data, FLOAT X, FLOAT Y, FMenuActiveWidget*& Hit, UStructProperty*& HitProp)
+{
+    auto Test = [&](FMenuActiveWidget* W, UStructProperty* Prop) {
+        const FRenderBounds& A = W->ActiveArea;
+        if (!Hit && !W->bHidden && !W->bDisabled && !W->bNoMouseOverFocus && A.X1 <= X && X <= A.X2 && A.Y1 <= Y && Y <= A.Y2)
+        {
+            Hit = W;
+            HitProp = Prop;
+        }
+    };
+    for (TFieldIterator<UProperty> It(Struct); It && !Hit; ++It)
+    {
+        if (It->Category == FName(NAME_MenuDefault))
+            continue;
+        UStructProperty* Prop = Cast<UStructProperty>(*It);
+        if (!Prop)
+            continue;
+        for (INT i = 0; i < Prop->ArrayDim; i++)
+        {
+            BYTE* Element = Data + Prop->Offset + i * Prop->GetElementSize();
+            if (Menu->IsMenuClass(Prop, FName(NAME_MenuActiveWidget)))
+                Test((FMenuActiveWidget*)Element, Prop);
+            else if (Menu->IsMenuClass(Prop, FName(NAME_MenuStringList)))
+            {
+                FMenuStringList* List = (FMenuStringList*)Element;
+                for (INT j = 0; j < List->Items.Num(); j++)
+                    Test(&List->Items[j], NULL);
+            }
+            else
+                FindWidgetAt(Menu, Prop->Struct, Element, X, Y, Hit, HitProp);
+        }
+    }
+}
+
+// 0x00240c94. port: the xbox stubbed this out; as on pc, the widget under the pointer takes the focus.
 void AMenuBase::execHandleInputMouseMove(FFrame& Stack, RESULT_DECL)
 {
     P_FINISH;
+    if (!bAcceptInput || CanvasSizeX <= 0.f || CanvasSizeY <= 0.f)
+        return;
+    FMenuActiveWidget* Hit = NULL;
+    UStructProperty* HitProp = NULL;
+    FindWidgetAt(this, GetClass(), (BYTE*)this, MouseX / CanvasSizeX, MouseY / CanvasSizeY, Hit, HitProp);
+    if (Hit && Hit != WidgetInFocus)
+        FocusOnWidget(Hit, HitProp, 0);
 }
 
 // 0x00242b16
@@ -2531,9 +2579,190 @@ struct FMenuNativeObject
     virtual ~FMenuNativeObject() {}
 };
 
+// port: where each menu drew its A, B, X and Y button hints in its last frame, so a click there can press the button
+namespace
+{
+struct FPadHints
+{
+    FRenderBounds Bounds[4];
+    bool bHave[4] = {};
+};
+std::map<AMenuBase*, FPadHints> GPadHints;
+// where the last plain sprite or text was drawn
+FRenderBounds GLastPlainBounds;
+
+void NotePadHint(AMenuBase* Menu, UStructProperty* Prop, FMenuWidgetBase* Widget, const FRenderBounds& Bounds)
+{
+    const TCHAR* Name = Prop->GetName();
+    const INT Letter = Name[0] == 'A' ? 0 : Name[0] == 'B' ? 1 : Name[0] == 'X' ? 2 : Name[0] == 'Y' ? 3 : -1;
+    if (Letter < 0 || Widget->bHidden || Bounds.X1 > Bounds.X2 || (appStricmp(Name + 1, TEXT("ButtonIcon")) && appStricmp(Name + 1, TEXT("Label"))))
+        return;
+    FPadHints& Hints = GPadHints[Menu];
+    FRenderBounds& B = Hints.Bounds[Letter];
+    if (!Hints.bHave[Letter])
+        B = Bounds;
+    else
+    {
+        B.X1 = Min(B.X1, Bounds.X1);
+        B.Y1 = Min(B.Y1, Bounds.Y1);
+        B.X2 = Max(B.X2, Bounds.X2);
+        B.Y2 = Max(B.Y2, Bounds.Y2);
+    }
+    Hints.bHave[Letter] = true;
+}
+
+UBOOL MenuPadHintAt(UViewport* Viewport, FLOAT X, FLOAT Y, INT& PadKey)
+{
+    AMenuBase* Menu = Viewport && Viewport->Console ? Cast<AMenuBase>(Viewport->Console->CurMenu) : nullptr;
+    if (!Menu || Menu->CanvasSizeX <= 0.f || Menu->CanvasSizeY <= 0.f)
+        return 0;
+    auto Found = GPadHints.find(Menu);
+    if (Found == GPadHints.end())
+        return 0;
+    const FLOAT NX = X / Menu->CanvasSizeX, NY = Y / Menu->CanvasSizeY;
+    for (INT i = 0; i < 4; i++)
+    {
+        const FRenderBounds& B = Found->second.Bounds[i];
+        if (Found->second.bHave[i] && B.X1 <= NX && NX <= B.X2 && B.Y1 <= NY && NY <= B.Y2)
+        {
+            PadKey = 200 + i;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+// the key capture menu takes real keys until a key is caught (its ACCEPT label shows then), and the keyboard is the pad again.
+// the on-screen keyboard takes real keys all the while: its text is typed on the keyboard (MenuTypeKey below), and the
+// letters must not move its focus as the pad keys WASD would
+UBOOL MenuWantsRawKeys(AMenu* Menu)
+{
+    if (Cast<AMenuVirtualKeyboard>(Menu))
+        return 1;
+    AMenuTemplateTitledBXA* Capture = Cast<AMenuTemplateTitledBXA>(Menu);
+    return Capture && appStrstr(Capture->GetClass()->GetName(), TEXT("MapKey")) && Capture->ALabel.bHidden != 0;
+}
+
+// whether the on-screen keyboard takes the character into its text: the same rules as typing into an edit box
+UBOOL KeyboardAccepts(AMenuVirtualKeyboard* Keyboard, BYTE Key)
+{
+    if (Key < 0x20 || Key == 0x7f)
+        return 0;
+    if (Keyboard->MaxLength > 0 && Keyboard->InputText.Text.Len() >= Keyboard->MaxLength)
+        return 0;
+    const SBYTE c = (SBYTE)Key;
+    const UBOOL bDigit = c >= '0' && c <= '9';
+    if ((Keyboard->bNoSpaces && isspace(Key)) || (Keyboard->bNoDigits && bDigit))
+        return 0;
+    if (const FMenuEditBox* EditBox = Keyboard->pEditBox)
+    {
+        // filter modes: 1 no digits, 2 no letters, 3 only letters, digits and spaces
+        if ((EditBox->FilterMode == 1 && bDigit) || (EditBox->FilterMode == 2 && IsMenuLetter(Key))
+            || (EditBox->FilterMode == 3 && !(IsMenuLetter(Key) || bDigit || isspace(Key))))
+            return 0;
+    }
+    return 1;
+}
+
+// whether a key's label is the one that finishes the entry
+UBOOL IsDoneLabel(const FString& Label)
+{
+    FString Plain;
+    for (INT i = 0; i < Label.Len(); i++)
+    {
+        if (isalpha((BYTE)(*Label)[i]))
+            Plain += FString::Printf(TEXT("%c"), (TCHAR)toupper((BYTE)(*Label)[i]));
+    }
+    return Plain == TEXT("DONE") || Plain == TEXT("OK") || Plain == TEXT("ENTER") || Plain == TEXT("ACCEPT")
+        || Plain == TEXT("FINISH") || Plain == TEXT("FINISHED") || Plain == TEXT("CONFIRM") || Plain == TEXT("SUBMIT");
+}
+
+// port: typing on the keyboard into the on-screen keyboard (the profile name and the like). a character is Latin-1 text;
+// otherwise Key is a windows virtual key: backspace, enter (done) or escape (cancel). returns whether the menu took it.
+UBOOL MenuTypeKey(AMenu* Menu, INT Key, UBOOL bChar)
+{
+    AMenuVirtualKeyboard* Keyboard = Cast<AMenuVirtualKeyboard>(Menu);
+    if (!Keyboard)
+        return 0;
+    // the labels of the keys, once, for the log: they say which key the script treats as done
+    static AMenuVirtualKeyboard* Logged = nullptr;
+    if (Logged != Keyboard)
+    {
+        Logged = Keyboard;
+        FString Labels;
+        for (INT i = 0; i < 39; i++)
+            Labels += FString::Printf(TEXT("[%s]"), *Keyboard->Buttons[i].Blurred.Text);
+        GLog->Logf(TEXT("PortKeyboard: typing into the on-screen keyboard; keys %s, max length %d, min length %d"), *Labels,
+            Keyboard->MaxLength, Keyboard->MinLength);
+    }
+    if (!Keyboard->bAcceptInput)
+        return 1;
+    if (bChar)
+    {
+        if (!KeyboardAccepts(Keyboard, (BYTE)Key))
+        {
+            Keyboard->PlaySound(Keyboard->SoundOnError, 1.f, 1.f);
+            return 1;
+        }
+        TCHAR Ch[2] = { (TCHAR)Key, 0 };
+        Keyboard->InputText.Text += Ch;
+        return 1;
+    }
+    switch (Key)
+    {
+    case 8: // backspace
+        if (Keyboard->InputText.Text.Len() > 0)
+            Keyboard->InputText.Text = Keyboard->InputText.Text.Left(Keyboard->InputText.Text.Len() - 1);
+        return 1;
+    case 13: // enter: done
+    {
+        if (Keyboard->InputText.Text.Len() < Keyboard->MinLength)
+        {
+            Keyboard->PlaySound(Keyboard->SoundOnError, 1.f, 1.f);
+            return 1;
+        }
+        // the keyboard's own done key when it has one, so its script finishes the entry as it does for a pad
+        for (INT i = 0; i < 39; i++)
+        {
+            if (!Keyboard->Buttons[i].bHidden && !Keyboard->Buttons[i].bDisabled
+                && (IsDoneLabel(Keyboard->Buttons[i].Blurred.Text) || IsDoneLabel(Keyboard->KeyboardLayout[i].Label)))
+            {
+                Keyboard->SelectWidget(static_cast<FMenuActiveWidget*>(&Keyboard->Buttons[i]), (UStructProperty*)NULL);
+                return 1;
+            }
+        }
+        // no such key: hand the text over and close
+        if (Keyboard->pEditBox)
+        {
+            Keyboard->pEditBox->Blurred.Text = Keyboard->InputText.Text;
+            Keyboard->pEditBox->Focused.Text = Keyboard->InputText.Text;
+        }
+        Keyboard->CloseMenu();
+        return 1;
+    }
+    case 27: // escape: back, as the pad's B does
+    {
+        static FName NAME_HandleInputBack(TEXT("HandleInputBack"), FNAME_Add);
+        if (UFunction* Back = Keyboard->FindFunction(NAME_HandleInputBack))
+            Keyboard->ProcessEvent(Back, NULL);
+        else
+            Keyboard->CloseMenu();
+        return 1;
+    }
+    }
+    return 0;
+}
+
+struct FInstallPadHints
+{
+    FInstallPadHints() { GMenuPadHintAt = MenuPadHintAt; GMenuWantsRawKeys = MenuWantsRawKeys; GMenuTypeKey = MenuTypeKey; }
+} GInstallPadHints;
+}
+
 // 0x0023df8a
 void AMenuBase::Destroy()
 {
+    GPadHints.erase(this);
     delete NativeObject;
     NativeObject = nullptr;
     Super::Destroy();
@@ -2706,8 +2935,23 @@ void AMenuBase::DrawMenu(UCanvas* Canvas, UBOOL bInFocus)
     NormalToScreenScaleY = Canvas->ClipY * ResScaleY;
     ScreenToNormalScaleX = 1.f / NormalToScreenScaleX;
     ScreenToNormalScaleY = 1.f / NormalToScreenScaleY;
+    // port: the hints are found again each frame
+    GPadHints.erase(this);
+    // port: a menu re-anchors on a wide screen apart from the hud under it
+    FCanvasUtil* Util = Canvas->pCanvasUtil;
+    const INT OldLayer = Util ? Util->PortLayer : 0;
+    if (Util)
+    {
+        Util->PortSetLayer(1);
+        Util->PortNoteMenu(this);
+    }
     for (INT Pass = 0; DrawMenu(Canvas, GetClass(), (BYTE*)this, Pass); Pass++)
     {
+    }
+    if (Util)
+    {
+        Util->PortSetLayer(OldLayer);
+        Util->PortTag = nullptr;
     }
     // the xbox draws no mouse cursor: where a focused menu that shows one would draw it, it calls an empty function
     if (!bDeferAutoFocus)
@@ -2748,6 +2992,8 @@ void AMenuBase::DrawMenu(UCanvas* Canvas, UBOOL bInFocus)
     bDeferAutoFocus = 0;
 }
 
+static AMenuBase* PortControlsOnlyMenu = NULL;
+
 UBOOL AMenuBase::DrawMenu(UCanvas* Canvas, UStruct* Struct, BYTE* Data, INT Pass)
 {
     UBOOL bMorePasses = 0;
@@ -2767,9 +3013,77 @@ UBOOL AMenuBase::DrawMenu(UCanvas* Canvas, UStruct* Struct, BYTE* Data, INT Pass
                 if (Widget->bHidden || Widget->Pass < Pass)
                     continue;
                 if (Pass < Widget->Pass)
+                {
                     bMorePasses = 1;
-                else if (!DrawMenuWidgetBase(Canvas, Widget, (EName)Prop->Struct->GetFName().GetIndex()))
+                    continue;
+                }
+                // port: the dark strip behind the button prompts at the bottom of a menu, and the prompts (the A, B, X and Y
+                // icons and labels), are drawn only while the last input came from a pad
+                // a screen with nothing to focus (the mission briefing, the accept-these-settings countdown) is answered by the prompts alone, so they stay
+                if (!GPortPadInput && !appStrstr(GetClass()->GetName(), TEXT("MapKey")) && !appStrstr(GetClass()->GetName(), TEXT("Question"))
+                    && (WidgetInFocus || WidgetInAutoFocus || DefaultFocusWidget))
+                {
+                    static const FName BottomStripName(TEXT("BottomStrip"), FNAME_Add);
+                    const TCHAR* PropName = Prop->GetName();
+                    const UBOOL bPrompt = (PropName[0] == 'A' || PropName[0] == 'B' || PropName[0] == 'X' || PropName[0] == 'Y')
+                        && (!appStricmp(PropName + 1, TEXT("ButtonIcon")) || !appStricmp(PropName + 1, TEXT("Label")));
+                    if (bPrompt || Prop->GetFName() == BottomStripName)
+                        continue;
+                }
+                // port: the controls page opened from the main menu's options list shows only the controls, so the tab buttons down the left are
+                // hidden and disabled; the page is told apart on its first draw, so the pause menu's own copy keeps its tabs
+                if (appStrstr(GetClass()->GetName(), TEXT("ControlsOptionsPC")))
+                {
+                    if (GPortControlsOnly)
+                    {
+                        GPortControlsOnly = 0;
+                        PortControlsOnlyMenu = this;
+                    }
+                    if (PortControlsOnlyMenu == this && IsMenuClass(Prop, FName(NAME_MenuButtonText)))
+                    {
+                        FMenuButtonText* Button = (FMenuButtonText*)Widget;
+                        const TCHAR* Label = *Button->Blurred.Text;
+                        const UBOOL bTab = Button->Blurred.PosX < 0.12f && Button->Blurred.PosY <= 0.45f
+                            && !appStrfind(Label, TEXT("RESTORE")) && !appStrfind(Label, TEXT("DEFAULT")) && !appStrfind(Label, TEXT("DONE"));
+                        if (GPortLayoutLog > 0)
+                            GLog->Logf(TEXT("PortLayout: button %s text %s x %f y %f tab %d"), Prop->GetName(), Label, Button->Blurred.PosX, Button->Blurred.PosY, bTab);
+                        if (bTab)
+                        {
+                            Button->bHidden = 1;
+                            Button->bDisabled = 1;
+                            Button->Blurred.bHidden = 1;
+                            Button->BackgroundBlurred.bHidden = 1;
+                            continue;
+                        }
+                    }
+                }
+                // port: names the pieces this widget draws, for -portlayoutlog
+                if (GPortLayoutLog > 0 && Canvas->pCanvasUtil)
+                {
+                    Canvas->pCanvasUtil->PortEndDraw();
+                    Canvas->pCanvasUtil->PortTag = *Prop->GetFName();
+                }
+                // port: the game's logo sprite keeps its shape on a wide screen instead of stretching with the block it is in
+                UBOOL bKeepLogo = 0;
+                if (Canvas->pCanvasUtil && IsMenuClass(Prop, FName(NAME_MenuSprite)))
+                {
+                    const FMenuSprite* Sprite = (const FMenuSprite*)Widget;
+                    const TCHAR* MatName = Sprite->WidgetTexture ? Sprite->WidgetTexture->GetName() : TEXT("");
+                    bKeepLogo = !appStricmp(Prop->GetName(), TEXT("GameTitle")) || appStrfind(MatName, TEXT("Title_Camp"));
+                    if (GPortLayoutLog > 0)
+                        GLog->Logf(TEXT("PortLayout: sprite %s material %s keep %d"), Prop->GetName(), MatName, bKeepLogo);
+                    Canvas->pCanvasUtil->PortEndDraw();
+                    Canvas->pCanvasUtil->PortKeepShape = bKeepLogo;
+                }
+                if (!DrawMenuWidgetBase(Canvas, Widget, (EName)Prop->Struct->GetFName().GetIndex()))
                     DrawMenuWidgetBase(Canvas, Widget, Prop);
+                if (bKeepLogo)
+                {
+                    Canvas->pCanvasUtil->PortEndDraw();
+                    Canvas->pCanvasUtil->PortKeepShape = 0;
+                }
+                else if (IsMenuClass(Prop, FName(NAME_MenuSprite)) || IsMenuClass(Prop, FName(NAME_MenuText)))
+                    NotePadHint(this, Prop, Widget, GLastPlainBounds); // port: for clicks on button hints
             }
         }
         else if (IsMenuClass(Prop, FName(NAME_MenuScrollArea)))
@@ -2872,9 +3186,11 @@ UBOOL AMenuBase::DrawMenuWidgetBase(UCanvas* Canvas, FMenuWidgetBase* Widget, EN
     {
     case NAME_MenuSprite:
         DrawMenuSprite(Canvas, (FMenuSprite*)Widget, Bounds);
+        GLastPlainBounds = Bounds;
         return 1;
     case NAME_MenuText:
         DrawMenuText(Canvas, (FMenuText*)Widget, Bounds);
+        GLastPlainBounds = Bounds;
         return 1;
     case NAME_MenuDecoText:
         DrawMenuDecoText(Canvas, (FMenuDecoText*)Widget);

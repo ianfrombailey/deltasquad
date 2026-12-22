@@ -17,11 +17,12 @@ struct FStaticMeshSection
 
     INT   Unknown0;
     INT   IsStrip;
-    _WORD FirstIndex;
-    _WORD MinVertexIndex;
-    _WORD MaxVertexIndex;
-    _WORD NumTriangles;
-    _WORD NumPrimitives;
+    // port: held as 32-bit so a loose .glb mesh over 65535 vertices can use them. the packages still store 16 bits (operator<<)
+    DWORD FirstIndex;
+    DWORD MinVertexIndex;
+    DWORD MaxVertexIndex;
+    DWORD NumTriangles;
+    DWORD NumPrimitives;
     // an object with a vtable that serializes itself; null after loading
     void* Unknown14;
 };
@@ -111,6 +112,21 @@ public:
     friend FArchive& operator<<(FArchive& Ar, FStaticMeshColorStream& S);
 
     TArray<FColor> Colors;
+};
+
+// a static mesh instance's baked lighting: the same stream, read as the diffuse colour (vtable 0x003d46a0)
+class FStaticMeshInstanceColorStream : public FStaticMeshColorStream
+{
+public:
+    // 0x00097e65
+    FStaticMeshInstanceColorStream() {}
+
+    // 0x00097eca
+    INT GetComponents(FVertexComponent* Components) override
+    {
+        Components[0] = { CT_Color, FVF_Diffuse };
+        return 1;
+    }
 };
 
 class FStaticMeshUVStream : public FVertexStream

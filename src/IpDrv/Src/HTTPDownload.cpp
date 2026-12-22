@@ -42,7 +42,7 @@ void UHTTPDownload::Destroy()
 {
     if (ServerSocket != INVALID_SOCKET)
     {
-        close(ServerSocket);
+        closesocket(ServerSocket);
         ServerSocket = INVALID_SOCKET;
     }
     Super::Destroy();
@@ -126,7 +126,7 @@ UBOOL UHTTPDownload::FetchData()
             memcpy(&ReceivedData[Old], Buffer, Count);
             return 1;
         }
-        if (errno == EWOULDBLOCK)
+        if (SocketErrno() == EWOULDBLOCK)
             return 0;
         GLog->Logf(NAME_DevNet, TEXT("HTTPDownload: recv() failed"));
         DownloadError(LocalizeError(TEXT("ConnectionFailed"), TEXT("Engine")));
@@ -180,7 +180,7 @@ void UHTTPDownload::Tick()
             break;
         }
         SetNonBlocking(ServerSocket);
-        if (connect(ServerSocket, reinterpret_cast<sockaddr*>(&ServerAddr), sizeof(ServerAddr)) != -1 || errno == EINPROGRESS || errno == EWOULDBLOCK)
+        if (connect(ServerSocket, reinterpret_cast<sockaddr*>(&ServerAddr), sizeof(ServerAddr)) != -1 || SocketErrno() == EINPROGRESS || SocketErrno() == EWOULDBLOCK)
         {
             ConnectStartTime = appSeconds();
             HTTPState = HTTP_Connecting;

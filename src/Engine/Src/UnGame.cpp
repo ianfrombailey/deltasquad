@@ -1,9 +1,11 @@
+#include <cstdio>
 #include <new>
 
 #include "EngineClasses.h"
 #include "UnEngineGlobals.h"
 #include "UnRender.h"
 #include "UnProfile.h"
+#include "PortProfile.h"
 
 void KInitGameKarma();
 void KTermGameKarma();
@@ -482,6 +484,9 @@ void UGameEngine::Init()
     }
     UObject::EndLoad();
 
+    // port: PropertyOverrides text files, after every package and the mods' .u files are loaded
+    appApplyPropertyOverrides();
+
     new FEngineFeedbackContext(this);
     GLevel = nullptr;
     if (GIsClient)
@@ -568,6 +573,8 @@ void UGameEngine::Init()
     if (GSys->bLinearSave && GFileManager->FileSize(*EntryPath) <= 0)
     {
         GFileManager->MakeDirectory(TEXT("../LinearMaps"));
+        // port: no particle update may be running while the level is written
+        PortJoinParticles();
         UObject::SavePackage(GEntry->GetOuter(), nullptr, 0, *EntryPath, GWarn, GLevel->GetLinker(), 0x20, 0);
         UObject::LoadPackage(GEntry->GetOuter(), nullptr, 0);
         for (INT i = 0; i < GObjObjects.Num(); i++)
@@ -620,9 +627,14 @@ void UGameEngine::Init()
     FString Error;
     if (!Browse(URL, nullptr, Error))
     {
-        if (FURL::DefaultLocalMap != AutoLevel && Browse(FURL(&DefaultURL, *FURL::DefaultLocalMap, TRAVEL_Partial), nullptr, Error))
+        // port: say what failed, then carry on in the local map (the main menu) instead of ending the program
+        fprintf(stderr, "ERROR: could not open map '%s': %s\n", *AutoLevel, *Error);
+        fflush(stderr);
+        GLog->Logf(NAME_Warning, TEXT("Could not open map '%s': %s"), *AutoLevel, *Error);
+        FString FallbackError;
+        if (FURL::DefaultLocalMap != AutoLevel && Browse(FURL(&DefaultURL, *FURL::DefaultLocalMap, TRAVEL_Partial), nullptr, FallbackError))
             return;
-        appErrorf(LocalizeError(TEXT("FailedBrowse"), TEXT("Engine")), *AutoLevel, *Error);
+        appErrorf(LocalizeError(TEXT("FailedBrowse"), TEXT("Engine")), *FURL::DefaultLocalMap, *FallbackError);
     }
 }
 
@@ -834,6 +846,7 @@ static UConsole* GetViewportConsole(UViewport* Viewport)
 
 void UGameEngine::Tick(FLOAT DeltaSeconds)
 {
+    FPortZone PortZone(PZ_EngineTick);
     if (Client && !Client->Viewports.Num())
     {
         GLog->Logf(TEXT("All Windows Closed"));
@@ -994,7 +1007,7 @@ void UGameEngine::Tick(FLOAT DeltaSeconds)
             Info->bDropDetail = DeltaSeconds > 1.f / Clamp(Client->MinDesiredFrameRate, 1.f, 100.f) && !GIsBenchmarking;
             Info->bAggressiveLOD = DeltaSeconds > 1.f / Clamp(Client->MinDesiredFrameRate - 5.f, 1.f, 100.f) && !GIsBenchmarking;
         }
-        GLevel->Tick(LEVELTICK_All, DeltaSeconds);
+        { FPortZone PortLevel(PZ_LevelTick); GLevel->Tick(LEVELTICK_All, DeltaSeconds); }
     }
     if (Client && Client->Viewports.Num() && Viewport->Actor->XLevel != GLevel)
         Viewport->Actor->XLevel->Tick(LEVELTICK_All, DeltaSeconds);
@@ -1056,8 +1069,15 @@ void UGameEngine::Tick(FLOAT DeltaSeconds)
             TravelInfo.Set(PlayerName, Out);
         }
         FString Error;
-        Browse(FURL(&LastURL, *Viewport->TravelURL, static_cast<ETravelType>(Viewport->TravelType)), &TravelInfo, Error);
+        const INT bBrowsed = Browse(FURL(&LastURL, *Viewport->TravelURL, static_cast<ETravelType>(Viewport->TravelType)), &TravelInfo, Error);
         Viewport->TravelURL = TEXT("");
+        // port: a map that fails to load (typed in the console, say) is reported on screen and the game carries on
+        if (!bBrowsed && Error != TEXT(""))
+        {
+            fprintf(stderr, "ERROR: %s\n", *Error);
+            fflush(stderr);
+            SetProgress(TEXT("Could not open map"), *Error, 6.f);
+        }
         bTravelled = 1;
     }
 
@@ -1099,7 +1119,10 @@ void UGameEngine::Tick(FLOAT DeltaSeconds)
             }
         }
         if (Client)
+        {
+            FPortZone PortClient(PZ_ClientTick);
             Client->Tick();
+        }
     }
 
     // the xbox also ticks an object at 0x00459600 here; nothing ever sets it
@@ -1160,6 +1183,8 @@ void UGameEngine::SaveGame(const TCHAR* Name)
     Info->LevelAction = 2;
     GPeriodicCallbacks.Tick();
     GLevel->CleanupDestroyed(1);
+    // port: no particle update may be running while the level is written
+    PortJoinParticles();
     UObject::SavePackage(GLevel->GetOuter(), GLevel, 0, *Path, GWarn, nullptr, 0x40, Client->GetSaveGamePadSize());
     for (INT i = 0; i < GLevel->Actors.Num(); i++)
     {
@@ -1169,6 +1194,9 @@ void UGameEngine::SaveGame(const TCHAR* Name)
     Info->LevelAction = 0;
     GCache.Flush(0, 0xffffffff, 0);
 }
+
+// port: the actor LIGHTDEBUG picked (UnRenderLevel.cpp)
+extern AActor* GPortLightDebugActor;
 
 UBOOL UGameEngine::Exec(const TCHAR* Cmd, FOutputDevice& Ar)
 {
@@ -1181,6 +1209,59 @@ UBOOL UGameEngine::Exec(const TCHAR* Cmd, FOutputDevice& Ar)
             SetClientTravel(Client->Viewports[0], Str, 0, TRAVEL_Partial);
         else if (!Browse(FURL(&LastURL, Str, TRAVEL_Partial), nullptr, Error) && Error != TEXT(""))
             Ar.Logf(TEXT("Open failed: %s"), *Error);
+    }
+    else if (ParseCommand(&Str, TEXT("LIGHTDEBUG")))
+    {
+        // port: debug aid. picks the static mesh the player is looking at (a ray from the eye along the view, against each
+        // mesh's bounding sphere, nearest first; no collision needed, plants have none) and has the renderer log how it is
+        // lit the next time it draws it
+        // AUTO (from the DELTASQUAD_LIGHTDEBUG loop): says nothing unless the pick changed, so it can run every few frames
+        const UBOOL bAuto = ParseCommand(&Str, TEXT("AUTO"));
+        static AActor* LastAutoPick = nullptr;
+        APlayerController* Player = (Client && Client->Viewports.Num()) ? Client->Viewports[0]->Actor : nullptr;
+        if (!Player || !GLevel)
+        {
+            if (!bAuto)
+                Ar.Logf(TEXT("LIGHTDEBUG: no player or level"));
+            return 1;
+        }
+        const FVector Start = Player->Pawn ? Player->Pawn->Location + FVector(0.f, 0.f, Player->Pawn->EyeHeight) : Player->Location;
+        const FVector Dir = Player->Rotation.Vector();
+        AActor* Best = nullptr;
+        FLOAT BestAlong = 1e30f;
+        for (INT i = 0; i < GLevel->Actors.Num(); i++)
+        {
+            AActor* Candidate = GLevel->Actors[i];
+            if (!Candidate || !Candidate->StaticMesh || Candidate->bHidden)
+                continue;
+            const FVector ToActor = Candidate->Location - Start;
+            const FLOAT Along = ToActor | Dir;
+            if (Along <= 0.f)
+                continue;
+            const FLOAT Radius = Max(Candidate->StaticMesh->GetRenderBoundingSphere(Candidate).W, 30.f);
+            const FLOAT Across = (ToActor - Dir * Along).Size();
+            if (Across <= Radius * 0.5f && Along < BestAlong)
+            {
+                Best = Candidate;
+                BestAlong = Along;
+            }
+        }
+        if (bAuto)
+        {
+            if (Best == LastAutoPick)
+                return 1;
+            LastAutoPick = Best;
+        }
+        if (!Best)
+        {
+            if (!bAuto)
+                Ar.Logf(TEXT("LIGHTDEBUG: no static mesh in the line of sight"));
+        }
+        else
+        {
+            GPortLightDebugActor = Best;
+            GLog->Logf(TEXT("LIGHTDEBUG: picked %s (%.0f away), its lighting is logged on the next frame"), Best->GetPathName(), BestAlong);
+        }
     }
     else if (ParseCommand(&Str, TEXT("START")))
     {
@@ -1602,6 +1683,11 @@ void UGameEngine::UnloadCurrentMap()
         GEngineMem.Exit();
         GLevel = nullptr;
         // skeletal meshes drop their render data here on the xbox (0x00050b88), which the port does not have
+        // port: the backend's jobs (skinning reads meshes) finish before anything is freed, and the model collision
+        // caches let go of the models
+        if (GPortParticleWait)
+            GPortParticleWait();
+        PortFlushOwnedModels();
         UObject::CollectGarbage(0xc000000);
         GLog->Logf(TEXT("FName Current Count: %d"), FName::GetNumNames());
         // the xbox also compacts both allocators twice here when leaving a real level
@@ -1678,19 +1764,35 @@ ULevel* UGameEngine::LoadMap(const FURL& URL, UPendingLevel* Pending, const TMap
 
     // check every file the level needs exists before unloading the current one
     UObject::BeginLoad(TEXT("level verify"));
-    if (Pending && PendingMap->List.Num())
+    // port: a map that is missing or cannot be read throws from here. nothing is unloaded yet, so the current level stays
+    // and the failure goes back to the caller as an error instead of ending the program
+    try
     {
-        INT First = 0;
-        if (GSys->bLinearSave)
+        if (Pending && PendingMap->List.Num())
         {
-            ULinkerLoad* Linker = GetPackageLinker(PendingMap->List[0].Parent, nullptr, 0x9a, nullptr, nullptr);
-            if (Linker && !(Linker->Summary.PackageFlags & 0x20))
-                First = 1;
+            INT First = 0;
+            if (GSys->bLinearSave)
+            {
+                ULinkerLoad* Linker = GetPackageLinker(PendingMap->List[0].Parent, nullptr, 0x9a, nullptr, nullptr);
+                if (Linker && !(Linker->Summary.PackageFlags & 0x20))
+                    First = 1;
+            }
+            for (INT Index = First; Index < PendingMap->List.Num(); Index++)
+                PendingMap->List[Index].GetLinker(0x10);
         }
-        for (INT Index = First; Index < PendingMap->List.Num(); Index++)
-            PendingMap->List[Index].GetLinker(0x10);
+        UObject::StaticLoadObject(ULevel::StaticClass(), nullptr, TEXT("MyLevel"), *URL.Map, LOAD_Unknown2 | LOAD_Throw | LOAD_Verify, nullptr);
     }
-    UObject::StaticLoadObject(ULevel::StaticClass(), nullptr, TEXT("MyLevel"), *URL.Map, LOAD_Unknown2 | LOAD_Throw | LOAD_Verify, nullptr);
+    catch (const TCHAR* Message)
+    {
+        // appThrowf's message lives in a shared buffer, so copy it before anything else can overwrite it
+        Error = FString::Printf(TEXT("Failed to load map '%s': %s"), *URL.Map, Message ? Message : TEXT("unknown error"));
+        UObject::EndLoad();
+        GIsLoadingLevel = 0;
+        GLog->Logf(NAME_Warning, TEXT("LoadMap: %s"), *Error);
+        if (Audio)
+            Audio->StartCaching();
+        return nullptr;
+    }
     UObject::EndLoad();
     if (Unknown && Client && Client->Viewports.Num() && !bEntry)
     {
@@ -1730,6 +1832,8 @@ ULevel* UGameEngine::LoadMap(const FURL& URL, UPendingLevel* Pending, const TMap
         if (GFileManager->FileSize(*LinearPath) < 1)
         {
             GWarn->SetProgressRange(-1.f, 0.5f);
+            // port: no particle update may be running while the level is written
+            PortJoinParticles();
             UObject::SavePackage(GLevel->GetOuter(), GLevel, 0, *LinearPath, GWarn, GLevel->GetLinker(), 0x20, 0);
             UObject::LoadPackage(GLevel->GetOuter(), nullptr, 0);
             if (Pending)
@@ -1739,6 +1843,20 @@ ULevel* UGameEngine::LoadMap(const FURL& URL, UPendingLevel* Pending, const TMap
                 UObject::EndLoad();
             }
             GLevel->GetLevelInfo()->LevelAction = 0;
+        }
+    }
+
+    // 0x00124de2: the client's package map is computed now that its packages are loaded, and the server is told
+    // of any package generation that differs from its own, unless this is a lone player
+    if (Pending)
+    {
+        UPendingLevel* Teller = Pending->LonePlayer ? nullptr : Pending;
+        PendingMap->Compute();
+        for (INT i = 0; i < PendingMap->List.Num(); i++)
+        {
+            const FPackageInfo& Info = PendingMap->List[i];
+            if (Info.LocalGeneration != Info.RemoteGeneration && Teller)
+                Teller->GetDriver()->ServerConnection->Logf(TEXT("HAVE GUID=%s GEN=%i"), Info.Guid.String(), Info.LocalGeneration);
         }
     }
 
@@ -2193,6 +2311,8 @@ void UGameEngine::UpdateProgress()
         Viewport->Unknown8C = 0;
         Viewport->SizeX = Client->WindowedViewportX;
         Viewport->SizeY = Client->WindowedViewportY;
+        // port: an unseen pass first, so the menu is re-anchored by its own blocks and not the last screen's
+        Viewport->Canvas->pCanvasUtil->PortCollect([&] { Console->LoadingMenu->DrawMenu(Viewport->Canvas, 1); });
         Console->LoadingMenu->DrawMenu(Viewport->Canvas, 1);
         Viewport->Canvas->Flush();
         Viewport->Unknown184 = 0;
@@ -2336,6 +2456,9 @@ namespace
 // 0x0011f6ab. one frame for a viewport.
 void UGameEngine::Draw(UViewport* Viewport, UBOOL Blit, BYTE* HitData, INT* HitSize)
 {
+    FPortZone PortZone(PZ_Draw);
+    // port: hud and canvas draws of actors read particles too
+    PortJoinParticles();
     static INT FramesDrawn = 0;
     if (!GIsRunning || Viewport->Unknown18C || !Viewport->Actor)
         return;
@@ -2347,7 +2470,7 @@ void UGameEngine::Draw(UViewport* Viewport, UBOOL Blit, BYTE* HitData, INT* HitS
             APlayerController* Player = Viewport->Actor;
             FRotator Rotation = Player->Rotation;
             FPlayerSceneNode Node(Viewport, &Viewport->RenderTarget, Player, Player->Location, Rotation, Player->FovAngle);
-            Audio->Update(&Node);
+            { FPortZone PortAudio(PZ_Audio); Audio->Update(&Node); }
         }
         if (!Client->UpdateMovie())
             return;
@@ -2367,7 +2490,7 @@ void UGameEngine::Draw(UViewport* Viewport, UBOOL Blit, BYTE* HitData, INT* HitS
     FRotator CameraRotation = Viewport->Actor->Rotation;
     {
         struct { AActor* ViewActor; FVector Location; FRotator Rotation; } Parms = { CameraActor, CameraLocation, CameraRotation };
-        Viewport->Actor->ProcessEvent(Viewport->Actor->FindFunctionChecked(FName(TEXT("PlayerCalcView"), FNAME_Intrinsic)), &Parms);
+        Viewport->Actor->ProcessEvent(Viewport->Actor->FindFunctionChecked([]() { static const FName Name(TEXT("PlayerCalcView"), FNAME_Intrinsic); return Name; }()), &Parms);
         CameraActor = Parms.ViewActor;
         CameraLocation = Parms.Location;
         CameraRotation = Parms.Rotation;
@@ -2501,7 +2624,8 @@ void UGameEngine::Draw(UViewport* Viewport, UBOOL Blit, BYTE* HitData, INT* HitS
     }
 
     LevelAction = SavedLevelAction;
-    Viewport->RenDev->Present(Viewport);
+    // the frame itself is presented at the start of the next draw (FramePresentPending)
+    Viewport->RenDev->RenderMovie(Viewport);
     if (GLevel && GLevel != GEntry)
         UObject::ResetLoaders(nullptr, 0, 0);
     if (bAutoSaveStats && bPrecached)

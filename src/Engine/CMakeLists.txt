@@ -20,6 +20,7 @@ add_library(Engine STATIC
     Src/UnNetPriority.cpp
     Src/UnServerCommandlet.cpp
     Src/UnTexturePostLoad.cpp
+    Src/UnStaticMeshLoose.cpp
     Src/UnSoundMultiple.cpp
     Src/UnVertMesh.cpp
     Src/UnProjectorEditor.cpp

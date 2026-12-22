@@ -158,12 +158,33 @@ void UCanvas::DrawTextJustified(BYTE Justification, FLOAT X1, FLOAT Y1, FLOAT X2
 void UCanvas::Update()
 {
     eventReset();
-    ClipX = static_cast<FLOAT>(Viewport->SizeX);
+    // port: on a screen wider than 4:3 the 2D lays out in the share of the view a 4:3 screen gives it, like the
+    // camera's Hor+ view, and the canvas util re-anchors it across the real width.
+    INT LayoutW = Viewport->SizeX;
+    UClient* Client = Cast<UClient>(Viewport->GetOuter());
+    if (Client && Client->WindowedViewportY > 0)
+    {
+        const FLOAT ScreenAspect = static_cast<FLOAT>(Client->WindowedViewportX) / Client->WindowedViewportY;
+        if (ScreenAspect > 4.f / 3.f + 0.01f)
+            LayoutW = appRound(Viewport->SizeX * (4.f / 3.f) / ScreenAspect);
+    }
+    ClipX = static_cast<FLOAT>(LayoutW);
     SizeX = static_cast<INT>(ClipX);
+    if (GPortLayoutLog > 0)
+    {
+        static INT LastLayoutW = -1, LastViewW = -1, LastViewH = -1, LastClientW = -1, LastClientH = -1;
+        const INT ClientW = Client ? Client->WindowedViewportX : 0, ClientH = Client ? Client->WindowedViewportY : 0;
+        if (LastLayoutW != LayoutW || LastViewW != Viewport->SizeX || LastViewH != Viewport->SizeY || LastClientW != ClientW || LastClientH != ClientH)
+        {
+            LastLayoutW = LayoutW; LastViewW = Viewport->SizeX; LastViewH = Viewport->SizeY; LastClientW = ClientW; LastClientH = ClientH;
+            GLog->Logf(TEXT("PortLayout: canvas %d viewport %dx%d client %dx%d"), LayoutW, Viewport->SizeX, Viewport->SizeY, ClientW, ClientH);
+        }
+    }
     ClipY = static_cast<FLOAT>(Viewport->SizeY);
     SizeY = static_cast<INT>(ClipY);
     if (!pCanvasUtil)
         pCanvasUtil = new FCanvasUtil(&Viewport->RenderTarget, Viewport->RI);
+    pCanvasUtil->PortSetLayout(static_cast<FLOAT>(LayoutW), static_cast<FLOAT>(Viewport->SizeX));
     const INT Width = Viewport->SizeX;
     const INT Height = Viewport->SizeY;
     const FVector Scale(2.f / static_cast<FLOAT>(Width), -2.f / static_cast<FLOAT>(Height), 1.f);
@@ -332,39 +353,44 @@ void UCanvas::DrawTileStretched(UMaterial* Material, FLOAT Left, FLOAT Top, FLOA
     const FLOAT FillHeight = AHeight - MatHeight;
     const FPlane Fog(0.f, 0.f, 0.f, 0.f);
 
-    FLOAT CornerW;
-    if (AWidth <= MatWidth)
-        CornerW = AWidth * 0.5f;
-    else
-    {
-        CornerW = HalfU;
-        const FLOAT EdgeH = AHeight < MatHeight ? AHeight * 0.5f : HalfV;
-        // top and bottom edges
-        DrawTile(Material, CornerW + CurX, CurY, FillWidth, EdgeH, HalfU, 0.f, 1.f, EdgeH, 0.f, ColorPlane(DrawColor), Fog);
-        DrawTile(Material, HalfU + CurX, (CurY + AHeight) - EdgeH, FillWidth, EdgeH, HalfU, MatHeight - EdgeH, 1.f, EdgeH, 0.f,
+    // port: the nine pieces move as one when the 2D is re-anchored
+    if (!pCanvasUtil)
+        return;
+    pCanvasUtil->PortGroup([&] {
+        FLOAT CornerW;
+        if (AWidth <= MatWidth)
+            CornerW = AWidth * 0.5f;
+        else
+        {
+            CornerW = HalfU;
+            const FLOAT EdgeH = AHeight < MatHeight ? AHeight * 0.5f : HalfV;
+            // top and bottom edges
+            DrawTile(Material, CornerW + CurX, CurY, FillWidth, EdgeH, HalfU, 0.f, 1.f, EdgeH, 0.f, ColorPlane(DrawColor), Fog);
+            DrawTile(Material, HalfU + CurX, (CurY + AHeight) - EdgeH, FillWidth, EdgeH, HalfU, MatHeight - EdgeH, 1.f, EdgeH, 0.f,
+                ColorPlane(DrawColor), Fog);
+        }
+        FLOAT CornerH;
+        if (AHeight <= MatHeight)
+            CornerH = AHeight * 0.5f;
+        else
+        {
+            CornerH = HalfV;
+            // left and right edges
+            DrawTile(Material, CurX, CurY + HalfV, CornerW, FillHeight, 0.f, HalfV, CornerW, 1.f, 0.f, ColorPlane(DrawColor), Fog);
+            DrawTile(Material, (AWidth + CurX) - CornerW, CurY + HalfV, CornerW, FillHeight, MatWidth - CornerW, HalfV, CornerW, 1.f, 0.f,
+                ColorPlane(DrawColor), Fog);
+        }
+        if (MatHeight < AHeight && MatWidth < AWidth)
+            DrawTile(Material, CornerW + CurX, CurY + CornerH, FillWidth, FillHeight, CornerW, CornerH, 1.f, 1.f, 0.f, ColorPlane(DrawColor), Fog);
+        // corners
+        DrawTile(Material, CurX, CurY, CornerW, CornerH, 0.f, 0.f, CornerW, CornerH, 0.f, ColorPlane(DrawColor), Fog);
+        DrawTile(Material, (AWidth + CurX) - CornerW, CurY, CornerW, CornerH, MatWidth - CornerW, 0.f, CornerW, CornerH, 0.f,
             ColorPlane(DrawColor), Fog);
-    }
-    FLOAT CornerH;
-    if (AHeight <= MatHeight)
-        CornerH = AHeight * 0.5f;
-    else
-    {
-        CornerH = HalfV;
-        // left and right edges
-        DrawTile(Material, CurX, CurY + HalfV, CornerW, FillHeight, 0.f, HalfV, CornerW, 1.f, 0.f, ColorPlane(DrawColor), Fog);
-        DrawTile(Material, (AWidth + CurX) - CornerW, CurY + HalfV, CornerW, FillHeight, MatWidth - CornerW, HalfV, CornerW, 1.f, 0.f,
+        DrawTile(Material, CurX, (CurY + AHeight) - CornerH, CornerW, CornerH, 0.f, MatHeight - CornerH, CornerW, CornerH, 0.f,
             ColorPlane(DrawColor), Fog);
-    }
-    if (MatHeight < AHeight && MatWidth < AWidth)
-        DrawTile(Material, CornerW + CurX, CurY + CornerH, FillWidth, FillHeight, CornerW, CornerH, 1.f, 1.f, 0.f, ColorPlane(DrawColor), Fog);
-    // corners
-    DrawTile(Material, CurX, CurY, CornerW, CornerH, 0.f, 0.f, CornerW, CornerH, 0.f, ColorPlane(DrawColor), Fog);
-    DrawTile(Material, (AWidth + CurX) - CornerW, CurY, CornerW, CornerH, MatWidth - CornerW, 0.f, CornerW, CornerH, 0.f,
-        ColorPlane(DrawColor), Fog);
-    DrawTile(Material, CurX, (CurY + AHeight) - CornerH, CornerW, CornerH, 0.f, MatHeight - CornerH, CornerW, CornerH, 0.f,
-        ColorPlane(DrawColor), Fog);
-    DrawTile(Material, (AWidth + CurX) - CornerW, (CurY + AHeight) - CornerH, CornerW, CornerH, MatWidth - CornerW, MatHeight - CornerH,
-        CornerW, CornerH, 0.f, ColorPlane(DrawColor), Fog);
+        DrawTile(Material, (AWidth + CurX) - CornerW, (CurY + AHeight) - CornerH, CornerW, CornerH, MatWidth - CornerW, MatHeight - CornerH,
+            CornerW, CornerH, 0.f, ColorPlane(DrawColor), Fog);
+    });
 }
 
 // 0x000dc033
@@ -557,9 +583,11 @@ static INT FontCharIndex(UFont* Font, const TCHAR* Text, INT i, UBOOL bUnderline
 
 // 0x000dce2f. draws a line of text at a canvas position and returns its width. with bHandleApersand an
 // ampersand draws the next character with an underscore over it, and && draws one ampersand.
-static INT DrawString(UCanvas* Canvas, UFont* Font, FLOAT ScaleX, FLOAT ScaleY, INT DrawX, INT DrawY, const TCHAR* Text,
+static INT DrawStringBody(UCanvas* Canvas, UFont* Font, FLOAT ScaleX, FLOAT ScaleY, INT DrawX, INT DrawY, const TCHAR* Text,
     const FPlane& Color, UBOOL bClip, UBOOL bHandleApersand)
 {
+    FString PortText;
+    Text = PortConsoleText(Text, PortText);
     INT XOffset = 0;
     if (!Canvas->pCanvasUtil)
         return 0;
@@ -579,6 +607,8 @@ static INT DrawString(UCanvas* Canvas, UFont* Font, FLOAT ScaleX, FLOAT ScaleY, 
         UTexture* Tex = Font->Textures[Char.TextureIndex];
         if (!Tex)
             continue;
+        // port: the texels of a mod's HD page for this font, 1 for the game's own
+        const FLOAT HdScale = PortFontTextureScale(Font, Tex);
         INT CharWidth = Char.USize;
         if (bUnderline && UnderlineWidth <= Char.USize)
             CharWidth = UnderlineWidth;
@@ -627,8 +657,8 @@ static INT DrawString(UCanvas* Canvas, UFont* Font, FLOAT ScaleX, FLOAT ScaleY, 
         if (bDraw)
             Canvas->DrawTile(Tex, static_cast<FLOAT>(appRound(static_cast<FLOAT>(X) + Canvas->OrgX)),
                 static_cast<FLOAT>(appRound(static_cast<FLOAT>(Y) + Canvas->OrgY)), static_cast<FLOAT>(appRound(XL)),
-                static_cast<FLOAT>(appRound(YL)), static_cast<FLOAT>(U), static_cast<FLOAT>(V), static_cast<FLOAT>(UL),
-                static_cast<FLOAT>(appRound(VL)), 0.99f, Color, FPlane(0.f, 0.f, 0.f, 0.f));
+                static_cast<FLOAT>(appRound(YL)), static_cast<FLOAT>(U) * HdScale, static_cast<FLOAT>(V) * HdScale,
+                static_cast<FLOAT>(UL) * HdScale, static_cast<FLOAT>(appRound(VL)) * HdScale, 0.99f, Color, FPlane(0.f, 0.f, 0.f, 0.f));
         if (bUnderline)
             CharWidth = UnderlineWidth;
         if (!bAmpersand)
@@ -642,9 +672,11 @@ static INT DrawString(UCanvas* Canvas, UFont* Font, FLOAT ScaleX, FLOAT ScaleY, 
 
 // 0x000dd19b. DrawString where each IconChar draws the next of the icons instead, white, centred down on the
 // tallest icon.
-static INT DrawIconString(UCanvas* Canvas, UFont* Font, FLOAT ScaleX, FLOAT ScaleY, INT DrawX, INT DrawY, const TArray<UTexture*>& Icons,
+static INT DrawIconStringBody(UCanvas* Canvas, UFont* Font, FLOAT ScaleX, FLOAT ScaleY, INT DrawX, INT DrawY, const TArray<UTexture*>& Icons,
     TCHAR IconChar, const TCHAR* Text, const FPlane& Color, UBOOL bClip, UBOOL bHandleApersand)
 {
+    FString PortText;
+    Text = PortConsoleText(Text, PortText);
     if (!Canvas->pCanvasUtil)
         return 0;
     INT MaxIconHeight = 0;
@@ -667,6 +699,7 @@ static INT DrawIconString(UCanvas* Canvas, UFont* Font, FLOAT ScaleX, FLOAT Scal
         UTexture* Tex = NULL;
         INT Width = 0;
         INT U = 0, V = 0;
+        FLOAT HdScale = 1.f;
         UBOOL bFound = 0;
         if (IconChar == Index)
         {
@@ -687,6 +720,7 @@ static INT DrawIconString(UCanvas* Canvas, UFont* Font, FLOAT ScaleX, FLOAT Scal
             if (Char.TextureIndex < Font->Textures.Num() && Font->Textures[Char.TextureIndex])
             {
                 Tex = Font->Textures[Char.TextureIndex];
+                HdScale = PortFontTextureScale(Font, Tex);
                 Width = (bUnderline && UnderlineWidth <= Char.USize) ? UnderlineWidth : Char.USize;
                 U = Char.StartU;
                 V = Char.StartV;
@@ -730,8 +764,9 @@ static INT DrawIconString(UCanvas* Canvas, UFont* Font, FLOAT ScaleX, FLOAT Scal
             Canvas->DrawTile(Tex, static_cast<FLOAT>(appRound(static_cast<FLOAT>(X) + Canvas->OrgX)),
                 static_cast<FLOAT>(appRound(static_cast<FLOAT>(Y) + Canvas->OrgY)),
                 static_cast<FLOAT>(appRound(static_cast<FLOAT>(Width) * ScaleX)),
-                static_cast<FLOAT>(appRound(static_cast<FLOAT>(Height) * ScaleY)), static_cast<FLOAT>(U), static_cast<FLOAT>(V),
-                static_cast<FLOAT>(Width), static_cast<FLOAT>(Height), 0.99f, DrawColor, FPlane(0.f, 0.f, 0.f, 0.f));
+                static_cast<FLOAT>(appRound(static_cast<FLOAT>(Height) * ScaleY)), static_cast<FLOAT>(U) * HdScale,
+                static_cast<FLOAT>(V) * HdScale, static_cast<FLOAT>(Width) * HdScale, static_cast<FLOAT>(Height) * HdScale, 0.99f, DrawColor,
+                FPlane(0.f, 0.f, 0.f, 0.f));
         if (bUnderline)
             CharWidth = UnderlineWidth;
         if (!bAmpersand)
@@ -741,6 +776,29 @@ static INT DrawIconString(UCanvas* Canvas, UFont* Font, FLOAT ScaleX, FLOAT Scal
         bUnderline = bAmpersand;
     }
     return XOffset;
+}
+
+// port: a line of text moves as one piece when the 2D is re-anchored
+static INT DrawString(UCanvas* Canvas, UFont* Font, FLOAT ScaleX, FLOAT ScaleY, INT DrawX, INT DrawY, const TCHAR* Text,
+    const FPlane& Color, UBOOL bClip, UBOOL bHandleApersand)
+{
+    if (!Canvas->pCanvasUtil)
+        return 0;
+    INT Result = 0;
+    Canvas->pCanvasUtil->PortGroup([&] { Result = DrawStringBody(Canvas, Font, ScaleX, ScaleY, DrawX, DrawY, Text, Color, bClip, bHandleApersand); });
+    return Result;
+}
+
+static INT DrawIconString(UCanvas* Canvas, UFont* Font, FLOAT ScaleX, FLOAT ScaleY, INT DrawX, INT DrawY, const TArray<UTexture*>& Icons,
+    TCHAR IconChar, const TCHAR* Text, const FPlane& Color, UBOOL bClip, UBOOL bHandleApersand)
+{
+    if (!Canvas->pCanvasUtil)
+        return 0;
+    INT Result = 0;
+    Canvas->pCanvasUtil->PortGroup([&] {
+        Result = DrawIconStringBody(Canvas, Font, ScaleX, ScaleY, DrawX, DrawY, Icons, IconChar, Text, Color, bClip, bHandleApersand);
+    });
+    return Result;
 }
 
 // 0x000dd5c7. the size of one line of text, with no wrapping.

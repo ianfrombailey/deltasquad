@@ -73,6 +73,21 @@ struct FVertexComponent
     BYTE Function; // EFixedVertexFunction
 };
 
+// port: a skinned mesh's pose for a renderer that skins on the graphics card. Words (the mesh's points and the vertices they make, see
+// UnRenderLevel.cpp) are made once for a model, Key names them and Generation moves when they are made again. Bones are NumBones matrices of
+// 16 floats. the same Serial is the same pose.
+struct FPortGpuSkinJob
+{
+    const void*  Key = nullptr;
+    unsigned     Generation = 0;
+    const DWORD* Words = nullptr;
+    INT          PointWords = 0, VertWords = 0;
+    INT          NumVerts = 0;
+    INT          NumBones = 0;
+    const FLOAT* Bones = nullptr;
+    unsigned     Serial = 0;
+};
+
 // vertices the renderer reads
 class FVertexStream : public FRenderResource
 {
@@ -84,6 +99,11 @@ public:
     virtual INT GetComponents(FVertexComponent* Components) = 0;
     virtual void GetStreamData(void* Dest) = 0;
     virtual void GetRawStreamData(void** Dest, INT FirstVertex) { *Dest = NULL; }
+    // port: a stream whose vertices move from frame to frame (a skinned mesh) returns something that names the same object every
+    // frame, so a renderer that wants motion vectors can keep last frame's positions for it. null for every other stream.
+    virtual const void* GetMotionKey() { return NULL; }
+    // port: a skinned stream that a renderer can have posed on the graphics card says how, and returns true. false for every other stream.
+    virtual UBOOL PortGpuSkin(FPortGpuSkinJob& Job) { return 0; }
 };
 
 // indices the renderer reads
@@ -225,10 +245,21 @@ public:
 
     // FIndexBuffer interface
     // 0x0015645e
-    INT GetSize() override { return Indices.Num() * sizeof(_WORD); }
+    INT GetSize() override { return IsWide() ? WideIndices.Num() * sizeof(DWORD) : Indices.Num() * sizeof(_WORD); }
     // 0x0015646a
-    void GetContents(void* Data) override { memcpy(Data, Indices.GetData(), Indices.Num() * sizeof(_WORD)); }
-    INT GetIndexSize() override { return sizeof(_WORD); }
+    void GetContents(void* Data) override
+    {
+        if (IsWide())
+            memcpy(Data, WideIndices.GetData(), WideIndices.Num() * sizeof(DWORD));
+        else
+            memcpy(Data, Indices.GetData(), Indices.Num() * sizeof(_WORD));
+    }
+    INT GetIndexSize() override { return IsWide() ? sizeof(DWORD) : sizeof(_WORD); }
+
+    // port: a loose .glb static mesh with more than 65535 vertices keeps 32-bit indices here and leaves Indices empty.
+    // never serialized; only meshes made by the loose importer have it
+    UBOOL IsWide() const { return WideIndices.Num() > 0; }
+    DWORD IndexAt(INT i) const { return IsWide() ? WideIndices[i] : static_cast<DWORD>(Indices[i]); }
 
     // neither does anything on the xbox
     virtual INT Stripify() { return 0; }
@@ -244,6 +275,7 @@ public:
     }
 
     TArray<_WORD> Indices;
+    TArray<DWORD> WideIndices;
 };
 
 // vertex colours stored as a plain array, in old terrain sectors and static mesh instances (name invented)

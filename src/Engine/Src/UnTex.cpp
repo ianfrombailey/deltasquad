@@ -217,7 +217,9 @@ void UTexture::Serialize(FArchive& Ar)
 INT UTexture::DefaultLOD()
 {
     INT LOD = NormalLOD;
-    if (__Client)
+    // port: the interface set (5, TextureDetailInterface) is the hud and menu art, which is drawn at the screen's size and shows
+    // every lost texel as blocks, so the detail setting does not lower it
+    if (__Client && LODSet != 5)
         LOD += __Client->GetTextureLODBias(LODSet);
     if (LOD > Mips.Num() - 1)
         LOD = Mips.Num() - 1;
@@ -235,6 +237,20 @@ INT UTexture::DefaultLOD()
 INT UClient::GetTextureLODBias(BYTE LODSet)
 {
     return TextureLODSet[LODSet] - TextureDetailEnum->Names.Num() / 2;
+}
+
+// 0x0007c2c1
+UClient::UClient()
+{
+    Engine = nullptr;
+    UTexture::__Client = this;
+}
+
+// 0x0007d246
+void UClient::Serialize(FArchive& Ar)
+{
+    UObject::Serialize(Ar);
+    Ar << Viewports;
 }
 
 // 0x0007c3c1
@@ -954,6 +970,9 @@ public:
     // 0x0005e1d8
     ~FStaticTexture() override
     {
+        // port: every texture a mod had a look at is forgotten with it, since the next one can be at the same address
+        if (GActiveMods[0])
+            PortLooseTextureForget(Texture);
         if (GEngine && GEngine->GRenDev)
             GEngine->GRenDev->FlushResource(CacheId);
     }
@@ -970,9 +989,18 @@ public:
     }
 
     // 0x0005c4d0
-    INT GetWidth() override { return Texture->USize; }
+    // port: a texture drawn from a mod's loose file has more texels than USize says; the renderer sizes its copy by these
+    INT GetWidth() override
+    {
+        INT W, H;
+        return GPortLooseTextureCount && PortLooseTextureSize(Texture, W, H) ? W : Texture->USize;
+    }
     // 0x0005c4d7
-    INT GetHeight() override { return Texture->VSize; }
+    INT GetHeight() override
+    {
+        INT W, H;
+        return GPortLooseTextureCount && PortLooseTextureSize(Texture, W, H) ? H : Texture->VSize;
+    }
     // 0x0005d462
     INT GetFirstMip() override { return Texture->DefaultLOD(); }
     // 0x0005d46a
@@ -1021,7 +1049,7 @@ static INT FormatPitch(BYTE Format, INT Width)
 {
     switch (Format)
     {
-    case 0: case 7: case 8: case 9: return Width;
+    case 0: case 7: case 8: case 9: case PORT_TEXF_BC7: case PORT_TEXF_BC6H: return Width;
     case 1: case 5: case 0xd: case 0xf: return Width << 2;
     case 2: case 10: case 0xc: case 0xe: return Width * 2;
     case 3: return Width / 2;
@@ -1097,7 +1125,7 @@ UBOOL FStaticTexture::GetTextureData(INT MipIndex, void* DestData, INT DestStrid
                 *Out++ = Packed;
         }
     }
-    else if (DestFormat == 3 || DestFormat == 7 || DestFormat == 8)
+    else if (DestFormat == 3 || DestFormat == 7 || DestFormat == 8 || DestFormat == PORT_TEXF_BC7 || DestFormat == PORT_TEXF_BC6H)
     {
         const INT Pitch = FormatPitch(SrcFormat, BlockWidth);
         if (Pitch * 4 != DestStride)
@@ -1615,6 +1643,17 @@ static void ApplyPivot(UMaterial* Material, FMatrix& M, FLOAT UOffset, FLOAT VOf
     FromOrigin.M[2][0] = OffU;
     FromOrigin.M[2][1] = OffV;
     M = ToOrigin * M * FromOrigin;
+}
+
+// 0x0002cb42. old packages flagged constant rotation, which is now a rotation type
+void UTexRotator::PostLoad()
+{
+    UObject::PostLoad();
+    if (ConstantRotation)
+    {
+        ConstantRotation = 0;
+        TexRotationType = 1;
+    }
 }
 
 // 0x0009e0a3. the phase is a rotator field added to the fraction unscaled, as on the xbox.

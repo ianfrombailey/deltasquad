@@ -19,6 +19,7 @@ FString GMachineCPU;
 
 // a mod's directory, searched after the game's own when set
 TCHAR GModDir[256];
+TCHAR GActiveMods[2048];
 
 // 0x00036f4b
 // 0x00036c0c
@@ -226,6 +227,58 @@ UBOOL appFindPackageFile(const TCHAR* In, const FGuid* Guid, TCHAR* Out)
     return 0;
 }
 
+// port: -MODS=A;B puts the folders ..\Mods\A and ..\Mods\B (the Mods folder sits beside System) in front of every package
+// path, the first mod first. a mod holds files laid out like the game's own folders (Textures\x.utx, Maps\x.unr,
+// System\x.u ...), so a file of the same name there is found before the original, a new name is simply found, and nothing
+// in the game's own folders is changed. the game's paths stay behind the mods' as they were.
+static void appApplyMods()
+{
+    TCHAR List[2048];
+    if (!Parse(GCmdLine, TEXT("MODS="), List, ARRAY_COUNT(List)) || !List[0])
+        return;
+    TArray<FString> Mods;
+    FString Rest = List;
+    while (Rest.Len())
+    {
+        const INT Cut = Rest.InStr(TEXT(";"));
+        const FString Name = Cut >= 0 ? Rest.Left(Cut) : Rest;
+        Rest = Cut >= 0 ? Rest.Mid(Cut + 1) : FString();
+        // a name only: no folder climbing out of Mods
+        if (Name.Len() && Name.InStr(TEXT("..")) < 0 && Name.InStr(TEXT("\\")) < 0 && Name.InStr(TEXT("/")) < 0 && Name.InStr(TEXT(":")) < 0)
+            Mods.AddItem(Name);
+    }
+    if (!Mods.Num())
+        return;
+    FString Joined;
+    for (INT m = 0; m < Mods.Num(); m++)
+    {
+        if (m)
+            Joined += TEXT(";");
+        Joined += *Mods[m];
+    }
+    if (Joined.Len() < ARRAY_COUNT(GActiveMods))
+        appStrcpy(GActiveMods, *Joined);
+    TArray<FString> Paths;
+    for (INT m = 0; m < Mods.Num(); m++)
+    {
+        GLog->Logf(NAME_Init, TEXT("Mod: %s"), *Mods[m]);
+        for (INT i = 0; i < GSys->Paths.Num(); i++)
+        {
+            const FString& Path = GSys->Paths[i];
+            if (Path.InStr(TEXT("Linear")) >= 0)
+                continue;
+            // ..\Textures\*.utx becomes ..\Mods\Name\Textures\*.utx; a path in System itself (*.u) becomes ..\Mods\Name\System\*.u
+            const FString Relative = Path.Left(3) == TEXT("..\\") ? Path.Mid(3) : FString(TEXT("System\\")) + *Path;
+            Paths.AddItem(FString::Printf(TEXT("..\\Mods\\%s\\%s"), *Mods[m], *Relative));
+        }
+    }
+    for (INT i = 0; i < GSys->Paths.Num(); i++)
+        Paths.AddItem(GSys->Paths[i]);
+    GSys->Paths.Empty();
+    for (INT i = 0; i < Paths.Num(); i++)
+        GSys->Paths.AddItem(Paths[i]);
+}
+
 // 0x00037265
 void appInit(const TCHAR* InCmdLine, FOutputDevice* InLog, FOutputDeviceError* InError, FFeedbackContext* InWarn,
     FConfigCache* (*ConfigFactory)(), UBOOL RequireConfig)
@@ -291,6 +344,7 @@ void appInit(const TCHAR* InCmdLine, FOutputDevice* InLog, FOutputDeviceError* I
         GSys->bLinearSave = 0;
         GSys->bLinearLoad = 0;
     }
+    appApplyMods();
 }
 
 // 0x0003df75. the processor detection and logging that followed is xbox platform code.

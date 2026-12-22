@@ -1,7 +1,10 @@
+#include <cstdio>
+#include <cstdlib>
 #include <cmath>
 
 #include "EngineClasses.h"
 #include "UnRender.h"
+#include "PortProfile.h"
 #include "UnRenderLevel.h"
 #include "UnEngineGlobals.h"
 #include "UnRenderUtil.h"
@@ -107,11 +110,25 @@ static UBOOL IsOrtho(UViewport* Viewport)
         || Viewport->Actor->RendMap == 34);
 }
 
+// port: the field of view the video options chose. the player's own FOV is scaled by the chosen one over the game's (DefaultFOV),
+// less as the view zooms (a scope's FOV is not changed), and the helmet's camera keeps its own
+static FLOAT PortAdjustFov(UViewport* Viewport, FLOAT Fov, INT bHelmet)
+{
+    if (GPortFov <= 0.f || bHelmet || !Viewport || !Viewport->Actor)
+        return Fov;
+    FLOAT Base = Viewport->Actor->DefaultFOV;
+    if (Base < 60.f)
+        Base = 90.f;
+    const FLOAT Scale = GPortFov / Base;
+    const FLOAT Unzoomed = Clamp((Fov - 40.f) / (Base - 40.f), 0.f, 1.f);
+    return Fov * (1.f + (Scale - 1.f) * Unzoomed);
+}
+
 FCameraSceneNode::FCameraSceneNode(UViewport* InViewport, FRenderTarget* InRenderTarget, AActor* CameraActor, const FVector& CameraLocation,
     const FRotator& CameraRotation, FLOAT CameraFOV, INT InUnknown1E4)
     : FLevelSceneNode(InViewport, InRenderTarget)
     , ViewRotation(CameraRotation)
-    , ViewFOV(CameraFOV)
+    , ViewFOV(PortAdjustFov(InViewport, CameraFOV, InUnknown1E4))
     , Unknown1E4(InUnknown1E4)
 {
     ViewOrigin = CameraLocation;
@@ -163,7 +180,20 @@ void FCameraSceneNode::UpdateMatrices()
             FovX = (Width / ((Width / Client->FullscreenViewportX) * 640.f)) * FovY;
             FovY = (Height / ((Height / Client->FullscreenViewportY) * 480.f)) * FovY;
         }
-        CameraToScreen = PerspectiveMatrix(FovX, FovY, 1.f, Width / Height, 10.f, 65536.f);
+        // port: a screen wider than the xbox's 4:3 keeps the 4:3 view's height and shows more at the sides.
+        // a split view keeps the share of that height the xbox gave it. the helmet (Unknown1E4) stays the xbox's
+        // 4:3 view stretched across the screen.
+        FLOAT MultX = 1.f, MultY = Width / Height;
+        if (Client && Client->WindowedViewportY > 0 && !Unknown1E4)
+        {
+            const FLOAT ScreenAspect = static_cast<FLOAT>(Client->WindowedViewportX) / Client->WindowedViewportY;
+            if (ScreenAspect > 4.f / 3.f)
+            {
+                MultX = (4.f / 3.f) / ScreenAspect;
+                MultY *= MultX;
+            }
+        }
+        CameraToScreen = PerspectiveMatrix(FovX, FovY, MultX, MultY, 10.f, 65536.f);
     }
     else
     {
@@ -406,7 +436,7 @@ static UBOOL ActorIsTranslucent(AActor* Actor)
             if (Actor->Skins[i] && Actor->Skins[i]->RequiresSorting())
                 return 1;
     for (INT i = 0; i < Actor->Attached.Num(); i++)
-        if (Actor->Attached[i] && !Actor->Attached[i]->bUseLightingFromBase && ActorIsTranslucent(Actor->Attached[i]))
+        if (Actor->Attached[i] && !Actor->Attached[i]->bCriticalAttachment && ActorIsTranslucent(Actor->Attached[i]))
             return 1;
     return 0;
 }
@@ -1569,6 +1599,26 @@ namespace
         RI->SetRenderTarget(Target, Target->Unknown10);
     }
 
+    // port: how much wider the screen is than the 4:3 picture a scope overlay is drawn for (1 on a 4:3 or narrower screen).
+    // the canvas is the 4:3 layout width on a wide screen, the viewport the real one.
+    FLOAT PortScopeWide(UViewport* Viewport)
+    {
+        if (Viewport->Canvas && Viewport->Canvas->SizeX > 0 && Viewport->SizeX > Viewport->Canvas->SizeX)
+            return static_cast<FLOAT>(Viewport->SizeX) / static_cast<FLOAT>(Viewport->Canvas->SizeX);
+        return 1.f;
+    }
+
+    // port: whether Mode is the zoomed vision of the bowcaster the viewport's pawn holds, whatever class the mode is
+    UBOOL PortIsBowcasterScopeMode(UViewport* Viewport, UVisionMode* Mode)
+    {
+        APawn* Pawn = Viewport->Actor ? Viewport->Actor->Pawn : nullptr;
+        AWeapon* Weapon = Pawn ? Pawn->Weapon : nullptr;
+        if (!Mode || !Weapon || Weapon->VisionWeaponZoom != Mode)
+            return 0;
+        const FString Name(Weapon->GetClass()->GetName());
+        return Name == TEXT("Bowcaster") || Name == TEXT("BowcasterMP");
+    }
+
     DWORD ColorBits(FColor C)
     {
         return (static_cast<DWORD>(C.A) << 24) | (static_cast<DWORD>(C.R) << 16) | (static_cast<DWORD>(C.G) << 8) | C.B;
@@ -1647,6 +1697,19 @@ namespace
         SetFrameTarget(RI, GFrameScene);
     }
 
+    // 0x001436c9
+    void EndFrameScene(FRenderInterface* RI)
+    {
+        RI->PopState(0);
+    }
+
+    // 0x001436d7. the anti aliased frame goes to its own target.
+    void ResolveFrameSceneAA(FRenderInterface* RI)
+    {
+        if (GFrameSceneAA)
+            RI->CopyBackBufferToTarget(GFrameSceneAA);
+    }
+
     // 0x001442ef. makes the targets and materials this frame needs.
     void UpdateFrameFX(UFrameFX* FX, UViewport* Viewport, FRenderInterface* RI, AZoneInfo* Zone, INT FSAA)
     {
@@ -1717,6 +1780,27 @@ namespace
 
         if (bResized && GFrameScene)
         {
+            // port: the glass maps the frame by the screen's size, so the mappings follow a resolution change instead of keeping the size they were made at
+            if (GFrameSplitMatrix)
+            {
+                FMatrix M = GFrameSplitMatrix->Matrix;
+                M.M[0][0] = Width;
+                M.M[1][1] = Height;
+                GFrameSplitMatrix->Matrix = M;
+            }
+            if (GFrameFullPanner)
+            {
+                GFrameFullPanner->ScaleU = Width;
+                GFrameFullPanner->ScaleV = Height;
+                GFrameFullPanner->ClampedSizeU = Width;
+                GFrameFullPanner->ClampedSizeV = Height;
+                GFrameFullPanner->SetValidated(0);
+            }
+            if (GFrameWorkProxy)
+            {
+                GFrameWorkProxy->USize = GFrameWork->Width;
+                GFrameWorkProxy->VSize = GFrameWork->Height;
+            }
             GFrameHelmetGlass = Cast<UShader>(UObject::StaticFindObject(UShader::StaticClass(), ANY_PACKAGE, TEXT("HUDTextures.Helmet.HelmetGlassShader")));
             UHardwareShader* Distortion = Cast<UHardwareShader>(UObject::StaticFindObject(UHardwareShader::StaticClass(), ANY_PACKAGE, TEXT("FrameFX.FBFX.WorldDistortion")));
             if (Distortion)
@@ -2025,6 +2109,45 @@ namespace
                 Shader->PSConstants[1].Value.W = Keep * 0.003921569f;
 
                 UHardwareShader* Result = Mode->GetVisionShader(Viewport, LastProxy, BlurProxy, WorkW, WorkH, FX->VisionModeFade);
+                // port: the bowcaster's scope overlay is a 4:3 picture too. its vertex program maps the overlay's coordinates
+                // through c94 and c95 (see GetHwProgram in the port's render device), which keeps it 4:3 and centred
+                UBOOL bBowcasterScope = Result && PortIsBowcasterScopeMode(Viewport, Mode);
+                for (INT i = 0; Result && !bBowcasterScope && i < 8; i++)
+                    bBowcasterScope = Result->Textures[i] && (appStricmp(Result->Textures[i]->GetName(), "HUD_GlassBowcaster") == 0
+                        || appStricmp(Result->Textures[i]->GetName(), "HUD_BoyVision") == 0);
+                if (bBowcasterScope)
+                {
+                    const FLOAT Wide = PortScopeWide(Viewport);
+                    Result->VSConstants[94].Value = FPlane(Wide, 1.f, 1.f, 1.f);
+                    Result->VSConstants[95].Value = FPlane(0.5f - 0.5f * Wide, 0.f, 0.f, 0.f);
+                }
+                // dev aid: DELTASQUAD_SNIPER_DUMP=1 (or DELTASQUAD_SCOPE_DUMP=1) prints the sniper scope's and the bowcaster
+                // scope's shader once each, to see how they lay out the scope
+                static bool bDumpedSniper = false;
+                static bool bDumpedBowcaster = false;
+                bool& bDumped = bBowcasterScope ? bDumpedBowcaster : bDumpedSniper;
+                if (!bDumped && Result && (Cast<UVisionModeSniper>(Mode) || bBowcasterScope) && (getenv("DELTASQUAD_SNIPER_DUMP") || getenv("DELTASQUAD_SCOPE_DUMP")))
+                {
+                    bDumped = true;
+                    fprintf(stderr, "SNIPERDUMP: %s scope, vision mode class %s\n", bBowcasterScope ? "bowcaster" : "sniper", Mode->GetClass()->GetName());
+                    fprintf(stderr, "SNIPERDUMP: work %d x %d, tile %.1f %.1f to %.1f %.1f, viewport %d x %d, canvas %.1f\n", WorkW, WorkH, X1, Y1, X2, Y2,
+                        Viewport->SizeX, Viewport->SizeY, static_cast<FLOAT>(Viewport->Canvas->SizeX));
+                    for (INT i = 0; i < 4; i++)
+                        fprintf(stderr, "SNIPERDUMP: texture %d %s %s\n", i, Result->Textures[i] ? Result->Textures[i]->GetName() : "none",
+                            Result->Textures[i] ? Result->Textures[i]->GetClass()->GetName() : "");
+                    fprintf(stderr, "SNIPERDUMP: xvs\n%s\nSNIPERDUMP: vs\n%s\nSNIPERDUMP: xps\n%s\nSNIPERDUMP: ps\n%s\n",
+                        *Result->XVertexShaderText, *Result->VertexShaderText, *Result->XPixelShaderText, *Result->PixelShaderText);
+                    for (INT i = 0; i < 96; i++)
+                    {
+                        const FSConstantsInfo& C = Result->VSConstants[i];
+                        if (C.Type || C.Value.X != 0.f || C.Value.Y != 0.f || C.Value.Z != 0.f || C.Value.W != 0.f)
+                            fprintf(stderr, "SNIPERDUMP: vs c%d type %d value %f %f %f %f\n", i, static_cast<INT>(C.Type), C.Value.X, C.Value.Y, C.Value.Z, C.Value.W);
+                    }
+                    for (INT i = 0; i < 8; i++)
+                        fprintf(stderr, "SNIPERDUMP: ps c%d value %f %f %f %f\n", i, Result->PSConstants[i].Value.X, Result->PSConstants[i].Value.Y,
+                            Result->PSConstants[i].Value.Z, Result->PSConstants[i].Value.W);
+                    fflush(stderr);
+                }
                 if (Result)
                     Result->AlphaBlending = !(Result->PSConstants[1].Value.W >= 1.f || !Client->BlurEnabled);
                 Material = Result;
@@ -2346,7 +2469,14 @@ namespace
             {
                 const FLOAT Zoomed = Weapon->ZoomFOVs[Weapon->CurrentZoomFOVIndex];
                 Mode = Weapon->VisionWeaponZoom;
-                Fade = 1.f - (Owner->FovAngle - Zoomed) / (85.f - Zoomed);
+                // port: the zoom index can drop back to 0 while the FOV is still easing out, which pushed this
+                // outside 0..1 (or divided by ~0) and made the shader extrapolate for a frame. Keep it in range.
+                const FLOAT Range = 85.f - Zoomed;
+                Fade = Range > 0.001f ? 1.f - (Owner->FovAngle - Zoomed) / Range : 0.f;
+                if (!(Fade > 0.f))
+                    Fade = 0.f;
+                else if (Fade > 1.f)
+                    Fade = 1.f;
                 bFade = 0;
             }
             if (Mode && Pawn->CurrentUserVisionMode == 2)
@@ -2414,6 +2544,20 @@ namespace
                 Fade = 1.f - Out;
                 Mode = Drawn;
             }
+        }
+        // port: says when the screen effect changes and what picked it, to find an effect that stays on
+        static UVisionMode* LoggedMode = nullptr;
+        static AZoneInfo* LoggedZone = nullptr;
+        if (Mode != LoggedMode || FX->ViewZone != LoggedZone)
+        {
+            LoggedMode = Mode;
+            LoggedZone = FX->ViewZone;
+            AZoneInfo* ViewZone = FX->ViewZone;
+            GLog->Logf(TEXT("PortVision: mode %s fade %.2f user %d incap %d bFadeOut %d zone %s zonemode %s weapon %s"),
+                Mode ? Mode->GetName() : TEXT("none"), Fade, Pawn->CurrentUserVisionMode, static_cast<INT>(Pawn->IsIncapacitated()),
+                static_cast<INT>(Helmet->bFadeOut), ViewZone ? ViewZone->GetName() : TEXT("none"),
+                (ViewZone && ViewZone->ZoneVisionMode) ? ViewZone->ZoneVisionMode->GetName() : TEXT("none"),
+                Pawn->Weapon ? Pawn->Weapon->GetName() : TEXT("none"));
         }
         FX->VisionMode = Mode;
         FX->VisionModeFade = Fade;
@@ -2576,7 +2720,7 @@ namespace
     void CallPlayerCalcView(APlayerController* Player, AActor*& ViewActor, FVector& Location, FRotator& Rotation)
     {
         struct { AActor* ViewActor; FVector Location; FRotator Rotation; } Parms = { ViewActor, Location, Rotation };
-        Player->ProcessEvent(Player->FindFunctionChecked(FName(TEXT("PlayerCalcView"), FNAME_Intrinsic)), &Parms);
+        Player->ProcessEvent(Player->FindFunctionChecked([]() { static const FName Name(TEXT("PlayerCalcView"), FNAME_Intrinsic); return Name; }()), &Parms);
         ViewActor = Parms.ViewActor;
         Location = Parms.Location;
         Rotation = Parms.Rotation;
@@ -2690,35 +2834,16 @@ namespace
         Canvas->DrawRotatedTile(static_cast<FLOAT>(static_cast<INT>(65535.f - Arc.Angle)), X, Y, TileW + X, TileH + Y, 5.f, 96.f, 5.f, 96.f, 0.f, Texture, Color);
     }
 
-    // 0x000cc30f. the zoomed sniper scope.
-    void DrawSniperScope(UHelmet* Helmet, UViewport* Viewport, APlayerController* Owner, FLOAT Time, FLOAT Delta, FLOAT ScaleX, FLOAT ScaleY, BYTE Tint)
+    // the scope's moving ticks and the zoom needles. port: drawn on their own, so the helmet's interior (the health and ammo
+    // display) can be drawn over them.
+    void DrawSniperScopeTicks(FCanvasUtil* Util, UMaterial* Recharge, AWeapon* Weapon, BYTE TargetType, FLOAT Delta, FLOAT ScaleX, FLOAT ScaleY, BYTE Tint)
     {
-        UCanvas* Canvas = Viewport->Canvas;
-        FCanvasUtil* Util = Canvas->pCanvasUtil;
-        UMaterial* Recharge = Helmet->TexSniperRecharge;
-        AWeapon* Weapon = Owner->Pawn->Weapon;
-
-        FLOAT V2 = 192.f / Recharge->MaterialVSize();
-        Util->SetIconColor(FColor(0xff, 0xff, 0xff, 0x5c));
-        Util->DrawIcon(Recharge, 144.f, 204.f, 32.f, 192.f, 0.f, 0.f, 1.f, V2);
-        Util->DrawIcon(Recharge, 656.f, 204.f, -32.f, 192.f, 0.f, 0.f, 1.f, V2);
-
-        FLOAT Top = 0.f;
-        FLOAT Height = 192.f;
-        if (Time < Weapon->NextShotTime)
-        {
-            Top = (Weapon->NextShotTime - Time) / Weapon->ShotDelay * 192.f;
-            Height = 192.f - Top;
-        }
-        Util->SetIconColor(FColor(0xff, 0xff, 0xff, 0xff));
-        const FLOAT Y = Top + 204.f;
-        const FLOAT V1 = Top / Recharge->MaterialVSize();
-        Util->DrawIcon(Recharge, 144.f, Y, 32.f, Height, 0.f, V1, 1.f, V2);
-        Util->DrawIcon(Recharge, 656.f, Y, -32.f, Height, 0.f, V1, 1.f, V2);
-
-        const BYTE TargetType = Owner->TargetType;
         const FLOAT TileW = ScaleX * 4.f;
         const FLOAT TileH = ScaleY * 10.f;
+        // port: the moving ticks and needles are their own layer. Pieces that touch within a layer join into one block, and
+        // a tick passing the ammo counter was taken into the counter's block and moved out to the right with it.
+        const INT PreviousLayer = Util->PortLayer;
+        Util->PortSetLayer(2);
         for (FScopeArc& Arc : GScopeOuter)
             DrawScopeArc(Util, Recharge, Arc, 32767.f, 25075.f, 40459.f, TargetType, Tint, Delta, ScaleX, ScaleY, TileW, TileH);
         for (FScopeArc& Arc : GScopeInner)
@@ -2746,6 +2871,39 @@ namespace
         NY = (GMath.SinTab(Angle + 0x4000) * 220.f + 300.f) * ScaleY;
         X = (GMath.SinTab(Angle) * 220.f + 400.f) * ScaleX;
         Util->DrawRotatedTile(static_cast<FLOAT>(0x1bffe - Angle), X, NY, NeedleW + X, NeedleH + NY, 0.f, 48.f, 32.f, 144.f, 0.f, Recharge, NeedleColor);
+        Util->PortSetLayer(PreviousLayer);
+    }
+
+    // 0x000cc30f. the zoomed sniper scope.
+    void DrawSniperScope(UHelmet* Helmet, UViewport* Viewport, APlayerController* Owner, FLOAT Time, FLOAT Delta, FLOAT ScaleX, FLOAT ScaleY, BYTE Tint, UBOOL bTicksDrawn)
+    {
+        UCanvas* Canvas = Viewport->Canvas;
+        FCanvasUtil* Util = Canvas->pCanvasUtil;
+        UMaterial* Recharge = Helmet->TexSniperRecharge;
+        AWeapon* Weapon = Owner->Pawn->Weapon;
+
+        FLOAT V2 = 192.f / Recharge->MaterialVSize();
+        Util->SetIconColor(FColor(0xff, 0xff, 0xff, 0x5c));
+        Util->DrawIcon(Recharge, 144.f, 204.f, 32.f, 192.f, 0.f, 0.f, 1.f, V2);
+        Util->DrawIcon(Recharge, 656.f, 204.f, -32.f, 192.f, 0.f, 0.f, 1.f, V2);
+
+        FLOAT Top = 0.f;
+        FLOAT Height = 192.f;
+        if (Time < Weapon->NextShotTime)
+        {
+            Top = (Weapon->NextShotTime - Time) / Weapon->ShotDelay * 192.f;
+            Height = 192.f - Top;
+        }
+        Util->SetIconColor(FColor(0xff, 0xff, 0xff, 0xff));
+        const FLOAT Y = Top + 204.f;
+        const FLOAT V1 = Top / Recharge->MaterialVSize();
+        Util->DrawIcon(Recharge, 144.f, Y, 32.f, Height, 0.f, V1, 1.f, V2);
+        Util->DrawIcon(Recharge, 656.f, Y, -32.f, Height, 0.f, V1, 1.f, V2);
+
+        const BYTE TargetType = Owner->TargetType;
+        const INT Zoom = Weapon->CurrentZoomFOVIndex * 10;
+        if (!bTicksDrawn)
+            DrawSniperScopeTicks(Util, Recharge, Weapon, TargetType, Delta, ScaleX, ScaleY, Tint);
 
         FColor TextColor(0xff, 0xff, 0xff, 0xff);
         UBOOL bLocked = 0;
@@ -2863,34 +3021,58 @@ namespace
     {
         const FLOAT WiperX = (1.f - Helmet->WipeProgress) * 864.f - 64.f;
         FCanvasUtil* Util = Viewport->Canvas->pCanvasUtil;
-        if (Helmet->bWiping && Helmet->HSWiper)
+        // SpriteX narrows the splats' width, which the wide canvas below would otherwise stretch
+        const auto Draw = [&](FLOAT SpriteX)
         {
-            Helmet->HSWiper->VSConstants[4].Value.W = appRand() * 3.0518509447574615e-05f;
-            Helmet->HSWiper->VSConstants[4].Value.Y = 1.f;
-            Util->DrawIcon(Helmet->HSWiper, WiperX, 0.f, 64.f, 600.f, 0.f, 0.f, 1.f, 1.f);
-        }
-        if (!Helmet->Dirty)
+            if (Helmet->bWiping && Helmet->HSWiper)
+            {
+                Helmet->HSWiper->VSConstants[4].Value.W = appRand() * 3.0518509447574615e-05f;
+                Helmet->HSWiper->VSConstants[4].Value.Y = 1.f;
+                Util->DrawIcon(Helmet->HSWiper, WiperX, 0.f, 64.f, 600.f, 0.f, 0.f, 1.f, 1.f);
+            }
+            if (!Helmet->Dirty)
+                return;
+            UMaterial* LastBitmap = nullptr;
+            const INT Count = Helmet->Splatters.Num();
+            for (INT Index = 0; Index < Count; Index++)
+            {
+                const FSplatInfo& Splat = Helmet->Splatters[Index];
+                UBitmapMaterial* Bitmap = Cast<UBitmapMaterial>(Splat.SplatDecal);
+                if (!Bitmap)
+                    continue;
+                if (Bitmap != LastBitmap)
+                    Util->Flush();
+                UHardwareShader* Effect = Helmet->HSHitEffect;
+                Effect->Textures[0] = Bitmap;
+                Effect->VSConstants[6].Value.X = 6.f;
+                Effect->VSConstants[6].Value.Y = Util->InvIconCanvasHeight * 3.125f;
+                Effect->VSConstants[6].Value.Z = (WiperX + 4.f) * 0.0012499999720603228f * -6.f;
+                Effect->VSConstants[6].Value.W = appRand() * 3.0518509447574615e-05f;
+                Util->DrawRotatedIcon(Splat.SplatRotation, Effect, Splat.SplatPosition.X, Splat.SplatPosition.Y, 0.f, 0.f, 0.f, 0.f, 1.f, 1.f,
+                    Splat.SplatPosition.Z * SpriteX, Splat.SplatPosition.Z);
+                LastBitmap = Bitmap;
+            }
+        };
+        if (Util->PortLayoutW <= 0.f)
+        {
+            Draw(1.f);
             return;
-        UMaterial* LastBitmap = nullptr;
-        const INT Count = Helmet->Splatters.Num();
-        for (INT Index = 0; Index < Count; Index++)
-        {
-            const FSplatInfo& Splat = Helmet->Splatters[Index];
-            UBitmapMaterial* Bitmap = Cast<UBitmapMaterial>(Splat.SplatDecal);
-            if (!Bitmap)
-                continue;
-            if (Bitmap != LastBitmap)
-                Util->Flush();
-            UHardwareShader* Effect = Helmet->HSHitEffect;
-            Effect->Textures[0] = Bitmap;
-            Effect->VSConstants[6].Value.X = 6.f;
-            Effect->VSConstants[6].Value.Y = Util->InvIconCanvasHeight * 3.125f;
-            Effect->VSConstants[6].Value.Z = (WiperX + 4.f) * 0.0012499999720603228f * -6.f;
-            Effect->VSConstants[6].Value.W = appRand() * 3.0518509447574615e-05f;
-            Util->DrawRotatedIcon(Splat.SplatRotation, Effect, Splat.SplatPosition.X, Splat.SplatPosition.Y, 0.f, 0.f, 0.f, 0.f, 1.f, 1.f,
-                Splat.SplatPosition.Z, Splat.SplatPosition.Z);
-            LastBitmap = Bitmap;
         }
+        // port: on a wide screen the wiper and the splats cover the whole screen and are not part of the layout. Drawn in
+        // it, the wiper's strip joined each icon it swept over to the pieces beside it, one after the other, and the
+        // icons jumped. They are drawn at their own screen positions instead (800x600 laid across the screen, the
+        // splats kept round), so nothing is placed by them or against them.
+        const FLOAT SavedW = 1.f / Util->InvIconCanvasWidth;
+        const FLOAT SavedH = 1.f / Util->InvIconCanvasHeight;
+        const FLOAT LayoutW = Util->PortLayoutW;
+        const FLOAT ScreenW = Util->PortScreenW;
+        Util->PortOnScreen([&]()
+        {
+            Util->SetIconCanvasScale(800.f / ScreenW, SavedH);
+            Draw(LayoutW / ScreenW);
+            Util->Flush();
+            Util->SetIconCanvasScale(SavedW, SavedH);
+        });
     }
 
     // 0x0019cfb1. adds blood and hit splats, rain from the zone, runs the wiper, then draws.
@@ -3030,7 +3212,8 @@ namespace
         case 203: return Helmet->TexYButton;
         case 204: return Helmet->TexBlackButton;
         case 205: return Helmet->TexWhiteButton;
-        default: return nullptr;
+        // port: the host's icon for the other pad keys
+        default: return GPortKeyIcon ? GPortKeyIcon(Helmet, Key) : nullptr;
         }
     }
 
@@ -3058,10 +3241,15 @@ namespace
             {
                 Out += Char;
                 Icons.AddItem(Button);
+                // port: the host's note for an icon shared by several keys
+                if (const TCHAR* Note = GPortKeyNote ? GPortKeyNote(Key) : nullptr)
+                    Out += FString(TEXT(" (")) + Note + TEXT(")");
             }
             else
             {
-                Out += FString(TEXT("'")) + FString(Viewport->Input->GetKeyName(Key)).Caps() + TEXT("'");
+                // port: the host's name for the key, if it has one
+                const TCHAR* PortName = GPortKeyName ? GPortKeyName(Key) : nullptr;
+                Out += FString(TEXT("'")) + FString(PortName ? PortName : Viewport->Input->GetKeyName(Key)).Caps() + TEXT("'");
             }
         }
         Canvas->WrappedIconPrintf(Helmet->Orbit15Font, ScaleX, ScaleY, 1, Icons, '@', TEXT("%s"), *Out);
@@ -3134,7 +3322,7 @@ namespace
     FColor GetTeamColor(UObject* Team)
     {
         FColor Result(0, 0, 0, 0);
-        Team->ProcessEvent(Team->FindFunctionChecked(FName(TEXT("GetTeamColor"), FNAME_Intrinsic)), &Result);
+        Team->ProcessEvent(Team->FindFunctionChecked([]() { static const FName Name(TEXT("GetTeamColor"), FNAME_Intrinsic); return Name; }()), &Result);
         return Result;
     }
 
@@ -3142,7 +3330,7 @@ namespace
     FString GetHudDescription(UObject* Object)
     {
         FString Result;
-        Object->ProcessEvent(Object->FindFunctionChecked(FName(TEXT("GetHudDescription"), FNAME_Intrinsic)), &Result);
+        Object->ProcessEvent(Object->FindFunctionChecked([]() { static const FName Name(TEXT("GetHudDescription"), FNAME_Intrinsic); return Name; }()), &Result);
         return Result;
     }
 
@@ -3174,6 +3362,14 @@ namespace
     {
         UCanvas* Canvas = Viewport->Canvas;
         APawn* Pawn = Owner->Pawn;
+        // port: the helmet draws in a space ScaleX * 800 wide (the viewport's width while the visor is on, the canvas's otherwise), so the
+        // message is centered across that, not across the canvas clip, which is narrower on a wide screen
+        struct FClipGuard
+        {
+            UCanvas* C; FLOAT X;
+            FClipGuard(UCanvas* InC, FLOAT Width) : C(InC), X(InC->ClipX) { C->ClipX = Width; }
+            ~FClipGuard() { C->ClipX = X; }
+        } ClipGuard(Canvas, ScaleX * 800.f);
         if (Pawn->bIncapacitated)
         {
             const BYTE Alpha = static_cast<BYTE>(static_cast<INT>(appSRand() * 135.f + 120.f));
@@ -3182,6 +3378,17 @@ namespace
             Canvas->CurX = 0.f;
             Canvas->CurY = 0.f;
             Canvas->OrgY = ScaleY * 490.f + appSRand() * 3.f - 1.5f;
+            if (GPortLayoutLog > 0)
+            {
+                static FLOAT LastClip = -1.f, LastSaved = -1.f;
+                if (LastClip != Canvas->ClipX || LastSaved != ClipGuard.X)
+                {
+                    LastClip = Canvas->ClipX;
+                    LastSaved = ClipGuard.X;
+                    GLog->Logf(TEXT("PortLayout: incapacitated clip %f saved clip %f canvas %d viewport %d scale %f orgx %f text '%s'"),
+                        Canvas->ClipX, ClipGuard.X, Canvas->SizeX, Viewport->SizeX, ScaleX, Canvas->OrgX, *Helmet->IncapacitatedText);
+                }
+            }
             Canvas->WrappedPrintf(Helmet->Orbit15Font, ScaleX, ScaleY, 1, TEXT("%s"), *Helmet->IncapacitatedText);
             return 1;
         }
@@ -3204,7 +3411,8 @@ namespace
             return 0;
         UCanvas* Canvas = Viewport->Canvas;
         UBOOL bEngaging = 0;
-        if (Squad->GetHUDStanceParams()->ActivateCue == 4 && Squad->CommandedEnemy && Squad->CommandedEnemy->IsA(APawn::StaticClass()))
+        // the stance's type (+0x7b), 4 engaging a target
+        if (Squad->GetHUDStanceParams()->StanceType == 4 && Squad->CommandedEnemy && Squad->CommandedEnemy->IsA(APawn::StaticClass()))
         {
             APawn* Enemy = static_cast<APawn*>(Squad->CommandedEnemy);
             bEngaging = Enemy->Shields + Enemy->Health > 0.f;
@@ -3554,6 +3762,26 @@ namespace
     }
 }
 
+// port: set by UpdateHelmetMesh. true while a wide helmet is in use, whose glass plane covers the whole screen, so the
+// visor status maps 1:1 onto the screen and is laid out like the rest of the hud (4:3 layout, re-anchored to the edges).
+// the aspect is the one that helmet's meshes were built for.
+static bool  GPortWideHelmetActive = false;
+static FLOAT GPortWideHelmetAspect = 16.f / 9.f;
+
+// port: draws in a layer of the 2D layout until it goes out of scope. Pieces only join and are placed within their own
+// layer: 0 is the hud, 1 the menus, 2 the pieces centred on the screen (the sniper scope's ticks, the crosshair's prompts),
+// 3 the visor's frame (the side arcs, the top lines and compass, the pickup and flashlight icons) and 4 its displays (health,
+// shield, squad, grenade, ammo and the centre texts), which the wide helmet's glass shows. The frame and the displays are
+// apart because the shield bar swells as it flashes and used to touch the side arc above it, which took the corner
+// displays into the frame's stretched block and moved them.
+struct FPortLayerScope
+{
+    FCanvasUtil* Util;
+    INT          Previous;
+    FPortLayerScope(FCanvasUtil* InUtil, INT Layer) : Util(InUtil), Previous(InUtil->PortLayer) { Util->PortSetLayer(Layer); }
+    ~FPortLayerScope() { Util->PortSetLayer(Previous); }
+};
+
 namespace
 {
     // 0x000cf955. squad members behind the player and the tactical frame.
@@ -3580,7 +3808,7 @@ namespace
                 if (!Member)
                     continue;
                 if (Member == Owner->Target)
-                    Color = FColor(Member->EnhancedVisionColor.R, Member->EnhancedVisionColor.G, Member->EnhancedVisionColor.B, 0x5c);
+                    Color = FColor(Member->EnhancedVisionColor.B, Member->EnhancedVisionColor.G, Member->EnhancedVisionColor.R, 0x5c);
                 const AActor* Facing = (Pawn->IsA(APawn::StaticClass()) && Pawn->Controller) ? static_cast<AActor*>(Pawn->Controller) : Pawn;
                 const FRotator ToMember = (Member->Location - Pawn->Location).Rotation();
                 INT Yaw = Facing->Rotation.Yaw % 0xffff;
@@ -3594,7 +3822,8 @@ namespace
                     Diff += 0xffff;
                 if (Diff >= 0xe000 || Diff <= 0x2000)
                     continue;
-                const FColor TextColor(Member->EnhancedVisionColor.R, Member->EnhancedVisionColor.G, Member->EnhancedVisionColor.B, 0x5c);
+                // FColor takes blue first: R and B the other way round showed 62's yellow as teal and 07's red as blue
+                const FColor TextColor(Member->EnhancedVisionColor.B, Member->EnhancedVisionColor.G, Member->EnhancedVisionColor.R, 0x5c);
                 INT& Side = Diff < 0x8000 ? LeftCount : RightCount;
                 Side++;
                 const FLOAT Offset = Side == 2 ? -40.f : (Side == 3 ? 40.f : 0.f);
@@ -3624,6 +3853,9 @@ namespace
         Util->SetIconColor(Color);
         const FLOAT Shown = LineH - Hidden;
         const FLOAT MirrorX = 800.f - X;
+        // the lines grow and shrink as the frame opens, so they are placed as part of the visor's frame, by a rule of the side
+        // they are on, not by the changing size of the piece
+        FPortLayerScope Frame(Util, GPortWideHelmetActive ? 3 : Util->PortLayer);
         Util->DrawIcon(Line, X, TopY, LineW, Shown, 1.f, 0.f, 0.f, V);
         Util->DrawIcon(Line, MirrorX, TopY, -LineW, Shown, 1.f, 0.f, 0.f, V);
         const FLOAT BottomY = Half + 352.f;
@@ -3636,6 +3868,7 @@ namespace
         SpinAngle += DeltaTime * 32768.f;
         if (SpinAngle >= 65535.f)
             SpinAngle -= 65535.f;
+        FPortLayerScope Ring(Util, Frame.Previous);
         Util->DrawRotatedIcon(SpinAngle, Graphic, 100.f, 140.f, GraphicW, GraphicH, 0.f, 0.f, 1.f, 1.f, 1.f, 1.f);
     }
 }
@@ -3665,7 +3898,11 @@ namespace
         const UBOOL bHasSaves = Viewport->Actor->CachedNumSaves > 0;
         const INT LastItem = (bHasSaves ? 1 : 0) + 1;
 
-        if (!Viewport->Input->KeyDown(0xd0))
+        // port: the pad buttons are 0xc8-0xd7; also accept the keyboard arrows and enter (IK_Up 0x26, IK_Down 0x28, IK_Enter 0x0D)
+        const UBOOL bKeyUp = Viewport->Input->KeyDown(0xd0) || Viewport->Input->KeyDown(0x26);
+        const UBOOL bKeyDown = Viewport->Input->KeyDown(0xd1) || Viewport->Input->KeyDown(0x28);
+        const UBOOL bKeySelect = Viewport->Input->KeyDown(200) || Viewport->Input->KeyDown(0x0D);
+        if (!bKeyUp)
         {
             bUpHeld = 0;
         }
@@ -3676,7 +3913,7 @@ namespace
             HelmetPlaySound(HUD, HUD->IncapMenuChange, 0);
             bUpHeld = 1;
         }
-        if (!Viewport->Input->KeyDown(0xd1))
+        if (!bKeyDown)
         {
             bDownHeld = 0;
         }
@@ -3687,7 +3924,7 @@ namespace
             HelmetPlaySound(HUD, HUD->IncapMenuChange, 0);
             bDownHeld = 1;
         }
-        if (!Viewport->Input->KeyDown(200))
+        if (!bKeySelect)
         {
             bSelectHeld = 0;
         }
@@ -3715,6 +3952,9 @@ namespace
             }
         }
 
+        // port: the menu's bars, texts and caps are their own layer (5), placed as one group (UnRenderUtil.cpp). the texts were
+        // placed by the pieces around them, which changed with each text's width, so they came off their bars
+        FPortLayerScope MenuLayer(Util, 5);
         const FLOAT Width = bFrench ? 377.5f : 357.5f;
         const FLOAT CapLeft = ((Width - 70.f) * 0.5f + 70.f) - 10.f;
         const FLOAT CapX1 = CapLeft * ScaleX;
@@ -3781,6 +4021,7 @@ namespace
             DrawIncapacitatedMenu(Helmet, Viewport, ScaleX, ScaleY, bShownLastFrame);
     }
 }
+
 
 // 0x000d1672. the status display for split screen and the views without the full visor.
 static void DrawHelmetStatus(UHelmet* Helmet, UViewport* Viewport)
@@ -3857,12 +4098,25 @@ static void DrawHelmetStatus(UHelmet* Helmet, UViewport* Viewport)
     FCanvasUtil* Util = Canvas->pCanvasUtil;
     if (!bVisor)
         Util->bCurvedSurface = 1;
-    const FLOAT CanvasW = 800.0f / Viewport->SizeX;
+    // port: the canvas width, which is the 4:3 layout width on a wide screen. the visor status goes to the target the
+    // helmet glass maps across its whole width. the stock glass is a 4:3 plane, so the status keeps the full width as on
+    // the xbox, without re-anchoring (the plane squeezes it back). a wide helmet's glass covers the whole screen, so the
+    // status is laid out in 4:3 and re-anchored to the screen's edges like the rest of the hud: nothing is stretched.
+    const FLOAT LayoutW = (bVisor && !GPortWideHelmetActive) ? static_cast<FLOAT>(Viewport->SizeX) : static_cast<FLOAT>(Viewport->Canvas->SizeX);
+    if (bVisor)
+        Util->PortSetLayout(LayoutW, static_cast<FLOAT>(Viewport->SizeX));
+    const FLOAT CanvasW = 800.0f / LayoutW;
     const FLOAT CanvasH = 600.0f / Viewport->SizeY;
     const FLOAT ScaleX = 1.f / CanvasW;
     const FLOAT ScaleY = 1.f / CanvasH;
     Util->SetIconCanvasScale(CanvasW, CanvasH);
     Util->IconZ = 0.f;
+    // port: the wide helmet's status is its own layer. It is drawn to the glass's target, and the pieces drawn to the
+    // screen after it (the crosshair's brackets, up to 500 units wide as they close in on a target) used to touch it and
+    // pull the corner displays into one stretched block: the shield bar broke and the icons moved.
+    const UBOOL bWideVisor = bVisor && GPortWideHelmetActive;
+    const INT FrameLayer = bWideVisor ? 3 : Util->PortLayer;
+    FPortLayerScope StatusLayer(Util, bWideVisor ? 4 : Util->PortLayer);
     FLOAT TextScaleX = ScaleX;
     if (bFrench || bGerman || bItalian)
         TextScaleX = ScaleX * 0.75f;
@@ -4048,6 +4302,7 @@ static void DrawHelmetStatus(UHelmet* Helmet, UViewport* Viewport)
     // visor only: the compass strip
     if (bVisor)
     {
+        FPortLayerScope Frame(Util, FrameLayer);
         if (Pawn->HealthLevel < 3 || Helmet->HealthFlashTime > 0.f)
         {
             if (Pawn->HealthLevel < 2)
@@ -4215,6 +4470,7 @@ static void DrawHelmetStatus(UHelmet* Helmet, UViewport* Viewport)
     Helmet->LastShield = Shield;
     if (bVisor)
     {
+        FPortLayerScope Frame(Util, FrameLayer);
         Util->SetIconColor(ShieldColor);
         Util->DrawIcon(Icons, 0.f, 14.0f, 381.0f, 10.f, 0.58203125f, 0.05078125f, 0.61328125f, 0.072265625f);
         Util->DrawIcon(Icons, 381.0f, 14.0f, 9.0f, 10.f, 0.68359375f, 0.05078125f, 0.71484375f, 0.072265625f);
@@ -4354,7 +4610,7 @@ static void DrawHelmetStatus(UHelmet* Helmet, UViewport* Viewport)
                 const INT Turn = (Member->Location - Pawn->Location).Rotation().Yaw - Facing->Rotation.Yaw;
                 const FColor ArrowColor = Member->HealthLevel == 0 ? WithAlpha(0xffffff, SinAlpha(5.f)) : ArgbColor(0xaaffffff);
                 const FLOAT ArrowX = (GMath.SinTab(Turn) * 10.f + LabelX + 97.0f) * ScaleX;
-                const FLOAT ArrowY = (GMath.SinTab(Turn + 0x4000) * -10.0f + static_cast<FLOAT>(SquadBaseY + 0xd) + 8.f) * ScaleY;
+                const FLOAT ArrowY = (GMath.SinTab(Turn + 0x4000) * -10.0f + static_cast<FLOAT>(SquadBaseY + 0xd) + 8.f + (bVisor && GPortWideHelmetActive ? 5.f : 0.f)) * ScaleY;
                 Util->DrawRotatedTile(static_cast<FLOAT>(Turn + 0x1fff), ArrowX, ArrowY + 10.f, ScaleX * 9.0f + ArrowX, ScaleY * 9.0f + ArrowY + 10.f,
                     189.0f, 447.0f, 197.0f, 456.0f, 0.f, Icons, ArrowColor);
             }
@@ -4373,7 +4629,8 @@ static void DrawHelmetStatus(UHelmet* Helmet, UViewport* Viewport)
             }
         }
 
-        const BYTE Cue = Pawn->Squad->GetHUDStanceParams()->ActivateCue;
+        // the stance's type (+0x7b): 1 form up, 2 hold, 5 search and destroy, 4 engage target
+        const BYTE Cue = Pawn->Squad->GetHUDStanceParams()->StanceType;
         if (GEngine->Audio && Helmet->LastStance != Cue)
         {
             Helmet->LastStance = Cue;
@@ -4509,6 +4766,7 @@ static void DrawHelmetStatus(UHelmet* Helmet, UViewport* Viewport)
     // the pickup just taken, as an icon
     if (HUD->LastPickup && Time - 2.f < HUD->LastPickupTime)
     {
+        FPortLayerScope Frame(Util, FrameLayer);
         const FLOAT IconX = bVisor ? 130.0f : 70.0f;
         const FLOAT IconY = bVisor ? 31.0f : 51.0f;
         INT Fade = static_cast<INT>((Time - HUD->LastPickupTime) * 255.5f);
@@ -4534,6 +4792,7 @@ static void DrawHelmetStatus(UHelmet* Helmet, UViewport* Viewport)
     // 0x000cbd13. the flashlight indicator.
     if (Pawn->Flashlight && Pawn->Flashlight->bIsOn)
     {
+        FPortLayerScope Frame(Util, FrameLayer);
         const FLOAT IconY = bVisor ? 31.0f : 51.0f;
         const FLOAT IconX = bVisor ? 627.0f : 687.0f;
         Util->SetIconColor(ArgbColor(0xffffffff));
@@ -4856,6 +5115,8 @@ static void DrawHelmetStatus(UHelmet* Helmet, UViewport* Viewport)
 
     Util->Flush();
     Util->bCurvedSurface = 0;
+    if (bVisor)
+        Util->PortSetLayout(static_cast<FLOAT>(Viewport->Canvas->SizeX), static_cast<FLOAT>(Viewport->SizeX));
     Viewport->RI->KickPushBuffer();
 }
 
@@ -4977,8 +5238,10 @@ AActor* UHelmet::GetTargetedIconActor()
 void UHelmet::execLoadSubtitles(FFrame& Stack, RESULT_DECL)
 {
     P_FINISH;
-    if (GEngine && GEngine->IsA(UGameEngine::StaticClass()))
-        LoadSubtitles(this, FString(GetOutermostPackage()->GetName()));
+    // the map's package names its groups: the game engine's level (+0x118), not the helmet, which is transient
+    UGameEngine* GameEngine = Cast<UGameEngine>(GEngine);
+    if (GameEngine && GameEngine->GLevel)
+        LoadSubtitles(this, FString(GameEngine->GLevel->GetOutermostPackage()->GetName()));
 }
 
 // 0x000cdfd9
@@ -5012,6 +5275,69 @@ void UHelmet::execShowSquadCommandPrompt(FFrame& Stack, RESULT_DECL)
 }
 
 // 0x000d660e. draws the helmet over the finished frame.
+// port: aspect ratio helmets. HudMeshesFix holds Helmet16by9 and Helmet21by9, which stand in for the stock helmet on wide screens.
+// PORTHELMET in the console forces one: -1 by the screen's shape, 0 the stock mesh, 1 the 16:9 one, 2 the 21:9 one.
+INT GPortHelmetForce = -1;
+
+static UStaticMesh* LoadWideHelmet(const TCHAR* MeshName)
+{
+    const TCHAR* Groups[] = { TEXT("HudMeshesFix."), TEXT("HudMeshesFix.HelmetSurface."), TEXT("HUDMeshes.HelmetSurface."), TEXT("HUDMeshes.") };
+    for (const TCHAR* Group : Groups)
+    {
+        FString Name = FString(Group) + MeshName;
+        UStaticMesh* Mesh = Cast<UStaticMesh>(UObject::StaticLoadObject(UStaticMesh::StaticClass(), nullptr, *Name, nullptr, 0x2002, nullptr));
+        if (Mesh)
+        {
+            // the mesh must outlive the level it was first used in
+            Mesh->AddToRoot();
+            GLog->Logf(TEXT("PortHelmet: loaded %s"), *Name);
+            return Mesh;
+        }
+    }
+    GLog->Logf(TEXT("PortHelmet: %s not found in HudMeshesFix (tried HudMeshesFix.%s and HudMeshesFix.HelmetSurface.%s, then the same in HUDMeshes)"), MeshName, MeshName);
+    return nullptr;
+}
+
+static bool UpdateHelmetMesh(AHUD* HUD, FLOAT Aspect)
+{
+    static UStaticMesh* Stock = nullptr;
+    static UStaticMesh* Wide[2] = { nullptr, nullptr };
+    static bool bTried[2] = { false, false };
+    UStaticMesh* Current = HUD->StaticMesh;
+    if (!Current)
+    {
+        GPortWideHelmetActive = false;
+        return false;
+    }
+    // anything the script gave the hud that is not one of ours is the stock helmet
+    if (Current != Wide[0] && Current != Wide[1])
+        Stock = Current;
+
+    INT Wanted = Aspect < 1.5f ? 0 : (Aspect < 2.05f ? 1 : 2);
+    if (GPortHelmetForce >= 0 && GPortHelmetForce <= 2)
+        Wanted = GPortHelmetForce;
+    UStaticMesh* Target = Stock;
+    if (Wanted > 0)
+    {
+        if (!bTried[Wanted - 1])
+        {
+            bTried[Wanted - 1] = true;
+            Wide[Wanted - 1] = LoadWideHelmet(Wanted == 1 ? TEXT("Helmet16by9") : TEXT("Helmet21by9"));
+        }
+        if (Wide[Wanted - 1])
+            Target = Wide[Wanted - 1];
+    }
+    if (Target && Target != Current)
+    {
+        HUD->SetStaticMesh(Target);
+        GLog->Logf(TEXT("PortHelmet: helmet is now %s"), Target->GetPathName());
+    }
+    GPortWideHelmetActive = Target != Stock;
+    // the aspect the wide meshes were built for: the 16:9 helmet is 16:9, the 21:9 helmet is 21:9
+    GPortWideHelmetAspect = (Target == Wide[1]) ? 21.f / 9.f : 16.f / 9.f;
+    return GPortWideHelmetActive;
+}
+
 static void DrawHelmetHUD(UHelmet* Helmet, UViewport* Viewport, FRenderInterface* RI)
 {
     APlayerController* Player = Viewport->Actor;
@@ -5034,7 +5360,8 @@ static void DrawHelmetHUD(UHelmet* Helmet, UViewport* Viewport, FRenderInterface
 
     if (!Helmet->bDraw)
     {
-        const FLOAT ScaleX = 1.f / (800.f / Viewport->SizeX);
+        // port: the canvas width, which is the 4:3 layout width on a wide screen
+        const FLOAT ScaleX = 1.f / (800.f / Viewport->Canvas->SizeX);
         const FLOAT ScaleY = 1.f / (600.f / Viewport->SizeY);
         Viewport->Canvas->eventReset();
         Helmet->bSubtitleTextLastFrame = DrawHelmetSubtitle(Helmet, Viewport, ScaleX, ScaleY, Helmet->bSubtitleTextLastFrame);
@@ -5044,6 +5371,9 @@ static void DrawHelmetHUD(UHelmet* Helmet, UViewport* Viewport, FRenderInterface
 
     UClient* Client = static_cast<UClient*>(Viewport->GetOuter());
     const UBOOL bSplit = Client->Viewports.Num() > 1;
+    // port: the sniper scope's moving ticks are drawn before the helmet's interior, which carries the health and ammo
+    // display, so that display is over them
+    UBOOL bTicksDrawn = 0;
     if (bSplit || !Owner->bVisor || Player->Level->NetMode != 0)
     {
         FVector HeadPos = Pawn->Location;
@@ -5087,12 +5417,12 @@ static void DrawHelmetHUD(UHelmet* Helmet, UViewport* Viewport, FRenderInterface
             if (Helmet->HealthFlashTime > 0.f)
                 Bright = static_cast<FLOAT>((static_cast<DWORD>(static_cast<INT>(Helmet->HealthFlashTime / Helmet->HealthFlashDuration * -45.f)) & 0xff) + 0x50);
             Light->LightBrightness = Bright;
-            Light->SetLocation(FVector(Helmet->LastHealth * 10.f + Owner->Location.X + 5.f, Owner->Location.Y, Owner->Location.Z), 0);
+            Light->SetLocation(FVector(Helmet->LastHealth * 10.f + HUD->Location.X + 5.f, HUD->Location.Y, HUD->Location.Z), 0);
         }
         if (ALight* Light = Helmet->InteriorShieldLight)
         {
             Light->LightBrightness = Helmet->LastShield * 70.f;
-            Light->SetLocation(FVector(Helmet->LastShield * 10.f + Owner->Location.X, Owner->Location.Y, Owner->Location.Z), 0);
+            Light->SetLocation(FVector(Helmet->LastShield * 10.f + HUD->Location.X, HUD->Location.Y, HUD->Location.Z), 0);
         }
 
         UCanvas* Canvas = Viewport->Canvas;
@@ -5103,20 +5433,54 @@ static void DrawHelmetHUD(UHelmet* Helmet, UViewport* Viewport, FRenderInterface
         FVector ViewLocation = Player->Location;
         FRotator ViewRotation = Player->Rotation;
         CallPlayerCalcView(Player, ViewActor, ViewLocation, ViewRotation);
-        const INT OldSizeX = Viewport->SizeX;
-        const INT OldSizeY = Viewport->SizeY;
-        if (!bSplit)
+        bool bWideHelmet = false;
+        FLOAT HelmetFov = 84.0f;
+        if (Viewport->SizeY > 0)
         {
-            Viewport->RenderTarget.GetWidth();
-            Viewport->RenderTarget.GetHeight();
+            const FLOAT Aspect = static_cast<FLOAT>(Viewport->SizeX) / static_cast<FLOAT>(Viewport->SizeY);
+            bWideHelmet = UpdateHelmetMesh(HUD, Aspect);
+            // the wide meshes are made for their own aspect (16:9 or 21:9): same vertical view as the stock 4:3 camera,
+            // wider horizontally. like the stock helmet, the view is then stretched across the real screen, so the glass
+            // plane always covers the whole screen (and the status drawn for the whole screen lands on it 1:1); a screen
+            // a little off the mesh's aspect (3440x1440 on the 21:9 helmet) only stretches the 3D parts by that much.
+            if (bWideHelmet)
+                HelmetFov = 2.0f * atanf(tanf(42.0f * 3.14159265f / 180.0f) * 0.75f * GPortWideHelmetAspect) * 180.0f / 3.14159265f;
+        }
+        // the viewport reads 640x480 (or the wide mesh's own shape) while the node is made, so the helmet is a view of
+        // that shape stretched across the screen. the helmet is the hud actor's own static mesh
+        const INT SavedSizeX = Viewport->SizeX;
+        const INT SavedSizeY = Viewport->SizeY;
+        if (!bWideHelmet)
+        {
             Viewport->SizeX = 640;
             Viewport->SizeY = 480;
         }
-        FActorSceneNode Node(Viewport, &Viewport->RenderTarget, Owner, ViewActor, ViewLocation, ViewRotation, 84.0f, 1);
-        if (!bSplit)
+        else
         {
-            Viewport->SizeX = OldSizeX;
-            Viewport->SizeY = OldSizeY;
+            Viewport->SizeY = 480;
+            Viewport->SizeX = static_cast<INT>(480.f * GPortWideHelmetAspect + 0.5f);
+        }
+        FActorSceneNode Node(Viewport, &Viewport->RenderTarget, HUD, ViewActor, ViewLocation, ViewRotation, HelmetFov, 1);
+        Viewport->SizeX = SavedSizeX;
+        Viewport->SizeY = SavedSizeY;
+        if (GPortLayoutLog > 0 && HUD->StaticMesh)
+        {
+            static UStaticMesh* LoggedMesh = NULL;
+            if (LoggedMesh != HUD->StaticMesh)
+            {
+                LoggedMesh = HUD->StaticMesh;
+                FVector Mn(1e9f, 1e9f, 1e9f), Mx(-1e9f, -1e9f, -1e9f);
+                TArray<FStaticMeshVertex>& Vs = HUD->StaticMesh->VertexStream.Vertices;
+                for (INT i = 0; i < Vs.Num(); i++)
+                {
+                    const FVector& P = Vs[i].Position;
+                    Mn.X = Min(Mn.X, P.X); Mn.Y = Min(Mn.Y, P.Y); Mn.Z = Min(Mn.Z, P.Z);
+                    Mx.X = Max(Mx.X, P.X); Mx.Y = Max(Mx.Y, P.Y); Mx.Z = Max(Mx.Z, P.Z);
+                }
+                GLog->Logf(TEXT("PortLayout: helmet mesh %s verts %d sections %d min %f %f %f max %f %f %f"),
+                    HUD->StaticMesh->GetPathName(), Vs.Num(), HUD->StaticMesh->Sections.Num(),
+                    Mn.X, Mn.Y, Mn.Z, Mx.X, Mx.Y, Mx.Z);
+            }
         }
         if (Helmet->InteriorHealthLight)
             Helmet->InteriorHealthLight->LightType = 1;
@@ -5130,6 +5494,23 @@ static void DrawHelmetHUD(UHelmet* Helmet, UViewport* Viewport, FRenderInterface
                 Helmet->LightArray.AddItem(Helmet->InteriorShieldLight);
         }
         Node.ExtraLights = reinterpret_cast<TArray<AActor*>*>(&Helmet->LightArray);
+        if (AWeapon* Weapon = Pawn->Weapon)
+        {
+            const FString WeaponName = Weapon->GetClass()->GetName();
+            if ((WeaponName == TEXT("DC17mSniper") || WeaponName == TEXT("DC17mSniperMP")) && Owner->FovAngle < 85.f && !Owner->bBriefing
+                && Helmet->TexSniperRecharge)
+            {
+                const FLOAT CanvasW = 800.f / Viewport->Canvas->SizeX;
+                const FLOAT CanvasH = 600.f / Viewport->SizeY;
+                FCanvasUtil* TickUtil = Viewport->Canvas->pCanvasUtil;
+                TickUtil->SetIconCanvasScale(CanvasW, CanvasH);
+                TickUtil->IconZ = 0.f;
+                DrawSniperScopeTicks(TickUtil, Helmet->TexSniperRecharge, Weapon, Owner->TargetType, Time - Helmet->LastTime,
+                    1.f / CanvasW, 1.f / CanvasH, 0x82);
+                TickUtil->Flush();
+                bTicksDrawn = 1;
+            }
+        }
         Node.Render(RI);
         if (Helmet->InteriorHealthLight)
             Helmet->InteriorHealthLight->LightType = 0;
@@ -5137,7 +5518,8 @@ static void DrawHelmetHUD(UHelmet* Helmet, UViewport* Viewport, FRenderInterface
             Helmet->InteriorShieldLight->LightType = 0;
     }
 
-    const FLOAT CanvasW = 800.f / Viewport->SizeX;
+    // port: the canvas width, which is the 4:3 layout width on a wide screen
+    const FLOAT CanvasW = 800.f / Viewport->Canvas->SizeX;
     const FLOAT CanvasH = 600.f / Viewport->SizeY;
     const FLOAT ScaleX = 1.f / CanvasW;
     const FLOAT ScaleY = 1.f / CanvasH;
@@ -5147,7 +5529,7 @@ static void DrawHelmetHUD(UHelmet* Helmet, UViewport* Viewport, FRenderInterface
         Canvas->pCanvasUtil = new FCanvasUtil(&Viewport->RenderTarget, Viewport->RI);
     FCanvasUtil* Util = Canvas->pCanvasUtil;
     Util->SetIconCanvasScale(CanvasW, CanvasH);
-    Util->bCurvedSurface = 0;
+    Util->IconZ = 0.f;
 
     static const FLOAT MarkerRangeSquared = 9e+06f;
     static const FLOAT MarkerCone = static_cast<FLOAT>(cos(0.7853981573134661));
@@ -5163,9 +5545,14 @@ static void DrawHelmetHUD(UHelmet* Helmet, UViewport* Viewport, FRenderInterface
     CallPlayerCalcView(Player, CalcActor, CalcLocation, CalcRotation);
     FCameraSceneNode Camera(Viewport, &Viewport->RenderTarget, CalcActor, CalcLocation, CalcRotation, Player->FovAngle, 0);
 
+    // port: projected spots come back in the 4:3 layout's pixels, so the aim test against the centre holds on a wide
+    // screen; PortOnScreen draws them back at the spot
+    const FLOAT LayoutPad = Util->PortLayoutPad();
     const auto ProjectToCanvas = [&](const FVector& World)
     {
-        return Util->ScreenToCanvas.TransformFVector(Camera.Project(World));
+        FVector Spot = Util->ScreenToCanvas.TransformFVector(Camera.Project(World));
+        Spot.X -= LayoutPad;
+        return Spot;
     };
 
     for (INT i = 0; i < 20; i++)
@@ -5238,7 +5625,9 @@ static void DrawHelmetHUD(UHelmet* Helmet, UViewport* Viewport, FRenderInterface
         if (DistSquared <= MarkerRangeSquared)
         {
             const FVector Dir = ToMarker.SafeNormal();
-            if ((Pawn->Rotation.Vector() | Dir) >= MarkerCone)
+            // the view's rotation (the viewport's controller, +0x144), not the pawn's: a pawn that lags the view let
+            // markers behind through, which project to the middle of the screen
+            if ((Viewport->Actor->Rotation.Vector() | Dir) >= MarkerCone)
             {
                 bShow = 1;
                 if (!bFound)
@@ -5336,11 +5725,16 @@ static void DrawHelmetHUD(UHelmet* Helmet, UViewport* Viewport, FRenderInterface
                         Util->SetIconColor(Color);
                         const FLOAT OldZ = Util->IconZ;
                         Util->IconZ = 1.f;
-                        Util->DrawRotatedIcon(0.f, Helmet->LargeVisorIcons, ScreenX, ScreenY, 40.f, 40.f, U1, V1, U2, V2, Size, Size);
-                        Color.A = 0x20;
-                        Util->SetIconColor(Color);
-                        Util->DrawRotatedIcon(0.f, Helmet->LargeVisorIcons, ScreenX, ScreenY, 40.f, 40.f, U1, V1, U2, V2, Size * 1.25f, Size * 1.25f);
-                        Util->DrawRotatedIcon(0.f, Helmet->LargeVisorIcons, ScreenX, ScreenY, 40.f, 40.f, U1, V1, U2, V2, Size * 0.75f, Size * 0.75f);
+                        // port: drawn where the marker is on screen, not re-anchored as layout 2D
+                        Util->PortOnScreen([&]()
+                        {
+                            const FLOAT DrawX = ScreenX + LayoutPad * CanvasW;
+                            Util->DrawRotatedIcon(0.f, Helmet->LargeVisorIcons, DrawX, ScreenY, 40.f, 40.f, U1, V1, U2, V2, Size, Size);
+                            Color.A = 0x20;
+                            Util->SetIconColor(Color);
+                            Util->DrawRotatedIcon(0.f, Helmet->LargeVisorIcons, DrawX, ScreenY, 40.f, 40.f, U1, V1, U2, V2, Size * 1.25f, Size * 1.25f);
+                            Util->DrawRotatedIcon(0.f, Helmet->LargeVisorIcons, DrawX, ScreenY, 40.f, 40.f, U1, V1, U2, V2, Size * 0.75f, Size * 0.75f);
+                        });
                         Util->IconZ = OldZ;
                     }
                 }
@@ -5488,6 +5882,10 @@ static void DrawHelmetHUD(UHelmet* Helmet, UViewport* Viewport, FRenderInterface
                 RingY1 -= ScaleY * 20.f;
                 RingY2 -= ScaleY * 20.f;
             }
+            // port: the ring turns with the view, so its box sweeps from 800 to 870 wide on a 1920 layout, and at some angles it reached the
+            // health display and took it into its block, which moved the display by the screen's extra width. it is drawn centred, in
+            // the centred layer, and never joins anything.
+            FPortLayerScope Centre(Util, 2);
             const FLOAT Yaw = static_cast<FLOAT>(0xffff - (FacingRot.Yaw - ToRot.Yaw));
             const FLOAT Lift = ScaleY * 5.f;
             Util->DrawRotatedTile(Yaw, 12288.f, 0.f, RingX1, RingY1 + Lift, RingX2, RingY2 + Lift, 0.f, 0.f, 256.f, 256.f, 0.f,
@@ -5514,7 +5912,7 @@ static void DrawHelmetHUD(UHelmet* Helmet, UViewport* Viewport, FRenderInterface
             for (INT i = 0; i < 4; i++)
             {
                 const FVector World = Rotation.TransformFVector(Corners[i]) + Helmet->ObjectivePosition;
-                Corners[i] = Util->ScreenToCanvas.TransformFVector(Camera.Project(World));
+                Corners[i] = ProjectToCanvas(World);
             }
             if (Abs(Corners[0].X - Corners[2].X) < 78.f)
             {
@@ -5535,27 +5933,41 @@ static void DrawHelmetHUD(UHelmet* Helmet, UViewport* Viewport, FRenderInterface
             UMaterial* Sheet = Helmet->LargeVisorIcons;
             const FLOAT InvW = 1.f / Sheet->MaterialUSize();
             const FLOAT InvH = 1.f / Sheet->MaterialVSize();
-            const INT Alpha = static_cast<INT>(sin(Time * 2.5f) * 200.0 + 55.0);
+            // port: the pulse swings from -145 to 255. a negative value cast straight to a BYTE wraps round to a bright one, which
+            // drew the 1.25x and 0.75x glow copies almost opaque for half of each pulse (the duplicated marker). clamp instead
+            const INT Alpha = Clamp(static_cast<INT>(sin(Time * 2.5f) * 200.0 + 55.0), 0, 255);
+            const BYTE MainAlpha = static_cast<BYTE>(Alpha);
+            const BYTE GlowAlpha = static_cast<BYTE>(static_cast<INT>(Alpha * 0.25f));
             FLOAT Angle = 24575.f;
-            for (INT i = 0; i < 4; i++)
+            Util->PortOnScreen([&]()
             {
-                const FLOAT X = Corners[i].X * CanvasW;
-                const FLOAT Y = Corners[i].Y * CanvasH;
-                Util->SetIconColor(FColor(0xff, 0xf0, 0xc8, static_cast<BYTE>(Alpha)));
-                Util->DrawRotatedIcon(Angle, Sheet, X, Y, 39.f, 39.f, InvW * 0.f, InvH * 360.f, InvW * 39.f, InvH * 399.f, 1.f, 1.f);
-                Util->SetIconColor(FColor(0xff, 0xf0, 0xc8, static_cast<BYTE>(static_cast<INT>(Alpha * 0.25f))));
-                Util->DrawRotatedIcon(Angle, Sheet, X, Y, 39.f, 39.f, InvW * 0.f, InvH * 360.f, InvW * 39.f, InvH * 399.f, 1.25f, 1.25f);
-                Util->DrawRotatedIcon(Angle, Sheet, X, Y, 39.f, 39.f, InvW * 0.f, InvH * 360.f, InvW * 39.f, InvH * 399.f, 0.75f, 0.75f);
-                Angle -= 16384.f;
-            }
+                for (INT i = 0; i < 4; i++)
+                {
+                    const FLOAT X = (Corners[i].X + LayoutPad) * CanvasW;
+                    const FLOAT Y = Corners[i].Y * CanvasH;
+                    Util->SetIconColor(FColor(0xff, 0xf0, 0xc8, MainAlpha));
+                    Util->DrawRotatedIcon(Angle, Sheet, X, Y, 39.f, 39.f, InvW * 0.f, InvH * 360.f, InvW * 39.f, InvH * 399.f, 1.f, 1.f);
+                    Util->SetIconColor(FColor(0xff, 0xf0, 0xc8, GlowAlpha));
+                    Util->DrawRotatedIcon(Angle, Sheet, X, Y, 39.f, 39.f, InvW * 0.f, InvH * 360.f, InvW * 39.f, InvH * 399.f, 1.25f, 1.25f);
+                    Util->DrawRotatedIcon(Angle, Sheet, X, Y, 39.f, 39.f, InvW * 0.f, InvH * 360.f, InvW * 39.f, InvH * 399.f, 0.75f, 0.75f);
+                    Angle -= 16384.f;
+                }
+            });
         }
     }
 
     UBOOL bReticle = !Owner->bBriefing;
     UMaterial* Sheet = Helmet->LargeVisorIcons;
+    // port: everything here is centred on the crosshair, so it is placed in the centred layer and never joins the pieces
+    // it overlaps: the brackets close in from 500 units wide and used to take both corner displays into one block
+    const auto InCentre = [&](auto&& Draw)
+    {
+        FPortLayerScope Centre(Util, 2);
+        Draw();
+    };
     const auto DrawSheetIcon = [&](FLOAT U1, FLOAT V1, FLOAT U2, FLOAT V2)
     {
-        Util->DrawRotatedIcon(0.f, Sheet, 400.f, 300.f, 40.f, 40.f, U1, V1, U2, V2, 1.f, 1.f);
+        InCentre([&]() { Util->DrawRotatedIcon(0.f, Sheet, 400.f, 300.f, 40.f, 40.f, U1, V1, U2, V2, 1.f, 1.f); });
     };
     const auto TargetColor = [](FLOAT Fraction)
     {
@@ -5578,7 +5990,7 @@ static void DrawHelmetHUD(UHelmet* Helmet, UViewport* Viewport, FRenderInterface
         SetSquadCommandPrompt(Helmet, 0);
         const FLOAT Fraction = Owner->HealingTime / Owner->TotalTimeToRevive;
         bReticle = 0;
-        DrawProgressRing(Helmet, Util, 400, 300, ArgbColor(0x5cc8f0ff), ArgbColor(0xffc8f0ff), Fraction, 1.f);
+        InCentre([&]() { DrawProgressRing(Helmet, Util, 400, 300, ArgbColor(0x5cc8f0ff), ArgbColor(0xffc8f0ff), Fraction, 1.f); });
         Util->SetIconColor(TargetColor(Fraction));
         FLOAT U1, V1, U2, V2;
         if (!GetIconUVs(TargetMarker, Sheet, U1, V1, U2, V2, -1, -1))
@@ -5614,12 +6026,12 @@ static void DrawHelmetHUD(UHelmet* Helmet, UViewport* Viewport, FRenderInterface
         APawn* OwnerPawn = Owner->Pawn;
         if (Item->ActivateItemType != 7 || (Fraction = OwnerPawn->Health / OwnerPawn->MaxHealth) < 1.f)
         {
-            DrawProgressRing(Helmet, Util, 400, 300, ArgbColor(0x5cc8f0ff), ArgbColor(0xffc8f0ff), Fraction, 1.f);
+            InCentre([&]() { DrawProgressRing(Helmet, Util, 400, 300, ArgbColor(0x5cc8f0ff), ArgbColor(0xffc8f0ff), Fraction, 1.f); });
             Util->SetIconColor(TargetColor(Fraction));
             if (Item->DurationRemaining > 0.f)
             {
                 const FString Text = FString::Printf(TEXT("%02i:%02i"), static_cast<INT>(Item->DurationRemaining) / 60, static_cast<INT>(Item->DurationRemaining) % 60);
-                Util->DrawString(static_cast<INT>(ScaleX * 400.f), static_cast<INT>(ScaleY * 240.f), *Text, Helmet->Orbit15Font, ArgbColor(0xffc8f0ff), ScaleX * 0.8f, ScaleY * 0.8f, true);
+                InCentre([&]() { Util->DrawString(static_cast<INT>(ScaleX * 400.f), static_cast<INT>(ScaleY * 240.f), *Text, Helmet->Orbit15Font, ArgbColor(0xffc8f0ff), ScaleX * 0.8f, ScaleY * 0.8f, true); });
             }
         }
         FLOAT U1, V1, U2, V2;
@@ -5634,7 +6046,7 @@ static void DrawHelmetHUD(UHelmet* Helmet, UViewport* Viewport, FRenderInterface
     {
         bReticle = 0;
         Util->SetIconColor(ArgbColor(0xc8ff7878));
-        Util->DrawRotatedIcon(0.f, Helmet->EventTimer, 400.f, 300.f, 0.f, 0.f, 0.f, 0.f, 1.f, 1.f, 1.f, 1.f);
+        InCentre([&]() { Util->DrawRotatedIcon(0.f, Helmet->EventTimer, 400.f, 300.f, 0.f, 0.f, 0.f, 0.f, 1.f, 1.f, 1.f, 1.f); });
         INT CellX = -1;
         INT CellY = -1;
         ASquadMarker* Icon = TargetMarker;
@@ -5711,7 +6123,7 @@ static void DrawHelmetHUD(UHelmet* Helmet, UViewport* Viewport, FRenderInterface
         if (Left >= 0.f)
         {
             Util->SetIconColor(FColor(0x80, 0x80, 0xff, static_cast<BYTE>(static_cast<INT>(Left / Helmet->TargetHitBlipDuration * 255.f))));
-            Util->DrawRotatedIcon(0.f, Helmet->TexTargetBlip, 400.f, 300.f, 0.f, 0.f, 0.f, 0.f, 1.f, 1.f, 1.f, 1.f);
+            InCentre([&]() { Util->DrawRotatedIcon(0.f, Helmet->TexTargetBlip, 400.f, 300.f, 0.f, 0.f, 0.f, 0.f, 1.f, 1.f, 1.f, 1.f); });
         }
         else
         {
@@ -5729,7 +6141,7 @@ static void DrawHelmetHUD(UHelmet* Helmet, UViewport* Viewport, FRenderInterface
         FLOAT Size = 98.f;
         if (Owner->TargetDuration < 0.3f)
             Size = (1.f - Owner->TargetDuration * 3.33333f) * 400.f + 98.f;
-        Util->DrawRotatedIcon(0.f, Helmet->TexMarkerArrows, 400.f, 300.f, Size, Size, 0.f, 0.f, 1.f, 1.f, 1.f, 1.f);
+        InCentre([&]() { Util->DrawRotatedIcon(0.f, Helmet->TexMarkerArrows, 400.f, 300.f, Size, Size, 0.f, 0.f, 1.f, 1.f, 1.f, 1.f); });
         if (Owner->TargetMarker)
         {
             if (AActivateItem* Item = Cast<AActivateItem>(Owner->TargetMarker->Anchor))
@@ -5740,7 +6152,7 @@ static void DrawHelmetHUD(UHelmet* Helmet, UViewport* Viewport, FRenderInterface
                     if (Seconds == 0)
                         Seconds = 1;
                     const FString Text = FString::Printf(TEXT("%02i:%02i"), static_cast<INT>(Item->DurationRemaining) / 60, Seconds);
-                    Util->DrawString(static_cast<INT>(ScaleX * 400.f), static_cast<INT>(ScaleY * 240.f), *Text, Helmet->Orbit15Font, ArgbColor(ColorBitsNow), ScaleX * 0.8f, ScaleY * 0.8f, true);
+                    InCentre([&]() { Util->DrawString(static_cast<INT>(ScaleX * 400.f), static_cast<INT>(ScaleY * 240.f), *Text, Helmet->Orbit15Font, ArgbColor(ColorBitsNow), ScaleX * 0.8f, ScaleY * 0.8f, true); });
                 }
             }
         }
@@ -5760,7 +6172,7 @@ static void DrawHelmetHUD(UHelmet* Helmet, UViewport* Viewport, FRenderInterface
             if (bSniper)
             {
                 if (Owner->FovAngle < 85.f)
-                    DrawSniperScope(Helmet, Viewport, Owner, Time, DeltaTime, ScaleX, ScaleY, 0x82);
+                    DrawSniperScope(Helmet, Viewport, Owner, Time, DeltaTime, ScaleX, ScaleY, 0x82, bTicksDrawn);
                 else
                     Reticle = Helmet->TexSniperNonZoomReticle;
             }
@@ -5786,7 +6198,7 @@ static void DrawHelmetHUD(UHelmet* Helmet, UViewport* Viewport, FRenderInterface
                     Scale = (Total - Done) / Total * 0.75f + 1.25f;
                 }
                 Util->SetIconColor(LockColor);
-                Util->DrawRotatedIcon(0.f, CallScript<UMaterial*>(Weapon, TEXT("GetLockReticle")), 400.f, 300.f, 0.f, 0.f, 0.f, 0.f, 1.f, 1.f, Scale, Scale);
+                InCentre([&]() { Util->DrawRotatedIcon(0.f, CallScript<UMaterial*>(Weapon, TEXT("GetLockReticle")), 400.f, 300.f, 0.f, 0.f, 0.f, 0.f, 1.f, 1.f, Scale * GPortCrosshairScale, Scale * GPortCrosshairScale); });
             }
             else if (bMissile)
             {
@@ -5806,7 +6218,7 @@ static void DrawHelmetHUD(UHelmet* Helmet, UViewport* Viewport, FRenderInterface
         if (bReticle && Reticle)
         {
             Util->SetIconColor(ArgbColor(ColorBitsNow));
-            Util->DrawRotatedIcon(0.f, Reticle, 400.f, 300.f, 0.f, 0.f, 0.f, 0.f, 1.f, 1.f, 1.f, 1.f);
+            InCentre([&]() { Util->DrawRotatedIcon(0.f, Reticle, 400.f, 300.f, 0.f, 0.f, 0.f, 0.f, 1.f, 1.f, GPortCrosshairScale, GPortCrosshairScale); });
         }
     }
 
@@ -5819,7 +6231,7 @@ static void DrawHelmetHUD(UHelmet* Helmet, UViewport* Viewport, FRenderInterface
             if (Helmet->FadeTime <= 0.f)
             {
                 if (Helmet->ElapsedFadeTime < 0.f - Helmet->FadeTime)
-                    FadeAlpha = static_cast<BYTE>(0xff - static_cast<INT>(Helmet->ElapsedFadeTime / Helmet->FadeTime * 255.f));
+                    FadeAlpha = static_cast<BYTE>(0xff - static_cast<INT>(-(Helmet->ElapsedFadeTime / Helmet->FadeTime) * 255.f));
                 else
                     Helmet->bDoingFade = 0;
             }
@@ -5834,8 +6246,9 @@ static void DrawHelmetHUD(UHelmet* Helmet, UViewport* Viewport, FRenderInterface
         }
         if (Helmet->bDoingFade)
         {
-            // the xbox leaves stale bytes in the fade colour's rgb
-            Util->SetIconColor(FColor(0, 0, 0, FadeAlpha));
+            FColor FadeColor = Helmet->FadeColor;
+            FadeColor.A = FadeAlpha;
+            Util->SetIconColor(FadeColor);
             UBitmapMaterial* Clone = static_cast<UBitmapMaterial*>(Helmet->CloneVisorIcons);
             const FLOAT U = 241.f / Clone->USize;
             const FLOAT V = 503.f / Clone->VSize;
@@ -5867,8 +6280,15 @@ static void DrawHelmetHUD(UHelmet* Helmet, UViewport* Viewport, FRenderInterface
     Util->Flush();
 }
 
+// port: frames rendered, for the level render counts in UnRenderLevel.cpp
+INT GPortPlayerFrames = 0;
+void (*GPortSceneDone)() = nullptr;
+void (*GPortSceneBegin)(const FLOAT* WorldToClip) = nullptr;
+
 void FPlayerSceneNode::Render(FRenderInterface* RI)
 {
+    FPortZone PAll(PZ_PlayerNode);
+    GPortPlayerFrames++;
     Viewport->BeginRenderEvent(TEXT("===PlayerSceneNode::Render==="), 0x7f, 0, 0xff, 0xff);
     if (GIsLoadingLevel)
         return;
@@ -5925,6 +6345,9 @@ void FPlayerSceneNode::Render(FRenderInterface* RI)
         }
     }
     RI->SetAntiAliasing(FSAA != 0);
+    // port: this view's camera, for the backend's temporal anti-aliasing
+    if (GPortSceneBegin)
+        GPortSceneBegin(&WorldToScreen.M[0][0]);
     Viewport->BeginRenderEvent(TEXT("Draw World"), 0xff, 0xff, 0, 0xff);
     if (bUseFrameFX && !FSAA)
         BeginFrameScene(RI);
@@ -5937,46 +6360,90 @@ void FPlayerSceneNode::Render(FRenderInterface* RI)
     {
         if (Helmet)
             UpdateHelmetAmmo(Helmet, Viewport);
-        RI->Clear(0, FColor(0, 0, 0, 255), 1, 1.f, 0, ~static_cast<DWORD>(Actor->RendMap == 8 ? 15 : 0));
+        // the distortion pass at the end of the level still needs the scene's depth
+        if (!LevelHasDistortion())
+            RI->Clear(0, FColor(0, 0, 0, 255), 1, 1.f, 0, ~static_cast<DWORD>(Actor->RendMap == 8 ? 15 : 0));
         Actor->myHUD->eventPostRender(Viewport->Canvas);
     }
     if (Actor->myHUD)
         Actor->myHUD->eventPostRenderMenus(Viewport->Canvas);
     if (Actor->RendMap == 8)
         DrawOverdrawLegend(Viewport, RI);
+    if (bUseFrameFX && !FSAA)
+        EndFrameScene(RI);
+    Viewport->EndRenderEvent();
     if (bUseFrameFX)
     {
+        if (FSAA)
+            ResolveFrameSceneAA(RI);
         Viewport->BeginRenderEvent(TEXT("Accumulate WorkingTarget"), 0xff, 0xff, 0, 0xff);
+        PortZoneEnter(PZ_FrameFX);
         AccumulateFrameFX(FrameFX, Viewport, RI);
+        PortZoneLeave();
         Viewport->EndRenderEvent();
         Viewport->BeginRenderEvent(TEXT("Mip WorkingTarget"), 0xff, 0xff, 0, 0xff);
+        PortZoneEnter(PZ_FrameFX);
         MipFrameFX(FrameFX, Viewport, RI);
+        PortZoneLeave();
         Viewport->EndRenderEvent();
     }
-    Viewport->EndRenderEvent();
 
+    const DWORD StencilKeep = ~static_cast<DWORD>(Actor->RendMap == 8 ? 15 : 0);
     Viewport->BeginRenderEvent(TEXT("Draw To Front Buffer"), 0xff, 0xff, 0, 0xff);
+    PortZoneEnter(PZ_FrameFX);
     if (bUseFrameFX)
     {
         PresentFrameFX(FrameFX, Viewport, RI);
         EndLevelRender();
+        RI->Clear(0, FColor(0, 0, 0, 255), 1, 1.f, 0, StencilKeep);
     }
+    PortZoneLeave();
     Viewport->EndRenderEvent();
+    // port: the world is in the image; what is drawn from here is 2D
+    if (GPortSceneDone)
+        GPortSceneDone();
     if (Viewport->InteractionMaster)
         Viewport->InteractionMaster->MasterProcessPreRender(Viewport->Canvas);
+    // port: the helmet's three parts are told apart in the profile's "time by helmet" line. the names are native, or
+    // the level change's name purge would delete them, as nothing else refers to them
+    const auto PortNativeName = [](const TCHAR* Text)
+    {
+        const FName Name(Text, FNAME_Add);
+        FName::GetEntry(Name.GetIndex())->Flags |= RF_Native;
+        return Name;
+    };
+    static const FName NAME_PortHelmetVision = PortNativeName(TEXT("HelmetVision")), NAME_PortHelmetStatus = PortNativeName(TEXT("HelmetStatus")),
+        NAME_PortHelmetHUD = PortNativeName(TEXT("HelmetHUD"));
     if (Helmet)
+    {
+        FPortZone PortVision(PZ_Helmet, NAME_PortHelmetVision.GetIndex(), 0);
         UpdateHelmetVision(Helmet, Viewport);
+    }
+    // the status display goes to the scene target, which the helmet's interior shows
     if (bHelmetHUD && FrameFX)
     {
         Viewport->BeginRenderEvent(TEXT("Draw HUD To WorkingTarget"), 0xff, 0xff, 0, 0xff);
+        PortZoneEnterTagged(PZ_Helmet, NAME_PortHelmetStatus.GetIndex(), 0);
         BeginFrameScene(RI);
+        RI->Clear(1, FColor(0, 0, 0, 0), 1, 1.f, 0, StencilKeep);
+        if (!bNoHUD && Helmet)
+            DrawHelmetStatus(Helmet, Viewport);
+        EndFrameScene(RI);
+        PortZoneLeave();
+        Viewport->EndRenderEvent();
     }
     Viewport->BeginRenderEvent(TEXT("Draw Helmet To Back Buffer"), 0xff, 0xff, 0, 0xff);
+    PortZoneEnterTagged(PZ_Helmet, NAME_PortHelmetHUD.GetIndex(), 0);
     if (!bNoHUD && Helmet)
+    {
+        RI->Clear(0, FColor(0, 0, 0, 255), 1, 1.f, 0, StencilKeep);
         DrawHelmetHUD(Helmet, Viewport, RI);
+    }
+    PortZoneLeave();
     Viewport->EndRenderEvent();
 
     Viewport->BeginRenderEvent(TEXT("Draw Additional UI"), 0xff, 0xff, 0, 0xff);
+    PortZoneEnter(PZ_UI);
     if (Viewport->InteractionMaster)
         Viewport->InteractionMaster->MasterProcessPostRender(Viewport->Canvas);
     Viewport->Canvas->Update();
@@ -5988,10 +6455,11 @@ void FPlayerSceneNode::Render(FRenderInterface* RI)
     }
     if (GAudioSubsystem)
         GAudioSubsystem->Render(0);
+    PortZoneLeave();
     Viewport->EndRenderEvent();
 
     Viewport->BeginRenderEvent(TEXT("Render Shadows"), 0xff, 0xff, 0, 0xff);
-    RenderShadowBitmaps(Viewport);
+    { FPortZone P9(PZ_ShadowBitmaps); RenderShadowBitmaps(Viewport); }
     Viewport->EndRenderEvent();
     if (FSAA)
         RI->SetAntiAliasing(0);
@@ -6054,12 +6522,12 @@ namespace
             for (DWORD i = 0; i < 0x200; i++)
             {
                 const FLOAT Value = powf(fabsf(BitsFloat(i << 23)), -0.5f);
-                GInvSqrtExponent[i] = isfinite(Value) ? Value : 0.f;
+                GInvSqrtExponent[i] = std::isfinite(Value) ? Value : 0.f;
             }
             for (DWORD i = 0; i < 0x400; i++)
             {
                 const FLOAT Value = powf(fabsf(BitsFloat(0x3f800000 + i * 0x2000)), -0.5f);
-                GInvSqrtMantissa[i] = isfinite(Value) ? Value : 0.f;
+                GInvSqrtMantissa[i] = std::isfinite(Value) ? Value : 0.f;
             }
 
             const FLOAT Root2 = sqrtf(2.f);
@@ -6519,7 +6987,7 @@ UBOOL FLightMap::GetTextureData(INT MipIndex, void* Dest, INT DestStride, BYTE D
     UBOOL bRebuild = 0;
     if (!Cached)
     {
-        Cached = reinterpret_cast<FLightMapCache*>(GCache.Create(Id, Item, (SizeY * SizeX + NumStatic) * 4 + 0x18));
+        Cached = reinterpret_cast<FLightMapCache*>(GCache.Create(Id, Item, (SizeY * SizeX + NumStatic) * 4 + sizeof(FLightMapCache)));
         bRebuild = 1;
         if (Cached)
             Cached->Init(SizeX, SizeY, NumStatic);
@@ -6713,6 +7181,13 @@ UHardwareShader* UVisionModeScavDrill::GetVisionShader(UViewport* Viewport, UBit
 // 0x0011d312
 UHardwareShader* UVisionModeSniper::GetVisionShader(UViewport* Viewport, UBitmapMaterial* Scene, UBitmapMaterial* Blur, INT Width, INT Height, FLOAT Fade)
 {
+    // port: the overlay is a 4:3 picture, so on a wide screen its coordinates are scaled about the centre (the port's
+    // vertex program maps them through c5 and c6) to keep it 4:3 instead of stretched across the screen
+    FLOAT Wide = 1.f;
+    if (Viewport->Canvas && Viewport->Canvas->SizeX > 0 && Viewport->SizeX > Viewport->Canvas->SizeX)
+        Wide = static_cast<FLOAT>(Viewport->SizeX) / static_cast<FLOAT>(Viewport->Canvas->SizeX);
+    VisionShader->VSConstants[5].Value = FPlane(Wide, 1.f, 1.f, 1.f);
+    VisionShader->VSConstants[6].Value = FPlane(0.5f - 0.5f * Wide, 0.f, 0.f, 0.f);
     VisionShader->Textures[0] = Scene;
     VisionShader->Textures[1] = Blur;
     return VisionShader;
@@ -7310,4 +7785,16 @@ void UFrameFX::Destroy()
 {
     Super::Destroy();
     ReleaseFrameTargets();
+}
+
+UBOOL PortInTacticalVisionMode(APlayerController* Player)
+{
+    static FName NAME_InTacticalVisionMode(TEXT("InTacticalVisionMode"), FNAME_Intrinsic);
+    static FName NAME_CTPlayer(TEXT("CTPlayer"), FNAME_Add);
+    UFunction* const Function = Player->FindFunctionChecked(NAME_InTacticalVisionMode);
+    if (Function && Function->GetOuter() && Function->GetOuter()->GetFName() == NAME_CTPlayer)
+        return Player->Helmet && Player->Helmet->bInTacticalVisionMode;
+    struct { UBOOL ReturnValue; } Parms{0};
+    Player->ProcessEvent(Function, &Parms);
+    return Parms.ReturnValue;
 }
